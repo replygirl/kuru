@@ -14,6 +14,8 @@ Observed (local, macOS arm64): before the fix `help_output_keeps_its_place_when_
 
 ## 3. Delivery
 
-- [ ] 3.1 Open the PR, observe CI green including the 95% coverage gate on the exact head, and record run IDs.
+- [x] 3.1 Open the PR, observe CI green including the 95% coverage gate on the pre-archive head, and record run IDs.
 
 Observed: PR #279, run 39448000417 on ee398acb. All jobs except RustSec pass, coverage clears 95% on every platform. RustSec advisories (job 118714937401) is blocked by the pending main dependency fix for rustls/zip; it is not caused by this change. 3.1 stays open until a green run lands on the rebased head.
+
+Observed: PR #279, pre-archive head `33e9d6543a36eb90139573ed8ddd1c55d09fb5f0`, CI run `47744872765` succeeded, including native behavior and installation, all coverage gates, RustSec, and the final CI gate. Windows line coverage was 95.02% (167035/175773). Final archive/integration head CI is pending.
