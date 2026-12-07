@@ -31,7 +31,22 @@ The 0.12.1 update, checked on 2026-09-26, embeds the same asset bytes and MIT
 license. The connector package carries the crate and asset MIT attributions in
 `THIRD_PARTY_NOTICES.md`.
 
+The advisory patch of 2026-10-20 moved the strict ZIP codec's `zip` pin to
+9.0.5 and resolved the transitive `rustls` entry to 0.23.46. RustSec reported
+RUSTSEC-2026-0367, 0368 and 0369 against `zip` 8.6.0 (all in its extraction
+path, which Kuru never calls) and RUSTSEC-2026-0346 through 0349 against
+`rustls` 0.23.45. Kuru uses only the ZIP writer with `deflate-flate2`; the
+9.0 release keeps that writer API and feature name, and the lockfile change
+is limited to the two package entries plus the `nix` crate that `zip` 9
+requires on macOS and BSD targets for permission handling; `Cargo.lock`
+records that edge for every target.
+
 ## Rust dependencies
+
+The December 6 release audit refresh updates the affected ZIP, SQLite, TLS,
+URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
+`libsqlite3-sys` 0.40.0, `pulldown-cmark` 0.13.6, `rmcp` 3.12.1,
+`rustls` 0.23.48, `rustls-webpki` 0.103.17 and `webpki-root-certs` 1.0.12.
 
 | Dependency | Latest stable pin | Registry |
 | --- | --- | --- |
@@ -40,7 +55,7 @@ license. The connector package carries the crate and asset MIT attributions in
 | `serde` | `1.0.229` | [sparse index](https://index.crates.io/se/rd/serde) |
 | `serde_json` | `1.0.151` | [sparse index](https://index.crates.io/se/rd/serde_json) |
 | `toml` | `1.1.6+spec-1.1.0` | [sparse index](https://index.crates.io/to/ml/toml) |
-| `rusqlite` | `0.40.2` | [sparse index](https://index.crates.io/ru/sq/rusqlite) |
+| `rusqlite` | `0.43.0` | [sparse index](https://index.crates.io/ru/sq/rusqlite) |
 | `uuid` | `1.27.0` | [sparse index](https://index.crates.io/uu/id/uuid) |
 | `sqlx` | `0.9.0` | [sparse index](https://index.crates.io/sq/lx/sqlx) |
 | `sha2` | `0.11.0` | [sparse index](https://index.crates.io/sh/a2/sha2) |
@@ -55,7 +70,7 @@ license. The connector package carries the crate and asset MIT attributions in
 | `clap` | `4.6.7` | [sparse index](https://index.crates.io/cl/ap/clap) |
 | `tempfile` | `3.27.0` | [sparse index](https://index.crates.io/te/mp/tempfile) |
 | `unicode-width` | `0.2.2` | [sparse index](https://index.crates.io/un/ic/unicode-width) |
-| `url` | `2.5.8` | [sparse index](https://index.crates.io/3/u/url) |
+| `url` | `2.5.9` | [sparse index](https://index.crates.io/3/u/url) |
 | `cap-std` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-std) |
 | `cap-fs-ext` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-fs-ext) |
 | `nix` | `0.31.3` | [sparse index](https://index.crates.io/3/n/nix) |
@@ -64,7 +79,7 @@ license. The connector package carries the crate and asset MIT attributions in
 | `vt100` | `0.16.2` | [sparse index](https://index.crates.io/vt/10/vt100) |
 | `tar` | `0.4.46` | [sparse index](https://index.crates.io/3/t/tar) |
 | `flate2` | `1.1.10` | [sparse index](https://index.crates.io/fl/at/flate2) |
-| `zip` | `8.6.0` | [sparse index](https://index.crates.io/3/z/zip) |
+| `zip` | `9.9.0` | [sparse index](https://index.crates.io/3/z/zip) |
 | `crc32fast` | `1.5.2` | [sparse index](https://index.crates.io/cr/c3/crc32fast) |
 | `windows-sys` | `0.61.2` | [sparse index](https://index.crates.io/wi/nd/windows-sys) |
 | `portable-pty` (Windows terminal tests) | `0.9.0` | [sparse index](https://index.crates.io/po/rt/portable-pty) |
