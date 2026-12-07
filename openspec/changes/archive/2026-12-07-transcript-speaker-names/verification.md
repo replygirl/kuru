@@ -17,4 +17,6 @@
 
 ## 4. Repository gates
 
-- [~] 4.1 @integration (agent) full PR CI on the final head including the 95% workspace coverage gate -> defer: runs 39449472581 (24118cda) and 39461190875 (2195c9da, after review follow-up) pass every coverage partition and merge on all native platforms; only RustSec advisories (job 118720117618) is red, from advisories published 2026-10-14 against transitive rustls and zip that a separate dependency fix on main addresses. Re-observe on the rebased head before archive.
+- [x] 4.1 @integration (agent) full PR CI on the pre-archive head including the 95% workspace coverage gate -> run 47765231648 passed on `1c4ce3e35ab6791ca0c79a96b8f2f5d3b1510586`. Line coverage was 95.26% on Linux (170793/179288), 95.27% on macOS (170928/179417), and 95.04% on Windows x64 (168471/177258). Native Windows arm64 behavior, Linux ARM memory, installation and previous-release update acceptance, performance gates, RustSec, and all remaining quality checks passed. [Pre-archive CI](https://github.com/replygirl/kuru/actions/runs/47765231648)
+
+The Linux ARM memory partition in the preceding run 47761711608 failed its held-owner fixture. The synchronized fixture passed all 288 tests in that partition on the pre-archive head. The archived head will be verified separately before merge. [Earlier failed job](https://github.com/replygirl/kuru/actions/runs/47761711608/job/146438436637) · [Passing Linux ARM partition](https://github.com/replygirl/kuru/actions/runs/47765231648/job/146449447705)
