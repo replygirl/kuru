@@ -67,6 +67,8 @@ bash /tmp/kuru-install.sh --version VERSION --install-dir "$HOME/.local/bin"
 
 `KURU_INSTALL_DIR` also sets the destination; the CLI option takes precedence. The installer resolves latest once to a specific version, verifies the archive checksum, and extracts only the executable into staging before replacing it atomically. It does not run the candidate during installation. It rejects symlink or directory destinations. Failures and handled interruptions before replacement preserve the existing executable.
 
+Kuru opens in the current directory or in the directory selected with `-C`. Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory.
+
 Try a conversation without credentials:
 
 ```sh
@@ -235,10 +237,9 @@ script still runs its installed `--version` smoke check after publication.
 
 ## If the first launch fails
 
-| Symptom                                               | Next step                                                                                                                                                     |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kuru` is not found                                   | Activate mise or add the installation directory to `PATH`.                                                                                                    |
-| A new release is missing from mise's latest selection | Select its full version with `github:replygirl/kuru@VERSION`.                                                                                                 |
-| ChatGPT is not authenticated                          | Run `kuru login`, or use `kuru login --device`; see [authentication](./authentication).                                                                       |
-| A release cannot be downloaded                        | Check the version and release directory against the available release assets.                                                                                 |
-| State directory is inside the workspace               | Run Kuru from a project directory, pass `-C PROJECT`, or set `--data-dir`/`KURU_DATA_DIR` outside it; launching from the home directory does this by default. |
+| Symptom                                               | Next step                                                                               |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `kuru` is not found                                   | Activate mise or add the installation directory to `PATH`.                              |
+| A new release is missing from mise's latest selection | Select its full version with `github:replygirl/kuru@VERSION`.                           |
+| ChatGPT is not authenticated                          | Run `kuru login`, or use `kuru login --device`; see [authentication](./authentication). |
+| A release cannot be downloaded                        | Check the version and release directory against the available release assets.           |

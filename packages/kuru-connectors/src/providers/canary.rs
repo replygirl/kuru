@@ -1,5 +1,6 @@
 use std::{path::Path, time::Duration};
 
+use anyhow::Result;
 use kuru_core::{CompletionRequest, ContentBlock, Message};
 use serde::Serialize;
 
@@ -59,7 +60,15 @@ enum Failure {
 }
 
 pub async fn subscription_canary(data_dir: &Path, tool_root: &Path, model: &str) -> CanaryReport {
-    let manager = match AuthManager::new(data_dir.to_owned(), tool_root.to_owned(), None) {
+    subscription_canary_with_auth(
+        AuthManager::new(data_dir.to_owned(), tool_root.to_owned(), None),
+        model,
+    )
+    .await
+}
+
+pub async fn subscription_canary_with_auth(auth: Result<AuthManager>, model: &str) -> CanaryReport {
+    let manager = match auth {
         Ok(manager) => manager,
         Err(_) => {
             return report(
@@ -81,6 +90,20 @@ pub async fn subscription_canary_test_endpoint(
     model: &str,
     endpoint: &str,
 ) -> CanaryReport {
+    subscription_canary_with_auth_test_endpoint(
+        AuthManager::new(data_dir.to_owned(), tool_root.to_owned(), None),
+        model,
+        endpoint,
+    )
+    .await
+}
+
+#[cfg(feature = "test-support")]
+pub async fn subscription_canary_with_auth_test_endpoint(
+    auth: Result<AuthManager>,
+    model: &str,
+    endpoint: &str,
+) -> CanaryReport {
     if !is_numeric_loopback_endpoint(endpoint) {
         return report(
             CanaryState::Unverified,
@@ -89,7 +112,7 @@ pub async fn subscription_canary_test_endpoint(
             Vec::new(),
         );
     }
-    let manager = match AuthManager::new(data_dir.to_owned(), tool_root.to_owned(), None) {
+    let manager = match auth {
         Ok(manager) => manager,
         Err(_) => {
             return report(

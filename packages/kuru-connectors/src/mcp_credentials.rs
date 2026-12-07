@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use kuru_core::ManifestDigest;
 use kuru_platform::{
-    fs::{Directory, NameRetention, Privacy},
+    fs::{Directory, DirectoryExclusion, NameRetention, Privacy},
     secret::{
         MAX_NATIVE_SECRET_BYTES, NativeSecretAccount, NativeSecretError, NativeSecretErrorKind,
         NativeSecretGeneration, NativeSecretRecord, NativeSecretStore,
@@ -20,7 +20,7 @@ use kuru_platform::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::mcp_cache::ensure_outside_root;
+use crate::mcp_cache::check_state_directory;
 
 pub(crate) const LOCK_DEADLINE: Duration = Duration::from_secs(30);
 const LOCK_POLL: Duration = Duration::from_millis(25);
@@ -42,6 +42,7 @@ const MAX_SECRET_BYTES: usize = 16 * 1_024;
 /// Credential bytes remain exclusively in the operating-system secret store.
 pub struct McpCredentialStore {
     data: PathBuf,
+    exclusion: Option<Arc<DirectoryExclusion>>,
     root: Arc<Directory>,
     project_identity: [u8; 24],
     authority: [u8; 32],
@@ -50,15 +51,34 @@ pub struct McpCredentialStore {
 
 impl McpCredentialStore {
     pub fn new(data: &Path, root: Arc<Directory>, authority: ManifestDigest) -> Result<Self> {
+        Self::new_inner(data, root, authority, None)
+    }
+
+    pub fn new_excluding(
+        root: Arc<Directory>,
+        authority: ManifestDigest,
+        exclusion: Arc<DirectoryExclusion>,
+    ) -> Result<Self> {
+        let data = exclusion.path().to_owned();
+        Self::new_inner(&data, root, authority, Some(exclusion))
+    }
+
+    fn new_inner(
+        data: &Path,
+        root: Arc<Directory>,
+        authority: ManifestDigest,
+        exclusion: Option<Arc<DirectoryExclusion>>,
+    ) -> Result<Self> {
         root.revalidate()?;
         match Directory::open(data, Privacy::OwnerOnly, NameRetention::Movable) {
-            Ok(existing) => ensure_outside_root(&existing, &root)?,
+            Ok(existing) => check_state_directory(&existing, &root, exclusion.as_deref())?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error).context("open private MCP credential data directory"),
         }
         let digest = Sha256::digest(root.path().as_os_str().as_encoded_bytes());
         Ok(Self {
             data: data.to_owned(),
+            exclusion,
             project_identity: root.identity().to_bytes(),
             root,
             authority: authority.as_bytes(),
@@ -117,7 +137,7 @@ impl McpCredentialStore {
     fn create_directory(&self) -> Result<Directory> {
         let data = Directory::ensure_private(&self.data)
             .context("MCP credential data directory is not owner-private")?;
-        ensure_outside_root(&data, &self.root)?;
+        check_state_directory(&data, &self.root, self.exclusion.as_deref())?;
         let name = OsStr::new(&self.directory_name);
         match data.create_private_directory(name) {
             Ok(directory) => Ok(directory),

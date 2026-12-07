@@ -74,8 +74,8 @@ Methods use `&self`: `append(namespace: &str, role: &str, content: &str) -> Resu
 `history(namespace: &str, limit: usize) -> Result<Vec<Message>>`,
 `put(key: &str, value: &Value) -> Result<()>`, `get(key: &str) -> Result<Option<Value>>`,
 `clear(namespace: &str) -> Result<()>`. SQLite durable transactional writes.
-Runtime owns namespace access policy. State stores are outside workspace and
-never supplied as tool roots. Project namespace uses hash of canonical path.
+Runtime owns namespace access policy. Native file tools exclude the private
+state directory. Project namespace uses hash of canonical path.
 
 ## Connector interfaces (`kuru_connectors`, root re-exports)
 

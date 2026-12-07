@@ -3,8 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use kuru_platform::fs::{
-    Directory, NameRetention, Privacy, Publication, copy_file_access, finalize_file_access,
-    regular_file_info, verify_file_access, verify_retained_file_access,
+    Directory, DirectoryExclusion, NameRetention, Privacy, Publication, copy_file_access,
+    finalize_file_access, regular_file_info, verify_file_access, verify_retained_file_access,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -179,6 +179,7 @@ fn project_digest(path: &Path) -> String {
 pub struct CheckpointStore {
     directory: Directory,
     root: Arc<Directory>,
+    exclusion: Option<Arc<DirectoryExclusion>>,
     project: String,
     project_identity: [u8; 24],
 }
@@ -282,16 +283,33 @@ fn unchanged_target(
 
 impl CheckpointStore {
     pub fn new(data: &Path, root: Arc<Directory>) -> Result<Self> {
-        Self::open(data, root, true)?.context("created file checkpoint store is missing")
+        Self::open(data, root, true, None)?.context("created file checkpoint store is missing")
     }
 
     /// Read-only entrypoint for inspection. An untouched project has no
     /// checkpoint directory, and inspecting it must not create one.
     pub fn existing(data: &Path, root: Arc<Directory>) -> Result<Option<Self>> {
-        Self::open(data, root, false)
+        Self::open(data, root, false, None)
     }
 
-    fn open(data: &Path, root: Arc<Directory>, create: bool) -> Result<Option<Self>> {
+    pub fn new_excluding(root: Arc<Directory>, exclusion: Arc<DirectoryExclusion>) -> Result<Self> {
+        Self::open(exclusion.path(), root, true, Some(exclusion.clone()))?
+            .context("created file checkpoint store is missing")
+    }
+
+    pub fn existing_excluding(
+        root: Arc<Directory>,
+        exclusion: Arc<DirectoryExclusion>,
+    ) -> Result<Option<Self>> {
+        Self::open(exclusion.path(), root, false, Some(exclusion.clone()))
+    }
+
+    fn open(
+        data: &Path,
+        root: Arc<Directory>,
+        create: bool,
+        exclusion: Option<Arc<DirectoryExclusion>>,
+    ) -> Result<Option<Self>> {
         root.revalidate()?;
         let data = if create {
             Directory::ensure_private(data)
@@ -305,10 +323,14 @@ impl CheckpointStore {
                 }
             }
         };
-        ensure!(
-            !data.is_within(&root)? && !root.is_within(&data)?,
-            "file checkpoint data directory overlaps tool root"
-        );
+        if let Some(exclusion) = &exclusion {
+            exclusion.verify_directory(&data)?;
+        } else {
+            ensure!(
+                !data.is_within(&root)? && !root.is_within(&data)?,
+                "file checkpoint data directory overlaps tool root"
+            );
+        }
         let project = project_digest(root.path());
         let project_identity = root.identity().to_bytes();
         let name = format!("file-checkpoints-{project}");
@@ -335,6 +357,7 @@ impl CheckpointStore {
         Ok(Some(Self {
             directory,
             root,
+            exclusion,
             project,
             project_identity,
         }))
@@ -977,6 +1000,14 @@ impl CheckpointLease<'_> {
             parent.is_within(&self.store.root)?,
             "file target parent is outside checked project root"
         );
+        if let Some(exclusion) = &self.store.exclusion {
+            ensure!(
+                !exclusion.excludes_directory(parent)?
+                    && !exclusion.excludes_path(&parent.path().join(name))?
+                    && !exclusion.excludes_path(&self.store.root.path().join(path))?,
+                "private state path is protected"
+            );
+        }
         if let Some(existing) = self.read(id)? {
             ensure!(
                 existing.fingerprint == fingerprint
@@ -1346,6 +1377,68 @@ mod tests {
             .context("ended checkpoint lease retained its lock through a duplicate")?;
         drop(reacquired);
         drop(duplicate);
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_checkpoint_store_excludes_state_but_allows_sibling_undo() -> Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = Arc::new(Directory::open(
+            temporary.path(),
+            Privacy::Inherited,
+            NameRetention::Movable,
+        )?);
+        let state = root.create_private_directory(OsStr::new("state"))?;
+        let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
+        assert!(CheckpointStore::existing_excluding(root.clone(), exclusion.clone())?.is_none());
+        let store = CheckpointStore::new_excluding(root.clone(), exclusion.clone())?;
+        let parent = Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let lease = store.lease()?;
+        lease.mutate(
+            "allowed",
+            &hash(b"allowed"),
+            "note.txt",
+            FileEffect::Write,
+            &parent,
+            OsStr::new("note.txt"),
+            |_| Ok(Some(b"hello".to_vec())),
+        )?;
+        assert_eq!(std::fs::read(temporary.path().join("note.txt"))?, b"hello");
+        lease.undo("allowed", &parent, OsStr::new("note.txt"))?;
+        assert!(!temporary.path().join("note.txt").exists());
+        assert!(
+            lease
+                .mutate(
+                    "denied",
+                    &hash(b"denied"),
+                    "state/secret",
+                    FileEffect::Write,
+                    &state,
+                    OsStr::new("secret"),
+                    |_| Ok(Some(b"bad".to_vec()))
+                )
+                .is_err()
+        );
+        assert!(!state.path().join("secret").exists());
+        lease.prepare(
+            "old-private",
+            &hash(b"old-private"),
+            "state/secret",
+            FileEffect::Write,
+            None,
+            Some(b"bad"),
+            None,
+            None,
+            None,
+            None,
+        )?;
+        lease.settle("old-private", CheckpointState::Applied, None)?;
+        assert!(
+            lease
+                .undo("old-private", &state, OsStr::new("secret"))
+                .is_err()
+        );
+        assert!(!state.path().join("secret").exists());
         Ok(())
     }
 

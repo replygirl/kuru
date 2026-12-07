@@ -271,40 +271,93 @@ async fn invocation_overrides_resume_and_other_projects_do_not_replace_saved_sel
 }
 
 #[tokio::test]
-async fn configuration_inspection_ignores_tool_root_storage_but_activation_rejects_it() {
+async fn launch_and_resume_keep_the_working_directory_with_contained_private_state() {
     kuru_memory::test_support::closing(async {
-        let sandbox = Sandbox::warmed().await;
-        assert_eq!(sandbox.config(&[]).mode, Mode::Ifs);
-        assert!(!sandbox.data.exists());
-        let nested = sandbox.project.join("state");
-        kuru_platform::fs::Directory::ensure_private(&nested).unwrap();
-        std::fs::write(nested.join("memory.sqlite3"), b"existing legacy store").unwrap();
-        let output = sandbox
-            .command_for(&sandbox.project, &nested, "demo")
-            .arg("config")
-            .output()
-            .unwrap();
+        let cache = kuru_memory::test_support::warmed_cache_dir().await.unwrap();
+        let root = kuru_memory::test_support::tempdir().unwrap();
+        memory::configuration_with(root.path(), &cache).unwrap();
+        let workspace = root.path().to_path_buf();
+        let data = workspace.join("kuru");
+        let cleanup = memory::ServiceCleanup::new(root, &data);
+        let invoke = |cwd: &Path, arguments: &[&str]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
+            #[cfg(windows)]
+            command.fixture_allow_independent_service();
+            command
+                .current_dir(cwd)
+                .env_remove("KURU_DATA_DIR")
+                .env_remove("KURU_MANAGED_CONFIG")
+                .env("XDG_DATA_HOME", &workspace)
+                .env("XDG_CONFIG_HOME", workspace.join("config"))
+                .env(
+                    kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                    cleanup.owner_diagnostic_path(),
+                )
+                .args(["--provider", "demo", "--no-dream"])
+                .args(arguments)
+                .output()
+                .unwrap()
+        };
+
+        success(invoke(&workspace, &["config"]));
+        assert!(!data.exists());
+        std::fs::write(workspace.join("note.txt"), "workspace note").unwrap();
+        let started: serde_json::Value = serde_json::from_str(&success(invoke(
+            &workspace,
+            &["run", "First turn in this directory", "--json"],
+        )))
+        .unwrap();
+        let session = started["session"].as_str().unwrap();
+        let resumed: serde_json::Value = serde_json::from_str(&success(invoke(
+            &workspace,
+            &[
+                "--resume",
+                session,
+                "run",
+                "Continue in this directory",
+                "--json",
+            ],
+        )))
+        .unwrap();
+        assert_eq!(resumed["session"], session);
         assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+            success(invoke(
+                &workspace,
+                &["tool", "file_read", "--args", r#"{"path":"note.txt"}"#],
+            ))
+            .contains("workspace note")
         );
-        toml::from_slice::<toml::Value>(&output.stdout).unwrap();
-        let output = sandbox
-            .command_for(&sandbox.project, &nested, "demo")
-            .arg("sessions")
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("outside the tool workspace"),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+
+        std::fs::write(data.join("private-note.txt"), "synthetic private state").unwrap();
+        let private_read = invoke(
+            &workspace,
+            &[
+                "tool",
+                "file_read",
+                "--args",
+                r#"{"path":"kuru/private-note.txt"}"#,
+            ],
         );
-        assert_eq!(
-            std::fs::read(nested.join("memory.sqlite3")).unwrap(),
-            b"existing legacy store"
-        );
+        assert!(!private_read.status.success());
+        assert!(String::from_utf8_lossy(&private_read.stderr).contains("private state path"));
+        assert!(!String::from_utf8_lossy(&private_read.stdout).contains("synthetic private state"));
+        let list = success(invoke(&workspace, &["tool", "file_list"]));
+        assert!(list.contains("note.txt"));
+        assert!(!list.contains("\"kuru\""));
+
+        let inside: serde_json::Value = serde_json::from_str(&success(invoke(
+            &data,
+            &["run", "Conversation is still available", "--json"],
+        )))
+        .unwrap();
+        assert_ne!(inside["session"], session);
+        for directory in [&workspace, &data] {
+            let scope = kuru_runtime::project_scope(directory).unwrap();
+            assert!(MemoryStore::exists(&data, &scope).unwrap());
+        }
+        let inside_tools = success(invoke(&data, &["tools"]));
+        assert!(!inside_tools.contains("\"file_read\""));
+        assert!(!inside_tools.contains("\"file_list\""));
     })
     .await
 }

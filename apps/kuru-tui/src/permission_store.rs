@@ -11,11 +11,11 @@ use anyhow::{Result, ensure};
 use kuru_connectors::permissions::{
     GrantScope, PermissionBinding, PermissionGrantStore, PersistentGrant,
 };
-use kuru_platform::fs::{Directory, NameRetention, Privacy, regular_file_info};
+use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy, regular_file_info};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::trust::{ensure_outside_root, exists, lock, private_child, publish};
+use crate::trust::{check_state_directory, check_state_path, exists, lock, private_child, publish};
 
 const STORE_SCHEMA: u16 = 1;
 const MAX_GRANTS: usize = 128;
@@ -32,6 +32,7 @@ struct GrantRecord {
 
 pub(crate) struct GrantStore {
     data: PathBuf,
+    exclusion: Option<Arc<DirectoryExclusion>>,
     root: Arc<Directory>,
     binding: PermissionBinding,
     name: String,
@@ -43,13 +44,15 @@ impl GrantStore {
         data: &Path,
         root: Arc<Directory>,
         binding: PermissionBinding,
+        exclusion: Option<Arc<DirectoryExclusion>>,
     ) -> Result<Self> {
         binding.validate_root(&root)?;
-        ensure_outside_root(data, &root)?;
+        check_state_path(data, &root, exclusion.as_deref())?;
         let digest = Sha256::digest(serde_json::to_vec(&binding)?);
         let key: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         Ok(Self {
             data: data.to_path_buf(),
+            exclusion,
             root,
             binding,
             name: format!("{key}.json"),
@@ -71,10 +74,7 @@ impl GrantStore {
             return Ok(None);
         }
         let data = Directory::open(&self.data, Privacy::OwnerOnly, NameRetention::Pinned)?;
-        ensure!(
-            !data.is_within(&self.root)?,
-            "tool grants must be outside the workspace"
-        );
+        check_state_directory(&data, &self.root, self.exclusion.as_deref())?;
         let permissions = data.path().join("permissions");
         if !exists(&permissions)? {
             return Ok(None);
@@ -92,12 +92,9 @@ impl GrantStore {
     }
 
     fn create_store(&self) -> Result<Directory> {
-        ensure_outside_root(&self.data, &self.root)?;
+        check_state_path(&self.data, &self.root, self.exclusion.as_deref())?;
         let data = Directory::ensure_private(&self.data)?;
-        ensure!(
-            !data.is_within(&self.root)?,
-            "tool grants must be outside the workspace"
-        );
+        check_state_directory(&data, &self.root, self.exclusion.as_deref())?;
         let permissions = private_child(&data, OsStr::new("permissions"))?;
         private_child(&permissions, OsStr::new("grants"))
     }
@@ -245,7 +242,7 @@ mod tests {
             let binding =
                 PermissionBinding::checked(&self.root, snapshot.manifest().full_digest(), config)
                     .unwrap();
-            GrantStore::new(&self.data, self.root.clone(), binding).unwrap()
+            GrantStore::new(&self.data, self.root.clone(), binding, None).unwrap()
         }
     }
 
@@ -313,7 +310,7 @@ mod tests {
         assert!(changed.revoke(&grant).is_err());
         assert_eq!(first.load(&first.binding).unwrap(), vec![grant]);
         let other = Fixture::new();
-        assert!(GrantStore::new(&other.data, other.root.clone(), first.binding).is_err());
+        assert!(GrantStore::new(&other.data, other.root.clone(), first.binding, None).is_err());
         assert!(!other.data.exists());
     }
 
@@ -393,7 +390,8 @@ mod tests {
             GrantStore::new(
                 &fixture.root.path().join("state"),
                 fixture.root.clone(),
-                store.binding
+                store.binding,
+                None,
             )
             .is_err()
         );

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use kuru_platform::fs::{Directory, NameRetention, Privacy, regular_file_info};
+use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy, regular_file_info};
 use serde::Deserialize;
 
 pub(crate) const MAX_SKILLS: usize = 64;
@@ -82,6 +82,7 @@ impl PromptCatalog {
         project: &Path,
         user_config_root: Option<&Path>,
         built_ins: &[&str],
+        exclusion: Option<&DirectoryExclusion>,
     ) -> Result<Self> {
         let mut catalog = Self::default();
         let mut metadata_bytes = 0usize;
@@ -104,7 +105,7 @@ impl PromptCatalog {
             } else {
                 base.join("skills")
             };
-            for name in catalog.names(&skill_root, true)? {
+            for name in catalog.names(&skill_root, true, exclusion)? {
                 if catalog.skills.contains_key(&name) {
                     continue;
                 }
@@ -114,14 +115,14 @@ impl PromptCatalog {
                 }
                 let path = skill_root.join(&name).join("SKILL.md");
                 let attempt = (|| -> Result<SkillMetadata> {
-                    let (mut file, source) = open_checked(&path, base, project_origin)?;
+                    let (mut file, source) = open_checked(&path, base, project_origin, exclusion)?;
                     let frontmatter = read_frontmatter(&mut file)?;
                     let parsed = parse_frontmatter(&frontmatter, &name)?;
                     let next_total = metadata_bytes
                         .checked_add(frontmatter.len())
                         .context("metadata total overflow")?;
                     ensure!(next_total <= MAX_METADATA_TOTAL, "metadata total limit");
-                    verify(&path, &file, &source)?;
+                    verify(&path, &file, &source, exclusion)?;
                     metadata_bytes = next_total;
                     Ok(SkillMetadata {
                         name: parsed.name,
@@ -142,7 +143,7 @@ impl PromptCatalog {
             } else {
                 base.join("commands")
             };
-            for name in catalog.names(&command_root, false)? {
+            for name in catalog.names(&command_root, false, exclusion)? {
                 if built_ins
                     .iter()
                     .any(|built_in| *built_in == format!("/{name}"))
@@ -159,7 +160,7 @@ impl PromptCatalog {
                 }
                 let path = command_root.join(format!("{name}.md"));
                 let attempt = (|| -> Result<CustomCommand> {
-                    let (mut file, source) = open_checked(&path, base, project_origin)?;
+                    let (mut file, source) = open_checked(&path, base, project_origin, exclusion)?;
                     let frontmatter = read_frontmatter(&mut file)?;
                     let parsed = parse_frontmatter(&frontmatter, &name)?;
                     let mut bytes = frontmatter.clone();
@@ -171,7 +172,7 @@ impl PromptCatalog {
                         .checked_add(bytes.len())
                         .context("command total overflow")?;
                     ensure!(next_total <= MAX_COMMAND_TOTAL, "command total limit");
-                    verify(&path, &file, &source)?;
+                    verify(&path, &file, &source, exclusion)?;
                     let body = String::from_utf8(bytes[frontmatter.len()..].to_vec())?;
                     ensure!(!body.trim().is_empty(), "empty command body");
                     command_bytes = next_total;
@@ -229,7 +230,16 @@ impl PromptCatalog {
         }
     }
 
-    fn names(&mut self, root: &Path, directories: bool) -> Result<Vec<String>> {
+    fn names(
+        &mut self,
+        root: &Path,
+        directories: bool,
+        exclusion: Option<&DirectoryExclusion>,
+    ) -> Result<Vec<String>> {
+        if exclusion.is_some_and(|boundary| boundary.excludes_path(root).unwrap_or(true)) {
+            self.notice("a private prompt-source directory was omitted");
+            return Ok(Vec::new());
+        }
         let metadata = match fs::symlink_metadata(root) {
             Ok(value) => value,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -242,6 +252,20 @@ impl PromptCatalog {
             self.notice("a prompt-source directory was not a checked directory");
             return Ok(Vec::new());
         }
+        let checked = match Directory::open(root, Privacy::Inherited, NameRetention::Pinned) {
+            Ok(directory) => directory,
+            Err(_) => {
+                self.notice("a prompt-source directory could not be checked");
+                return Ok(Vec::new());
+            }
+        };
+        if exclusion.is_some_and(|boundary| boundary.excludes_directory(&checked).unwrap_or(true)) {
+            self.notice("a private prompt-source directory was omitted");
+            return Ok(Vec::new());
+        }
+        checked
+            .revalidate()
+            .context("prompt-source directory changed during discovery")?;
         let entries = match fs::read_dir(root) {
             Ok(entries) => entries,
             Err(_) => {
@@ -268,6 +292,12 @@ impl PromptCatalog {
                 self.notice("a non-UTF-8 prompt-source entry was omitted");
                 continue;
             };
+            let candidate = root.join(&text);
+            if exclusion.is_some_and(|boundary| boundary.excludes_path(&candidate).unwrap_or(true))
+            {
+                self.notice("a private prompt-source entry was omitted");
+                continue;
+            }
             let name = if directories {
                 text
             } else {
@@ -293,6 +323,9 @@ impl PromptCatalog {
             }
             names.insert(name);
         }
+        checked
+            .revalidate()
+            .context("prompt-source directory changed during discovery")?;
         Ok(names.into_iter().collect())
     }
 }
@@ -302,13 +335,15 @@ pub(crate) fn select_material(
     reference: Option<&str>,
     project: &Path,
     user_config_root: Option<&Path>,
+    exclusion: Option<&DirectoryExclusion>,
 ) -> Result<Vec<PromptMaterial>> {
     let base = if skill.source.project {
         project
     } else {
         user_config_root.context("user skill root is unavailable")?
     };
-    let (mut file, source) = open_checked(&skill.source.path, base, skill.source.project)?;
+    let (mut file, source) =
+        open_checked(&skill.source.path, base, skill.source.project, exclusion)?;
     ensure!(
         source.directory_identity == skill.source.directory_identity
             && source.file_identity == skill.source.file_identity,
@@ -327,7 +362,7 @@ pub(crate) fn select_material(
         body.len() <= MAX_MATERIAL_FILE,
         "skill body exceeds file limit"
     );
-    verify(&skill.source.path, &file, &source)?;
+    verify(&skill.source.path, &file, &source, exclusion)?;
     let body = String::from_utf8(body)?;
     ensure!(!body.trim().is_empty(), "selected skill has an empty body");
     let mut selected = vec![PromptMaterial {
@@ -338,7 +373,7 @@ pub(crate) fn select_material(
     }];
     if let Some(reference) = reference {
         let path = reference_path(&skill.source.path, reference)?;
-        let (mut file, source) = open_checked(&path, base, skill.source.project)?;
+        let (mut file, source) = open_checked(&path, base, skill.source.project, exclusion)?;
         let mut bytes = Vec::new();
         file.by_ref()
             .take((MAX_MATERIAL_FILE + 1) as u64)
@@ -347,7 +382,7 @@ pub(crate) fn select_material(
             bytes.len() <= MAX_MATERIAL_FILE,
             "skill reference exceeds file limit"
         );
-        verify(&path, &file, &source)?;
+        verify(&path, &file, &source, exclusion)?;
         selected.push(PromptMaterial {
             kind: MaterialKind::SkillReference,
             name: skill.name.clone(),
@@ -362,19 +397,20 @@ pub(crate) fn revalidate_material(
     source: &PromptSource,
     project: &Path,
     user: Option<&Path>,
+    exclusion: Option<&DirectoryExclusion>,
 ) -> Result<()> {
     let base = if source.project {
         project
     } else {
         user.context("user skill root is unavailable")?
     };
-    let (file, current) = open_checked(&source.path, base, source.project)?;
+    let (file, current) = open_checked(&source.path, base, source.project, exclusion)?;
     ensure!(
         current.directory_identity == source.directory_identity
             && current.file_identity == source.file_identity,
         "selected prompt source changed after capture"
     );
-    verify(&source.path, &file, &current)?;
+    verify(&source.path, &file, &current, exclusion)?;
     Ok(())
 }
 
@@ -416,7 +452,16 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
-fn open_checked(path: &Path, base: &Path, project: bool) -> Result<(File, PromptSource)> {
+fn open_checked(
+    path: &Path,
+    base: &Path,
+    project: bool,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<(File, PromptSource)> {
+    ensure!(
+        !exclusion.is_some_and(|boundary| boundary.excludes_path(path).unwrap_or(true)),
+        "prompt source is in private Kuru state"
+    );
     let guard = Directory::open(base, Privacy::Inherited, NameRetention::Pinned)
         .context("prompt source root is unavailable")?;
     let parent = path.parent().context("prompt source lacks parent")?;
@@ -426,6 +471,13 @@ fn open_checked(path: &Path, base: &Path, project: bool) -> Result<(File, Prompt
         directory.is_within(&guard)?,
         "prompt source escapes its root"
     );
+    if let Some(boundary) = exclusion {
+        ensure!(
+            !boundary.excludes_directory(&directory)?,
+            "prompt source is in private Kuru state"
+        );
+        directory.revalidate()?;
+    }
     let name = path.file_name().context("prompt source lacks name")?;
     let file = directory
         .read(name)
@@ -444,9 +496,21 @@ fn open_checked(path: &Path, base: &Path, project: bool) -> Result<(File, Prompt
     ))
 }
 
-fn verify(path: &Path, file: &File, source: &PromptSource) -> Result<()> {
+fn verify(
+    path: &Path,
+    file: &File,
+    source: &PromptSource,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<()> {
     let parent = path.parent().context("prompt source lacks parent")?;
     let directory = Directory::open(parent, Privacy::Inherited, NameRetention::Pinned)?;
+    if let Some(boundary) = exclusion {
+        ensure!(
+            !boundary.excludes_path(path)? && !boundary.excludes_directory(&directory)?,
+            "prompt source entered private Kuru state"
+        );
+        directory.revalidate()?;
+    }
     ensure!(
         directory.identity().to_bytes() == source.directory_identity,
         "prompt source directory changed during read"

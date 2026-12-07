@@ -45,6 +45,35 @@ fn check<'a>(report: &'a Value, id: &str) -> Result<&'a Value> {
 }
 
 #[test]
+fn doctor_keeps_contained_state_out_of_workspace_source_capture() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let project = sandbox.path().join("private-project");
+    let data = project.join("private-data");
+    let config_home = sandbox.path().join("config-home");
+    fs::create_dir(&project)?;
+    fs::write(project.join("AGENTS.md"), "@private-data/omitted.md\n")?;
+    drop(kuru_platform::fs::Directory::ensure_private(&data)?);
+    // These sources would make capture fail if it read inside private state.
+    fs::write(data.join("omitted.md"), b"\xff")?;
+    fs::create_dir(data.join(".kuru"))?;
+    fs::write(data.join(".kuru/config.toml"), b"invalid = 'private'\n")?;
+
+    for workspace in [&project, &data] {
+        let output = launch(workspace, &data, &config_home, &["--json"])?;
+        let report = report(&output, 3)?;
+        ensure!(check(&report, "configuration")?["condition"] == "configuration_valid");
+        ensure!(check(&report, "workspace_trust")?["condition"] == "unapproved");
+        ensure!(check(&report, "chatgpt_subscription")?["condition"] == "signed_out");
+        ensure!(check(&report, "memory")?["condition"] == "not_initialized");
+        ensure!(!String::from_utf8_lossy(&output.stdout).contains("private-data"));
+    }
+    for name in ["auth", "memory", "trust"] {
+        ensure!(!data.join(name).exists(), "doctor created {name} state");
+    }
+    Ok(())
+}
+
+#[test]
 fn doctor_reports_fixed_local_states_without_creating_data_or_leaking_values() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
     let project = sandbox.path().join("private-project");
@@ -341,8 +370,8 @@ fn invocation_failure_uses_fixed_redacted_report() -> Result<()> {
     let data = sandbox.path().join("private-data");
     let config_home = sandbox.path().join("config-home");
     let output = launch(&missing_project, &data, &config_home, &["--json"])?;
-    let report = report(&output, 1)?;
-    ensure!(check(&report, "invocation")?["condition"] == "invocation_invalid");
+    let diagnostics = report(&output, 1)?;
+    ensure!(check(&diagnostics, "invocation")?["condition"] == "invocation_invalid");
     ensure!(!String::from_utf8(output.stdout)?.contains("missing-project"));
     assert_private_human_report(
         &launch(&missing_project, &data, &config_home, &[])?,
@@ -356,6 +385,14 @@ fn invocation_failure_uses_fixed_redacted_report() -> Result<()> {
         !data.exists(),
         "human invocation failure created data state"
     );
+
+    fs::create_dir(&missing_project)?;
+    fs::write(&data, b"ordinary file")?;
+    let output = launch(&missing_project, &data, &config_home, &["--json"])?;
+    let diagnostics = report(&output, 1)?;
+    ensure!(check(&diagnostics, "invocation")?["condition"] == "invocation_invalid");
+    ensure!(!String::from_utf8(output.stdout)?.contains("private-data"));
+    ensure!(fs::read(&data)? == b"ordinary file");
     Ok(())
 }
 
@@ -569,73 +606,5 @@ fn doctor_rechecks_stored_approval_without_granting_changed_or_corrupt_authority
     ensure!(!data.join("memory").exists());
     ensure!(!data.join("auth").exists());
     ensure!(!data.join("tools").exists());
-    Ok(())
-}
-
-#[test]
-fn doctor_names_a_workspace_that_contains_the_data_directory() -> Result<()> {
-    let sandbox = tempfile::tempdir()?;
-    let project = sandbox.path().join("private-project");
-    let data = project.join("private-data");
-    let config_home = sandbox.path().join("config-home");
-    fs::create_dir(&project)?;
-    // Without automatic claims, with a claim, and with invalid configuration.
-    for config in [
-        None,
-        Some("allow_shell = true\n"),
-        Some("unknown_doctor_key = 1\n"),
-    ] {
-        if let Some(config) = config {
-            fs::create_dir_all(project.join(".kuru"))?;
-            fs::write(project.join(".kuru/config.toml"), config)?;
-        }
-        let json = report(&launch(&project, &data, &config_home, &["--json"])?, 3)?;
-        for (id, state) in [
-            ("workspace_trust", "problem"),
-            ("chatgpt_subscription", "unverified"),
-            ("memory", "unverified"),
-        ] {
-            let finding = check(&json, id)?;
-            ensure!(finding["state"] == state, "{id}: {finding}");
-            ensure!(
-                finding["condition"] == "state_inside_workspace",
-                "{id}: {finding}"
-            );
-            ensure!(
-                finding["action"] == "separate_state_directory",
-                "{id}: {finding}"
-            );
-        }
-        let configuration = &check(&json, "configuration")?["condition"];
-        ensure!(
-            *configuration
-                == if config == Some("unknown_doctor_key = 1\n") {
-                    "configuration_invalid"
-                } else {
-                    "configuration_valid"
-                },
-            "{configuration}"
-        );
-        assert_private_human_report(
-            &launch(&project, &data, &config_home, &[])?,
-            3,
-            &[
-                "Workspace trust: Problem — Kuru's data directory lies inside this workspace. Run Kuru from a project directory, pass `-C PROJECT`, or set `--data-dir` or `KURU_DATA_DIR` to a directory outside this workspace.",
-                "ChatGPT subscription: Unverified — Kuru's data directory lies inside this workspace.",
-                "Project memory: Unverified — Kuru's data directory lies inside this workspace.",
-            ],
-        )?;
-        ensure!(!data.exists(), "doctor created contained data state");
-    }
-
-    // An existing contained data directory is reported the same way.
-    fs::remove_file(project.join(".kuru/config.toml"))?;
-    fs::create_dir(&data)?;
-    let json = report(&launch(&project, &data, &config_home, &["--json"])?, 3)?;
-    ensure!(check(&json, "workspace_trust")?["condition"] == "state_inside_workspace");
-    ensure!(
-        fs::read_dir(&data)?.count() == 0,
-        "doctor wrote contained state"
-    );
     Ok(())
 }

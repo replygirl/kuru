@@ -78,8 +78,6 @@ If an actor reaches new nested instructions, the terminal offers a separate work
 | `tools`                                            | Write/shell grants and stdio/HTTP MCP configuration; catalog inspection does not activate memory paths                                 |
 | `run`, `dream`, `serve`, terminal UI               | All applicable project-instruction, memory, provider, write, shell, MCP, and external-agent claims                                     |
 
-If Kuru's data directory lies inside the workspace, `trust status` reports that approval storage lies inside this workspace, with the remedies, and every other command refuses before any review prompt, including `login`, `logout`, `trust approve` and `trust revoke`. Only `config` and `trust status` are exempt.
-
 Review text and configuration diagnostics are bounded and escaped. They do not print MCP arguments or environment values, URL queries, credential values, or raw parser excerpts. Private approval records under `<data-dir>/trust/workspaces` contain root/manifest identities and digests, not configuration values, and remain outside Dolt and workspace tools.
 
 Workspace trust is authorization, not confinement. Approved shell and stdio MCP children keep your process authority. Kuru revalidates the retained workspace before a pathname-based child launch, but Unix cannot atomically bind that check to the later child cwd selection. Workspace trust is not an OS sandbox.
@@ -207,8 +205,7 @@ request idempotency and do not add retry behavior to MCP or A2A transports.
 
 An API key belongs in its environment variable, not the TOML file. Kuru keeps
 ChatGPT credentials in the private `auth/openai` directory beneath its data
-directory. Use the same `--data-dir` or `KURU_DATA_DIR` for login and chat, and
-keep this state outside project tool roots. See [authentication](/guide/authentication).
+directory. Use the same `--data-dir` or `KURU_DATA_DIR` for login and chat. See [authentication](/guide/authentication).
 
 Use [`kuru doctor`](/guide/troubleshooting) for a bounded local view of
 configuration, workspace trust, separate authentication routes, project
@@ -309,7 +306,7 @@ store and never in TOML, the workspace, catalog cache, status output, or a
 plaintext fallback. Use `kuru mcp login|status|logout ALIAS`; see [MCP](./mcp)
 for browser, device, refresh, and revocation behavior.
 
-Live discovery stores only bounded, versioned metadata in Kuru's owner-private data directory outside the workspace. A context-matching entry can be shown as stale after an offline restart, but stale metadata creates no route or permission. The binding includes the exact workspace authority, alias, endpoint, filters, header references, and resolved header context; malformed or mismatched records fail closed and do not prevent a healthy server from replacing them.
+Live discovery stores only bounded, versioned metadata in Kuru's owner-private data directory. A context-matching entry can be shown as stale after an offline restart, but stale metadata creates no route or permission. The binding includes the exact workspace authority, alias, endpoint, filters, header references, and resolved header context; malformed or mismatched records fail closed and do not prevent a healthy server from replacing them.
 
 The example endpoints are placeholders. Choose trusted services and keep secrets out of shared configuration. [MCP](./mcp) and [A2A](./a2a) describe supported behavior and limitations.
 
@@ -327,7 +324,7 @@ The example endpoints are placeholders. Choose trusted services and keep secrets
 | `KURU_INSTALL_DIR`            | Destination for direct or source installation                        |
 | `KURU_RELEASE_BASE`           | Version directory for the release installer                          |
 
-When no XDG data directory is set, the default is `~/.local/share/kuru` on macOS/Linux or `$env:LOCALAPPDATA\kuru` on Windows. If Windows application-data variables are unset, `USERPROFILE` supplies `AppData\Roaming` for configuration and `AppData\Local` for data. Each project has a Dolt database under `memory/<project-hash>/`. `--data-dir` and `KURU_DATA_DIR` may be relative and resolve from the invocation directory. Keep state outside tool roots: the workspace (`-C` or the invocation directory) is the tool root, and Kuru refuses a workspace that contains its data directory, such as the home directory with the default location. Run Kuru from a project directory, pass `-C PROJECT`, or set `--data-dir` or `KURU_DATA_DIR` outside the workspace. The check uses native directory identities, creates nothing and precedes configuration discovery and trust review. Only `config` and `trust status` are exempt, and every memory open repeats the check, refusing a data path it cannot open without following symbolic links. [Memory](../concepts/memory) describes project scope and access boundaries.
+When no XDG data directory is set, the default is `~/.local/share/kuru` on macOS/Linux or `$env:LOCALAPPDATA\kuru` on Windows. If Windows application-data variables are unset, `USERPROFILE` supplies `AppData\Roaming` for configuration and `AppData\Local` for data. Each project has a Dolt database under `memory/<project-hash>/`. `--data-dir` and `KURU_DATA_DIR` may be relative and resolve from the invocation directory. The current directory or the directory selected with `-C` is the workspace. Built-in file tools and automatic configuration and prompt discovery exclude the data directory. [Memory](../concepts/memory) describes project scope and access boundaries.
 
 Windows memory and engine caches require local volumes with persistent ACLs. UNC shares and device paths are not supported state locations.
 
