@@ -57,7 +57,9 @@ version commit is created. There is no unsigned-release fallback.
 
 For macOS, maintain an active Apple Developer Program membership and export a
 **Developer ID Application** certificate with its private key as a
-password-protected PKCS#12 file. Developer ID Installer is unnecessary for the
+password-protected PKCS#12 file. Include the issuing Developer ID intermediate
+from [Apple PKI](https://www.apple.com/certificateauthority/) in the bundle.
+Developer ID Installer is unnecessary for the
 current standalone CLI archives. Prepare an App Store Connect **Team API key**
 for notarization; Apple's Individual API keys cannot authenticate `notarytool`.
 The Team key type is separate from individual Developer Program enrollment.
@@ -74,7 +76,12 @@ and [Apple API keys](https://developer.apple.com/documentation/AppStoreConnectAP
 | `APPLE_NOTARY_KEY_ID` | Variable | Notarization Key ID |
 | `APPLE_NOTARY_ISSUER_ID` | Variable | Notarization Issuer ID |
 
-The macOS job imports an ephemeral keychain, signs a checked private executable
+The macOS job adds its temporary keychain to the runner's search list so
+codesign can build the certificate chain. It requires exactly one valid identity
+matching `MACOS_SIGNING_IDENTITY` in that keychain and signs by the matching
+certificate fingerprint. If selection fails, the job lists the scoped signing
+identities and their validity. Cleanup restores the prior search list.
+The job signs a checked private executable
 copy with hardened runtime and a secure timestamp, requires the configured
 Developer ID team, submits a temporary ZIP, and requires Apple's `Accepted`
 response. Temporary certificates, keys and the keychain are removed on exit.

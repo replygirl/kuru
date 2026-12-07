@@ -1139,23 +1139,38 @@ fn scan_needles(label: &str, source: &Stopped, extra: &[(&str, String)]) -> Vec<
     needles
 }
 
-/// A random uppercase canary with no repeated 4-byte run, so neither its
-/// own text nor the lowercase, digit and hex content around it can give a
-/// compressor a back-reference that splits it.
-fn canary(kind: &str) -> String {
-    loop {
-        let letters: String = Uuid::new_v4()
-            .as_bytes()
-            .iter()
-            .chain(Uuid::new_v4().as_bytes())
-            .map(|byte| char::from(b'A' + byte % 26))
-            .collect();
-        let candidate = format!("KURUCONTRACT{kind}{letters}");
-        let runs: BTreeSet<&[u8]> = candidate.as_bytes().windows(4).collect();
-        if runs.len() == candidate.len() - 3 {
-            return candidate;
+/// Fixed uppercase markers with distinct guards, checked together for
+/// repeated four-byte runs. Dolt compresses individual chunk records; a
+/// self-repeat-free marker alone does not control matches with other bytes.
+/// Three guard bytes on each side also cover four-byte matches that cross
+/// the checked marker's boundary. This removes random fixture variability,
+/// without claiming uniqueness against arbitrary engine record bytes.
+fn scan_canaries() -> [(String, String); 2] {
+    let canaries = [
+        (
+            "RZZHYAFEAFQKRWDSQVIDYTVLTHWDMACRGLYBONMFHZFZQENRVW",
+            "QZX",
+            "VJK",
+        ),
+        (
+            "FOHUMGIVKHBXCUVJYOMDUGGOGBPFDMTHVOSPODOONSWYETLDBX",
+            "BWP",
+            "HNC",
+        ),
+    ]
+    .map(|(marker, before, after)| (marker.to_owned(), format!("{before}{marker}{after}")));
+    let mut runs = BTreeSet::new();
+    for (marker, guarded) in &canaries {
+        assert_eq!(marker.len(), 50);
+        assert!(guarded.bytes().all(|byte| byte.is_ascii_uppercase()));
+        for run in guarded.as_bytes().windows(4) {
+            assert!(
+                runs.insert(run),
+                "scan canaries share a four-byte compression match: {run:?}"
+            );
         }
     }
+    canaries
 }
 
 fn report(label: &str, entries: &[Entry], hits: &[Hit]) {
@@ -1207,17 +1222,14 @@ async fn stopped_data_tree_holds_no_host_path_or_secret_bytes() -> Result<()> {
         .to_string_lossy()
         .into_owned();
     let outcome = async {
-        // Uppercase letters share no 4-byte run with the hex, digits and
-        // lowercase names around them, so no compressor back-reference can
-        // split a canary (a first run whose canary repeated its key's text
-        // was not found).
-        let inline = canary("INLINE");
-        let text = canary("TEXT");
+        // Scan for each complete inner marker; write its guards as well so
+        // the uniqueness check includes matches crossing its boundaries.
+        let [(inline, namespace), (text, text_value)] = scan_canaries();
         let (options, store) = cold_open(&root.path().join("source"), &scope('7')).await?;
         let written = async {
-            store.append(&inline, "user", "engine contract").await?;
+            store.append(&namespace, "user", "engine contract").await?;
             store
-                .put("engine-contract-canary", &json!({ "canary": text }))
+                .put("engine-contract-canary", &json!({ "canary": text_value }))
                 .await
         }
         .await;
