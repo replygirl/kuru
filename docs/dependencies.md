@@ -53,7 +53,7 @@ URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 | `anyhow` | `1.0.104` | [sparse index](https://index.crates.io/an/yh/anyhow) |
 | `async-trait` | `0.1.92` | [sparse index](https://index.crates.io/as/yn/async-trait) |
 | `serde` | `1.0.229` | [sparse index](https://index.crates.io/se/rd/serde) |
-| `serde_json` | `1.0.151` | [sparse index](https://index.crates.io/se/rd/serde_json) |
+| `serde_json` | `1.0.157` | [sparse index](https://index.crates.io/se/rd/serde_json) |
 | `toml` | `1.1.6+spec-1.1.0` | [sparse index](https://index.crates.io/to/ml/toml) |
 | `rusqlite` | `0.43.0` | [sparse index](https://index.crates.io/ru/sq/rusqlite) |
 | `uuid` | `1.27.0` | [sparse index](https://index.crates.io/uu/id/uuid) |

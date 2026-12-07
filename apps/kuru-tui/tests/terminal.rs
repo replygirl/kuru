@@ -1036,6 +1036,9 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             .iter()
             .map(|driver| driver.proof.session_id.clone())
             .collect::<BTreeSet<_>>();
+        let retains_terminal_claims = |live: &[kuru_memory::LiveSessionDriver]| {
+            drivers.iter().all(|original| live.iter().any(|driver| driver.proof == original.proof))
+        };
 
         first.submit("FIRST_PRIVATE_SENTINEL")?;
         second.submit("SECOND_PRIVATE_SENTINEL")?;
@@ -1047,7 +1050,8 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             Ok::<_, anyhow::Error>(seen)
         }).await.context("two actual provider requests did not overlap")??;
         ensure!(overlapping == BTreeSet::from(["first", "second"]));
-        ensure!(inspector.live_session_drivers().await?.len() == 2);
+        let live = inspector.live_session_drivers().await?;
+        ensure!(live.len() == 2 && retains_terminal_claims(&live), "overlapping turns changed terminal claims: {live:?}");
         first_release.notify_one();
         second_release.notify_one();
         first.wait_composer_frame(&["COUNTED_SESSION_ANSWER", "enter send"], READY_TIMEOUT)?;
@@ -1128,7 +1132,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         ).1.await?;
         let prior = "N3_SYNTHETIC_PRIOR_SESSION";
         let (summary_writer, summary_driver) = summary_base.bind_project_driver(&sandbox.project).await?;
-        summary_driver.select(kuru_memory::SessionDriverTarget::Absent(prior.into())).await?;
+        let summary_proof = summary_driver.select(kuru_memory::SessionDriverTarget::Absent(prior.into())).await?;
         for part in parts {
             use sha2::{Digest, Sha256};
             let actor = part["id"].as_str().context("part id")?;
@@ -1168,12 +1172,31 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         summary_driver.close().await?;
         summary_writer.close().await?;
         summary_base.close().await?;
-        ensure!(inspector.live_session_drivers().await?.len() == 2);
+        // Closing the client socket does not prove that the owner has handled
+        // EOF. Only this exact synthetic claim may linger while both original
+        // terminal claims remain unchanged.
+        let mut last_live = Vec::new();
+        tokio::time::timeout(READY_TIMEOUT, async {
+            loop {
+                last_live = inspector.live_session_drivers().await?;
+                ensure!(retains_terminal_claims(&last_live), "summary cleanup changed terminal claims: {last_live:?}");
+                if last_live.len() == 2 {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                ensure!(
+                    last_live.len() == 3 && last_live.iter().any(|driver| driver.proof == summary_proof),
+                    "summary cleanup observed an unexpected driver: {last_live:?}"
+                );
+            }
+        })
+        .await
+        .with_context(|| format!("synthetic summary driver EOF was not observed: {last_live:?}"))??;
         first.submit("FIRST_FOLLOWUP")?;
         second.submit("SECOND_FOLLOWUP")?;
         first.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "enter send"], READY_TIMEOUT)?;
         second.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "enter send"], READY_TIMEOUT)?;
-        ensure!(inspector.live_session_drivers().await?.len() == 2);
+        let live = inspector.live_session_drivers().await?;
+        ensure!(live.len() == 2 && retains_terminal_claims(&live), "followup turns changed terminal claims: {live:?}");
         for id in &ids {
             let transcript = profile.memory.transcript_namespace(&scope, id);
             let history = inspector.history(&transcript, 64).await?;
@@ -1231,7 +1254,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         })
         .await
         .context("normal close did not release its exact presence")??;
-        ensure!(ids.contains(&remaining[0].proof.session_id));
+        ensure!(drivers.iter().any(|driver| driver.proof == remaining[0].proof));
         second.submit("SURVIVING_SESSION_STILL_WORKS")?;
         second.wait_composer_frame(
             &["SURVIVING_SESSION_STILL_WORKS", "COUNTED_SESSION_ANSWER", "enter send"],
