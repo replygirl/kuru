@@ -285,11 +285,18 @@ mod tests {
             assert!(refusal.is_err());
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 3);
         }
-        // Inspect, never execute or mutate, a stock image owned by a different
-        // user. Root-native jobs cannot establish this non-root refusal.
-        let stock = Path::new("/bin/cat").canonicalize().unwrap();
-        use std::os::unix::fs::MetadataExt;
-        if stock.metadata().unwrap().uid() != kuru_platform::unix::own_uids()[1] {
+        // Some runner images hard-link coreutils commands to one executable.
+        // Select a one-link image so admission reaches the ownership check.
+        if kuru_platform::unix::own_uids()[1] != 0 {
+            use std::os::unix::fs::MetadataExt;
+            let stock = ["/bin/sh", "/bin/cat", "/usr/bin/ssh"]
+                .into_iter()
+                .filter_map(|path| Path::new(path).canonicalize().ok())
+                .find(|path| {
+                    path.metadata()
+                        .is_ok_and(|meta| meta.is_file() && meta.uid() == 0 && meta.nlink() == 1)
+                })
+                .expect("expected a root-owned system executable with one hard link");
             let stock_parent = Directory::open(
                 stock.parent().unwrap(),
                 Privacy::Inherited,

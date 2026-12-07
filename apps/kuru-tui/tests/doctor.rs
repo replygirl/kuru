@@ -45,6 +45,35 @@ fn check<'a>(report: &'a Value, id: &str) -> Result<&'a Value> {
 }
 
 #[test]
+fn doctor_keeps_contained_state_out_of_workspace_source_capture() -> Result<()> {
+    let sandbox = tempfile::tempdir()?;
+    let project = sandbox.path().join("private-project");
+    let data = project.join("private-data");
+    let config_home = sandbox.path().join("config-home");
+    fs::create_dir(&project)?;
+    fs::write(project.join("AGENTS.md"), "@private-data/omitted.md\n")?;
+    drop(kuru_platform::fs::Directory::ensure_private(&data)?);
+    // These sources would make capture fail if it read inside private state.
+    fs::write(data.join("omitted.md"), b"\xff")?;
+    fs::create_dir(data.join(".kuru"))?;
+    fs::write(data.join(".kuru/config.toml"), b"invalid = 'private'\n")?;
+
+    for workspace in [&project, &data] {
+        let output = launch(workspace, &data, &config_home, &["--json"])?;
+        let report = report(&output, 3)?;
+        ensure!(check(&report, "configuration")?["condition"] == "configuration_valid");
+        ensure!(check(&report, "workspace_trust")?["condition"] == "unapproved");
+        ensure!(check(&report, "chatgpt_subscription")?["condition"] == "signed_out");
+        ensure!(check(&report, "memory")?["condition"] == "not_initialized");
+        ensure!(!String::from_utf8_lossy(&output.stdout).contains("private-data"));
+    }
+    for name in ["auth", "memory", "trust"] {
+        ensure!(!data.join(name).exists(), "doctor created {name} state");
+    }
+    Ok(())
+}
+
+#[test]
 fn doctor_reports_fixed_local_states_without_creating_data_or_leaking_values() -> Result<()> {
     let sandbox = tempfile::tempdir()?;
     let project = sandbox.path().join("private-project");
@@ -341,8 +370,8 @@ fn invocation_failure_uses_fixed_redacted_report() -> Result<()> {
     let data = sandbox.path().join("private-data");
     let config_home = sandbox.path().join("config-home");
     let output = launch(&missing_project, &data, &config_home, &["--json"])?;
-    let report = report(&output, 1)?;
-    ensure!(check(&report, "invocation")?["condition"] == "invocation_invalid");
+    let diagnostics = report(&output, 1)?;
+    ensure!(check(&diagnostics, "invocation")?["condition"] == "invocation_invalid");
     ensure!(!String::from_utf8(output.stdout)?.contains("missing-project"));
     assert_private_human_report(
         &launch(&missing_project, &data, &config_home, &[])?,
@@ -356,6 +385,14 @@ fn invocation_failure_uses_fixed_redacted_report() -> Result<()> {
         !data.exists(),
         "human invocation failure created data state"
     );
+
+    fs::create_dir(&missing_project)?;
+    fs::write(&data, b"ordinary file")?;
+    let output = launch(&missing_project, &data, &config_home, &["--json"])?;
+    let diagnostics = report(&output, 1)?;
+    ensure!(check(&diagnostics, "invocation")?["condition"] == "invocation_invalid");
+    ensure!(!String::from_utf8(output.stdout)?.contains("private-data"));
+    ensure!(fs::read(&data)? == b"ordinary file");
     Ok(())
 }
 

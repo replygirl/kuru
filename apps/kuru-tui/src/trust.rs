@@ -15,8 +15,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::AuthorityManifest;
 use kuru_platform::fs::{
-    Directory, FileIdentity, NameRetention, Privacy, Publication, PublicationPhase,
-    regular_file_info, seal_private,
+    Directory, DirectoryExclusion, FileIdentity, NameRetention, Privacy, Publication,
+    PublicationPhase, regular_file_info, seal_private,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -252,11 +252,21 @@ pub(crate) enum ReviewGeneration {
 pub(crate) struct ApprovalStore<'a> {
     data: &'a Path,
     root: &'a Directory,
+    exclusion: Option<&'a DirectoryExclusion>,
 }
 
 impl<'a> ApprovalStore<'a> {
     pub(crate) fn new(data: &'a Path, root: &'a Directory) -> Self {
-        Self { data, root }
+        Self {
+            data,
+            root,
+            exclusion: None,
+        }
+    }
+
+    pub(crate) fn with_exclusion(mut self, exclusion: Option<&'a DirectoryExclusion>) -> Self {
+        self.exclusion = exclusion;
+        self
     }
 
     /// Inspect existing approval state without creating any directory, file, or lock.
@@ -341,7 +351,7 @@ impl<'a> ApprovalStore<'a> {
     }
 
     fn approve(&self, manifest: &AuthorityManifest, method: ApprovalMethod) -> Result<()> {
-        ensure_outside_root(self.data, self.root)?;
+        check_state_path(self.data, self.root, self.exclusion)?;
         let directory = self
             .create_store()
             .map_err(|_| anyhow::anyhow!("workspace approval storage is unavailable or unsafe"))?;
@@ -382,7 +392,7 @@ impl<'a> ApprovalStore<'a> {
             "invalid nested instruction source set"
         );
         let source_paths = hex_source_paths(source_paths);
-        ensure_outside_root(self.data, self.root)?;
+        check_state_path(self.data, self.root, self.exclusion)?;
         let directory = self
             .create_store()
             .map_err(|_| anyhow::anyhow!("workspace approval storage is unavailable or unsafe"))?;
@@ -535,14 +545,14 @@ impl<'a> ApprovalStore<'a> {
     }
 
     fn open_store(&self) -> Result<Option<Directory>> {
+        if self.exclusion.is_some() {
+            check_state_path(self.data, self.root, self.exclusion)?;
+        }
         if !exists(self.data)? {
             return Ok(None);
         }
         let data = Directory::open(self.data, Privacy::OwnerOnly, NameRetention::Pinned)?;
-        ensure!(
-            !data.is_within(self.root)?,
-            "approval storage must be outside the workspace"
-        );
+        check_state_directory(&data, self.root, self.exclusion)?;
         let trust = data.path().join("trust");
         if !exists(&trust)? {
             return Ok(None);
@@ -561,10 +571,7 @@ impl<'a> ApprovalStore<'a> {
 
     fn create_store(&self) -> Result<Directory> {
         let data = Directory::ensure_private(self.data)?;
-        ensure!(
-            !data.is_within(self.root)?,
-            "approval storage must be outside the workspace"
-        );
+        check_state_directory(&data, self.root, self.exclusion)?;
         let trust = private_child(&data, OsStr::new("trust"))?;
         private_child(&trust, OsStr::new("workspaces"))
     }
@@ -682,13 +689,40 @@ pub(crate) fn exists(path: &Path) -> Result<bool> {
     }
 }
 
-pub(crate) fn ensure_outside_root(data: &Path, root: &Directory) -> Result<()> {
+pub(crate) fn check_state_path(
+    data: &Path,
+    root: &Directory,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<()> {
+    if let Some(exclusion) = exclusion {
+        ensure!(
+            data == exclusion.path() && exclusion.excludes_path(data)?,
+            "private state path does not match the workspace exclusion"
+        );
+        return Ok(());
+    }
     ensure!(
         !data.starts_with(root.path()),
         "approval storage must be outside the workspace"
     );
     if exists(data)? {
         let data = Directory::open(data, Privacy::Inherited, NameRetention::Pinned)?;
+        ensure!(
+            !data.is_within(root)?,
+            "approval storage must be outside the workspace"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_state_directory(
+    data: &Directory,
+    root: &Directory,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<()> {
+    if let Some(exclusion) = exclusion {
+        exclusion.verify_directory(data)?;
+    } else {
         ensure!(
             !data.is_within(root)?,
             "approval storage must be outside the workspace"

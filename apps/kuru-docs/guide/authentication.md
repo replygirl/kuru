@@ -44,7 +44,7 @@ IDs. If that listing fails, sign-in remains successful; retry with
 
 Kuru stores its session in the private `auth/openai` directory beneath its data
 directory. If you choose `--data-dir` or `KURU_DATA_DIR`, use that same location
-for login and chat. Keep it outside the project tool root. Kuru does not read
+for login and chat. Workspace file tools exclude this directory. Kuru does not read
 or copy credentials from another application's store.
 
 `kuru auth` prints redacted local status as JSON, without creating credentials

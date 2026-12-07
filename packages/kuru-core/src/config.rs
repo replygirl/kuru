@@ -3,9 +3,11 @@ use std::{
     fs::{self, File},
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use kuru_platform::fs::DirectoryExclusion;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -836,6 +838,7 @@ pub struct ConfigSnapshot {
     prompt_catalog: PromptCatalog,
     selected_material: Vec<PromptMaterial>,
     user_prompt_root: Option<PathBuf>,
+    directory_exclusion: Option<Arc<DirectoryExclusion>>,
 }
 
 fn flatten_display_value(
@@ -1100,6 +1103,60 @@ impl ConfigSnapshot {
         built_in_commands: &[&str],
         overrides: InvocationOverrides,
     ) -> Result<Self> {
+        Self::parse_with_sources_inner(
+            user,
+            user_prompt_root,
+            workspace,
+            discovered_local,
+            local,
+            managed,
+            built_in_commands,
+            overrides,
+            None,
+        )
+    }
+
+    /// Parse the same configuration sources while excluding Kuru's retained
+    /// private-state directory from all automatic workspace source capture.
+    /// The exclusion remains attached to the snapshot for nested and selected
+    /// source revalidation later in the invocation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_with_sources_excluding(
+        user: Option<&Path>,
+        user_prompt_root: Option<&Path>,
+        workspace: &Path,
+        discovered_local: Option<(&Path, &str)>,
+        local: Option<&Path>,
+        managed: Option<&Path>,
+        built_in_commands: &[&str],
+        overrides: InvocationOverrides,
+        exclusion: Arc<DirectoryExclusion>,
+    ) -> Result<Self> {
+        Self::parse_with_sources_inner(
+            user,
+            user_prompt_root,
+            workspace,
+            discovered_local,
+            local,
+            managed,
+            built_in_commands,
+            overrides,
+            Some(exclusion),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn parse_with_sources_inner(
+        user: Option<&Path>,
+        user_prompt_root: Option<&Path>,
+        workspace: &Path,
+        discovered_local: Option<(&Path, &str)>,
+        local: Option<&Path>,
+        managed: Option<&Path>,
+        built_in_commands: &[&str],
+        overrides: InvocationOverrides,
+        directory_exclusion: Option<Arc<DirectoryExclusion>>,
+    ) -> Result<Self> {
         let workspace = workspace
             .canonicalize()
             .map_err(|_| config_error("read", workspace))?;
@@ -1112,14 +1169,23 @@ impl ConfigSnapshot {
             rendered: instructions,
             notices: instruction_notices,
             ..
-        } = capture_instruction_sources(&workspace, &[], &mut instruction_cache)?;
+        } = capture_instruction_sources(
+            &workspace,
+            &[],
+            &mut instruction_cache,
+            directory_exclusion.as_deref(),
+        )?;
         let base_instruction_paths = instruction_sources
             .iter()
             .map(|source| source.path.clone())
             .collect();
         let base_instruction_cache_paths = instruction_cache.keys().cloned().collect();
-        let prompt_catalog =
-            PromptCatalog::discover(&workspace, user_prompt_root, built_in_commands)?;
+        let prompt_catalog = PromptCatalog::discover(
+            &workspace,
+            user_prompt_root,
+            built_in_commands,
+            directory_exclusion.as_deref(),
+        )?;
         let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
         let mut merged =
             toml::Value::try_from(Config::default()).expect("default config serializes");
@@ -1178,8 +1244,23 @@ impl ConfigSnapshot {
         {
             layers.push((directory.join(".kuru/config.toml"), false, true));
         }
+        let discovered_local = match discovered_local {
+            Some((path, _))
+                if directory_exclusion
+                    .as_ref()
+                    .is_some_and(|boundary| boundary.excludes_path(path).unwrap_or(true)) =>
+            {
+                None
+            }
+            other => other,
+        };
         for (path, required, automatic) in layers {
-            let Some(source) = read_config_bounded(&path, required)? else {
+            let source = match directory_exclusion.as_deref().filter(|_| automatic) {
+                Some(exclusion) => read_workspace_config(&path, exclusion)
+                    .map_err(|_| config_error("read", &path))?,
+                None => read_config_bounded(&path, required)?,
+            };
+            let Some(source) = source else {
                 continue;
             };
             captured_config_sources.push(safe_source(&path));
@@ -1263,6 +1344,7 @@ impl ConfigSnapshot {
             prompt_catalog,
             selected_material: Vec::new(),
             user_prompt_root: user_prompt_root.map(Path::to_path_buf),
+            directory_exclusion,
         };
         let (value, value_origins) =
             provisional.value_with_preferences(&ProjectPreferences::default())?;
@@ -1309,6 +1391,12 @@ impl ConfigSnapshot {
         &self.instructions
     }
 
+    /// The retained private-state exclusion used while capturing automatic
+    /// workspace sources. CLI-owned stores share this exact boundary.
+    pub fn directory_exclusion(&self) -> Option<&Arc<DirectoryExclusion>> {
+        self.directory_exclusion.as_ref()
+    }
+
     /// Bounded, escaped notices for instruction sources omitted during capture.
     pub fn instruction_notices(&self) -> &[String] {
         &self.instruction_notices
@@ -1330,6 +1418,8 @@ impl ConfigSnapshot {
             kuru_platform::fs::NameRetention::Pinned,
         )
         .map_err(|_| instruction_error("path", &self.workspace))?;
+        root.revalidate()
+            .map_err(|_| instruction_error("path", &self.workspace))?;
         let mut selected = self.instruction_directories.clone();
         for relative in directories {
             ensure!(
@@ -1344,6 +1434,13 @@ impl ConfigSnapshot {
                     _ => return Err(instruction_error("path", relative)),
                 }
                 selected.insert(path.clone());
+                if self
+                    .directory_exclusion
+                    .as_ref()
+                    .is_some_and(|boundary| boundary.excludes_path(&path).unwrap_or(true))
+                {
+                    selected.remove(&path);
+                }
             }
         }
         for (path, previous) in &self.instruction_directory_identities {
@@ -1360,6 +1457,13 @@ impl ConfigSnapshot {
                     && *previous == checked.identity().to_bytes(),
                 "nested instruction directory changed after capture"
             );
+            if let Some(exclusion) = &self.directory_exclusion {
+                ensure!(
+                    !exclusion.excludes_directory(&checked)?,
+                    "nested instruction directory entered private Kuru state"
+                );
+                checked.revalidate()?;
+            }
         }
         let mut ordered = selected.iter().cloned().collect::<Vec<_>>();
         ordered.sort_by(|left, right| {
@@ -1369,7 +1473,12 @@ impl ConfigSnapshot {
                 .then_with(|| left.cmp(right))
         });
         let mut cache = self.instruction_cache.clone();
-        let capture = capture_instruction_sources(&self.workspace, &ordered, &mut cache)?;
+        let capture = capture_instruction_sources(
+            &self.workspace,
+            &ordered,
+            &mut cache,
+            self.directory_exclusion.as_deref(),
+        )?;
         let mut active_directories = BTreeSet::new();
         for source in &capture.sources {
             let parent = source
@@ -1386,6 +1495,14 @@ impl ConfigSnapshot {
                 checked.identity().to_bytes() == source.directory_identity,
                 "instruction source directory changed after capture"
             );
+            if let Some(exclusion) = &self.directory_exclusion {
+                ensure!(
+                    !exclusion.excludes_path(&source.path)?
+                        && !exclusion.excludes_directory(&checked)?,
+                    "instruction source entered private Kuru state"
+                );
+                checked.revalidate()?;
+            }
             if source.kind != InstructionSourceKind::Import
                 && parent.starts_with(&self.workspace)
                 && parent != self.workspace
@@ -1417,6 +1534,13 @@ impl ConfigSnapshot {
                     .map_err(|_| instruction_error("path", path))?,
                 "nested instruction directory escapes the workspace"
             );
+            if let Some(exclusion) = &self.directory_exclusion {
+                ensure!(
+                    !exclusion.excludes_directory(&checked)?,
+                    "nested instruction directory entered private Kuru state"
+                );
+                checked.revalidate()?;
+            }
             directory_identities.insert(path.clone(), checked.identity().to_bytes());
         }
         let active_paths = capture
@@ -1465,6 +1589,8 @@ impl ConfigSnapshot {
             kuru_platform::fs::NameRetention::Pinned,
         )
         .map_err(|_| instruction_error("path", &self.workspace))?;
+        root.revalidate()
+            .map_err(|_| instruction_error("path", &self.workspace))?;
         for (path, previous) in &self.instruction_directory_identities {
             let checked = kuru_platform::fs::Directory::open(
                 path,
@@ -1479,6 +1605,13 @@ impl ConfigSnapshot {
                     && checked.identity().to_bytes() == *previous,
                 "nested instruction directory changed after capture"
             );
+            if let Some(exclusion) = &self.directory_exclusion {
+                ensure!(
+                    !exclusion.excludes_directory(&checked)?,
+                    "nested instruction directory entered private Kuru state"
+                );
+                checked.revalidate()?;
+            }
         }
         Ok(())
     }
@@ -1526,6 +1659,7 @@ impl ConfigSnapshot {
             reference,
             &self.workspace,
             self.user_prompt_root.as_deref(),
+            self.directory_exclusion.as_deref(),
         )?;
         let mut selected = self.selected_material.clone();
         for addition in additions {
@@ -1580,6 +1714,7 @@ impl ConfigSnapshot {
                 &source.source,
                 &self.workspace,
                 self.user_prompt_root.as_deref(),
+                self.directory_exclusion.as_deref(),
             )?;
         }
         Ok(())
@@ -2442,6 +2577,34 @@ fn read_config_bounded(path: &Path, required: bool) -> Result<Option<String>> {
     read_bounded(path, required).map_err(|_| config_error("read", path))
 }
 
+fn read_workspace_config(path: &Path, exclusion: &DirectoryExclusion) -> Result<Option<String>> {
+    use kuru_platform::fs::{Directory, NameRetention, Privacy};
+
+    if exclusion.excludes_path(path)? {
+        return Ok(None);
+    }
+    let parent = path.parent().context("configuration path lacks a parent")?;
+    let directory = match Directory::open(parent, Privacy::Inherited, NameRetention::Pinned) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if exclusion.excludes_directory(&directory)? {
+        return Ok(None);
+    }
+    let name = path
+        .file_name()
+        .context("configuration path lacks a name")?;
+    let file = match directory.read(name) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let contents = read_config_text(&file, path)?;
+    directory.verify(name, &file)?;
+    Ok(Some(contents))
+}
+
 fn merge_with_origins(
     base: &mut toml::Value,
     origins: &mut BTreeMap<String, LayerOrigin>,
@@ -3034,6 +3197,10 @@ fn read_bounded(path: &Path, required: bool) -> Result<Option<String>> {
         "{} must be a regular file",
         path.display()
     );
+    read_config_text(&file, path).map(Some)
+}
+
+fn read_config_text(file: &File, path: &Path) -> Result<String> {
     let mut bytes = Vec::new();
     file.take((MAX_FILE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
@@ -3043,9 +3210,7 @@ fn read_bounded(path: &Path, required: bool) -> Result<Option<String>> {
         "{} exceeds the 256 KiB file limit",
         path.display()
     );
-    String::from_utf8(bytes)
-        .map(Some)
-        .with_context(|| format!("{} is not UTF-8", path.display()))
+    String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8", path.display()))
 }
 
 struct InstructionCapture {
@@ -3095,6 +3260,10 @@ impl InstructionCapture {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive capture shares the same cache and checked boundary for every import"
+    )]
     fn visit(
         &mut self,
         path: PathBuf,
@@ -3103,7 +3272,15 @@ impl InstructionCapture {
         depth: usize,
         optional: bool,
         cache: &mut BTreeMap<PathBuf, Option<CheckedInstruction>>,
+        exclusion: Option<&DirectoryExclusion>,
     ) -> Result<()> {
+        if let Some(boundary) = exclusion
+            && boundary
+                .excludes_path(&path)
+                .map_err(|_| instruction_error("read", &path))?
+        {
+            return Ok(());
+        }
         if optional {
             match cache.get(&path) {
                 Some(None) => return Ok(()),
@@ -3136,7 +3313,7 @@ impl InstructionCapture {
         let checked = if let Some(cached) = cache.get(&path) {
             cached.clone()
         } else {
-            let checked = read_checked_instruction(&path, optional)?;
+            let checked = read_checked_instruction(&path, optional, exclusion)?;
             cache.insert(path.clone(), checked.clone());
             checked
         };
@@ -3214,6 +3391,7 @@ impl InstructionCapture {
                     depth + 1,
                     false,
                     cache,
+                    exclusion,
                 )?;
                 if self.rendered.len() != before {
                     self.rendered.push_str(&format!(
@@ -3254,6 +3432,7 @@ fn capture_instruction_sources(
     project: &Path,
     nested_directories: &[PathBuf],
     cache: &mut BTreeMap<PathBuf, Option<CheckedInstruction>>,
+    exclusion: Option<&DirectoryExclusion>,
 ) -> Result<InstructionCapture> {
     let mut capture = InstructionCapture::new();
     for directory in ancestor_directories(project)? {
@@ -3264,6 +3443,7 @@ fn capture_instruction_sources(
             0,
             true,
             cache,
+            exclusion,
         )?;
         capture.visit(
             directory.join("CLAUDE.md"),
@@ -3272,6 +3452,7 @@ fn capture_instruction_sources(
             0,
             true,
             cache,
+            exclusion,
         )?;
     }
     for directory in nested_directories {
@@ -3282,6 +3463,7 @@ fn capture_instruction_sources(
             0,
             true,
             cache,
+            exclusion,
         )?;
         capture.visit(
             directory.join("CLAUDE.md"),
@@ -3290,12 +3472,17 @@ fn capture_instruction_sources(
             0,
             true,
             cache,
+            exclusion,
         )?;
     }
     Ok(capture.finish())
 }
 
-fn read_checked_instruction(path: &Path, optional: bool) -> Result<Option<CheckedInstruction>> {
+fn read_checked_instruction(
+    path: &Path,
+    optional: bool,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<Option<CheckedInstruction>> {
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound && optional => return Ok(None),
@@ -3310,6 +3497,13 @@ fn read_checked_instruction(path: &Path, optional: bool) -> Result<Option<Checke
         kuru_platform::fs::NameRetention::Pinned,
     )
     .map_err(|_| instruction_error("path", path))?;
+    if let Some(boundary) = exclusion {
+        ensure!(
+            !boundary.excludes_directory(&directory)?,
+            "instruction source is in private Kuru state"
+        );
+        directory.revalidate()?;
+    }
     let name = path
         .file_name()
         .ok_or_else(|| instruction_error("path", path))?;
@@ -3328,6 +3522,13 @@ fn read_checked_instruction(path: &Path, optional: bool) -> Result<Option<Checke
     directory
         .verify(name, &file)
         .map_err(|_| instruction_error("changed", path))?;
+    if let Some(boundary) = exclusion {
+        ensure!(
+            !boundary.excludes_path(path)? && !boundary.excludes_directory(&directory)?,
+            "instruction source entered private Kuru state"
+        );
+        directory.revalidate()?;
+    }
     let content = if bytes.len() > MAX_FILE_BYTES {
         None
     } else {
@@ -3394,7 +3595,215 @@ fn instruction_error(category: &str, path: &Path) -> anyhow::Error {
 /// Compose captured ancestor instructions and checked imports without review.
 /// Application launches use `ConfigSnapshot` and its workspace trust preflight.
 pub fn load_instructions(project: &Path) -> Result<String> {
-    capture_instruction_sources(project, &[], &mut BTreeMap::new()).map(|capture| capture.rendered)
+    capture_instruction_sources(project, &[], &mut BTreeMap::new(), None)
+        .map(|capture| capture.rendered)
+}
+
+#[cfg(test)]
+mod directory_exclusion_tests {
+    use super::*;
+
+    fn parse(workspace: &Path, exclusion: &Path) -> ConfigSnapshot {
+        ConfigSnapshot::parse_with_sources_excluding(
+            None,
+            None,
+            workspace,
+            None,
+            None,
+            None,
+            &[],
+            InvocationOverrides::default(),
+            Arc::new(DirectoryExclusion::new(exclusion).unwrap()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn private_instruction_imports_and_nested_directories_are_omitted() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let private = workspace.join("private");
+        std::fs::create_dir_all(private.join("nested")).unwrap();
+        std::fs::write(
+            workspace.join("AGENTS.md"),
+            "allowed marker\n@private/secret.md\n",
+        )
+        .unwrap();
+        std::fs::write(private.join("secret.md"), "private import marker").unwrap();
+        std::fs::write(private.join("nested/AGENTS.md"), "private nested marker").unwrap();
+        std::fs::write(private.join("nested/CLAUDE.md"), "private claude marker").unwrap();
+
+        let snapshot = parse(&workspace, &private);
+        assert!(snapshot.instructions().contains("allowed marker"));
+        assert!(!snapshot.instructions().contains("private import marker"));
+        assert!(!snapshot.instructions().contains("private/secret.md"));
+        let nested = snapshot
+            .with_nested_directories(&[PathBuf::from("private/nested")])
+            .unwrap()
+            .0;
+        assert!(!nested.instructions().contains("private nested marker"));
+        assert!(!nested.instructions().contains("private claude marker"));
+    }
+
+    #[test]
+    fn scoped_snapshot_revalidates_only_ordinary_nested_sources() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let private = workspace.join(".kuru");
+        let allowed = workspace.join("src");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::create_dir(&allowed).unwrap();
+        std::fs::write(private.join("AGENTS.md"), "private instruction marker\n").unwrap();
+        std::fs::write(allowed.join("AGENTS.md"), "ordinary instruction marker\n").unwrap();
+        let local = private.join("config.local.toml");
+        let local_config = "model = 'private-local-marker'\n";
+        std::fs::write(&local, local_config).unwrap();
+
+        let snapshot = ConfigSnapshot::parse_with_sources_excluding(
+            None,
+            None,
+            &workspace,
+            Some((&local, local_config)),
+            None,
+            None,
+            &[],
+            InvocationOverrides::default(),
+            Arc::new(DirectoryExclusion::new(&private).unwrap()),
+        )
+        .unwrap();
+        assert!(
+            !snapshot
+                .snapshot_toml()
+                .unwrap()
+                .contains("private-local-marker")
+        );
+        let directories = [PathBuf::from("src"), PathBuf::from(".kuru")];
+        let (selected, changed) = snapshot.with_nested_directories(&directories).unwrap();
+        assert!(changed);
+        assert!(
+            selected
+                .instructions()
+                .contains("ordinary instruction marker")
+        );
+        assert!(
+            !selected
+                .instructions()
+                .contains("private instruction marker")
+        );
+
+        let (selected_again, changed) = selected.with_nested_directories(&directories).unwrap();
+        assert!(!changed);
+        assert_eq!(selected_again.instructions(), selected.instructions());
+        selected_again.revalidate_nested_directories().unwrap();
+
+        std::fs::rename(&private, workspace.join("old-private")).unwrap();
+        std::fs::create_dir(&private).unwrap();
+        assert!(selected_again.revalidate_nested_directories().is_err());
+    }
+
+    #[test]
+    fn private_project_config_commands_and_skills_are_omitted() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let private = workspace.join(".kuru");
+        std::fs::create_dir_all(private.join("commands")).unwrap();
+        std::fs::write(
+            private.join("config.toml"),
+            "model = 'private-model-marker'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            private.join("commands/private-command.md"),
+            "---\nname: private-command\ndescription: private\n---\nprivate command marker\n",
+        )
+        .unwrap();
+
+        let snapshot = parse(&workspace, &private);
+        assert!(
+            !snapshot
+                .snapshot_toml()
+                .unwrap()
+                .contains("private-model-marker")
+        );
+        assert!(
+            !snapshot
+                .prompt_catalog()
+                .commands()
+                .any(|command| command.name == "private-command")
+        );
+    }
+
+    #[test]
+    fn private_project_skills_are_omitted_before_metadata_read() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let private = workspace.join(".agents/skills");
+        std::fs::create_dir_all(private.join("private-skill")).unwrap();
+        std::fs::write(
+            private.join("private-skill/SKILL.md"),
+            "---\nname: private-skill\ndescription: private\n---\nprivate skill marker\n",
+        )
+        .unwrap();
+
+        let snapshot = parse(&workspace, &private);
+        assert!(
+            !snapshot
+                .prompt_catalog()
+                .skills()
+                .any(|skill| skill.name == "private-skill")
+        );
+    }
+
+    #[test]
+    fn explicit_user_configuration_is_not_filtered_with_workspace_sources() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("home");
+        let private = workspace.join(".local/share/kuru");
+        let user = workspace.join(".config/kuru/config.toml");
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "model = 'explicit-user-model'\n").unwrap();
+
+        let snapshot = ConfigSnapshot::parse_with_sources_excluding(
+            Some(&user),
+            Some(user.parent().unwrap()),
+            &workspace,
+            None,
+            None,
+            None,
+            &[],
+            InvocationOverrides::default(),
+            Arc::new(DirectoryExclusion::new(&private).unwrap()),
+        )
+        .unwrap();
+        assert!(
+            snapshot
+                .snapshot_toml()
+                .unwrap()
+                .contains("explicit-user-model")
+        );
+    }
+
+    #[test]
+    fn private_skill_reference_is_rejected_after_catalog_capture() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let references = workspace.join(".agents/skills/public-skill/references");
+        std::fs::create_dir_all(&references).unwrap();
+        std::fs::write(
+            workspace.join(".agents/skills/public-skill/SKILL.md"),
+            "---\nname: public-skill\ndescription: allowed\n---\npublic skill body\n",
+        )
+        .unwrap();
+        std::fs::write(references.join("private.md"), "private reference marker").unwrap();
+
+        let snapshot = parse(&workspace, &references);
+        let (snapshot, _) = snapshot.with_selected_skill("public-skill", None).unwrap();
+        assert!(snapshot.instructions().contains("public skill body"));
+        let error = snapshot
+            .with_selected_skill("public-skill", Some("references/private.md"))
+            .unwrap_err();
+        assert!(error.to_string().contains("private Kuru state"));
+    }
 }
 
 #[cfg(test)]

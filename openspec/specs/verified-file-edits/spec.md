@@ -22,7 +22,7 @@ Kuru SHALL offer a native `file_edit` tool for bounded regular files below the c
 
 ### Requirement: Private bounded mutation checkpoints
 
-Every admitted Kuru-managed `file_write`, `file_edit` and `file_delete` SHALL reserve capacity and durably record a project-bound recovery receipt with bounded before/after snapshots before attempting target mutation. The receipt MUST bind the canonical project, target, operation/turn/call identity and expected source/post state; it MUST reside in an owner-private directory outside the tool root and MUST NOT become readable through native tools. Individual snapshots and total retained checkpoint storage SHALL have documented fixed bounds. Capacity exhaustion MUST refuse the promised mutation before it changes the target. No checkpoint SHALL expire or be pruned automatically.
+Every admitted Kuru-managed `file_write`, `file_edit` and `file_delete` SHALL reserve capacity and durably record a project-bound recovery receipt with bounded before/after snapshots before attempting target mutation. The receipt MUST bind the canonical project, target, operation/turn/call identity and expected source/post state; it MUST reside in the owner-private data directory and MUST NOT become readable through native tools, including when the workspace contains the data directory. Individual snapshots and total retained checkpoint storage SHALL have documented fixed bounds. Capacity exhaustion MUST refuse the promised mutation before it changes the target. No checkpoint SHALL expire or be pruned automatically.
 
 #### Scenario: Capacity is full
 - **WHEN** the next write would exceed an individual or project checkpoint bound

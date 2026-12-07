@@ -1,12 +1,13 @@
 use super::{AuthRoute, RequestCredentials, random, validate_secret};
 use anyhow::{Context, Result, ensure};
-use kuru_platform::fs::{Directory, NameRetention, Privacy, Publication};
+use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy, Publication};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsStr,
     fs::{File, TryLockError},
     io::{Read, Write},
     path::{Component, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -72,9 +73,14 @@ impl Record {
 
 pub(super) struct Store {
     path: PathBuf,
-    tool_root: PathBuf,
+    boundary: Boundary,
     #[cfg(test)]
     faults: std::sync::Arc<std::sync::Mutex<TestFaults>>,
+}
+
+enum Boundary {
+    Disjoint(PathBuf),
+    Excluded(Arc<DirectoryExclusion>),
 }
 
 #[cfg(test)]
@@ -96,16 +102,41 @@ impl Store {
                 "authentication paths must be absolute without parent components"
             );
         }
-        Ok(Self {
+        Ok(Self::with_boundary(data, Boundary::Disjoint(tool_root)))
+    }
+
+    pub(super) fn excluded(exclusion: Arc<DirectoryExclusion>) -> Self {
+        Self::with_boundary(exclusion.path().to_owned(), Boundary::Excluded(exclusion))
+    }
+
+    fn with_boundary(data: PathBuf, boundary: Boundary) -> Self {
+        Self {
             path: data.join("auth").join("openai"),
-            tool_root,
+            boundary,
             #[cfg(test)]
             faults: Default::default(),
-        })
+        }
     }
 
     fn directory(&self, create: bool) -> Result<Option<Directory>> {
-        let tool = Directory::open(&self.tool_root, Privacy::Inherited, NameRetention::Movable)
+        let tool_root = match &self.boundary {
+            Boundary::Disjoint(tool_root) => tool_root,
+            Boundary::Excluded(exclusion) => {
+                ensure!(
+                    exclusion.excludes_path(&self.path)?,
+                    "authentication directory is outside the private state exclusion"
+                );
+                let directory = self.open_private_directory(create)?;
+                if let Some(directory) = &directory {
+                    ensure!(
+                        exclusion.excludes_directory(directory)?,
+                        "authentication directory is outside the private state exclusion"
+                    );
+                }
+                return Ok(directory);
+            }
+        };
+        let tool = Directory::open(tool_root, Privacy::Inherited, NameRetention::Movable)
             .context("open authentication tool-root boundary")?;
         // Check the nearest existing ancestor before creating a missing suffix.
         // This detects native identity aliases without canonicalizing past links.
@@ -127,19 +158,24 @@ impl Store {
                 Err(error) => return Err(error).context("validate authentication directory"),
             }
         }
+        let directory = self.open_private_directory(create)?;
+        if let Some(directory) = &directory {
+            ensure!(
+                !directory.is_within(&tool)?,
+                "authentication state must be outside the tool root"
+            );
+        }
+        Ok(directory)
+    }
+
+    fn open_private_directory(&self, create: bool) -> Result<Option<Directory>> {
         let directory = if create {
             Directory::ensure_private(&self.path)
         } else {
             Directory::open(&self.path, Privacy::OwnerOnly, NameRetention::Movable)
         };
         match directory {
-            Ok(directory) => {
-                ensure!(
-                    !directory.is_within(&tool)?,
-                    "authentication state must be outside the tool root"
-                );
-                Ok(Some(directory))
-            }
+            Ok(directory) => Ok(Some(directory)),
             Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).context("open private authentication directory"),
         }

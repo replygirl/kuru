@@ -2,22 +2,23 @@
 //! and HTTP; this module never opens credential files or receives token values.
 #[cfg(unix)]
 use std::time::Duration;
-use std::{future::Future, io::Write, path::Path};
+use std::{future::Future, io::Write, sync::Arc};
 
 use crate::cli::Command;
 #[cfg(unix)]
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 use kuru_connectors::{
-    AuthManager, AuthStatus, CanaryReport, discover_subscription_models, subscription_canary,
+    AuthManager, AuthStatus, CanaryReport, discover_subscription_models,
+    subscription_canary_with_auth,
 };
 use kuru_core::ModelInfo;
+use kuru_platform::fs::DirectoryExclusion;
 
 pub(crate) async fn run(
     command: &Command,
     responses_api_key_env: Option<&str>,
-    data: &Path,
-    cwd: &Path,
+    exclusion: Arc<DirectoryExclusion>,
 ) -> Result<()> {
     let api_key = if let Some(name) = responses_api_key_env {
         match std::env::var(name) {
@@ -30,7 +31,7 @@ pub(crate) async fn run(
     } else {
         None
     };
-    let auth = AuthManager::new(data.to_owned(), cwd.to_owned(), api_key)?;
+    let auth = AuthManager::for_private_state(exclusion, api_key)?;
     match command {
         Command::Auth => println!("{}", serde_json::to_string_pretty(&auth.status().await?)?),
         Command::Logout => {
@@ -103,7 +104,8 @@ fn report_login_catalog(
     }
 }
 
-pub(crate) async fn canary(model: &str, data: &Path, cwd: &Path) -> CanaryReport {
+pub(crate) async fn canary(model: &str, exclusion: Arc<DirectoryExclusion>) -> CanaryReport {
+    let auth = AuthManager::for_private_state(exclusion, None);
     #[cfg(feature = "test-support")]
     if let Some(endpoint) = std::env::var_os("KURU_TEST_CHATGPT_BASE") {
         let Some(endpoint) = endpoint.to_str() else {
@@ -125,10 +127,10 @@ pub(crate) async fn canary(model: &str, data: &Path, cwd: &Path) -> CanaryReport
                 ],
             };
         };
-        return kuru_connectors::subscription_canary_test_endpoint(data, cwd, model, endpoint)
+        return kuru_connectors::subscription_canary_with_auth_test_endpoint(auth, model, endpoint)
             .await;
     }
-    subscription_canary(data, cwd, model).await
+    subscription_canary_with_auth(auth, model).await
 }
 
 async fn finish(login: impl Future<Output = Result<AuthStatus>>) -> Result<AuthStatus> {

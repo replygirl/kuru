@@ -32,7 +32,7 @@ use ignore::{WalkBuilder, overrides::OverrideBuilder};
 use kuru_core::{Config, NativeTool, PermissionSelector, ProjectRelativeTarget, ToolSpec};
 #[cfg(windows)]
 use kuru_platform::fs::FileIdentity;
-use kuru_platform::fs::{Directory, NameRetention, Privacy};
+use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 #[cfg(windows)]
 use kuru_platform::fs::{regular_file_info, validate_component};
 use serde_json::{Value, json};
@@ -43,10 +43,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 #[cfg(any(windows, test))]
 use tokio::time::timeout;
-#[cfg(windows)]
 type PathGuard = Directory;
-#[cfg(unix)]
-type PathGuard = ();
 
 #[cfg(unix)]
 const UNIX_SHELL_ENVIRONMENT: &[&str] = &[
@@ -236,6 +233,8 @@ pub struct ToolHost {
     root: PathBuf,
     directory: Dir,
     root_guard: Arc<Directory>,
+    exclusion: Option<Arc<DirectoryExclusion>>,
+    root_excluded: bool,
     hooks: Arc<HookHost>,
     permissions: Arc<PermissionService>,
     checkpoints: Option<Arc<CheckpointStore>>,
@@ -371,6 +370,8 @@ impl ToolHost {
             hooks: Arc::new(HookHost::new(root_guard.clone(), config.hooks.clone())),
             root_guard,
             permissions,
+            exclusion: None,
+            root_excluded: false,
             checkpoints: None,
             instruction_gate: None,
             skill_gate: None,
@@ -384,6 +385,27 @@ impl ToolHost {
             web_fetch_test_route: None,
             shells: ShellRegistry::new(),
         })
+    }
+
+    /// Protect a retained private directory from all native file tools.
+    pub fn with_directory_exclusion(mut self, exclusion: Arc<DirectoryExclusion>) -> Result<Self> {
+        self.root_excluded = exclusion.excludes_directory(&self.root_guard)?;
+        self.exclusion = Some(exclusion);
+        Ok(self)
+    }
+
+    pub fn directory_exclusion(&self) -> Option<&Arc<DirectoryExclusion>> {
+        self.exclusion.as_ref()
+    }
+
+    fn check_exclusion(&self, path: &Path) -> Result<()> {
+        if let Some(exclusion) = &self.exclusion {
+            ensure!(
+                !exclusion.excludes_path(path)?,
+                "private state path is protected"
+            );
+        }
+        Ok(())
     }
 
     /// The lifecycle hook authority bound to this host's retained workspace.
@@ -666,9 +688,10 @@ impl ToolHost {
             skill.parameters["properties"]["reference"] = json!({"type":"string"});
             specs.push(skill);
         }
-        if self
-            .permissions
-            .advertises(&PermissionSelector::native(NativeTool::FileRead))
+        if !self.root_excluded
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::FileRead))
         {
             let mut file_read = spec(
                 "file_read",
@@ -682,9 +705,10 @@ impl ToolHost {
                 json!({"type":"integer","minimum":1,"maximum":10000,"default":200});
             specs.push(file_read);
         }
-        if self
-            .permissions
-            .advertises(&PermissionSelector::native(NativeTool::FileList))
+        if !self.root_excluded
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::FileList))
         {
             specs.push(spec(
                 "file_list",
@@ -693,9 +717,10 @@ impl ToolHost {
                 &[],
             ));
         }
-        if self
-            .permissions
-            .advertises(&PermissionSelector::native(NativeTool::Grep))
+        if !self.root_excluded
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::Grep))
         {
             let mut grep = spec(
                 "grep",
@@ -710,9 +735,10 @@ impl ToolHost {
                 json!({"type":"boolean","default":false});
             specs.push(grep);
         }
-        if self
-            .permissions
-            .advertises(&PermissionSelector::native(NativeTool::Glob))
+        if !self.root_excluded
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::Glob))
         {
             let mut glob = spec(
                 "glob",
@@ -727,9 +753,10 @@ impl ToolHost {
                 json!({"type":"boolean","default":false});
             specs.push(glob);
         }
-        if self
-            .permissions
-            .advertises(&PermissionSelector::native(NativeTool::FileWrite))
+        if !self.root_excluded
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::FileWrite))
         {
             specs.push(spec("file_write", "Create or replace a project file. Parent directories must exist. Instruction/config/memory paths are protected.", &["path", "content"], &["path", "content"]));
             let mut edit = spec(
@@ -741,9 +768,10 @@ impl ToolHost {
             edit.parameters["properties"]["hunks"] = json!({"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"before":{"type":"string"},"old":{"type":"string"},"after":{"type":"string"},"replacement":{"type":"string"}},"required":["before","old","after","replacement"],"additionalProperties":false}});
             specs.push(edit);
         }
-        if self
-            .permissions
-            .advertises(&PermissionSelector::native(NativeTool::FileDelete))
+        if !self.root_excluded
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::FileDelete))
         {
             specs.push(spec(
                 "file_delete",
@@ -1393,7 +1421,12 @@ impl ToolHost {
                     for entry in directory.entries()? {
                         let entry = entry?;
                         let name = entry.file_name().to_string_lossy().to_string();
-                        if protected_component(&name, false) || entry.file_type()?.is_symlink() {
+                        if protected_component(&name, false)
+                            || entry.file_type()?.is_symlink()
+                            || self
+                                .check_exclusion(&self.root.join(input_path).join(&name))
+                                .is_err()
+                        {
                             continue;
                         }
                         entries.insert(
@@ -1562,6 +1595,14 @@ impl ToolHost {
                 options.read(true).follow(FollowSymlinks::No);
                 let mut file = directory.open_with(path, &options)?;
                 let metadata = file.metadata()?;
+                #[cfg(unix)]
+                {
+                    use cap_std::fs::MetadataExt;
+                    if metadata.nlink() != 1 {
+                        omitted.protected_or_linked += 1;
+                        continue;
+                    }
+                }
                 if !metadata.is_file() || metadata.len() > MAX_SEARCH_FILE_BYTES {
                     omitted.large_or_non_file += 1;
                     continue;
@@ -1703,6 +1744,10 @@ impl ToolHost {
             // `.gitignore` policy to be useful to native search.
             .require_git(false)
             .threads(1);
+        if let Some(exclusion) = self.exclusion.clone() {
+            walker
+                .filter_entry(move |entry| !exclusion.excludes_path(entry.path()).unwrap_or(true));
+        }
         let overrides = if let Some(pattern) = pattern {
             let mut overrides = OverrideBuilder::new(&self.root);
             overrides.add(pattern).context("glob pattern is invalid")?;
@@ -1955,6 +2000,7 @@ impl ToolHost {
                 _ => bail!("tool path cannot traverse outside the project root"),
             }
         }
+        self.check_exclusion(&self.root.join(path))?;
         let mut directory = self.directory.try_clone()?;
         let final_name = PathBuf::from(components.pop().unwrap_or(std::ffi::OsStr::new(".")));
         #[cfg(windows)]
@@ -1971,7 +2017,23 @@ impl ToolHost {
             guard
         };
         #[cfg(unix)]
-        let guard = ();
+        let guard = {
+            let parent = components
+                .iter()
+                .fold(self.root.clone(), |path, component| path.join(component));
+            let guard = Directory::open(&parent, Privacy::Inherited, NameRetention::Pinned)?;
+            ensure!(
+                guard.is_within(&self.root_guard)?,
+                "tool parent is outside the retained project root"
+            );
+            guard
+        };
+        if let Some(exclusion) = &self.exclusion {
+            ensure!(
+                !exclusion.excludes_directory(&guard)?,
+                "private state path is protected"
+            );
+        }
         for component in components {
             directory = directory.open_dir_nofollow(component)?;
         }
@@ -1981,6 +2043,14 @@ impl ToolHost {
                     !metadata.is_symlink(),
                     "symlink paths are not permitted by file tools"
                 );
+                #[cfg(unix)]
+                if metadata.is_file() {
+                    use cap_std::fs::MetadataExt;
+                    ensure!(
+                        metadata.nlink() == 1,
+                        "hard-linked files are not accessible through file tools"
+                    );
+                }
                 #[cfg(windows)]
                 self.check_expanded_names(&guard.path().join(&final_name), writing)?;
                 #[cfg(windows)]
@@ -1993,6 +2063,7 @@ impl ToolHost {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        guard.verify_handle(&directory.try_clone()?.into_std_file())?;
         Ok((directory, final_name, guard))
     }
 
@@ -4895,6 +4966,131 @@ mod tests {
         );
         assert!(!root.path().join("x").exists());
         assert!(ToolHost::new(&root.path().join("does-not-exist"), &Config::default()).is_err());
+    }
+
+    #[tokio::test]
+    async fn private_state_is_excluded_from_native_file_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let private = root.path().join("private-state");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(private.join("secret.txt"), "private needle").unwrap();
+        std::fs::write(root.path().join("public.txt"), "public needle").unwrap();
+        let exclusion = Arc::new(DirectoryExclusion::new(&private).unwrap());
+        let host = ToolHost::new(
+            root.path(),
+            &Config {
+                allow_write: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .with_directory_exclusion(exclusion.clone())
+        .unwrap();
+        for (tool, args) in [
+            ("file_read", json!({"path":"private-state/secret.txt"})),
+            ("file_list", json!({"path":"private-state"})),
+            (
+                "file_write",
+                json!({"path":"private-state/new.txt", "content":"bad"}),
+            ),
+            ("file_delete", json!({"path":"private-state/secret.txt"})),
+            (
+                "grep",
+                json!({"path":"private-state", "pattern":"needle", "include_hidden":true, "include_ignored":true}),
+            ),
+            (
+                "glob",
+                json!({"path":"private-state", "pattern":"**", "include_hidden":true, "include_ignored":true}),
+            ),
+        ] {
+            assert!(
+                host.execute(tool, args).await.is_err(),
+                "{tool} admitted private state"
+            );
+        }
+        let listed = host.execute("file_list", json!({})).await.unwrap();
+        assert!(!listed.contains("private-state"));
+        for (tool, args) in [
+            (
+                "grep",
+                json!({"pattern":"needle", "include_hidden":true, "include_ignored":true}),
+            ),
+            (
+                "glob",
+                json!({"pattern":"**", "include_hidden":true, "include_ignored":true}),
+            ),
+        ] {
+            let output = host.execute(tool, args).await.unwrap();
+            assert!(output.contains("public.txt"));
+            assert!(!output.contains("private-state"));
+        }
+        let context = ToolInvocationContext {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            actor_id: "actor".into(),
+            invocation_id: "invocation".into(),
+            call_id: "call".into(),
+        };
+        assert!(matches!(
+            host.prepare_parallel_read(
+                "file_read",
+                json!({"path":"private-state/secret.txt"}),
+                context.clone()
+            )
+            .await,
+            ParallelReadAdmission::Serial
+        ));
+        let host = Arc::new(host);
+        let ParallelReadAdmission::Ready(list) = host
+            .prepare_parallel_read("file_list", json!({}), context)
+            .await
+        else {
+            panic!("public listing should admit a prepared read");
+        };
+        let listed = list
+            .execute(host, ParallelReadCancellation::default())
+            .await
+            .result
+            .unwrap();
+        assert!(listed.contains("public.txt"));
+        assert!(!listed.contains("private-state"));
+        let private_host = ToolHost::new(&private, &Config::default())
+            .unwrap()
+            .with_directory_exclusion(exclusion)
+            .unwrap();
+        let specs = private_host.specs().await.unwrap();
+        assert!(!specs.iter().any(|spec| matches!(
+            spec.name.as_str(),
+            "file_read"
+                | "file_list"
+                | "file_write"
+                | "file_edit"
+                | "file_delete"
+                | "grep"
+                | "glob"
+        )));
+        assert!(
+            private_host
+                .execute("file_read", json!({"path":"secret.txt"}))
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn serial_grep_never_reads_hard_linked_files() {
+        let root = tempfile::tempdir().unwrap();
+        let private = tempfile::tempdir().unwrap();
+        std::fs::write(private.path().join("secret"), "unique-private-needle").unwrap();
+        std::fs::hard_link(private.path().join("secret"), root.path().join("alias.txt")).unwrap();
+        let host = ToolHost::new(root.path(), &Config::default()).unwrap();
+        let output = host
+            .execute("grep", json!({"pattern":"unique-private-needle"}))
+            .await
+            .unwrap();
+        assert!(!output.contains("unique-private-needle"));
+        assert!(!output.contains("alias.txt"));
     }
 
     #[cfg(unix)]
