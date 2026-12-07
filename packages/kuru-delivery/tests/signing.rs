@@ -245,6 +245,52 @@ async fn notarization_script_accepts_only_accepted_results_and_cleans_every_temp
 set -euo pipefail
 printf '%s\n' "$1" >> "$KURU_FAKE_SIGNING_LOG"
 case "$1" in
+  list-keychains)
+    test "$2" = '-d'
+    test "$3" = 'user'
+    if [ "$#" = 3 ]; then
+      test ! -f "$KURU_FAKE_KEYCHAIN_PATH"
+      printf '    "%s"\n' '/fixture/login keychain-db' '/fixture/other.keychain-db'
+    else
+      test "$4" = '-s'
+      if [ "$#" = 7 ]; then
+        test "$5" = "$(cat "$KURU_FAKE_KEYCHAIN_PATH")"
+        test "$6" = '/fixture/login keychain-db'
+        test "$7" = '/fixture/other.keychain-db'
+        printf '%s\n' 'search-list:prepend' >> "$KURU_FAKE_SIGNING_LOG"
+      else
+        test "$#" = 6
+        test "$5" = '/fixture/login keychain-db'
+        test "$6" = '/fixture/other.keychain-db'
+        printf '%s\n' 'search-list:restore' >> "$KURU_FAKE_SIGNING_LOG"
+      fi
+    fi
+    ;;
+  find-identity)
+    if [ "$#" = 4 ]; then
+      test "$2" = '-p'
+      test "$3" = 'codesigning'
+      test "$4" = "$(cat "$KURU_FAKE_KEYCHAIN_PATH")"
+      test "$KURU_FAKE_NOTARY_RESULT" = absent || test "$KURU_FAKE_NOTARY_RESULT" = ambiguous
+      exit 0
+    fi
+    test "$#" = 5
+    test "$2" = '-v'
+    test "$3" = '-p'
+    test "$4" = 'codesigning'
+    test "$5" = "$(cat "$KURU_FAKE_KEYCHAIN_PATH")"
+    case "$KURU_FAKE_NOTARY_RESULT" in
+      absent)
+        printf '%s\n' '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: Fixture (ABCDEFGHIJ) extra"' '     1 valid identities found'
+        ;;
+      ambiguous)
+        printf '%s\n' '  1) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: Fixture (ABCDEFGHIJ)"' '  2) ABCDEF0123456789ABCDEF0123456789ABCDEF01 "Developer ID Application: Fixture (ABCDEFGHIJ)"' '     2 valid identities found'
+        ;;
+      *)
+        printf '%s\n' '  1) ABCDEF0123456789ABCDEF0123456789ABCDEF01 "Developer ID Application: Other (ABCDEFGHIJ)"' '  2) 0123456789ABCDEF0123456789ABCDEF01234567 "Developer ID Application: Fixture (ABCDEFGHIJ)"' '     2 valid identities found'
+        ;;
+    esac
+    ;;
   create-keychain)
     printf '%s\n' "$4" > "$KURU_FAKE_KEYCHAIN_PATH"
     printf '%s' 'fixture keychain marker' > "$4"
@@ -268,6 +314,10 @@ case "$1" in
     test "$2" = '--options'
     test "$3" = 'runtime'
     test "$4" = '--timestamp'
+    test "$5" = '--keychain'
+    test "$6" = "$(cat "$KURU_FAKE_KEYCHAIN_PATH")"
+    test "$7" = '--sign'
+    test "$8" = '0123456789ABCDEF0123456789ABCDEF01234567'
     test "${!#}" = "$KURU_SIGNING_BINARY"
     printf '%s' 'fake signed executable' > "$KURU_SIGNING_BINARY"
     ;;
@@ -320,7 +370,14 @@ esac
     let identity = files::identity(&source);
     let sentinel = root.path().join("unrelated file");
     fs::write(&sentinel, b"unrelated original").unwrap();
-    for result in ["Accepted", "Invalid", "malformed", "nonzero"] {
+    for result in [
+        "Accepted",
+        "Invalid",
+        "malformed",
+        "nonzero",
+        "absent",
+        "ambiguous",
+    ] {
         let fixture = root.path().join(result);
         let directory = Directory::ensure_private(&fixture).unwrap();
         let scratch = directory
@@ -365,19 +422,30 @@ esac
             assert_eq!(output.status.code(), Some(42));
         }
         let observed = fs::read_to_string(&log).unwrap();
-        assert_eq!(
-            observed.lines().collect::<Vec<_>>(),
-            [
-                "create-keychain",
-                "unlock-keychain",
-                "import",
-                "set-key-partition-list",
+        let mut expected = vec![
+            "list-keychains",
+            "create-keychain",
+            "unlock-keychain",
+            "import",
+            "set-key-partition-list",
+            "list-keychains",
+            "search-list:prepend",
+            "find-identity",
+        ];
+        if !matches!(result, "absent" | "ambiguous") {
+            expected.extend([
                 "codesign:--force",
                 "codesign:--verify",
                 "ditto",
                 "notarytool",
-                "delete-keychain"
-            ],
+            ]);
+        } else {
+            expected.push("find-identity");
+        }
+        expected.extend(["list-keychains", "search-list:restore", "delete-keychain"]);
+        assert_eq!(
+            observed.lines().collect::<Vec<_>>(),
+            expected,
             "{result} skipped signing or cleanup"
         );
         let keychain = fs::read_to_string(&keychain_path).unwrap();
@@ -389,7 +457,12 @@ esac
             "{result} retained private key material"
         );
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 0);
-        assert_eq!(fs::read(&signed).unwrap(), b"fake signed executable");
+        let expected_bytes: &[u8] = if matches!(result, "absent" | "ambiguous") {
+            original
+        } else {
+            b"fake signed executable"
+        };
+        assert_eq!(fs::read(&signed).unwrap(), expected_bytes);
         assert_eq!(fs::read(&source).unwrap(), original);
         assert_eq!(fs::read(&link).unwrap(), original);
         assert_eq!(files::identity(&source), identity);
