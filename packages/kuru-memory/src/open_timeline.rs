@@ -527,7 +527,10 @@ pub(crate) mod hold {
         sys::stat::Mode,
     };
     use std::{
-        os::{fd::AsFd as _, unix::fs::FileTypeExt as _},
+        os::{
+            fd::{AsFd as _, OwnedFd},
+            unix::fs::FileTypeExt as _,
+        },
         path::{Path, PathBuf},
         sync::{
             OnceLock,
@@ -585,6 +588,18 @@ pub(crate) mod hold {
             Mode::empty(),
         )
         .context("open the release fifo")?;
+        // The activity publisher must keep running while the owner is held.
+        // In particular, this worker may hold a wake in its local LIFO slot.
+        if tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+            runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        }) {
+            tokio::task::block_in_place(|| wait_for_release(release))
+        } else {
+            wait_for_release(release)
+        }
+    }
+
+    fn wait_for_release(release: OwnedFd) -> Result<()> {
         let deadline = Instant::now() + LIMIT;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
