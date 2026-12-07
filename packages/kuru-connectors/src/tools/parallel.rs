@@ -457,6 +457,12 @@ impl ToolHost {
             parent.is_within(&self.root_guard)?,
             "prepared file parent is outside the retained project root"
         );
+        if let Some(exclusion) = &self.exclusion {
+            anyhow::ensure!(
+                !exclusion.excludes_directory(&parent)?,
+                "private state path is protected"
+            );
+        }
         let file = parent.read(&name)?;
         Ok(CapturedFile {
             target: target.clone(),
@@ -480,6 +486,12 @@ impl ToolHost {
             directory.is_within(&self.root_guard)?,
             "prepared directory is outside the retained project root"
         );
+        if let Some(exclusion) = &self.exclusion {
+            anyhow::ensure!(
+                !exclusion.excludes_directory(&directory)?,
+                "private state path is protected"
+            );
+        }
         Ok(CapturedDirectory {
             target: target.clone(),
             directory,

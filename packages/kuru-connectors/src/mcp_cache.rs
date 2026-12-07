@@ -13,7 +13,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kuru_core::ManifestDigest;
-use kuru_platform::fs::{Directory, NameRetention, Privacy, Publication, regular_file_info};
+use kuru_platform::fs::{
+    Directory, DirectoryExclusion, NameRetention, Privacy, Publication, regular_file_info,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -47,6 +49,7 @@ struct CatalogRecord {
 /// authority digest are checked again on every operation.
 pub struct McpCatalogStore {
     data: PathBuf,
+    exclusion: Option<Arc<DirectoryExclusion>>,
     root: Arc<Directory>,
     project_identity: [u8; 24],
     authority: [u8; 32],
@@ -55,9 +58,27 @@ pub struct McpCatalogStore {
 
 impl McpCatalogStore {
     pub fn new(data: &Path, root: Arc<Directory>, authority: ManifestDigest) -> Result<Self> {
+        Self::new_inner(data, root, authority, None)
+    }
+
+    pub fn new_excluding(
+        root: Arc<Directory>,
+        authority: ManifestDigest,
+        exclusion: Arc<DirectoryExclusion>,
+    ) -> Result<Self> {
+        let data = exclusion.path().to_owned();
+        Self::new_inner(&data, root, authority, Some(exclusion))
+    }
+
+    fn new_inner(
+        data: &Path,
+        root: Arc<Directory>,
+        authority: ManifestDigest,
+        exclusion: Option<Arc<DirectoryExclusion>>,
+    ) -> Result<Self> {
         root.revalidate()?;
         match Directory::open(data, Privacy::OwnerOnly, NameRetention::Movable) {
-            Ok(existing) => ensure_outside_root(&existing, &root)?,
+            Ok(existing) => check_state_directory(&existing, &root, exclusion.as_deref())?,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(error).context("open private MCP catalog data directory");
@@ -67,6 +88,7 @@ impl McpCatalogStore {
         let project = hex(&digest);
         Ok(Self {
             data: data.to_path_buf(),
+            exclusion,
             project_identity: root.identity().to_bytes(),
             root,
             authority: authority.as_bytes(),
@@ -222,7 +244,7 @@ impl McpCatalogStore {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("open private MCP catalog data directory"),
         };
-        ensure_outside_root(&data, &self.root)?;
+        check_state_directory(&data, &self.root, self.exclusion.as_deref())?;
         match Directory::open(
             &data.path().join(&self.directory_name),
             Privacy::OwnerOnly,
@@ -237,7 +259,7 @@ impl McpCatalogStore {
     fn create_directory(&self) -> Result<Directory> {
         let data = Directory::ensure_private(&self.data)
             .context("MCP catalog data directory is not owner-private")?;
-        ensure_outside_root(&data, &self.root)?;
+        check_state_directory(&data, &self.root, self.exclusion.as_deref())?;
         let name = OsStr::new(&self.directory_name);
         match data.create_private_directory(name) {
             Ok(directory) => Ok(directory),
@@ -266,7 +288,14 @@ fn names(alias: &str) -> Names {
     }
 }
 
-pub(crate) fn ensure_outside_root(data: &Directory, root: &Directory) -> Result<()> {
+pub(crate) fn check_state_directory(
+    data: &Directory,
+    root: &Directory,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<()> {
+    if let Some(exclusion) = exclusion {
+        return Ok(exclusion.verify_directory(data)?);
+    }
     ensure!(
         !data.is_within(root)? && !root.is_within(data)?,
         "MCP catalog data directory overlaps the workspace"

@@ -63,13 +63,16 @@ pub use permissions::{
     PermissionBinding, PermissionDisplay, PermissionGrantStore, PermissionInvocation,
     PermissionOutcome, PermissionService, PersistentGrant,
 };
-#[cfg(feature = "test-support")]
-pub use providers::subscription_canary_test_endpoint;
 pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, ContextPrefixEstimate,
     DemoProvider, Provider, ProviderEvent, ProviderFailureKind, ProviderReasoningSummary,
     ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
-    discover_subscription_models, largest_fitting_context_prefix, provider, subscription_canary,
+    discover_subscription_models, largest_fitting_context_prefix, provider,
+    provider_for_private_state, subscription_canary, subscription_canary_with_auth,
+};
+#[cfg(feature = "test-support")]
+pub use providers::{
+    subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint,
 };
 pub use redaction::{
     ProjectionError, json as project_json, text as project_text, truncate_tool_output,

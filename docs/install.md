@@ -166,6 +166,11 @@ manager and run `kuru --provider responses --model MODEL_ID`. Provider selection
 stays explicit. See [authentication configuration](configuration.md#authentication)
 for storage overrides and migration from the removed `codex_command` setting.
 
+Kuru opens in the current directory, or in the directory selected with `-C`.
+Built-in file tools and automatic configuration and prompt discovery exclude
+Kuru's private data directory. See
+[storage and authority](configuration.md#storage-and-authority).
+
 ## Supported platforms
 
 | System | Architecture | Target |

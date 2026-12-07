@@ -87,7 +87,8 @@ impl InstructionGate for NestedInstructionGate {
             !source_paths.is_empty(),
             "nested instruction manifest lacks a source set"
         );
-        let store = ApprovalStore::new(&self.data, &self.root);
+        let store = ApprovalStore::new(&self.data, &self.root)
+            .with_exclusion(self.base.directory_exclusion().map(Arc::as_ref));
         let (state, reviewed) =
             store.inspect_nested(self.base.manifest(), snapshot.manifest(), &source_paths);
         let answer = if state == ApprovalState::Matching {
@@ -160,7 +161,8 @@ impl SkillGate for NestedInstructionGate {
                 !source_paths.is_empty(),
                 "selected project skill has no source set"
             );
-            let store = ApprovalStore::new(&self.data, &self.root);
+            let store = ApprovalStore::new(&self.data, &self.root)
+                .with_exclusion(self.base.directory_exclusion().map(Arc::as_ref));
             let (state, reviewed) =
                 store.inspect_nested(self.base.manifest(), snapshot.manifest(), &source_paths);
             let answer = if state == ApprovalState::Matching {
@@ -226,7 +228,8 @@ impl InstructionActivation for ProposedActivation {
         self.snapshot.revalidate_nested_directories()?;
         self.snapshot.revalidate_selected_skill_sources()?;
         if let Some(reviewed) = &self.reviewed {
-            let store = ApprovalStore::new(&self.data, &self.root);
+            let store = ApprovalStore::new(&self.data, &self.root)
+                .with_exclusion(self.base.directory_exclusion().map(Arc::as_ref));
             // A read failure is not evidence of a change: report it as itself.
             let current = store
                 .generation_is_current(reviewed)
@@ -237,15 +240,17 @@ impl InstructionActivation for ProposedActivation {
             );
         }
         if self.persist {
-            ApprovalStore::new(&self.data, &self.root).approve_nested(
-                self.base.manifest(),
-                self.snapshot.manifest(),
-                &self.source_paths,
-                self.reviewed
-                    .as_ref()
-                    .expect("persistent review carries an approval generation"),
-                ApprovalMethod::InteractiveTui,
-            )?;
+            ApprovalStore::new(&self.data, &self.root)
+                .with_exclusion(self.base.directory_exclusion().map(Arc::as_ref))
+                .approve_nested(
+                    self.base.manifest(),
+                    self.snapshot.manifest(),
+                    &self.source_paths,
+                    self.reviewed
+                        .as_ref()
+                        .expect("persistent review carries an approval generation"),
+                    ApprovalMethod::InteractiveTui,
+                )?;
         }
         let instructions = self.snapshot.instructions().to_owned();
         active.value = self.snapshot;

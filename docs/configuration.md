@@ -582,8 +582,7 @@ authorization. No Codex executable or app-server is required.
 
 Kuru keeps its credentials in the private `auth/openai` directory under the
 [data directory](#storage-and-authority). Use the same `--data-dir` or
-`KURU_DATA_DIR` selection for login and subsequent commands. The auth store
-must be outside the project tool root. Kuru never imports another application's
+`KURU_DATA_DIR` selection for login and subsequent commands. Workspace file tools exclude the auth store. Kuru never imports another application's
 credential store, and tokens do not belong in TOML or project files.
 
 `kuru auth` prints redacted local status without creating credentials or opening
@@ -659,7 +658,7 @@ permission rules can then ask or deny individual calls. Kuru's built-in
 does not replace the separate trust check before MCP startup.
 
 Successful discovery writes bounded, versioned metadata to Kuru's owner-private
-data directory outside the workspace. When a later live discovery fails, a valid
+data directory. When a later live discovery fails, a valid
 entry may appear as **stale** for inspection, but it never creates a route,
 establishes availability, or grants a call. Cache state is bound to the exact
 workspace authority, alias, endpoint, filters, header references, and resolved
@@ -690,8 +689,14 @@ Windows, memory and engine caches require local volumes with persistent ACLs;
 UNC shares and device paths are not supported state locations. An OS writer lock
 prevents competing Kuru processes from overwriting the same project topology;
 session listing remains available without a writer lock. Restrict access to the
-user data directory as you would a chat transcript. They are not included in
-source control and should never be exposed as a tool root.
+user data directory as you would a chat transcript. Keep it out of source control.
+
+Kuru uses the current directory, or the directory selected with `-C`, as the
+workspace. Built-in file tools and automatic configuration and prompt discovery
+exclude the private data directory wherever it is located. If you open Kuru
+from within that directory, conversations and memory still work and the native
+file tools are unavailable. Shell commands run with your normal operating-system
+permissions.
 
 Kuru includes its pinned full-Dolt engine and licenses in the executable. First
 memory use verifies and extracts them locally; later runs reuse the verified
