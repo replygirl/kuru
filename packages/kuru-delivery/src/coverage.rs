@@ -3586,12 +3586,21 @@ mod tests {
     #[tokio::test]
     async fn unix_group_observes_presence_only_after_reaping_its_root() {
         let mut process = GroupProcess::spawn(
-            group_command("tail -f /dev/null & wait"),
+            // The root must stay alive independently if its child dies first.
+            // Report readiness after spawning the child, then replace the shell
+            // with a second blocking group member until termination.
+            group_command("tail -f /dev/null & printf 'ready\\n'; exec tail -f /dev/null"),
             GROUP_STDIO,
             GROUP_BOUND,
         )
         .unwrap();
-        let _output = process.take_stdout().unwrap();
+        let output = process.take_stdout().unwrap();
+        let mut lines = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(output));
+        let ready = tokio::time::timeout(GROUP_BOUND, lines.next_line())
+            .await
+            .expect("group fixture did not report readiness")
+            .expect("read group fixture readiness");
+        assert_eq!(ready.as_deref(), Some("ready"));
         let error = process.wait(Duration::from_millis(100)).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert_eq!(process.sample().as_deref(), Some("root_state=Running"));
