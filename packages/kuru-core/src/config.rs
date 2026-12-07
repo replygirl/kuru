@@ -3646,6 +3646,62 @@ mod directory_exclusion_tests {
     }
 
     #[test]
+    fn scoped_snapshot_revalidates_only_ordinary_nested_sources() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let private = workspace.join(".kuru");
+        let allowed = workspace.join("src");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::create_dir(&allowed).unwrap();
+        std::fs::write(private.join("AGENTS.md"), "private instruction marker\n").unwrap();
+        std::fs::write(allowed.join("AGENTS.md"), "ordinary instruction marker\n").unwrap();
+        let local = private.join("config.local.toml");
+        let local_config = "model = 'private-local-marker'\n";
+        std::fs::write(&local, local_config).unwrap();
+
+        let snapshot = ConfigSnapshot::parse_with_sources_excluding(
+            None,
+            None,
+            &workspace,
+            Some((&local, local_config)),
+            None,
+            None,
+            &[],
+            InvocationOverrides::default(),
+            Arc::new(DirectoryExclusion::new(&private).unwrap()),
+        )
+        .unwrap();
+        assert!(
+            !snapshot
+                .snapshot_toml()
+                .unwrap()
+                .contains("private-local-marker")
+        );
+        let directories = [PathBuf::from("src"), PathBuf::from(".kuru")];
+        let (selected, changed) = snapshot.with_nested_directories(&directories).unwrap();
+        assert!(changed);
+        assert!(
+            selected
+                .instructions()
+                .contains("ordinary instruction marker")
+        );
+        assert!(
+            !selected
+                .instructions()
+                .contains("private instruction marker")
+        );
+
+        let (selected_again, changed) = selected.with_nested_directories(&directories).unwrap();
+        assert!(!changed);
+        assert_eq!(selected_again.instructions(), selected.instructions());
+        selected_again.revalidate_nested_directories().unwrap();
+
+        std::fs::rename(&private, workspace.join("old-private")).unwrap();
+        std::fs::create_dir(&private).unwrap();
+        assert!(selected_again.revalidate_nested_directories().is_err());
+    }
+
+    #[test]
     fn private_project_config_commands_and_skills_are_omitted() {
         let temporary = tempfile::tempdir().unwrap();
         let workspace = temporary.path().join("workspace");

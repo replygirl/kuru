@@ -182,6 +182,31 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn checks_a_volume_root_and_refuses_ambiguous_spellings() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let path = root.path().join("state");
+        let exclusion = DirectoryExclusion::new(&path)?;
+        let volume = root.path().ancestors().last().unwrap();
+        assert!(!exclusion.excludes_path(volume)?);
+        assert_eq!(
+            exclusion
+                .excludes_path(Path::new("state"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+        );
+        assert_eq!(
+            DirectoryExclusion::new(&root.path().join("child").join("..").join("state"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+        );
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
     fn reserves_missing_data_then_binds_the_directory() -> io::Result<()> {
         let temporary = tempfile::tempdir()?;
         let workspace =

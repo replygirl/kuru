@@ -261,10 +261,73 @@ fn classify_error(error: anyhow::Error) -> Failure {
         .unwrap_or(Failure::Unverified("provider_operation_unavailable"))
 }
 
-#[cfg(all(test, feature = "test-support"))]
-mod test_endpoint_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
 
+    fn assert_unverified(report: &CanaryReport, reason: &str) {
+        assert_eq!(report.state, CanaryState::Unverified);
+        assert_eq!(report.reason, Some(reason));
+        assert_eq!(report.incompatibility, None);
+        assert!(report.observed.is_empty());
+        assert_eq!(report.unobserved.as_slice(), &CanaryStage::ALL);
+    }
+
+    #[tokio::test]
+    async fn subscription_canary_requires_credentials_before_observing_the_provider() -> Result<()>
+    {
+        let fixture = tempfile::tempdir()?;
+        let workspace = fixture.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let data = fixture.path().join("data");
+        let report = subscription_canary(&data, &workspace, "model").await;
+        assert_unverified(&report, "credentials_unavailable");
+        assert!(!data.exists());
+
+        let auth = AuthManager::new("relative-data".into(), workspace, None);
+        assert!(auth.is_err());
+        assert_unverified(
+            &subscription_canary_with_auth(auth, "model").await,
+            "credentials_unavailable",
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn fixture_canary_checks_the_endpoint_then_credentials_without_creating_state()
+    -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let workspace = fixture.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let data = fixture.path().join("data");
+        let loopback = "http://127.0.0.1:1";
+        let report = subscription_canary_test_endpoint(&data, &workspace, "model", loopback).await;
+        assert_unverified(&report, "credentials_unavailable");
+
+        for endpoint in [
+            "invalid URL",
+            "http://192.0.2.1:1",
+            "http://127.0.0.1:1/path",
+        ] {
+            let auth = AuthManager::new(data.clone(), workspace.clone(), None);
+            assert!(auth.is_ok());
+            assert_unverified(
+                &subscription_canary_with_auth_test_endpoint(auth, "model", endpoint).await,
+                "test_endpoint_rejected",
+            );
+        }
+        let auth = AuthManager::new("relative-data".into(), workspace, None);
+        assert!(auth.is_err());
+        assert_unverified(
+            &subscription_canary_with_auth_test_endpoint(auth, "model", loopback).await,
+            "credentials_unavailable",
+        );
+        assert!(!data.exists());
+        Ok(())
+    }
+
+    #[cfg(feature = "test-support")]
     #[test]
     fn fixture_endpoint_requires_numeric_http_loopback() {
         for endpoint in [
