@@ -209,7 +209,7 @@ fn open_source(data_dir: &Path, deadline: Instant) -> Result<Option<(SourcePins,
     }
     let pins = SourcePins::new(data_dir)?;
     let source = pins.parent.path().join("memory.sqlite3");
-    let source = Connection::open_with_flags(
+    let mut source = Connection::open_with_flags(
         source,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
