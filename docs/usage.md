@@ -315,7 +315,7 @@ uses your process permissions; it is not a sandbox. See
 rules, grant lifetimes and deny precedence.
 
 Native `file_write`, `file_edit`, and `file_delete` keep private, project-bound
-before/after checkpoints outside the tool root. `file_edit` applies 1–64 ordered
+before/after checkpoints in the private data directory. `file_edit` applies 1–64 ordered
 exact-context hunks to one UTF-8 source capture; stale, ambiguous, overlapping,
 or oversized edits change nothing. Each snapshot is capped at 2 MiB and the
 project checkpoint inventory at 128 MiB (including conservative retained-stage

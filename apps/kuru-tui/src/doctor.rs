@@ -1,12 +1,12 @@
 //! Fixed, bounded local observations for `kuru doctor`.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use anyhow::Result;
 use kuru_connectors::AuthManager;
 use kuru_core::{AuthorityClaimCategory, ConfigSnapshot, ProjectPreferences};
 use kuru_memory::{MemoryStore, OpenOptions, ProjectStructure};
-use kuru_platform::fs::Directory;
+use kuru_platform::fs::{Directory, DirectoryExclusion};
 use serde::Serialize;
 
 use crate::{
@@ -251,7 +251,11 @@ pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
         Ok(root) => root,
         Err(_) => return invocation_failure(json),
     };
-    run(cli, &cwd, &data, user.as_deref(), &root, json).await
+    let exclusion = match DirectoryExclusion::new(&data) {
+        Ok(exclusion) => Arc::new(exclusion),
+        Err(_) => return invocation_failure(json),
+    };
+    run(cli, user.as_deref(), &root, exclusion, json).await
 }
 
 fn invocation_failure(json: bool) -> Result<()> {
@@ -269,19 +273,18 @@ fn invocation_failure(json: bool) -> Result<()> {
     Err(DoctorExit(1).into())
 }
 
-pub(crate) async fn run(
+async fn run(
     cli: &Cli,
-    cwd: &Path,
-    data: &Path,
     user: Option<&Path>,
     root: &Directory,
+    exclusion: Arc<DirectoryExclusion>,
     json: bool,
 ) -> Result<()> {
     let mut checks = Vec::with_capacity(6);
-    let captured = capture_configuration(cli, user, root).await;
+    let captured = capture_configuration(cli, user, root, exclusion.clone()).await;
     match captured {
         Ok((snapshot, chatgpt_selected)) => {
-            checks.push(chatgpt_subscription(data, cwd, chatgpt_selected).await);
+            checks.push(chatgpt_subscription(exclusion.clone(), chatgpt_selected).await);
             if root.revalidate().is_err() {
                 checks.push(Finding::new(
                     CheckId::Configuration,
@@ -308,14 +311,14 @@ pub(crate) async fn run(
                     Condition::ConfigurationValid,
                     Action::None,
                 ));
-                let trust = workspace_trust(data, root, &snapshot);
+                let trust = workspace_trust(root, &snapshot, &exclusion);
                 let route_authorized = trust.route_authorized || cli.trust_workspace_once;
                 checks.push(trust.finding);
                 checks.push(responses_route(&snapshot, route_authorized));
             }
         }
         Err(ConfigurationFailure::Invalid) => {
-            checks.push(chatgpt_subscription(data, cwd, false).await);
+            checks.push(chatgpt_subscription(exclusion.clone(), false).await);
             checks.push(Finding::new(
                 CheckId::Configuration,
                 State::Problem,
@@ -336,7 +339,7 @@ pub(crate) async fn run(
             ));
         }
         Err(ConfigurationFailure::Unreadable) => {
-            checks.push(chatgpt_subscription(data, cwd, false).await);
+            checks.push(chatgpt_subscription(exclusion.clone(), false).await);
             checks.push(Finding::new(
                 CheckId::Configuration,
                 State::Unverified,
@@ -358,7 +361,7 @@ pub(crate) async fn run(
         }
     }
 
-    checks.push(memory(data, cwd).await);
+    checks.push(memory(&exclusion, root.path()).await);
     checks.push(if kuru_memory::provision::verify_embedded_asset().is_ok() {
         Finding::new(
             CheckId::EmbeddedEngine,
@@ -392,8 +395,9 @@ async fn capture_configuration(
     cli: &Cli,
     user: Option<&Path>,
     root: &Directory,
+    exclusion: Arc<DirectoryExclusion>,
 ) -> std::result::Result<(ConfigSnapshot, bool), ConfigurationFailure> {
-    let local = cli::discovered_local(root)
+    let local = cli::discovered_local(root, Some(&exclusion))
         .await
         .map_err(|_| ConfigurationFailure::Unreadable)?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(std::path::PathBuf::from);
@@ -401,7 +405,7 @@ async fn capture_configuration(
         .map(std::path::PathBuf::from)
         .or_else(cli::native_config_directory)
         .map(|path| path.join("kuru"));
-    let snapshot = ConfigSnapshot::parse_with_sources(
+    let snapshot = ConfigSnapshot::parse_with_sources_excluding(
         user,
         user_prompt_root.as_deref(),
         root.path(),
@@ -412,6 +416,7 @@ async fn capture_configuration(
         managed.as_deref(),
         &crate::commands::built_in_names(),
         cli::invocation_overrides(cli),
+        exclusion,
     )
     .map_err(classify_configuration_error)?;
     let config = snapshot
@@ -437,7 +442,11 @@ struct TrustObservation {
     route_authorized: bool,
 }
 
-fn workspace_trust(data: &Path, root: &Directory, snapshot: &ConfigSnapshot) -> TrustObservation {
+fn workspace_trust(
+    root: &Directory,
+    snapshot: &ConfigSnapshot,
+    exclusion: &DirectoryExclusion,
+) -> TrustObservation {
     let has_responses_claim = snapshot
         .manifest()
         .claims()
@@ -454,7 +463,10 @@ fn workspace_trust(data: &Path, root: &Directory, snapshot: &ConfigSnapshot) -> 
             route_authorized: !has_responses_claim,
         };
     }
-    match ApprovalStore::new(data, root).inspect(snapshot.manifest()) {
+    match ApprovalStore::new(exclusion.path(), root)
+        .with_exclusion(Some(exclusion))
+        .inspect(snapshot.manifest())
+    {
         ApprovalState::Matching => TrustObservation {
             finding: Finding::new(
                 CheckId::WorkspaceTrust,
@@ -553,8 +565,8 @@ fn responses_route(snapshot: &ConfigSnapshot, authorized: bool) -> Finding {
     }
 }
 
-async fn chatgpt_subscription(data: &Path, cwd: &Path, selected: bool) -> Finding {
-    let manager = match AuthManager::new(data.to_path_buf(), cwd.to_path_buf(), None) {
+async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool) -> Finding {
+    let manager = match AuthManager::for_private_state(exclusion, None) {
         Ok(manager) => manager,
         Err(_) => {
             return Finding::new(
@@ -593,8 +605,17 @@ async fn chatgpt_subscription(data: &Path, cwd: &Path, selected: bool) -> Findin
     }
 }
 
-async fn memory(data: &Path, cwd: &Path) -> Finding {
+async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
     let id = CheckId::Memory;
+    let data = exclusion.path();
+    if !matches!(exclusion.excludes_path(data), Ok(true)) {
+        return Finding::new(
+            id,
+            State::Unverified,
+            Condition::InspectionUnavailable,
+            Action::RetryInspection,
+        );
+    }
     let Ok(scope) = kuru_runtime::project_scope(cwd) else {
         return Finding::new(
             id,

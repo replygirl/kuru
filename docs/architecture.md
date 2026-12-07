@@ -124,7 +124,8 @@ history. Being a member of a relationship does not merge the members' private
 memories.
 
 Dolt persists namespaces in versioned transactions. Project identity derives from a
-canonical path hash; state lives in a user data location outside tool roots.
+canonical path hash. Workspace file tools and automatic configuration and prompt discovery exclude
+the private data directory.
 Jungian collective memory is project-scoped in v1. A future explicit policy can
 add cross-project scope without treating all user projects as one memory.
 

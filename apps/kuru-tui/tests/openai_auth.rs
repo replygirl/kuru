@@ -66,7 +66,7 @@ impl Environment {
 
 #[test]
 fn native_status_works_without_codex_and_does_not_create_memory_or_credentials() {
-    for kind in ["explicit", "xdg", "native"] {
+    for kind in ["explicit", "xdg", "native", "contained"] {
         let env = Environment::new();
         let mut command = env.command();
         let expected = match kind {
@@ -78,6 +78,10 @@ fn native_status_works_without_codex_and_does_not_create_memory_or_credentials()
             "xdg" => {
                 command.env("XDG_DATA_HOME", env.root.join("xdg"));
                 env.root.join("xdg/kuru")
+            }
+            "contained" => {
+                command.env("XDG_DATA_HOME", &env.project);
+                env.project.join("kuru")
             }
             _ => env.native_data(),
         };
@@ -145,18 +149,8 @@ fn status_reports_only_api_key_presence_and_never_exposes_the_key() {
 }
 
 #[test]
-fn authentication_rejects_workspace_state_and_removed_external_command_settings() {
+fn authentication_rejects_removed_external_command_settings() {
     let env = Environment::new();
-    let forbidden = env.project.join("state");
-    let output = env
-        .command()
-        .arg("--data-dir")
-        .arg(&forbidden)
-        .arg("auth")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(!forbidden.exists());
     let config = env.root.join("old-config.toml");
     fs::write(&config, "codex_command = 'untrusted-external-command'\n").unwrap();
     let output = env

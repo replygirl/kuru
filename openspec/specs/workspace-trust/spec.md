@@ -67,9 +67,10 @@ persistent approval; the stored claim digests are audit data and MUST NOT act as
 partial grants. A matching complete approval MAY satisfy a command's applicable
 claim subset, but any authority addition, removal or value change MUST
 invalidate the entire stored approval. Approval state MUST be checked, private,
-bounded, strict-schema, atomically updated outside tool roots and Dolt, and MUST
-NOT retain raw configuration values, instruction contents or redacted display
-strings. Approvals MUST NOT inherit to parent or child roots. Invalid, unsafe,
+bounded, strict-schema and atomically updated in the private data directory
+separate from Dolt. Native file tools and automatic workspace configuration and
+prompt capture MUST exclude the private data directory. Approval state MUST NOT
+retain raw configuration values, instruction contents or redacted display strings. Approvals MUST NOT inherit to parent or child roots. Invalid, unsafe,
 replaced, oversized, linked or uncertain approval state MUST fail closed before
 authority activation.
 
@@ -95,6 +96,10 @@ authority activation.
   a subset of its claims
 - **THEN** that command may use its subset without creating a narrower record
   or treating individual claim digests as grants.
+
+#### Scenario: Private state beneath the workspace
+- **WHEN** the workspace contains private Kuru data, including a path that could otherwise supply an automatic configuration or prompt source
+- **THEN** Kuru omits the private data path from native file operations and automatic source capture. Persistent approval remains bound to the selected workspace.
 
 ### Requirement: Command-specific workspace preflight
 

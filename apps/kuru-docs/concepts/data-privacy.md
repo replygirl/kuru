@@ -1,6 +1,6 @@
 # Data and privacy
 
-Kuru stores project memory and its ChatGPT sign-in separately beneath its local data directory. On macOS and Linux, the default is `~/.local/share/kuru` unless `XDG_DATA_HOME` is set. On Windows it is `%LOCALAPPDATA%\kuru`, falling back to `%USERPROFILE%\AppData\Local\kuru` when needed. `--data-dir` or `KURU_DATA_DIR` selects another location. Keep this directory private and outside the project tool root.
+Kuru stores project memory and its ChatGPT sign-in separately beneath its local data directory. On macOS and Linux, the default is `~/.local/share/kuru` unless `XDG_DATA_HOME` is set. On Windows it is `%LOCALAPPDATA%\kuru`, falling back to `%USERPROFILE%\AppData\Local\kuru` when needed. `--data-dir` or `KURU_DATA_DIR` selects another location. Keep this directory private. Built-in file tools and automatic configuration and prompt discovery exclude it.
 
 Each canonical project has its own managed memory beneath `memory/<project-hash>/`. The bundled Dolt runtime cache is under `tools/dolt` by default. Kuru's ChatGPT credentials are stored in its private `auth/openai` directory; this command-line integration does not import another application's credentials. The Responses route reads an API key from its configured environment variable and does not copy the key into this report.
 

@@ -6,6 +6,10 @@ use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+mod exclusion;
+
+pub use exclusion::DirectoryExclusion;
+
 #[cfg(unix)]
 #[path = "fs/unix.rs"]
 mod native;
@@ -293,6 +297,13 @@ enum OpenMode {
     Lock,
 }
 
+#[derive(Clone, Copy)]
+enum MissingDirectory {
+    Reject,
+    CreatePrivate,
+    RetainAncestor,
+}
+
 struct ObjectInfo {
     file: FileInfo,
     directory: bool,
@@ -438,19 +449,24 @@ fn single_link(info: FileInfo) -> io::Result<FileInfo> {
 
 impl Directory {
     pub fn open(path: &Path, privacy: Privacy, retention: NameRetention) -> io::Result<Self> {
-        Self::open_inner(path, privacy, retention, false)
+        Self::open_inner(path, privacy, retention, MissingDirectory::Reject)
     }
 
     /// Create missing directories privately, without changing existing access.
     pub fn ensure_private(path: &Path) -> io::Result<Self> {
-        Self::open_inner(path, Privacy::OwnerOnly, NameRetention::Movable, true)
+        Self::open_inner(
+            path,
+            Privacy::OwnerOnly,
+            NameRetention::Movable,
+            MissingDirectory::CreatePrivate,
+        )
     }
 
     fn open_inner(
         path: &Path,
         privacy: Privacy,
         retention: NameRetention,
-        create: bool,
+        missing: MissingDirectory,
     ) -> io::Result<Self> {
         if !path.is_absolute()
             || path
@@ -472,17 +488,22 @@ impl Directory {
             let parent = anchors.last().map(|anchor| &anchor.file);
             let file = match native::open_directory(parent, &path, retention) {
                 Ok(file) => file,
-                Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
-                    match native::create_directory(
-                        parent.ok_or_else(|| invalid("cannot create a volume root"))?,
-                        &path,
-                    ) {
-                        Ok(()) => (),
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-                        Err(error) => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => match missing {
+                    MissingDirectory::Reject => return Err(error),
+                    MissingDirectory::RetainAncestor if parent.is_some() => break,
+                    MissingDirectory::RetainAncestor => return Err(error),
+                    MissingDirectory::CreatePrivate => {
+                        match native::create_directory(
+                            parent.ok_or_else(|| invalid("cannot create a volume root"))?,
+                            &path,
+                        ) {
+                            Ok(()) => (),
+                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+                            Err(error) => return Err(error),
+                        }
+                        native::open_directory(parent, &path, retention)?
                     }
-                    native::open_directory(parent, &path, retention)?
-                }
+                },
                 Err(error) => return Err(error),
             };
             let info = native::info(&file)?;
@@ -570,6 +591,16 @@ impl Directory {
             self.check_private()?;
         }
         Ok(())
+    }
+
+    /// Verify that a separately opened directory handle refers to this exact
+    /// retained directory and that its retained pathname is still current.
+    pub fn verify_handle(&self, handle: &File) -> io::Result<()> {
+        let info = native::info(handle)?;
+        if !info.directory || info.file.identity != self.identity() {
+            return Err(denied("handle does not identify the retained directory"));
+        }
+        self.revalidate()
     }
 
     /// Whether this directory is the held ancestor or lies beneath it, using
@@ -1021,6 +1052,23 @@ impl Directory {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn verify_handle_requires_the_current_directory_identity() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let parent = Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let directory = parent.create_private_directory(OsStr::new("checked"))?;
+        let independent =
+            Directory::open(directory.path(), Privacy::Inherited, NameRetention::Movable)?;
+        directory.verify_handle(&independent.anchor().file)?;
+        assert!(directory.verify_handle(&parent.anchor().file).is_err());
+        let ordinary = parent.create_new(OsStr::new("ordinary"))?;
+        assert!(directory.verify_handle(&ordinary).is_err());
+
+        std::fs::rename(directory.path(), parent.path().join("moved"))?;
+        assert!(directory.verify_handle(&independent.anchor().file).is_err());
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

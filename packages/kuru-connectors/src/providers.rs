@@ -33,9 +33,11 @@ mod sse;
 #[cfg(test)]
 mod subscription_tests;
 
+pub use canary::{
+    CanaryReport, CanaryStage, CanaryState, subscription_canary, subscription_canary_with_auth,
+};
 #[cfg(feature = "test-support")]
-pub use canary::subscription_canary_test_endpoint;
-pub use canary::{CanaryReport, CanaryStage, CanaryState, subscription_canary};
+pub use canary::{subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint};
 
 const SUBSCRIPTION_BASE: &str = "https://chatgpt.com/backend-api/codex";
 /// Total budget of one completion operation, across retries, rotation and the
@@ -375,10 +377,27 @@ fn fill_missing_usage(target: &mut Usage, observed: &Usage) {
 }
 
 pub async fn provider(config: &Config, cwd: &Path, data_dir: &Path) -> Result<Arc<dyn Provider>> {
+    provider_with_auth(config, || {
+        AuthManager::new(data_dir.to_owned(), cwd.to_owned(), None)
+    })
+    .await
+}
+
+pub async fn provider_for_private_state(
+    config: &Config,
+    exclusion: Arc<kuru_platform::fs::DirectoryExclusion>,
+) -> Result<Arc<dyn Provider>> {
+    provider_with_auth(config, || AuthManager::for_private_state(exclusion, None)).await
+}
+
+async fn provider_with_auth(
+    config: &Config,
+    auth: impl FnOnce() -> Result<AuthManager>,
+) -> Result<Arc<dyn Provider>> {
     match config.provider.as_str() {
         "demo" => Ok(Arc::new(DemoProvider)),
         "codex" => {
-            let manager = AuthManager::new(data_dir.to_owned(), cwd.to_owned(), None)?;
+            let manager = auth()?;
             let initial = manager.credentials_snapshot().await?;
             Ok(Arc::new(ResponsesProvider::subscription(manager, initial)?))
         }

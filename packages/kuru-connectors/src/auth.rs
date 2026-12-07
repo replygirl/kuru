@@ -107,13 +107,24 @@ struct RefreshGate {
 impl AuthManager {
     /// Validate configuration without opening or creating any credential files.
     pub fn new(data_dir: PathBuf, tool_root: PathBuf, api_key: Option<String>) -> Result<Self> {
+        Self::with_store(store::Store::new(data_dir, tool_root)?, api_key)
+    }
+
+    pub fn for_private_state(
+        exclusion: Arc<kuru_platform::fs::DirectoryExclusion>,
+        api_key: Option<String>,
+    ) -> Result<Self> {
+        Self::with_store(store::Store::excluded(exclusion), api_key)
+    }
+
+    fn with_store(store: store::Store, api_key: Option<String>) -> Result<Self> {
         let api_key = api_key.filter(|key| !key.is_empty());
         if let Some(key) = &api_key {
             validate_secret(key)?;
         }
         Ok(Self {
             inner: Arc::new(Settings {
-                store: store::Store::new(data_dir, tool_root)?,
+                store,
                 api_key,
                 issuer: ISSUER.to_owned(),
                 http_timeout: crate::IO_TIMEOUT,

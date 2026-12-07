@@ -13,7 +13,7 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use kuru_connectors::permissions::{PermissionBinding, PermissionService};
 use kuru_connectors::{
     CheckpointStore, McpAvailability, McpCatalogStore, McpCredentialStore, McpStatus, Provider,
-    ToolHost, provider,
+    ToolHost, provider_for_private_state,
 };
 use kuru_core::UiConfig;
 
@@ -45,7 +45,7 @@ use kuru_memory::{
     CandidateRefRejected, CandidateRefState, MemoryStore, OpenOptions as MemoryOptions,
     SelectedAbandonResolution, SelectedAbandonUncertain,
 };
-use kuru_platform::fs::{Directory, NameRetention, Privacy};
+use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{
     Event, HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, forget_note, read_notes,
 };
@@ -55,7 +55,7 @@ use tokio::sync::Mutex;
 use crate::{
     commands, memory_export,
     permission_store::GrantStore,
-    trust::{ApprovalState, ApprovalStore},
+    trust::{ApprovalState, ApprovalStore, check_state_path},
 };
 
 pub use crate::headless::OutputFormat;
@@ -673,8 +673,16 @@ pub(crate) fn invocation_overrides(cli: &Cli) -> InvocationOverrides {
 
 /// A local file is user authority only when it is demonstrably absent from a
 /// repository index. This query is fixed and read-only; it never invokes shell.
-pub(crate) async fn discovered_local(root: &Directory) -> Result<Option<(PathBuf, String)>> {
+pub(crate) async fn discovered_local(
+    root: &Directory,
+    exclusion: Option<&DirectoryExclusion>,
+) -> Result<Option<(PathBuf, String)>> {
     let local = root.path().join(".kuru/config.local.toml");
+    if let Some(exclusion) = exclusion
+        && exclusion.excludes_path(&local)?
+    {
+        return Ok(None);
+    }
     let metadata = match std::fs::symlink_metadata(&local) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -690,6 +698,11 @@ pub(crate) async fn discovered_local(root: &Directory) -> Result<Option<(PathBuf
         NameRetention::Pinned,
     )
     .context("project-local configuration directory is unsafe")?;
+    if let Some(exclusion) = exclusion
+        && (exclusion.excludes_directory(&parent)? || exclusion.excludes_path(&local)?)
+    {
+        return Ok(None);
+    }
     let mut file = parent
         .read(OsStr::new("config.local.toml"))
         .context("project-local configuration file is unsafe")?;
@@ -954,12 +967,17 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         )
         .await;
     }
-    let (cwd, data, user) = paths(&cli)?;
+    let (cwd, requested_data, user) = paths(&cli)?;
     let root = Arc::new(
         Directory::open(&cwd, Privacy::Inherited, NameRetention::Movable)
             .context("workspace directory could not be retained safely")?,
     );
     let cwd = root.path().to_path_buf();
+    let exclusion = Arc::new(
+        DirectoryExclusion::new(&requested_data)
+            .map_err(|error| data_directory_error(&requested_data, error))?,
+    );
+    let data = exclusion.path().to_path_buf();
 
     // Inventory is a fixed, non-provisioning inspection. It must not parse or
     // activate automatic workspace configuration to list old scopes.
@@ -998,8 +1016,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 .as_ref()
                 .expect("matched authentication command"),
             None,
-            &data,
-            &cwd,
+            exclusion.clone(),
         )
         .await;
     }
@@ -1008,7 +1025,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         let model = model
             .as_deref()
             .context("kuru canary requires --model MODEL")?;
-        let report = crate::authentication::canary(model, &data, &cwd).await;
+        let report = crate::authentication::canary(model, exclusion.clone()).await;
         println!("{}", serde_json::to_string_pretty(&report)?);
         let exit = match report.state {
             kuru_connectors::CanaryState::Verified => 0,
@@ -1028,7 +1045,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             command: TrustCommand::Revoke
         })
     ) {
-        let removed = ApprovalStore::new(&data, &root).revoke()?;
+        let removed = ApprovalStore::new(&data, &root)
+            .with_exclusion(Some(&exclusion))
+            .revoke()?;
         println!(
             "{}",
             if removed {
@@ -1050,7 +1069,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     (1..=1000).contains(limit),
                     "checkpoint list limit must be 1–1000"
                 );
-                let rows = CheckpointStore::existing(&data, root.clone())?
+                let rows = CheckpointStore::existing_excluding(root.clone(), exclusion.clone())?
                     .map(|store| store.list(*limit))
                     .transpose()?
                     .unwrap_or_default();
@@ -1058,7 +1077,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 return Ok(());
             }
             FileCommand::Inspect { id } => {
-                let store = CheckpointStore::existing(&data, root.clone())?
+                let store = CheckpointStore::existing_excluding(root.clone(), exclusion.clone())?
                     .context("file checkpoint does not exist")?;
                 println!(
                     "{}",
@@ -1074,7 +1093,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 id,
                 discard_uncertain,
             } => {
-                let store = CheckpointStore::existing(&data, root.clone())?
+                let store = CheckpointStore::existing_excluding(root.clone(), exclusion.clone())?
                     .context("file checkpoint does not exist")?;
                 let prior = store
                     .inspect(id)?
@@ -1097,13 +1116,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         }
     }
 
-    let local = discovered_local(&root).await?;
+    let local = discovered_local(&root, Some(&exclusion)).await?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
     let user_prompt_root = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(native_config_directory)
         .map(|path| path.join("kuru"));
-    let snapshot = ConfigSnapshot::parse_with_sources(
+    let snapshot = ConfigSnapshot::parse_with_sources_excluding(
         user.as_deref(),
         user_prompt_root.as_deref(),
         &cwd,
@@ -1114,6 +1133,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         managed.as_deref(),
         &crate::commands::built_in_names(),
         invocation_overrides(&cli),
+        exclusion.clone(),
     )?;
     for notice in snapshot.instruction_notices() {
         eprintln!("{notice}");
@@ -1123,7 +1143,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     }
     root.revalidate()
         .context("workspace changed while configuration was being reviewed")?;
-    let approval_store = ApprovalStore::new(&data, &root);
+    let approval_store = ApprovalStore::new(&data, &root).with_exclusion(Some(&exclusion));
 
     if let Some(Command::Trust { command }) = &cli.command {
         match command {
@@ -1177,8 +1197,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 .as_ref()
                 .expect("matched authentication command"),
             route.as_ref().map(|route| route.api_key_env()),
-            &data,
-            &cwd,
+            exclusion.clone(),
         )
         .await;
         if route.is_none() {
@@ -1193,7 +1212,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // and must return before any project-memory or legacy activation.
     if explicitly_selected_models(&cli) {
         let config = snapshot.finalize(&ProjectPreferences::default())?;
-        let provider = provider(&config, &cwd, &data).await?;
+        let provider = provider_for_private_state(&config, exclusion.clone()).await?;
         println!(
             "{}",
             serde_json::to_string_pretty(&provider.models().await?)?
@@ -1207,7 +1226,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // memory scope, lease, or store path.
     if matches!(cli.command, Some(Command::Tools)) {
         let config = snapshot.finalize(&ProjectPreferences::default())?;
-        let host = permission_host(&data, root.clone(), &config, &snapshot, false)?;
+        let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, false)?;
         let catalog = host.catalog().await;
         let cleanup = host.shutdown().await;
         let printed = catalog.and_then(|catalog| {
@@ -1220,7 +1239,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
 
     if let Some(Command::Mcp { command }) = &cli.command {
         let config = snapshot.finalize(&ProjectPreferences::default())?;
-        let host = permission_host(&data, root.clone(), &config, &snapshot, false)?;
+        let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, false)?;
         let result = run_mcp_command(&host, command, &config.ui).await;
         let cleanup = host.shutdown().await;
         return finish(result, cleanup, "tool host");
@@ -1232,9 +1251,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         command: MemoryCommand::Import { source_scope },
     }) = &cli.command
     {
-        let _retained_data = Directory::open(&data, Privacy::OwnerOnly, NameRetention::Movable)
-            .map_err(|error| data_directory_error(&data, error))?;
-        ensure_outside_workspace(&data, &cwd)?;
+        let retained_data = Directory::open(&data, Privacy::OwnerOnly, NameRetention::Movable)
+            .map_err(|error| data_directory_error(&requested_data, error))?;
+        exclusion.verify_directory(&retained_data)?;
         root.revalidate()
             .context("workspace changed before explicit legacy import")?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
@@ -1270,9 +1289,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
                     async {
-                        let _retained_data = Directory::ensure_private(&data)
-                            .map_err(|error| data_directory_error(&data, error))?;
-                        ensure_outside_workspace(&data, &cwd)?;
+                        let retained_data = Directory::ensure_private(&data)
+                            .map_err(|error| data_directory_error(&requested_data, error))?;
+                        exclusion.verify_directory(&retained_data)?;
                         MemoryStore::verify_backup(options, backup, &cancellation).await
                     },
                     || cancellation.cancel(),
@@ -1290,9 +1309,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
                     async {
-                        let _retained_data = Directory::ensure_private(&data)
-                            .map_err(|error| data_directory_error(&data, error))?;
-                        ensure_outside_workspace(&data, &cwd)?;
+                        let retained_data = Directory::ensure_private(&data)
+                            .map_err(|error| data_directory_error(&requested_data, error))?;
+                        exclusion.verify_directory(&retained_data)?;
                         MemoryStore::restore_backup(
                             options,
                             &cwd,
@@ -1369,6 +1388,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let exists = if purge {
         false
     } else {
+        check_state_path(&data, &root, Some(&exclusion))?;
         MemoryStore::exists(&data, &scope)?
     };
     let memory_control = matches!(
@@ -1394,10 +1414,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     };
     let migrate = legacy && !exists;
     if !purge && (writer || migrate) {
-        if let Err(error) = Directory::ensure_private(&data) {
-            return Err(data_directory_error(&data, error));
-        }
-        ensure_outside_workspace(&data, &cwd)?;
+        let retained_data = Directory::ensure_private(&data)
+            .map_err(|error| data_directory_error(&requested_data, error))?;
+        exclusion.verify_directory(&retained_data)?;
         if runtime_owner {
             Directory::ensure_private(&data.join("locks"))
                 .context("project lock directory must be a private regular directory")?;
@@ -1414,10 +1433,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         None
     };
     if purge {
-        if let Err(error) = Directory::ensure_private(&data) {
-            return Err(data_directory_error(&data, error));
-        }
-        ensure_outside_workspace(&data, &cwd)?;
+        let retained_data = Directory::ensure_private(&data)
+            .map_err(|error| data_directory_error(&requested_data, error))?;
+        exclusion.verify_directory(&retained_data)?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config;
         let outcome = MemoryStore::purge(options).await?;
@@ -1448,7 +1466,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         if !exists && !legacy {
             return Ok::<Option<MemoryStore>, anyhow::Error>(None);
         }
-        ensure_outside_workspace(&data, &cwd)?;
+        check_state_path(&data, &root, Some(&exclusion))?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config.clone();
         options.read_only = !writer && !migrate && !backup;
@@ -1675,7 +1693,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 return Ok(());
             }
             Some(Command::Tool { name, args }) => {
-                let host = permission_host(&data, root.clone(), &config, &snapshot, matches!(name.as_str(), "file_write" | "file_edit" | "file_delete"))?;
+                let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, matches!(name.as_str(), "file_write" | "file_edit" | "file_delete"))?;
                 let result = async {
                     let arguments = serde_json::from_str(args)?;
                     let catalog = host.catalog().await?;
@@ -1690,7 +1708,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             Some(Command::File { command }) => {
                 match command {
                     FileCommand::Undo { id } => {
-                        let host = permission_host(&data, root.clone(), &config, &snapshot, true)?;
+                        let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, true)?;
                         let outcome = host.undo_file_checkpoint(id, None).await;
                         let cleanup = host.shutdown().await;
                         let printed = outcome.and_then(|outcome| {
@@ -1719,19 +1737,16 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             return Ok(());
         }
         if matches!(cli.command, Some(Command::Models)) {
-            let provider = provider(&config, &cwd, &data).await?;
+            let provider = provider_for_private_state(&config, exclusion.clone()).await?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&provider.models().await?)?
             );
             return Ok(());
         }
-        std::fs::create_dir_all(&data)?;
-        let data = data.canonicalize()?;
-        ensure!(
-            !data.starts_with(&cwd),
-            "memory directory must be outside the tool workspace; set --data-dir to a separate directory"
-        );
+        let retained_data = Directory::ensure_private(&data)
+            .map_err(|error| data_directory_error(&requested_data, error))?;
+        exclusion.verify_directory(&retained_data)?;
         let memory = match existing_memory {
             Some(memory) => memory,
             None => {
@@ -1756,7 +1771,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         };
         let admission = Harness::admit_session(memory.clone(), &cwd, resume.as_deref()).await?;
         let setup = async {
-            let provider = provider(&config, &cwd, &data).await?;
+            let provider = provider_for_private_state(&config, exclusion.clone()).await?;
             let models = select_model(&mut config, &provider).await?;
             Ok::<_, anyhow::Error>((provider, models))
         }.await;
@@ -1779,7 +1794,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             cli.trust_workspace_once,
         ));
         let has_skills = snapshot.prompt_catalog().skills().next().is_some();
-        let tools = permission_host(&data, root.clone(), &config, &snapshot, true)?
+        let tools = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, true)?
             .with_instruction_gate(prompt_gate.clone())
             .with_skill_gate(prompt_gate, has_skills);
         let update_notice_enabled = config.update.notice;
@@ -2120,28 +2135,34 @@ fn report_mcp_statuses(statuses: &[McpStatus], ui: &UiConfig) {
 }
 
 fn permission_host(
-    data: &Path,
+    exclusion: Arc<DirectoryExclusion>,
     root: Arc<Directory>,
     config: &Config,
     snapshot: &ConfigSnapshot,
     checkpoints: bool,
 ) -> Result<ToolHost> {
     let binding = PermissionBinding::checked(&root, snapshot.manifest().full_digest(), config)?;
-    let store = Arc::new(GrantStore::new(data, root.clone(), binding.clone())?);
+    let store = Arc::new(GrantStore::new(
+        exclusion.path(),
+        root.clone(),
+        binding.clone(),
+        Some(exclusion.clone()),
+    )?);
     let permissions = Arc::new(PermissionService::new(config.clone(), binding, store)?);
     let host = ToolHost::with_permission_service(root.clone(), config, permissions)?
-        .with_mcp_catalog_store(Arc::new(McpCatalogStore::new(
-            data,
+        .with_directory_exclusion(exclusion.clone())?
+        .with_mcp_catalog_store(Arc::new(McpCatalogStore::new_excluding(
             root.clone(),
             snapshot.manifest().full_digest(),
+            exclusion.clone(),
         )?))?
-        .with_mcp_credential_store(Arc::new(McpCredentialStore::new(
-            data,
+        .with_mcp_credential_store(Arc::new(McpCredentialStore::new_excluding(
             root.clone(),
             snapshot.manifest().full_digest(),
+            exclusion.clone(),
         )?))?;
-    if checkpoints {
-        host.with_checkpoint_store(Arc::new(CheckpointStore::new(data, root)?))
+    if checkpoints && !exclusion.excludes_directory(&root)? {
+        host.with_checkpoint_store(Arc::new(CheckpointStore::new_excluding(root, exclusion)?))
     } else {
         Ok(host)
     }
@@ -2250,7 +2271,8 @@ fn preflight(cli: &Cli, root: &Directory, data: &Path, snapshot: &ConfigSnapshot
     if applicable.claims().is_empty() {
         return Ok(());
     }
-    let store = ApprovalStore::new(data, root);
+    let store = ApprovalStore::new(data, root)
+        .with_exclusion(snapshot.directory_exclusion().map(Arc::as_ref));
     if store.inspect(snapshot.manifest()) == ApprovalState::Matching || cli.trust_workspace_once {
         return Ok(());
     }
@@ -2387,16 +2409,6 @@ fn safe_path(path: &Path) -> String {
 struct ProjectLease {
     _file: File,
     _directory: Directory,
-}
-
-fn ensure_outside_workspace(data: &Path, workspace: &Path) -> Result<()> {
-    let data = Directory::open(data, Privacy::Inherited, NameRetention::Movable)?;
-    let workspace = Directory::open(workspace, Privacy::Inherited, NameRetention::Movable)?;
-    ensure!(
-        !data.is_within(&workspace)?,
-        "memory directory must be outside the tool workspace; set --data-dir to a separate directory"
-    );
-    Ok(())
 }
 
 fn project_lease(data: &Path, cwd: &Path) -> Result<ProjectLease> {
@@ -2810,7 +2822,8 @@ mod permission_tests {
                 .unwrap();
             preflight(&cli, &root, &data, &snapshot).unwrap();
             let config = snapshot.finalize(&ProjectPreferences::default()).unwrap();
-            let host = permission_host(&data, root, &config, &snapshot, true).unwrap();
+            let exclusion = Arc::new(DirectoryExclusion::new(&data).unwrap());
+            let host = permission_host(exclusion, root, &config, &snapshot, true).unwrap();
             let refused = host
                 .execute(
                     "file_write",
