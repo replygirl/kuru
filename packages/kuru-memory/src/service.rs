@@ -5599,20 +5599,13 @@ mod tests {
         verdict.and(cleanup)
     }
 
-    /// A gated starter's gated owner creating a new project from the store
-    /// template keeps advancing its progress count after its OpeningDatabase
-    /// report: the count its starter reads while the owner is held at its
-    /// first `supervisor-spawned` (the stage engine's start) is past the
-    /// count that report left. Held there for longer than one window after
-    /// its last advance, the owner is still abandoned as stalled, with the
-    /// held event named as the owner's last.
-    ///
-    /// The baseline comes from the existing `CreatingDatabase` stage hold:
-    /// the owner's open is not polled while it holds, so the record holding
-    /// that stage carries a count no later point has advanced. From that
-    /// stage to the first engine spawn the OpeningDatabase report is the only
-    /// stage report, so a count above `baseline + 1` there is progress from
-    /// the creation span itself. The client clock is paused as in
+    /// A gated owner creating a store from its template advances the count
+    /// between its `copy-end` and first `supervisor-spawned` holds. The
+    /// starter reads the baseline at `copy-end`, after the `OpeningDatabase`
+    /// stage is published and before the copy increments the count. At the
+    /// next hold it must see the higher count, then report a stall naming
+    /// that hold after a full window without progress. The client clock is
+    /// paused as in
     /// `readiness_deadline_names_the_owner_event_it_was_held_at`; every
     /// real-clock observation runs inside the one blocking waiter, so the
     /// starter's window cannot run while the owner is still writing.
@@ -5631,11 +5624,8 @@ mod tests {
         let budget = Duration::from_secs(options.config.startup_timeout_secs);
         let holds = root.path().join("holds");
         std::fs::create_dir(&holds)?;
-        // The marker's content is its observation budget: the owner waits
-        // for its removal at most one startup budget.
-        let creating = holds.join("CreatingDatabase.hold");
-        std::fs::write(&creating, budget.as_millis().to_string())?;
-        let held = EventHold::create(&holds, "supervisor-spawned")?;
+        let copied = Arc::new(EventHold::create(&holds, "copy-end")?);
+        let spawned = EventHold::create(&holds, "supervisor-spawned")?;
         let published = EventHold::create(&holds, "endpoint-published")?;
         published.release()?;
         let environment = vec![
@@ -5644,14 +5634,14 @@ mod tests {
                 OsString::from(open_timeline::hold::DIR_ENV),
                 holds.clone().into_os_string(),
             ),
-            (
-                OsString::from(activity::OPEN_HOLD_DIR_ENV),
-                holds.clone().into_os_string(),
-            ),
+            // The held owner must publish even with just one Tokio worker.
+            (OsString::from("TOKIO_WORKER_THREADS"), OsString::from("1")),
         ];
-        let reached_spawn = held.entered_waiter(budget)?;
+        let reached_copy = copied.entered_waiter(budget)?;
+        let reached_spawn = spawned.entered_waiter(budget)?;
         let observe = {
             let (data, scope) = (data.clone(), scope.clone());
+            let copied = Arc::clone(&copied);
             let tag = activity::activity_tag(&token);
             move || -> Result<(u64, u64)> {
                 let read = || activity::read_activity(&data, &scope, &tag).ok();
@@ -5674,21 +5664,20 @@ mod tests {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 };
+                reached_copy()?;
                 let baseline = until(
-                    "the owner published no record holding CreatingDatabase",
-                    &|activity| activity.stages.contains(&MemoryOpenStage::CreatingDatabase),
+                    "the owner held at copy-end did not publish OpeningDatabase",
+                    &|activity| activity.stages.last() == Some(&MemoryOpenStage::OpeningDatabase),
                 )?
                 .progress;
-                std::fs::remove_file(&creating)?;
+                copied.release()?;
                 reached_spawn()?;
-                let opening = baseline + 1;
                 let observed = until(
                     &format!(
-                        "the owner held at its first supervisor-spawned advanced no further than \
-                         the OpeningDatabase report's count {opening} (CreatingDatabase at \
-                         {baseline}): the creation span reports no progress"
+                        "the owner held at its first supervisor-spawned did not publish progress \
+                         beyond its count {baseline} at copy-end"
                     ),
-                    &|activity| activity.progress > opening,
+                    &|activity| activity.progress > baseline,
                 )?
                 .progress;
                 Ok((baseline, observed))
@@ -5749,10 +5738,9 @@ mod tests {
                 "the stall names another stage: {rendered}"
             );
             ensure!(
-                *seen >= observed && *seen > baseline + 1,
-                "the starter saw {seen} advances, not past the OpeningDatabase report's {} \
-                 (observed {observed} before the window ran): {rendered}",
-                baseline + 1
+                *seen >= observed && *seen > baseline,
+                "the starter saw {seen} advances after count {baseline} at copy-end \
+                 (observed {observed} before the window ran): {rendered}"
             );
             ensure!(
                 *since >= *window,
@@ -5800,8 +5788,7 @@ mod tests {
         })();
 
         // Cleanup on every path, on the real clock.
-        let _ = std::fs::remove_file(holds.join("CreatingDatabase.hold"));
-        held.release()?;
+        let releases = copied.release().and(spawned.release());
         let attachment = outcome.ok();
         let deadline = crate::test_support::fixture_deadline(1, 0);
         let cleanup = tokio::time::timeout(deadline, async {
@@ -5817,7 +5804,7 @@ mod tests {
         .await
         .with_context(|| format!("held-owner cleanup exceeded its {deadline:?} deadline"))
         .and_then(|retired| retired.context("retire the held owner"));
-        verdict.and(cleanup)
+        verdict.and(releases).and(cleanup)
     }
 
     #[tokio::test]
