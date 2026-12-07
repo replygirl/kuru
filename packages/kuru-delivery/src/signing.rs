@@ -121,9 +121,7 @@ async fn native_policy(binary: &Path, os: &str, publisher: &str) -> Result<()> {
             );
             #[cfg(target_os = "macos")]
             {
-                let requirement = format!(
-                    "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{publisher}\""
-                );
+                let requirement = developer_id_requirement(publisher);
                 let mut command = crate::command::Command::new("/usr/bin/codesign");
                 command
                     .args(["--verify", "--strict", "--verbose=2", "-R", &requirement])
@@ -173,6 +171,14 @@ async fn native_policy(binary: &Path, os: &str, publisher: &str) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn developer_id_requirement(publisher: &str) -> String {
+    // Apple's requirement arguments use a leading '=' for literal source.
+    format!(
+        "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{publisher}\""
+    )
+}
+
 #[cfg(any(target_os = "macos", windows))]
 async fn checked_command(command: &mut crate::command::Command) -> Result<std::process::Output> {
     let output =
@@ -180,8 +186,9 @@ async fn checked_command(command: &mut crate::command::Command) -> Result<std::p
             .await?;
     ensure!(
         output.status.success(),
-        "native signature verifier failed ({})",
-        output.status
+        "native signature verifier failed ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(output)
 }
@@ -282,6 +289,15 @@ $subject = if ($null -ne $signature.SignerCertificate) { $signature.SignerCertif
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn native_compiler_accepts_the_developer_id_requirement_argument() -> Result<()> {
+        let mut compiler = crate::command::Command::new("/usr/bin/csreq");
+        compiler.args(["-r", &developer_id_requirement("ABCDEFGHIJ"), "-t"]);
+        checked_command(&mut compiler).await?;
+        Ok(())
+    }
 
     #[test]
     fn apple_policy_requires_team_developer_id_runtime_and_secure_timestamp() {

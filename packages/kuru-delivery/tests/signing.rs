@@ -224,10 +224,12 @@ async fn actual_ad_hoc_macos_signature_is_structurally_valid_but_not_a_publisher
     let error = signing::verify(&signed, "aarch64-apple-darwin", "ABCDEFGHIJ")
         .await
         .unwrap_err();
+    let diagnostic = format!("{error:#}");
     assert!(
-        format!("{error:#}").contains("Developer ID signature verification failed"),
-        "{error:#}"
+        diagnostic.contains("Developer ID signature verification failed"),
+        "{diagnostic}"
     );
+    assert!(diagnostic.contains("test-requirement:"), "{diagnostic}");
     assert_eq!(fs::read(binary).unwrap(), original);
 }
 
