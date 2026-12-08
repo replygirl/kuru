@@ -105,9 +105,17 @@ The following evidence applies to v0.3.2 at
   all five package builds, staged Windows acceptance, documentation deployment,
   and final publication. The whole workflow completed successfully.
 
-Native code signing remains deferred. These checks establish neither macOS
-notarization nor Windows Authenticode, and older records below retain their
-original verification scope.
+This v0.3.2 record and the older records below predate native signing and keep
+their original verification scope: they establish neither macOS notarization nor
+Windows Authenticode. Current releases sign and notarize the macOS executable and
+Authenticode-sign both Windows executables inside the Release workflow. Staged
+acceptance verifies the exact publisher signature on macOS arm64 and both Windows
+targets before publication, and on macOS and Linux it also accepts a native
+Homebrew install and previous-release upgrade. The
+[v0.12.0 Release run](https://github.com/replygirl/kuru/actions/runs/47936990117)
+is the observed evidence for that path. See
+[native signing setup](release.md#native-signing-setup) and
+[Homebrew tap setup and recovery](release.md#homebrew-tap-setup-and-recovery).
 
 ## Native OpenAI authentication (2026-09-11)
 
