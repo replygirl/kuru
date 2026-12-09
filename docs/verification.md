@@ -60,41 +60,67 @@ and RustSec advisories. The final CI gate requires both quality and every native
 verification category to succeed. Local reproduction and task ownership are
 documented in [development](development.md).
 
-Ubuntu x86-64 and macOS arm64 run instrumented native behavior with the 95%
-workspace line-coverage gate. ARM Linux and Intel macOS have additional native
-build, real-memory, packaging, and packaged offline-runtime checks. Windows
-runs four parallel coverage shards: delivery/archive, application, memory/runtime,
-and connectors/core/platform. Its aggregate requires every shard job to have
-succeeded and a checked result for all four shards, taking each shard's latest
-uploaded (successful) attempt within the workflow run. It refuses a missing
-shard, a later or malformed attempt, or any source, tree, toolchain or
-inventory difference between them, and enforces the same 95% workspace
-threshold. A shard's test executables stop at a deadline inside its job limit;
-a stalled one is terminated with its owned process tree and the shard fails
-with a diagnostics artifact naming the unfinished tests.
-A separate Windows job verifies platform primitives. On every OS, an
-installation job verifies offline source installation and installed runtime
-behavior, then has the previous published release's own updater install the
-tree's release build; on Windows it also checks offline build-input failures
-and shipping DLLs.
-Native tests also cover terminal interaction, process cleanup, and self-update.
+Ubuntu x86-64, macOS arm64 and Windows x64 run the whole workspace suite
+instrumented in per-test partitions (eight on Ubuntu and Windows, four on macOS),
+which one Ubuntu merge job per OS aggregates. A merge requires every partition
+job to have succeeded, takes each partition's latest uploaded attempt, requires
+identical source, toolchain, profile and inventory identity with per-executable
+test lists that are disjoint and complete, and then enforces the 95% workspace
+line-coverage gate for that OS. A partition's test executables stop at a
+deadline inside its job limit, so a stalled one fails the partition with a
+diagnostics artifact instead of a cancellation. Windows on Arm runs the same
+eight partitions uninstrumented as behavioral evidence: its merge checks the same
+agreement but reports no coverage and enforces no threshold. On Ubuntu, macOS
+and both Windows targets, the partitions include the suite's real-terminal (PTY
+on Unix, ConPTY on Windows), process-cleanup and self-update tests. Linux arm64
+builds and packages its executable, verifies the packaged offline runtime and accepts
+it through native Homebrew, and runs the real-memory suite in three
+uninstrumented partitions with an agreement-only merge and no coverage gate.
+A separate Windows job verifies platform primitives, with a 95% coverage gate of
+its own on x64 and uninstrumented behavior on Windows on Arm. On Ubuntu x86-64,
+macOS arm64, Windows x64 and Windows on Arm, an installation job verifies offline
+source installation and installed runtime behavior, then has the previous
+published release's own updater install the tree's release build; on Windows it
+also checks offline build-input failures and shipping DLLs, and on Ubuntu and
+macOS it also accepts the installed executable through native Homebrew.
+The required gate also includes Clippy for the Windows target on Ubuntu, which
+checks `cfg(windows)` code without linking it; a job that prepares each pinned
+upstream engine archive once for the partitions, the Windows-target lint, the
+Linux arm64 memory partitions and the scaling gate to import offline; an Ubuntu
+[open-time gate](development.md#open-time-gate) on the installed release binary,
+which has no macOS or Windows counterpart; and an Ubuntu
+[usage-scan scaling gate](development.md#usage-scan-scaling-check).
 
-The release workflow validates its source and selected version commit, builds
-all five native archives, and assembles one complete candidate. Native Windows
-then installs the exact staged ZIP through the pinned mise backend with isolated
-loopback release metadata, verifies its bundled engine, and exercises an offline
-conversation and durable reopen. Linux x86_64, Linux arm64 and macOS arm64
-verify their staged archive checksums, run the extracted executable's packaged
-offline runtime check, and have the previous release's updater install it; they
-do not yet exercise the mise route. This proves staged installation and runtime
-behavior; it is not a test of downloading the release from public GitHub.
+The release workflow validates its source and selected version commit with the
+quality jobs, runs one ordinary native test pass on Ubuntu without repeating the
+coverage gate, and builds a native archive for each of its five targets, each
+verifying its packaged offline runtime. The macOS executable is signed with
+Developer ID and notarized, and must receive an Accepted result and a verified
+Team ID signature before it is packaged. Each Windows executable is
+Authenticode-signed in a separate job that verifies the configured publisher
+subject before packaging; Linux archives are unsigned. A rerun revalidates and
+reuses a target's package retained by an earlier attempt of the same run. The
+assembled candidate is accepted natively on every target. macOS arm64 and both
+Windows targets first verify the staged executable's publisher signature. Native
+Windows installs the exact staged ZIP through the pinned mise backend with
+isolated loopback release metadata, verifies its bundled engine, exercises an
+offline conversation and durable reopen, and has the previous release's updater
+install it. Linux x86-64, Linux arm64 and macOS arm64 verify their staged archive
+checksums, run the extracted executable's packaged offline runtime check, accept
+a native Homebrew install and previous-release upgrade of the staged bytes, and
+have the previous release's updater install it; they do not yet exercise the mise
+route. This proves staged installation and runtime behavior; it is not a test of
+downloading the release from public GitHub.
 Documentation builds in parallel with staged acceptance. Documentation deployment
-must succeed before publication. A separate post-publication Windows job checks
-the exact immutable public download through ordinary mise installation and a
-cold offline conversation/reopen, retaining its cleanup-confirmed receipt as an
-Actions artifact. Its failure is visible without mutating the release; retry
-that job on the same release run. See [release operations](release.md)
-for the complete ordering and recovery contract.
+must succeed before publication. After publication, the Homebrew tap is updated
+from the immutable public release, and a separate Windows job per target checks
+the exact public download through ordinary mise installation and a cold offline
+conversation/reopen, retaining its receipt as an Actions artifact. No job
+verifies a Linux or macOS public download. A failed Windows download check is
+visible without mutating the release; retry that job on the same release run. See
+[release operations](release.md) for the complete ordering and recovery contract,
+[native signing setup](release.md#native-signing-setup) and
+[Homebrew tap setup and recovery](release.md#homebrew-tap-setup-and-recovery).
 
 The following evidence applies to v0.3.2 at
 `5b952cf08f04ea115082b4200b38478dfbc115c5`:
@@ -107,15 +133,10 @@ The following evidence applies to v0.3.2 at
 
 This v0.3.2 record and the older records below predate native signing and keep
 their original verification scope: they establish neither macOS notarization nor
-Windows Authenticode. Current releases sign and notarize the macOS executable and
-Authenticode-sign both Windows executables inside the Release workflow. Staged
-acceptance verifies the exact publisher signature on macOS arm64 and both Windows
-targets before publication, and on macOS and Linux it also accepts a native
-Homebrew install and previous-release upgrade. The
+Windows Authenticode. The
 [v0.12.0 Release run](https://github.com/replygirl/kuru/actions/runs/47936990117)
-is the observed evidence for that path. See
-[native signing setup](release.md#native-signing-setup) and
-[Homebrew tap setup and recovery](release.md#homebrew-tap-setup-and-recovery).
+is the observed evidence for the current signing, staged publisher-signature and
+Homebrew path.
 
 ## Native OpenAI authentication (2026-09-11)
 
