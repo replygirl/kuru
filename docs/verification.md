@@ -70,8 +70,10 @@ line-coverage gate for that OS. A partition's test executables stop at a
 deadline inside its job limit, so a stalled one fails the partition with a
 diagnostics artifact instead of a cancellation. Windows on Arm runs the same
 eight partitions uninstrumented as behavioral evidence: its merge checks the same
-agreement but reports no coverage and enforces no threshold. Linux arm64 builds
-and packages its executable, verifies the packaged offline runtime and accepts
+agreement but reports no coverage and enforces no threshold. On Ubuntu, macOS
+and both Windows targets, the partitions include the suite's real-terminal (PTY
+on Unix, ConPTY on Windows), process-cleanup and self-update tests. Linux arm64
+builds and packages its executable, verifies the packaged offline runtime and accepts
 it through native Homebrew, and runs the real-memory suite in three
 uninstrumented partitions with an agreement-only merge and no coverage gate.
 A separate Windows job verifies platform primitives, with a 95% coverage gate of
