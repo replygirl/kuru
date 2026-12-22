@@ -108,6 +108,20 @@ available by the session. Other actors' private histories are not combined in
 its prompt. The shared user conversation is a separate namespace. Model
 reports of feelings or intentions are recorded as modeled state.
 
+Each active part or relationship has a replaceable worker. If its mailbox
+closes or a typed provider or memory deadline reports lost progress, the
+runtime joins that worker before reusing the same namespace, provider and
+session permits. A live worker acknowledges cleanup in mailbox order. Joining
+an ended worker satisfies the same barrier. The failed operation is never
+redispatched, so an admitted invocation can retain incomplete usage. Accepted
+memory writes still follow their original reconciliation path.
+
+The count follows a continuously registered actor in the running harness.
+Three replacements are available. A further loss leaves that identity active
+but unavailable, including for automatic selection under a temporary focus.
+Other peers can still answer. Recovery changes neither role coverage nor the
+private history available to another session.
+
 Membership and relationships are shared within a project and framework. Each
 identity has its own modeled-state row; the last accepted report for that
 identity wins without rewriting other reports. Focus belongs to its session.

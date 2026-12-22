@@ -909,6 +909,12 @@ impl View {
 
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
+            Event::ActorLifecycle { actor, notice } => {
+                let text = format!("{} {notice}", self.actor_name(&actor));
+                self.transcript.push(("kuru".into(), text));
+                self.show_scene = false;
+                ("actor".into(), actor, notice.to_string())
+            }
             Event::Compaction { actor, notice } => {
                 if !self
                     .compaction_notices_seen

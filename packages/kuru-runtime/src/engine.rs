@@ -41,16 +41,18 @@ use kuru_memory::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, OnceCell, Semaphore, broadcast, oneshot, watch};
+#[cfg(test)]
+use tokio::sync::oneshot;
+use tokio::sync::{Notify, OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
 pub use crate::event::StateReport;
 use crate::{
-    actor::{Actor, ActorCommand, PublicInputOverride, Work},
+    actor::{Actor, PublicInputOverride, Work},
     bus::PeerMessage,
     context_compaction::CompactionNotices,
-    event::{Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
+    event::{ActorNotice, Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards},
     topology_state::{self, MembershipRecord, ReportInventory},
@@ -596,7 +598,7 @@ pub struct Harness {
     aborted_turn: Arc<Mutex<Option<AbortedTurn>>>,
     active_turn: Arc<AtomicBool>,
     deferred_topology_refresh: Arc<AtomicBool>,
-    trace: Vec<Event>,
+    trace: Mutex<Vec<Event>>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
     pub(crate) pending_candidate_resolution: PendingCandidateResolution,
@@ -1065,7 +1067,7 @@ impl Harness {
             aborted_turn: Arc::new(Mutex::new(None)),
             active_turn: Arc::new(AtomicBool::new(false)),
             deferred_topology_refresh: Arc::new(AtomicBool::new(false)),
-            trace: vec![],
+            trace: Mutex::default(),
             pending_publication: None,
             pending_candidate: None,
             pending_candidate_resolution: PendingCandidateResolution::AutomaticCleanup,
@@ -1349,8 +1351,10 @@ impl Harness {
         }
         .await;
         let mut actors = std::mem::take(&mut self.actors);
-        for actor in actors.values() {
-            actor.abort();
+        for (id, actor) in &mut actors {
+            if let Some(notice) = actor.abort() {
+                self.actor_notice(id, notice);
+            }
         }
         for actor in actors.values_mut() {
             actor.wait().await;
@@ -2069,7 +2073,7 @@ impl Harness {
                     .context("completed turn journal lacks its response event")?
                     .clone();
                 let _ = self.events.send(response.clone());
-                self.trace.push(response);
+                self.trace().push(response);
             }
             return Ok(Some(output));
         }
@@ -2134,10 +2138,41 @@ impl Harness {
         Ok(None)
     }
 
-    pub(crate) fn emit_event(&mut self, event: Event) {
+    fn trace(&self) -> std::sync::MutexGuard<'_, Vec<Event>> {
+        self.trace.lock().expect("event trace poisoned")
+    }
+
+    pub(crate) fn emit_event(&self, event: Event) {
         let event = event.projected();
+        let mut trace = self.trace();
         let _ = self.events.send(event.clone());
-        self.trace.push(event);
+        trace.push(event);
+    }
+
+    fn actor_notice(&self, id: &str, notice: ActorNotice) {
+        self.emit_event(Event::ActorLifecycle {
+            actor: id.into(),
+            notice,
+        });
+    }
+
+    /// Recovery diagnostics for a one-shot caller, including failed turns
+    /// and shutdown work that did not produce a completed TurnOutput.
+    pub fn actor_lifecycle_events(&self) -> Vec<Event> {
+        self.trace()
+            .iter()
+            .filter(|e| matches!(e, Event::ActorLifecycle { .. }))
+            .cloned()
+            .collect()
+    }
+
+    async fn drain_actors(&self) {
+        join_all(
+            self.actors
+                .iter()
+                .map(|(id, actor)| actor.drain(move |notice| self.actor_notice(id, notice))),
+        )
+        .await;
     }
 
     /// Confirmed compaction metadata survives live activity lag and failed or
@@ -3201,14 +3236,9 @@ impl Harness {
             {
                 aborted.cancellation.cancel();
             }
-            tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT,
-                join_all(self.actors.values().map(Actor::drain)),
-            )
-            .await
-            .context("owner-loss actor cleanup exceeded 30 seconds")?
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
+            tokio::time::timeout(ABORTED_TURN_DRAIN_TIMEOUT, self.drain_actors())
+                .await
+                .context("owner-loss actor cleanup exceeded 30 seconds")?;
             self.tools.hook_host().quiesce().await?;
         }
         self.rebind_main_if_retired().await?;
@@ -4403,7 +4433,6 @@ impl Harness {
             actor.namespace() == actor_namespace,
             "actor namespace changed before request"
         );
-        let (reply, rx) = oneshot::channel();
         let metadata = control
             .cancellation
             .wait(self.selected_model_metadata())
@@ -4494,28 +4523,13 @@ impl Harness {
             cancellation: control.cancellation.clone(),
             progress: control.progress,
             span: tracing::info_span!(target: "kuru.actor", "actor", actor = self.actor_correlation(id), operation = "completion"),
-            reply: Some(reply),
             #[cfg(test)]
             step_timings: self.step_timings.clone(),
         };
-        control
-            .cancellation
-            .wait(async {
-                actor
-                    .tx
-                    .send(ActorCommand::Work(Box::new(work)))
-                    .await
-                    .context("actor stopped")?;
-                Ok(())
-            })
+        let completion = actor
+            .dispatch(work, |notice| self.actor_notice(id, notice))
             .await?;
-        #[cfg(test)]
-        self.step_timings
-            .mark(format!("{id}: work sent to its actor"));
-        Ok((
-            rx.await.context("actor response channel closed")??,
-            invocation_id,
-        ))
+        Ok((completion, invocation_id))
     }
 
     pub async fn run(&mut self, prompt: &str) -> Result<TurnOutput> {
@@ -4771,14 +4785,9 @@ impl Harness {
         // It cannot enqueue more Work; each FIFO acknowledgement follows all
         // already enqueued Work and its complete accounting settlement.
         aborted.cancellation.cancel();
-        tokio::time::timeout(
-            ABORTED_TURN_DRAIN_TIMEOUT,
-            join_all(self.actors.values().map(Actor::drain)),
-        )
-        .await
-        .context("aborted turn actor cleanup exceeded 30 seconds")?
-        .into_iter()
-        .collect::<Result<Vec<_>>>()?;
+        tokio::time::timeout(ABORTED_TURN_DRAIN_TIMEOUT, self.drain_actors())
+            .await
+            .context("aborted turn actor cleanup exceeded 30 seconds")?;
         self.reconcile_with_refresh(false).await?;
         let key = self.turn_journal_key(&aborted.turn_id);
         let stored = self.memory.get(&key).await?;
@@ -4969,7 +4978,7 @@ impl Harness {
         native_hold: kuru_connectors::InvocationHold,
     ) -> Result<TurnOutput> {
         self.active_turn.store(true, Ordering::Release);
-        self.trace.clear();
+        self.trace().clear();
         self.reset_context_snapshot();
         self.operation_id = journal.id.clone();
         let progress_turn = ProgressTurn::new(self.progress.clone(), journal.id.clone());
@@ -5184,6 +5193,11 @@ impl Harness {
                             actor: id.clone(),
                             detail: format!("{error:#}"),
                         });
+                        if target.as_ref() == Some(&id)
+                            && error.is::<crate::actor::ActorUnavailable>()
+                        {
+                            return Err(error);
+                        }
                         continue;
                     }
                 };
@@ -5736,7 +5750,7 @@ impl Harness {
             actor: speaker.clone(),
         }
         .projected();
-        let mut events = self.trace.clone();
+        let mut events = self.trace().clone();
         events.push(response.clone());
         let output = TurnOutput {
             session: session.id.clone(),
@@ -5804,7 +5818,7 @@ impl Harness {
         self.deferred_topology_refresh
             .store(true, Ordering::Release);
         let _ = self.events.send(response.clone());
-        self.trace.push(response);
+        self.trace().push(response);
         progress_turn.finish();
         // The answer and its journal are durable before an observer can run.
         // Post-turn outcomes are separate live observations; exact replay uses
@@ -5865,7 +5879,14 @@ impl Harness {
         target: Option<&str>,
         drafts: &BTreeMap<String, String>,
     ) -> Result<(String, &'static str)> {
-        let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
+        // Preserve the focus and its topology even when this harness has
+        // exhausted the focused worker. Another healthy peer can still answer.
+        let live = self
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.available())
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
         let drafted = drafts.keys().cloned().collect::<BTreeSet<_>>();
         let activation = self
             .topology

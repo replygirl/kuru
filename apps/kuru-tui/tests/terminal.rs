@@ -1424,6 +1424,12 @@ fn diagnostics(data: &std::path::Path) -> Result<String> {
 #[ignore = "subprocess entry exercised by terminal driver regressions"]
 fn terminal_fixture_process() -> Result<()> {
     match std::env::var("KURU_TERMINAL_FIXTURE")?.as_str() {
+        "actor-recovery" => {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(kuru_memory::test_support::closing(actor_recovery_ui()))?;
+        }
         "pressure" => {
             std::thread::sleep(Duration::from_millis(700));
             let mut output = std::io::stdout().lock();
@@ -1718,6 +1724,85 @@ fn nested_size_fixture(inner: &str) -> Result<()> {
 
 fn fixture(mode: &str) -> Result<Terminal> {
     fixture_with_size(mode, 35, 120)
+}
+
+async fn actor_recovery_ui() -> Result<()> {
+    use kuru_connectors::{DemoProvider, Provider, ProviderEvent, ProviderSilence, ProviderSink};
+    use kuru_core::{Completion, CompletionRequest, ModelInfo};
+
+    struct FirstStalls(AtomicBool, AtomicUsize);
+    #[async_trait::async_trait]
+    impl Provider for FirstStalls {
+        async fn models(&self) -> Result<Vec<ModelInfo>> {
+            DemoProvider.models().await
+        }
+
+        async fn stream(
+            &self,
+            request: CompletionRequest,
+            sink: &mut dyn ProviderSink,
+        ) -> Result<()> {
+            if self.0.swap(false, Ordering::SeqCst) {
+                return Err(ProviderSilence("idle stream".into()).into());
+            }
+            let response = if request.instructions.contains("Phase: speak") {
+                format!("ANSWER_{}", self.1.fetch_add(1, Ordering::SeqCst) + 1)
+            } else {
+                "PRIVATE_DRAFT".into()
+            };
+            sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+                response,
+                vec![],
+                1,
+                1,
+            )))
+            .await
+        }
+    }
+    let project = tempfile::tempdir()?;
+    let config = Config {
+        mode: Mode::Freudian,
+        provider: "demo".into(),
+        model: "demo".into(),
+        dream_on_exit: false,
+        dream_every: 0,
+        ..Config::default()
+    };
+    let provider = Arc::new(FirstStalls(AtomicBool::new(true), AtomicUsize::default()));
+    let harness = kuru_runtime::Harness::new(
+        config,
+        project.path(),
+        MemoryStore::temporary().await?,
+        provider,
+        None,
+    )
+    .await?;
+    kuru::ui::run(harness, DemoProvider.models().await?).await
+}
+
+#[test]
+fn real_pty_actor_recovery_shows_the_loss_and_accepts_more_work() -> Result<()> {
+    let mut terminal = fixture_with_size("actor-recovery", 35, 80)?;
+    let startup = Duration::from_secs(kuru_core::MemoryConfig::default().startup_timeout_secs);
+    terminal.wait_composer_frame(&["enter send"], startup_timeout(startup))?;
+    terminal.submit("first")?;
+    terminal.wait_composer_frame(
+        &[
+            "worker stalled (0/3)",
+            "worker recreated (1/3)",
+            "ANSWER_1",
+            "enter send",
+        ],
+        READY_TIMEOUT,
+    )?;
+    assert!(!terminal.screen().contains("PRIVATE_DRAFT"));
+    terminal.resize(35, 120)?;
+    terminal.submit("second")?;
+    terminal.wait_composer_frame(&["ANSWER_2", "enter send"], READY_TIMEOUT)?;
+    assert_eq!(terminal.screen().matches("worker recreated").count(), 1);
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
 }
 
 fn fixture_with_size(mode: &str, rows: u16, cols: u16) -> Result<Terminal> {

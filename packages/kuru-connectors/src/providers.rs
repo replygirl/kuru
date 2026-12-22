@@ -157,6 +157,20 @@ pub struct ContextPrefixEstimate {
     pub estimate: ContextEstimate,
 }
 
+/// A single sizing operation has no intermediate progress events. Bound each
+/// probe independently so a progressing prefix search can keep going.
+pub async fn measure_provider_context(
+    provider: &dyn Provider,
+    request: &CompletionRequest,
+) -> Result<ContextEstimate> {
+    tokio::time::timeout(
+        crate::STREAM_IDLE_TIMEOUT,
+        provider.estimate_context(request),
+    )
+    .await
+    .map_err(|_| crate::ProviderSilence("provider context estimate made no progress".into()))?
+}
+
 /// Measure complete source prefixes without provider dispatch. The base
 /// request contains the fixed instruction and prior rolling summary; `source`
 /// is ordered oldest first and is never split or reordered.
@@ -169,7 +183,7 @@ pub async fn largest_fitting_context_prefix(
     let measure = |count: usize| {
         let mut request = base.clone();
         request.messages.extend_from_slice(&source[..count]);
-        async move { provider.estimate_context(&request).await }
+        async move { measure_provider_context(provider, &request).await }
     };
     let fits = |estimate: &ContextEstimate| {
         estimate.final_body_bytes <= crate::MAX_BYTES as u64 && estimate.ensure_fits().is_ok()

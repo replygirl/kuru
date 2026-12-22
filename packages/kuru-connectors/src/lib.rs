@@ -67,8 +67,8 @@ pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, ContextPrefixEstimate,
     DemoProvider, Provider, ProviderEvent, ProviderFailureKind, ProviderReasoningSummary,
     ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
-    discover_subscription_models, largest_fitting_context_prefix, provider,
-    provider_for_private_state, subscription_canary, subscription_canary_with_auth,
+    discover_subscription_models, largest_fitting_context_prefix, measure_provider_context,
+    provider, provider_for_private_state, subscription_canary, subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{
@@ -105,3 +105,16 @@ pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// read 2026-10-03). Kuru adopts that client default as its product silence
 /// budget; it is not a server guarantee. The total remains [`COMPLETION_TIMEOUT`].
 pub const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A provider stopped making progress. Keeps silence distinguishable from a
+/// model rejection, caller cancellation and the separate total call budget.
+#[derive(Debug)]
+pub struct ProviderSilence(pub String);
+
+impl std::fmt::Display for ProviderSilence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProviderSilence {}

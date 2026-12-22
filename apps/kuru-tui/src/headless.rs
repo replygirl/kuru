@@ -1,6 +1,7 @@
 //! One-shot input and bounded public delivery. Workers own stdio only.
 
 use std::{
+    collections::VecDeque,
     future::Future,
     io::{self, IsTerminal, Read, Write},
     pin::Pin,
@@ -27,6 +28,7 @@ const INPUT_LIMIT: usize = 131_072;
 const PIPE_LABEL: &str = "\n\nPiped input (literal data):\n";
 const RECORD_LIMIT: usize = 256 * 1024;
 const TEXT_LIMIT: usize = 32 * 1024;
+const ACTOR_NOTICE_LIMIT: usize = 256;
 
 /// One signal subscription survives input, setup, work and final delivery.
 pub(crate) type RunSignal = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -263,6 +265,7 @@ struct Encoder {
     turn: String,
     seq: u64,
     status: Option<PublicRecord>,
+    actor_notices: VecDeque<PublicRecord>,
     snapshot: Option<PublicRecord>,
     broadcast_omitted: u64,
     coalesced: u64,
@@ -287,6 +290,7 @@ impl Encoder {
             turn,
             seq: 0,
             status: None,
+            actor_notices: VecDeque::new(),
             snapshot: None,
             broadcast_omitted: 0,
             coalesced: 0,
@@ -314,6 +318,24 @@ impl Encoder {
 
     fn event(&mut self, event: Event) {
         let detail = match event {
+            Event::ActorLifecycle { actor, notice } => {
+                // A crash and its replacement often arrive together. Retain
+                // both through a pending write, up to the live channel depth.
+                if self.status.take().is_some() {
+                    self.coalesced = self.coalesced.saturating_add(1);
+                }
+                if self.actor_notices.len() == ACTOR_NOTICE_LIMIT {
+                    self.actor_notices.pop_front();
+                    self.coalesced = self.coalesced.saturating_add(1);
+                }
+                self.actor_notices.push_back(PublicRecord {
+                    kind: "status",
+                    detail: json!({"phase":"actor-lifecycle", "actor": public_text(&actor, 256).0,
+                        "action":notice.action, "reason":notice.reason,
+                        "replacements":notice.replacements, "limit":kuru_runtime::ActorNotice::LIMIT}),
+                });
+                return;
+            }
             Event::Active { .. } => json!({"phase":"active"}),
             Event::Idle { .. } => json!({"phase":"idle"}),
             Event::SpeakerSelection { .. } => json!({"phase":"selecting"}),
@@ -390,6 +412,9 @@ impl Encoder {
     }
 
     fn next_data(&mut self) -> Option<PublicRecord> {
+        if let Some(record) = self.actor_notices.pop_front() {
+            return Some(record);
+        }
         let record = if self.prefer_snapshot {
             self.snapshot.take().or_else(|| self.status.take())
         } else {
@@ -757,6 +782,36 @@ mod tests {
             activity: "PRIVATE_ACTIVITY_SENTINEL".into(),
             activity_truncated: false,
         }
+    }
+
+    #[test]
+    fn headless_actor_lifecycle_retains_paired_statuses_and_bounds_backpressure() {
+        use kuru_runtime::{ActorAction, ActorLoss, ActorNotice};
+        let mut encoder = Encoder::new("worker");
+        let event = |action, replacements| Event::ActorLifecycle {
+            actor: "part\u{1b}".into(),
+            notice: ActorNotice {
+                action,
+                reason: ActorLoss::ProviderSilence,
+                replacements,
+            },
+        };
+        encoder.event(event(ActorAction::Stalled, 0));
+        encoder.event(event(ActorAction::Recreated, 1));
+        for (action, count) in [("stalled", 0), ("recreated", 1)] {
+            let status = encoder.next().unwrap();
+            assert_eq!(status.kind, "status");
+            assert_eq!(
+                status.detail,
+                json!({"phase":"actor-lifecycle", "actor":"part",
+                "reason":"provider_silence", "action":action, "replacements":count, "limit":3})
+            );
+        }
+        for _ in 0..=ACTOR_NOTICE_LIMIT {
+            encoder.event(event(ActorAction::Exhausted, 3));
+        }
+        assert_eq!(encoder.next().unwrap().detail["observed_coalesced"], 1);
+        assert_eq!(encoder.next().unwrap().detail["action"], "exhausted");
     }
 
     #[test]
