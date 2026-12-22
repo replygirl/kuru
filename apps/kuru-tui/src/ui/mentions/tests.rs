@@ -204,30 +204,33 @@ fn mention_frames_keep_draft_and_report_incomplete_results() {
 
 #[tokio::test]
 async fn mention_scanner_discards_cancelled_work_and_follows_latest_query() -> anyhow::Result<()> {
-    let tmp = tempfile::tempdir()?;
-    std::fs::write(tmp.path().join("example.txt"), b"body")?;
-    let host = Arc::new(kuru_connectors::ToolHost::new(
-        tmp.path(),
-        &kuru_core::Config::default(),
-    )?);
-    let mut view = fixture();
-    let mut scanner = Scanner::new(host.mention_source());
-    type_text(&mut view, "@");
-    scanner.update(&view);
-    press(&mut view, KeyCode::F(10));
-    scanner.update(&view);
-    type_text(&mut view, "xm");
-    let timeout = std::time::Duration::from_secs(10);
-    assert!(
-        tokio::time::timeout(timeout, scanner.next())
-            .await?
-            .is_none()
-    );
-    scanner.update(&view);
-    view.accept_names(tokio::time::timeout(timeout, scanner.next()).await?);
-    assert_eq!(view.mentions.as_ref().unwrap().path(0), Some("example.txt"));
-    press(&mut view, KeyCode::F(10));
-    scanner.update(&view);
-    tokio::time::timeout(timeout, scanner.finish()).await?;
-    Ok(())
+    kuru_memory::test_support::closing(async {
+        let tmp = tempfile::tempdir()?;
+        std::fs::write(tmp.path().join("example.txt"), b"body")?;
+        let host = Arc::new(kuru_connectors::ToolHost::new(
+            tmp.path(),
+            &kuru_core::Config::default(),
+        )?);
+        let mut view = fixture();
+        let mut scanner = Scanner::new(host.mention_source());
+        type_text(&mut view, "@");
+        scanner.update(&view);
+        press(&mut view, KeyCode::F(10));
+        scanner.update(&view);
+        type_text(&mut view, "xm");
+        let timeout = std::time::Duration::from_secs(10);
+        assert!(
+            tokio::time::timeout(timeout, scanner.next())
+                .await?
+                .is_none()
+        );
+        scanner.update(&view);
+        view.accept_names(tokio::time::timeout(timeout, scanner.next()).await?);
+        assert_eq!(view.mentions.as_ref().unwrap().path(0), Some("example.txt"));
+        press(&mut view, KeyCode::F(10));
+        scanner.update(&view);
+        tokio::time::timeout(timeout, scanner.finish()).await?;
+        Ok(())
+    })
+    .await
 }
