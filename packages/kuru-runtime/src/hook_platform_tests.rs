@@ -733,7 +733,7 @@ async fn cancelled_pre_turn_hook_is_reaped_before_the_turn_returns() {
             "$null = [Console]::In.ReadToEnd(); [System.IO.File]::WriteAllText([System.IO.Path]::Combine([Environment]::CurrentDirectory, 'hook-started'), 'x'); [Threading.Thread]::Sleep(30000)",
         );
         // The hook marks its start before its own timeout or not at all.
-        let budget_wait = Duration::from_millis(hook.timeout_ms);
+        let budget_wait = hook.timeout_or_idle();
         let hooks = LifecycleHooks {
             pre_turn: vec![hook],
             ..LifecycleHooks::default()

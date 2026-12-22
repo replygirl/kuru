@@ -194,7 +194,7 @@ conversation is not evidence of live OpenAI authentication or inference.
 | `file_write` | `path`, `content` | Requires an effective allow decision or approval |
 | `file_edit` | `path`, `hunks` (`before`, `old`, `after`, `replacement`) | Uses the exact-file `file_write` permission; every hunk must match uniquely |
 | `file_delete` | `path` | Requires an effective allow decision or approval |
-| `shell` | `command` | Requires an effective allow decision or approval |
+| `shell` | `command`, optional `timeout_ms` | Requires an effective allow decision or approval |
 
 Paths are relative to the opened project capability. Absolute paths, parent
 traversal and symlinks are rejected; capability-relative filesystem operations
@@ -203,29 +203,35 @@ provide containment beyond string-prefix checks. Sensitive directories such as
 files are protected. Instruction files may be read but are protected from
 mutation. Built-in UTF-8 file reads and shell streams retain a marked 2 MiB
 head-and-tail excerpt after credential projection; shell stdout and stderr keep
-independent budgets. MCP protocol records remain hard-bounded at 2 MiB. Shell
-execution defaults to a 30-second timeout; an optional `timeout_ms` argument
-accepts 1–120000 milliseconds. On Unix,
+independent budgets. MCP protocol records remain hard-bounded at 2 MiB.
+
+By default the shell stops after 30 seconds without progress from acceptance.
+Each stream can renew that interval with its first 2 MiB of bytes and once
+at EOF. Root exit and shrinking Windows Job membership also count. Further
+output still drains into the bounded excerpt. Set `timeout_ms` (1–120,000)
+for a total time limit from acceptance, including startup.
+
+On Unix,
 a registered owner retains the standard root, its fresh process group,
 both pipes, and the checked workspace capability through cleanup. It signals the
 remaining original group before reaping that root. While the root remains
 unreaped, cleanup can inspect original-group membership and repeat a signal
-after a fresh ownership check under the same cleanup deadline. After root
+after a fresh ownership check. After root
 reap, observation is read-only. It then confirms group absence
 before reporting normal completion. A timeout, cancellation, pipe/output
-failure, or shutdown keeps its primary error; if bounded confirmation remains
-unavailable, Kuru reports that state while the owner remains retained for later
-observation. Selected execution/startup timeouts may be followed by one
-five-second cleanup-confirmation allowance; a delayed startup caller returns at
-that deadline plus the allowance, and host shutdown shares one five-second
-window across registered shells. This does not control processes that leave the
-original group. Unix built-in shell ownership is process-wide bounded: at most
+failure, or shutdown keeps its primary error. Kuru follows each owner's cleanup
+through root exit, shrinking membership and confirmed absence. A stalled handoff
+or cleanup stage reports uncertainty after five seconds without progress.
+The independent owner remains responsible for cleanup. A delayed worker
+checks for cancellation again before launch. Processes that leave the
+original group are outside this control. At most
 16 shell workers or unconfirmed retained process groups are admitted at once,
 and capacity exhaustion is rejected immediately. An unconfirmed owner keeps its
 slot until cleanup confirms root reap and process-group absence; retained
 observations back off from 100 milliseconds to a one-second maximum without
 abandoning ownership or using stale-PID signaling.
-Windows retains its existing Job-based cleanup.
+Windows requires the retained Job to become empty and outstanding pipe I/O
+to finish cancellation.
 
 Confirmed hook completion releases its execution-budget lease and worker
 registration before returning. Confirmed shell completion also releases its

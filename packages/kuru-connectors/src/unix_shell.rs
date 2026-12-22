@@ -21,23 +21,25 @@ use anyhow::{Context, Result, bail, ensure};
 use kuru_platform::{
     fs::{Directory, NameRetention, Privacy},
     unix::{
-        GroupPresence, OwnedProcessGroup, PermissionListing, PreReap, Reap, RootState, StdioPlan,
-        StdioSlot, Termination,
+        GroupPresence, OwnedProcessGroup, PreReap, Reap, RootState, StdioPlan, StdioSlot,
+        Termination,
     },
 };
 use serde_json::json;
-use tokio::{
-    sync::oneshot,
-    time::{sleep, timeout_at},
-};
+use tokio::{sync::oneshot, time::sleep};
+
+#[cfg(test)]
+use tokio::time::timeout_at;
 
 use crate::shell_diagnostic::{
     ShellCapture, ShellFailureCategory, failure as shell_failure,
     failure_with_cleanup as shell_failure_with_cleanup,
 };
+use crate::{
+    command_time::{CommandTime, Limit},
+    native_cleanup::{CLEANUP_IDLE, IdleWindow, POLL as OBSERVE_INTERVAL},
+};
 
-const CLEANUP_ALLOWANCE: Duration = Duration::from_secs(5);
-const OBSERVE_INTERVAL: Duration = Duration::from_millis(10);
 /// A retained owner can survive a caller indefinitely, so this is a
 /// process-wide admission bound rather than a per-registry convenience limit.
 const MAX_RETAINED_SHELL_OWNERS: usize = 16;
@@ -135,15 +137,14 @@ struct TestHooks {
 #[cfg(test)]
 struct LaunchAnchor {
     duration: Duration,
-    deadline: oneshot::Sender<Instant>,
+    deadline: oneshot::Sender<()>,
 }
 
 #[cfg(test)]
 impl LaunchAnchor {
-    fn launched(self) -> Instant {
-        let deadline = Instant::now() + self.duration;
-        let _ = self.deadline.send(deadline);
-        deadline
+    fn launched(self, clock: &CommandTime) {
+        clock.anchor_at_launch(Instant::now() + self.duration);
+        let _ = self.deadline.send(());
     }
 }
 
@@ -240,7 +241,7 @@ impl TestHooks {
             interrupted_cleanup: Arc::new(AtomicBool::new(false)),
             transitions: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             retained_observations: Arc::new(Mutex::new(Vec::new())),
-            cleanup_budget_ms: Arc::new(AtomicU64::new(CLEANUP_ALLOWANCE.as_millis() as u64)),
+            cleanup_budget_ms: Arc::new(AtomicU64::new(CLEANUP_IDLE.as_millis() as u64)),
             retained_initial_backoff_ms: Arc::new(AtomicU64::new(
                 RETAINED_CLEANUP_INITIAL_BACKOFF.as_millis() as u64,
             )),
@@ -407,6 +408,7 @@ struct RegistryState {
 }
 
 struct Control {
+    clock: CommandTime,
     cancelled: AtomicBool,
     result: Mutex<Option<oneshot::Sender<Result<String>>>>,
     primary: Mutex<Option<ShellFailureCategory>>,
@@ -460,6 +462,7 @@ impl ShellRegistry {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute<F>(
         &self,
         root_guard: Arc<Directory>,
@@ -478,6 +481,7 @@ impl ShellRegistry {
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute_with_progress<F>(
         &self,
         root_guard: Arc<Directory>,
@@ -497,7 +501,7 @@ impl ShellRegistry {
             root_guard,
             root,
             command,
-            duration,
+            Limit::Total(duration),
             environment,
             progress,
             None,
@@ -525,7 +529,7 @@ impl ShellRegistry {
             root_guard,
             root,
             command,
-            duration,
+            Limit::Total(duration),
             environment,
             None,
             hold,
@@ -542,7 +546,7 @@ impl ShellRegistry {
         root_guard: Arc<Directory>,
         root: PathBuf,
         command: String,
-        duration: Duration,
+        limit: Limit,
         environment: F,
         progress: Option<crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
@@ -554,10 +558,9 @@ impl ShellRegistry {
             + std::panic::UnwindSafe,
     {
         ensure!(!command.trim().is_empty(), "shell command is empty");
-        let accepted = Instant::now();
-        let deadline = accepted + duration;
-        let cleanup_allowance = self.cleanup_allowance();
-        let fallback = deadline + cleanup_allowance;
+        let clock = limit.start(None);
+        let deadline = clock.until().into_std();
+        let cleanup_idle = self.cleanup_idle();
         let admission = self
             .inner
             .admission
@@ -565,6 +568,7 @@ impl ShellRegistry {
             .ok_or_else(|| anyhow::anyhow!("shell owner capacity is exhausted"))?;
         let (sender, receiver) = oneshot::channel();
         let control = Arc::new(Control {
+            clock,
             cancelled: AtomicBool::new(false),
             result: Mutex::new(Some(sender)),
             primary: Mutex::new(None),
@@ -581,6 +585,9 @@ impl ShellRegistry {
         }
         #[cfg(test)]
         let (launch_anchor, launch_deadline) = if self.test_hooks.deadline_anchored_at_launch() {
+            let Limit::Total(duration) = limit else {
+                panic!("fixture requires an explicit timeout")
+            };
             let (deadline, launch_deadline) = oneshot::channel();
             (
                 Some(LaunchAnchor { duration, deadline }),
@@ -597,7 +604,7 @@ impl ShellRegistry {
             command,
             environment: Box::new(environment),
             deadline,
-            cleanup_allowance,
+            cleanup_idle,
             admission,
             progress,
             #[cfg(test)]
@@ -620,32 +627,21 @@ impl ShellRegistry {
             bail!("cannot start retained shell owner: {error}");
         }
         #[cfg(test)]
-        let fallback = match launch_deadline {
-            Some(launch_deadline) => {
-                match timeout_at(
-                    tokio::time::Instant::from_std(accepted + LAUNCH_ANCHOR_BOUND),
-                    launch_deadline,
-                )
+        if let Some(launch) = launch_deadline
+            && tokio::time::timeout(LAUNCH_ANCHOR_BOUND, launch)
                 .await
-                {
-                    Ok(Ok(launch_deadline)) => launch_deadline + cleanup_allowance,
-                    // A worker that ends before launch has already reported.
-                    Ok(Err(_)) => fallback,
-                    Err(_) => {
-                        self.cancel(id);
-                        bail!(
-                            "test launch anchor: shell worker neither launched nor finished within {LAUNCH_ANCHOR_BOUND:?}"
-                        );
-                    }
-                }
-            }
-            None => fallback,
-        };
+                .is_err()
+        {
+            self.cancel(id);
+            bail!(
+                "test launch anchor: shell worker neither launched nor finished within {LAUNCH_ANCHOR_BOUND:?}"
+            );
+        }
 
-        match timeout_at(tokio::time::Instant::from_std(fallback), receiver).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(anyhow::anyhow!("shell owner ended without a result")),
-            Err(_) => {
+        tokio::select! {
+            biased;
+            result = receiver => result.context("shell owner ended without a result")?,
+            true = control.clock.handoff_stalled(cleanup_idle) => {
                 self.cancel(id);
                 let category = control
                     .primary()
@@ -672,23 +668,22 @@ impl ShellRegistry {
         for control in controls {
             control.cancelled.store(true, Ordering::Release);
         }
-        let deadline = Instant::now() + self.cleanup_allowance();
+        let handoff = tokio::time::Instant::now() + self.cleanup_idle();
         loop {
-            if self
+            let until = self
                 .inner
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .owners
-                .is_empty()
-            {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                bail!(
-                    "shell cleanup was not confirmed by deadline; unconfirmed owners remain retained"
-                );
-            }
+                .values()
+                .map(|control| control.clock.shutdown_until(handoff))
+                .min();
+            let Some(until) = until else { return Ok(()) };
+            ensure!(
+                tokio::time::Instant::now() < until,
+                "shell cleanup stalled; unconfirmed owners remain retained"
+            );
             sleep(OBSERVE_INTERVAL).await;
         }
     }
@@ -721,14 +716,14 @@ impl ShellRegistry {
         }
     }
 
-    fn cleanup_allowance(&self) -> Duration {
+    fn cleanup_idle(&self) -> Duration {
         #[cfg(test)]
         {
             self.test_hooks.cleanup_budget()
         }
         #[cfg(not(test))]
         {
-            CLEANUP_ALLOWANCE
+            CLEANUP_IDLE
         }
     }
 
@@ -804,7 +799,7 @@ struct WorkerRequest {
             + std::panic::UnwindSafe,
     >,
     deadline: Instant,
-    cleanup_allowance: Duration,
+    cleanup_idle: Duration,
     admission: ShellAdmissionPermit,
     progress: Option<crate::ShellProgress>,
     #[cfg(test)]
@@ -821,7 +816,7 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
         command,
         environment,
         deadline,
-        cleanup_allowance,
+        cleanup_idle,
         admission,
         progress,
         #[cfg(test)]
@@ -943,10 +938,9 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
     #[cfg(test)]
     test_hooks.record_launch();
     #[cfg(test)]
-    let deadline = match launch_anchor {
-        Some(anchor) => anchor.launched(),
-        None => deadline,
-    };
+    if let Some(anchor) = launch_anchor {
+        anchor.launched(&control.clock);
+    }
 
     // Keep `group` outside the panic boundary. A post-spawn panic can then use
     // the same signal-before-reap path instead of dropping the anchored child.
@@ -974,7 +968,6 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
             &mut stdout,
             &mut stderr,
             &control,
-            deadline,
             progress.as_ref(),
             #[cfg(test)]
             &test_hooks,
@@ -1002,7 +995,7 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
             result,
             (stdout, stderr),
             &finish,
-            cleanup_allowance,
+            cleanup_idle,
             &runtime,
             #[cfg(test)]
             &test_hooks,
@@ -1121,17 +1114,24 @@ async fn read_until_terminal(
     stdout: &mut tokio::process::ChildStdout,
     stderr: &mut tokio::process::ChildStderr,
     control: &Control,
-    deadline: Instant,
     progress: Option<&crate::ShellProgress>,
     #[cfg(test)] test_hooks: &TestHooks,
 ) -> ShellRead {
     let mut stdout_capture = ShellCapture::new();
     let mut stderr_capture = ShellCapture::new();
     let mut category = {
-        let out_read =
-            stdout_capture.read_with_progress(stdout, progress, crate::ShellStream::Stdout);
-        let err_read =
-            stderr_capture.read_with_progress(stderr, progress, crate::ShellStream::Stderr);
+        let out_read = stdout_capture.read_with_progress(
+            stdout,
+            progress,
+            crate::ShellStream::Stdout,
+            Some(&control.clock),
+        );
+        let err_read = stderr_capture.read_with_progress(
+            stderr,
+            progress,
+            crate::ShellStream::Stderr,
+            Some(&control.clock),
+        );
         tokio::pin!(out_read);
         tokio::pin!(err_read);
         let mut out_done = false;
@@ -1145,14 +1145,19 @@ async fn read_until_terminal(
             if control.cancelled_or_closed() {
                 break Some(ShellFailureCategory::Cancelled);
             }
-            if Instant::now() >= deadline {
+            if control.clock.expired() {
                 break Some(ShellFailureCategory::TimedOut);
             }
             match group.root_state() {
                 RootState::Disarmed(_) | RootState::Reaped(_) => {
                     break Some(ShellFailureCategory::OwnershipLost);
                 }
-                RootState::Exited => root_exited = true,
+                RootState::Exited => {
+                    if !root_exited {
+                        control.clock.advance();
+                    }
+                    root_exited = true;
+                }
                 RootState::Running | RootState::Interrupted => {}
             }
             if out_done && err_done && root_exited {
@@ -1196,18 +1201,18 @@ fn finish_with_cleanup(
         Option<tokio::process::ChildStderr>,
     ),
     finish: &WorkerFinish,
-    cleanup_allowance: Duration,
+    cleanup_idle: Duration,
     runtime: &tokio::runtime::Runtime,
     #[cfg(test)] test_hooks: &TestHooks,
 ) -> bool {
     drop(pipes);
     #[cfg(test)]
     test_hooks.panic_if_armed(TestPoint::CleanupPanic);
-    let cleanup_deadline = Instant::now() + cleanup_allowance;
+    let cleanup_deadline = Instant::now() + cleanup_idle;
     match cleanup_until(
         group,
         cleanup_deadline,
-        false,
+        Some((&finish.control.clock, cleanup_idle)),
         runtime,
         #[cfg(test)]
         test_hooks,
@@ -1269,7 +1274,7 @@ fn retain_until_confirmed(
             cleanup_until(
                 group,
                 deadline,
-                true,
+                None,
                 runtime,
                 #[cfg(test)]
                 test_hooks,
@@ -1308,39 +1313,78 @@ fn before_launch(
     }
 }
 
+/// A first attempt follows checked native milestones. Retained attempts
+/// instead run inside their existing paced retry rounds.
 fn cleanup_until(
     group: &mut OwnedProcessGroup,
-    deadline: Instant,
-    retained_round: bool,
+    mut deadline: Instant,
+    observer: Option<(&CommandTime, Duration)>,
     runtime: &tokio::runtime::Runtime,
     #[cfg(test)] test_hooks: &TestHooks,
 ) -> Result<ExitStatus> {
-    let mut listing = group.permission_listing(deadline);
-    loop {
-        if let Some(status) = cleanup_once(
+    let mut progress = observer.map(|(clock, idle)| {
+        let window = IdleWindow::new(group.cleanup_progress(), idle);
+        clock.cleaning_until(window.until());
+        window
+    });
+    let status = loop {
+        if let Some(status) = reap_once(
             group,
-            &mut listing,
             deadline,
             #[cfg(test)]
             test_hooks,
         )? {
-            return Ok(status);
+            break status;
         }
-        if retained_round && matches!(group.root_state(), RootState::Reaped(_)) {
-            // Once reaped, this round made its one read-only absence check.
-            // Retain the existing backoff instead of polling it every 10ms.
-            bail!("retained group cleanup remains unconfirmed");
+        if let (Some((clock, _)), Some(progress)) = (observer, &mut progress) {
+            let before = progress.until();
+            ensure!(
+                progress.active(group.cleanup_progress()),
+                "shell cleanup stalled"
+            );
+            if progress.until() != before {
+                deadline = progress.until().into_std();
+                clock.cleaning_until(progress.until());
+            }
         }
-        if Instant::now() >= deadline {
-            bail!("cleanup confirmation timed out")
-        }
+        ensure!(Instant::now() < deadline, "cleanup confirmation timed out");
         runtime.block_on(group.wait_pre_reap(OBSERVE_INTERVAL, deadline));
+    };
+    // Reap is irreversible. Only read-only evidence can confirm absence.
+    if let Some((clock, idle)) = observer {
+        deadline = Instant::now() + idle;
+        clock.cleaning_until(deadline.into());
+    }
+    let mut listing = group.permission_listing(deadline);
+    loop {
+        #[cfg(test)]
+        let pending = test_hooks.take(TestPoint::GroupPending);
+        #[cfg(not(test))]
+        let pending = false;
+        if !pending {
+            match listing.resolve_blocking(group.presence_after_reap()) {
+                GroupPresence::Absent | GroupPresence::Recycled => return Ok(status),
+                GroupPresence::Present | GroupPresence::PermissionDenied => {}
+                GroupPresence::ObservationError(kind) => {
+                    bail!("shell group observation failed: {kind}")
+                }
+                GroupPresence::InvalidPhase => {
+                    bail!("shell group observation occurred before reap")
+                }
+            }
+        }
+        // A retained round makes one absence check, then uses its backoff.
+        ensure!(
+            observer.is_some(),
+            "retained group cleanup remains unconfirmed"
+        );
+        ensure!(Instant::now() < deadline, "shell group absence stalled");
+        thread::sleep(OBSERVE_INTERVAL);
     }
 }
 
-fn cleanup_once(
+fn reap_once(
     group: &mut OwnedProcessGroup,
-    listing: &mut PermissionListing,
     deadline: Instant,
     #[cfg(test)] test_hooks: &TestHooks,
 ) -> Result<Option<ExitStatus>> {
@@ -1368,22 +1412,7 @@ fn cleanup_once(
         PreReap::Ready | PreReap::Reaped | PreReap::Expired => {}
     }
     match group.reap_if_exited() {
-        Reap::Reaped(status) => {
-            #[cfg(test)]
-            if test_hooks.take(TestPoint::GroupPending) {
-                return Ok(None);
-            }
-            match listing.resolve_blocking(group.presence_after_reap()) {
-                GroupPresence::Absent | GroupPresence::Recycled => Ok(Some(status)),
-                GroupPresence::Present | GroupPresence::PermissionDenied => Ok(None),
-                GroupPresence::ObservationError(kind) => {
-                    bail!("shell group observation failed: {kind}")
-                }
-                GroupPresence::InvalidPhase => {
-                    bail!("shell group observation occurred before reap")
-                }
-            }
-        }
+        Reap::Reaped(status) => Ok(Some(status)),
         Reap::NotExited | Reap::Interrupted => Ok(None),
         Reap::Disarmed(reason) => bail!("shell ownership lost: {reason:?}"),
         Reap::InvalidPhase => bail!("shell root cleanup phase is invalid"),
@@ -1428,7 +1457,7 @@ mod tests {
         )
         .unwrap();
         group.terminate_before_reap();
-        let limit = Instant::now() + CLEANUP_ALLOWANCE;
+        let limit = Instant::now() + CLEANUP_IDLE;
         while !matches!(group.root_state(), RootState::Exited) && Instant::now() < limit {
             thread::sleep(OBSERVE_INTERVAL);
         }
@@ -1439,13 +1468,13 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let first = cleanup_until(&mut group, limit, true, &runtime, &hooks).unwrap_err();
+        let first = cleanup_until(&mut group, limit, None, &runtime, &hooks).unwrap_err();
         assert_eq!(
             first.to_string(),
             "retained group cleanup remains unconfirmed"
         );
         // The next retained round may independently observe actual absence.
-        assert!(cleanup_until(&mut group, limit, true, &runtime, &hooks).is_ok());
+        assert!(cleanup_until(&mut group, limit, None, &runtime, &hooks).is_ok());
     }
 
     fn retained_root(path: &Path) -> Arc<Directory> {
@@ -1581,7 +1610,7 @@ mod tests {
                             directory,
                             path,
                             "printf complete".into(),
-                            crate::IO_TIMEOUT,
+                            Limit::Total(crate::IO_TIMEOUT),
                             move || {
                                 assert!(
                                     !fails_before_launch,
@@ -1607,7 +1636,7 @@ mod tests {
                     );
                     Ok(())
                 },
-                crate::IO_TIMEOUT + CLEANUP_ALLOWANCE,
+                crate::IO_TIMEOUT + CLEANUP_IDLE,
             )
             .await
             .unwrap();
@@ -1645,12 +1674,14 @@ mod tests {
         let registry = ShellRegistry::new();
         let (sender, mut receiver) = oneshot::channel();
         let control = Arc::new(Control {
+            clock: Limit::Total(crate::IO_TIMEOUT).start(None),
             cancelled: AtomicBool::new(false),
             result: Mutex::new(Some(sender)),
             primary: Mutex::new(None),
         });
         let (other_sender, _other_receiver) = oneshot::channel();
         let other = Arc::new(Control {
+            clock: Limit::Total(crate::IO_TIMEOUT).start(None),
             cancelled: AtomicBool::new(false),
             result: Mutex::new(Some(other_sender)),
             primary: Mutex::new(None),
@@ -2026,7 +2057,7 @@ mod tests {
             ))
             .unwrap_err();
 
-        assert!(accepted.elapsed() >= CLEANUP_ALLOWANCE);
+        assert!(accepted.elapsed() >= CLEANUP_IDLE);
         assert_eq!(
             error.to_string(),
             "shell cleanup unconfirmed; cleanup: unconfirmed ownership retained; stderr: <pending EOF>"
@@ -2238,7 +2269,7 @@ mod tests {
             .block_on(registry.execute(
                 retained_root(root.path()),
                 root.path().to_path_buf(),
-                "true".into(),
+                "printf completed >&2".into(),
                 Duration::from_secs(1),
                 Vec::new,
             ))
@@ -2247,7 +2278,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "shell cleanup unconfirmed; cleanup: unconfirmed ownership retained; stderr: "
+            "shell cleanup unconfirmed; cleanup: unconfirmed ownership retained; stderr: completed"
         );
         assert!(!error.contains("exit_code"), "{error}");
         assert_eq!(registry.test_hooks.launches(), 1);
