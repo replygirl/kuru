@@ -2218,7 +2218,7 @@ impl Harness {
                 Err(anyhow::anyhow!("tool is not offered in this phase")),
             ));
         }
-        if !hook_host.configured(HookEvent::PreTool) {
+        if !hook_host.configured_for_tool(HookEvent::PreTool, &call.name) {
             return Ok(ToolHookAdmission::Dispatch(call));
         }
         let call_id = call.id.clone();
@@ -5378,7 +5378,8 @@ impl Harness {
                 });
             }
         }
-        tools.extend(catalog.into_tools());
+        let (catalog_tools, hook_host) = catalog.into_tools_with_hooks(hook_host);
+        tools.extend(catalog_tools);
         if !self.config.external_agents.is_empty() {
             tools.push(external_tool());
         }
@@ -6417,6 +6418,9 @@ pub(crate) async fn run_post_tool_hooks(
     call: ToolCall,
     result: &Result<String>,
 ) -> PostHookRun {
+    if !hook_host.configured_for_tool(HookEvent::PostTool, &call.name) {
+        return PostHookRun::default();
+    }
     hook_host
         .run_post(
             &budget,
