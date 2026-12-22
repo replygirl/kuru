@@ -33,6 +33,7 @@ pub use context::{
 };
 pub use framework::{
     Framework, Mode, Part, Relationship, RelationshipKind, canonical_peer_instruction,
+    screen_dream_addition,
 };
 pub use model_catalog::{
     ModelCatalog, ModelRoute, TokenizerEncoding, advertised_metadata, enrich_model,
