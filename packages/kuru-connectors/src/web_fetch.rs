@@ -239,22 +239,21 @@ async fn body(response: reqwest::Response) -> Result<Value> {
         body.extend_from_slice(&chunk);
     }
     let text = String::from_utf8(body).context("web fetch response is not UTF-8")?;
-    Ok(project_text(text))
+    project_text(text)
 }
 
-fn project_text(text: String) -> Value {
+fn project_text(text: String) -> Result<Value> {
     let body_bytes = text.len();
-    let mut retained = text.len().min(MAX_RETURNED_BYTES);
-    while !text.is_char_boundary(retained) {
-        retained -= 1;
-    }
-    json!({
-        "content": &text[..retained],
-        "content_bytes": retained,
+    // A credential can straddle either edge. Only cut after scanning it whole.
+    let projected = crate::redaction::text(&text)?;
+    let content = crate::truncate_tool_output(&projected, MAX_RETURNED_BYTES);
+    Ok(json!({
+        "content": content,
+        "content_bytes": content.len(),
         "body_bytes": body_bytes,
-        "truncated": retained < body_bytes,
+        "truncated": projected.len() > MAX_RETURNED_BYTES,
         "untrusted": true,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -775,13 +774,20 @@ mod tests {
 
     #[test]
     fn projected_text_marks_untrusted_content_and_preserves_utf8_boundaries() {
-        let result = project_text(format!("{}é", "x".repeat(MAX_RETURNED_BYTES)));
-        assert_eq!(result["body_bytes"], MAX_RETURNED_BYTES + "é".len());
-        assert_eq!(result["content_bytes"], MAX_RETURNED_BYTES);
-        assert_eq!(
-            result["content"].as_str().unwrap().len(),
-            MAX_RETURNED_BYTES
+        let text = format!(
+            "HEAD:{} api_key=hidden-value é",
+            "🪶".repeat(MAX_RETURNED_BYTES / 4)
         );
+        let bytes = text.len();
+        let result = project_text(text).unwrap();
+        let content = result["content"].as_str().unwrap();
+        assert_eq!(result["body_bytes"], bytes);
+        assert_eq!(result["content_bytes"], content.len());
+        assert!(content.len() <= MAX_RETURNED_BYTES);
+        assert!(content.starts_with("HEAD:"));
+        assert!(content.ends_with("api_key=[REDACTED:recognized-secret] é"));
+        assert!(content.contains("B omitted"));
+        assert!(!content.contains("hidden-value"));
         assert_eq!(result["truncated"], true);
         assert_eq!(result["untrusted"], true);
     }

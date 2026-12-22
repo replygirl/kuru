@@ -23,6 +23,7 @@ mod shell_diagnostic;
 #[cfg(any(test, feature = "test-support"))]
 pub mod shell_warmup;
 mod tool_output;
+mod tool_result;
 mod tools;
 #[cfg(unix)]
 mod unix_shell;
@@ -81,6 +82,7 @@ pub use shell_diagnostic::{
     MAX_SHELL_PREVIEW_BYTES, ShellPreview, ShellPreviewSnapshot, ShellProgress, ShellStream,
 };
 pub use tool_output::is_permission_denied;
+pub use tool_result::{ProjectedToolResult, RETAINED_TOOL_BYTES, ToolResultBudget};
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;
 pub use tools::{

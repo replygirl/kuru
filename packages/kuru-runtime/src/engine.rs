@@ -20,7 +20,7 @@ use kuru_connectors::{
     McpBrowserLogin, McpDeviceLogin, McpOAuthAliasStatus, McpOAuthLogout, ParallelReadAdmission,
     ParallelReadCancellation, PermissionService, PostHookRun, PreHookOutcome, PreToolValue,
     PreTurnValue, PreparedRead, Provider, SpeakerHookOutcome, ToolHost, a2a_send,
-    is_permission_denied, project_text,
+    is_permission_denied,
 };
 use kuru_core::{
     ActorPhase, Completion, Config, ContextBudget, FacingInput, HookEvent, InvocationStart,
@@ -56,6 +56,7 @@ use crate::{
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
     tool_batches::ToolBatches,
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
+    tool_results::{self, Receipt, ToolResults},
     topology_state::{self, MembershipRecord, ReportInventory},
 };
 
@@ -573,6 +574,7 @@ pub struct Harness {
     compaction_notices: CompactionNotices,
     tool_cards: ToolCards,
     tool_batches: ToolBatches,
+    tool_results: ToolResults,
     tool_read_control: ToolReadControl,
     progress: watch::Sender<Option<FacingProgress>>,
     context: watch::Sender<ContextSnapshot>,
@@ -1055,6 +1057,7 @@ impl Harness {
             compaction_notices: CompactionNotices::default(),
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
+            tool_results: ToolResults::default(),
             tool_read_control: ToolReadControl::default(),
             progress,
             context,
@@ -1371,6 +1374,7 @@ impl Harness {
             actor.wait().await;
         }
         let memory_cleanup = self.reconcile().await;
+        self.tool_results = ToolResults::default();
         let tool_cleanup = match self.driver.retain_for_cleanup() {
             Ok(hold) => self.tools.shutdown_with_lifetime(hold).await,
             Err(error) => Err(error),
@@ -1595,6 +1599,7 @@ impl Harness {
         self.operation_id = Uuid::new_v4().to_string();
         self.invocation_ordinal.store(0, Ordering::Release);
         self.tool_cards.clear();
+        self.tool_results = ToolResults::default();
         self.sync_actors_with(&pending.namespaces);
         self.reset_context_snapshot();
         Ok(())
@@ -2174,7 +2179,7 @@ impl Harness {
                 } else {
                     (pending.card, anyhow::Error::new(TurnCancelled))
                 };
-                let (_, settled) = self.record_tool(
+                let (_, settled, _) = self.record_tool(
                     &actor,
                     &pending.call,
                     &Err(error),
@@ -2336,7 +2341,7 @@ impl Harness {
         invocation_id: &str,
         turn_id: &str,
         call: &ToolCall,
-        result: &Result<String>,
+        result: &Receipt,
     ) -> Result<()> {
         let run = run_post_tool_hooks(
             hook_host.clone(),
@@ -2547,7 +2552,7 @@ impl Harness {
             };
             // Capture the worker's actual outcome now, but keep the existing
             // activity event at the end of that member's post-hook chain.
-            let (receipt, settled) =
+            let (receipt, settled, post) =
                 self.record_tool(actor, &call, &result, admitted, false, card.as_ref());
             let host = self.tools.hook_host();
             annotating.push(async move {
@@ -2558,7 +2563,7 @@ impl Harness {
                     invocation_id.into(),
                     Some(turn_id.into()),
                     call.clone(),
-                    &result,
+                    &post,
                 )
                 .await;
                 (position, (call, receipt, hooks), settled)
@@ -2635,51 +2640,40 @@ impl Harness {
         admitted: std::time::Instant,
         project_receipt: bool,
         card: Option<&ToolCardBinding>,
-    ) -> (Message, Event) {
-        let (outcome, receipt) = match result {
-            Ok(output)
+    ) -> (Message, Event, Receipt) {
+        let context = self.tool_batches.result_context(actor, call);
+        let (message, stored) = self
+            .tool_results
+            .settle(context, call, result, !project_receipt);
+        let outcome = match result {
+            Ok(_)
                 if call.name == "shell"
-                    && serde_json::from_str::<Value>(output)
+                    && serde_json::from_str::<Value>(&stored.output)
                         .ok()
                         .and_then(|value| value["success"].as_bool())
                         == Some(false) =>
             {
-                (
-                    ToolOutcome::Error,
-                    Some(projected_tool_receipt(result, project_receipt)),
-                )
+                ToolOutcome::Error
             }
-            Ok(_) => (
-                ToolOutcome::Ok,
-                Some(projected_tool_receipt(result, project_receipt)),
-            ),
-            Err(error) if error.is::<ToolStop>() => (
+            Ok(_) => ToolOutcome::Ok,
+            Err(error) if error.is::<ToolStop>() => {
                 match error.downcast_ref::<ToolStop>().expect("typed tool stop") {
                     ToolStop::NotStarted => ToolOutcome::NotStarted,
                     ToolStop::Unknown => ToolOutcome::Unknown,
-                },
-                None,
-            ),
+                }
+            }
             Err(error)
                 if turn_was_cancelled(error)
                     || error.is::<kuru_connectors::ParallelReadCancelled>() =>
             {
-                (ToolOutcome::Cancelled, None)
+                ToolOutcome::Cancelled
             }
-            Err(error) if is_permission_denied(error) => (ToolOutcome::Denied, None),
-            Err(_) => (
-                ToolOutcome::Error,
-                Some(projected_tool_receipt(result, project_receipt)),
-            ),
+            Err(error) if is_permission_denied(error) => ToolOutcome::Denied,
+            Err(_) => ToolOutcome::Error,
         };
-        let message = Message::tool_result(
-            &call.id,
-            receipt
-                .clone()
-                .unwrap_or_else(|| projected_tool_receipt(result, project_receipt)),
-            result.is_err(),
-        );
-        self.tool_batches.record(actor, card, message.clone());
+        self.tool_batches.record(actor, card, stored.message(call));
+        let receipt = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Error)
+            .then(|| Value::String(stored.output.clone()));
         self.tool_cards.settle(
             card,
             outcome,
@@ -2696,7 +2690,7 @@ impl Harness {
                 admitted.elapsed(),
             ),
         };
-        (message, settled)
+        (message, settled, stored)
     }
 
     #[cfg(test)]
@@ -5329,7 +5323,7 @@ impl Harness {
                         )
                         .await
                     };
-                    let (output, settled) =
+                    let (output, settled, post) =
                         self.record_tool(&id, &call, &result, admitted, true, card.as_ref());
                     self.emit_event(settled);
                     self.tool_batches.flush(&self.memory, &id).await?;
@@ -5340,7 +5334,7 @@ impl Harness {
                         &invocation_id,
                         turn_id,
                         &call,
-                        &result,
+                        &post,
                     )
                     .await?;
                     if result.as_ref().is_err_and(turn_was_cancelled) {
@@ -5691,10 +5685,12 @@ impl Harness {
                                             input_tokens.saturating_add(reply.input_tokens());
                                         output_tokens =
                                             output_tokens.saturating_add(reply.output_tokens());
-                                        inputs.push(user(&format!(
-                                            "Peer {id} replied: {}",
-                                            reply.text_projection()
-                                        )));
+                                        if let Ok(delivered) = &mut result {
+                                            delivered.push_str(&format!(
+                                                "\nPeer {id} replied: {}",
+                                                reply.text_projection()
+                                            ));
+                                        }
                                     }
                                     Err(error) if turn_was_cancelled(&error) => {
                                         result = Err(error);
@@ -5704,7 +5700,10 @@ impl Harness {
                                         return Err(error);
                                     }
                                     Err(error) => {
-                                        inputs.push(user(&format!("Peer {id} failed: {error}")))
+                                        if let Ok(delivered) = &mut result {
+                                            delivered
+                                                .push_str(&format!("\nPeer {id} failed: {error}"));
+                                        }
                                     }
                                 }
                             }
@@ -5762,7 +5761,7 @@ impl Harness {
                         result
                     }
                 };
-                let (receipt, settled) = self.record_tool(
+                let (receipt, settled, post) = self.record_tool(
                     &speaker,
                     &call,
                     &result,
@@ -5779,7 +5778,7 @@ impl Harness {
                     &invocation_id,
                     turn_id,
                     &call,
-                    &result,
+                    &post,
                 )
                 .await?;
                 if result.as_ref().is_err_and(turn_was_cancelled) {
@@ -6051,6 +6050,10 @@ impl Harness {
         self.reconcile().await?;
         cancellation.check()?;
         match call.name.as_str() {
+            tool_results::READ => self.tool_results.read(
+                self.tool_batches.result_context(sender, call),
+                &call.arguments,
+            ),
             "peer_send" => {
                 let recipient = self.resolve(string_arg(&call.arguments, "to")?)?;
                 let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
@@ -6486,18 +6489,6 @@ pub(crate) fn prepared_actor_namespaces(
     })
     .collect()
 }
-pub(crate) fn projected_tool_receipt(result: &Result<String>, project_receipt: bool) -> Value {
-    let output = match result {
-        Ok(output) => output.clone(),
-        Err(error) => format!("ERROR: {error:#}"),
-    };
-    let output = if project_receipt {
-        project_text(&output).unwrap_or_else(|_| "[event detail withheld]".into())
-    } else {
-        output
-    };
-    Value::String(kuru_connectors::truncate_tool_output(&output, 8192))
-}
 
 pub(crate) async fn run_post_tool_hooks(
     hook_host: Arc<HookHost>,
@@ -6506,7 +6497,7 @@ pub(crate) async fn run_post_tool_hooks(
     invocation_id: String,
     turn_id: Option<String>,
     call: ToolCall,
-    result: &Result<String>,
+    result: &Receipt,
 ) -> PostHookRun {
     hook_host
         .run_post(
@@ -6519,8 +6510,8 @@ pub(crate) async fn run_post_tool_hooks(
             &json!({
                 "name": call.name,
                 "arguments": call.arguments,
-                "result": projected_tool_receipt(result, true),
-                "is_error": result.is_err(),
+                "result": result.output,
+                "is_error": result.is_error,
             }),
         )
         .await
@@ -6546,6 +6537,12 @@ pub(crate) fn spec(
 }
 fn cognition_tools() -> Vec<ToolSpec> {
     vec![
+        spec(
+            tool_results::READ,
+            "Read your retained result_id in this open session without rerunning its tool. Follow next_offset in one-based UTF-8 bytes. Pages are private and temporary.",
+            json!({"result_id":{"type":"string"},"offset":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1,"maximum":8192}}),
+            &["result_id"],
+        ),
         spec(
             "peer_send",
             "Send an A2A message to any active peer, not a subordinate.",
@@ -6618,7 +6615,7 @@ fn trace_settled_admission(call: &ToolCall, result: &Result<String>, admitted: s
 fn is_cognitive(name: &str) -> bool {
     matches!(
         name,
-        "peer_send" | "relate" | "state_report" | "remember" | "a2a_send"
+        "peer_send" | "relate" | "state_report" | "remember" | "a2a_send" | tool_results::READ
     )
 }
 
@@ -9705,13 +9702,19 @@ mod tool_result_tests {
         for cut in 1..REDACTION_MARKER.len() {
             let ordinary_prefix = "x".repeat(8192 - TRUNCATED.len() - cut);
             let output = format!("{ordinary_prefix}{}{}", REDACTION_MARKER, "tail".repeat(32));
-            let receipt =
-                Message::tool_result(&call.id, projected_tool_receipt(&Ok(output), true), false);
+            let receipt = Receipt::without_recovery(&call, &Ok(output)).message(&call);
             let value: Value = crate::test_receipt(&receipt).unwrap();
             assert_eq!(value["call_id"], call.id);
             let output = value["output"].as_str().unwrap();
             assert!(output.len() <= 8192);
-            assert!(output.starts_with(&"x".repeat((8192 - TRUNCATED.len()) / 2)));
+            let (head, marker) = output.split_once("[truncated] ").unwrap();
+            let (omitted, tail) = marker.split_once("B omitted").unwrap();
+            assert!(head.bytes().all(|b| b == b'x'));
+            assert!(head.len().abs_diff(tail.len()) <= 1);
+            assert_eq!(
+                omitted.parse::<usize>().unwrap() + head.len() + tail.len(),
+                ordinary_prefix.len() + REDACTION_MARKER.len() + 128
+            );
             assert!(output.ends_with("tailtailtailtail"));
             assert!(output.contains(REDACTION_MARKER));
             assert!(output.contains(TRUNCATED));

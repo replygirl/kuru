@@ -47,3 +47,17 @@ ranges and binary input SHALL fail clearly without partial paging metadata.
   the end of a UTF-8 text file
 - **THEN** it returns stable logical line units and a next_offset that selects
   the immediately following line on the next call.
+
+### Requirement: Line paging follows actor delivery
+
+A paged `file_read` SHALL deliver only complete lines that fit the part's allowance. It MUST count omitted lines from the delivered end and set `next_offset` to the first undelivered line or null at EOF.
+
+#### Scenario: A selected page exceeds the actor allowance
+
+- **WHEN** the part follows each next offset through ordinary UTF-8 lines
+- **THEN** every projected line, including its original terminator when present, reaches that part exactly once
+
+#### Scenario: The first line exceeds the allowance
+
+- **WHEN** no complete line fits the page
+- **THEN** the offset does not advance and the part receives an explicit omission and a way to read the retained text

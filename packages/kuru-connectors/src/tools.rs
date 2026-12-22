@@ -1417,7 +1417,7 @@ impl ToolHost {
                     #[cfg(unix)]
                     let file = file.into_std();
                     if args.get("offset").is_some() || args.get("limit").is_some() {
-                        return Ok(ToolExecution::Json(page_file_read(
+                        return Ok(ToolExecution::ProjectedJson(page_file_read(
                             file,
                             extent,
                             page_offset(&args)?,
@@ -1510,9 +1510,11 @@ impl ToolHost {
                     if let Some((host, address)) = &self.web_fetch_test_route {
                         return web_fetch::fetch_with_test_route(url, host, *address)
                             .await
-                            .map(ToolExecution::Json);
+                            .map(ToolExecution::ProjectedJson);
                     }
-                    web_fetch::fetch(url).await.map(ToolExecution::Json)
+                    web_fetch::fetch(url)
+                        .await
+                        .map(ToolExecution::ProjectedJson)
                 }
                 .await;
                 execution.map_err(ToolFailure::built_in)
@@ -2372,7 +2374,7 @@ fn page_file_read(
     );
     let start = offset - 1;
     let end = start.saturating_add(limit).min(lines.len());
-    let selected = lines[start..end].concat();
+    let selected = redaction::line_page(&lines[..start], &lines[start..end])?;
     Ok(json!({
         "text": selected,
         "offset": offset,
@@ -2847,7 +2849,12 @@ mod tests {
         assert!(text.len() <= MAX_BYTES);
         assert!(text.starts_with('x'));
         assert!(text.ends_with('x'));
-        assert!(text.contains("[truncated]"));
+        let (head, marker) = text.split_once("[truncated] ").unwrap();
+        let (omitted, tail) = marker.split_once("B omitted").unwrap();
+        assert_eq!(
+            omitted.parse::<usize>().unwrap(),
+            bytes.len() - head.len() - tail.len()
+        );
         assert!(capture.eof());
     }
 
@@ -3300,6 +3307,27 @@ mod tests {
         assert_eq!(page["text"], "βeta needle\n");
         assert_eq!(page["next_offset"], 3);
         assert_eq!(page["omitted_lines"], 1);
+        std::fs::write(root.path().join("multiline.txt"),
+            "token=\"first\nsecond\nthird\"\n-----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----\nend"
+        ).unwrap();
+        for offset in [1, 2, 3, 5] {
+            let page: Value = serde_json::from_str(
+                &host
+                    .execute(
+                        "file_read",
+                        json!({"path":"multiline.txt","offset":offset,"limit":3}),
+                    )
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            let text = page["text"].as_str().unwrap();
+            assert_eq!(text.split_inclusive('\n').count(), 3);
+            assert!(text.contains(redaction::MARKER));
+            for hidden in ["first", "second", "third", "private"] {
+                assert!(!text.contains(hidden));
+            }
+        }
         assert!(
             host.execute("file_read", json!({"path":"binary.bin","limit":1}))
                 .await
@@ -4592,6 +4620,33 @@ mod tests {
         assert_eq!(error.chain().count(), 1);
     }
 
+    fn large_mcp_text(prefix: &str) -> String {
+        format!("{prefix} sk-abcdefghijklmnop {}:TAIL", "🪶".repeat(2100))
+    }
+
+    fn assert_mcp_actor_result(name: &str, result: Result<String>) {
+        let call = kuru_core::ToolCall {
+            id: "fixture".into(),
+            name: name.into(),
+            arguments: json!({}),
+        };
+        let projection = crate::ToolResultBudget::default().project(
+            &call,
+            &result,
+            true,
+            Some(uuid::Uuid::nil()),
+        );
+        assert!(serde_json::to_string(&projection.output).unwrap().len() <= 8192 + 2);
+        let content: Value = serde_json::from_str(&projection.output).unwrap();
+        assert_eq!(content["isError"] == true, result.is_err());
+        assert!(content["omitted_bytes"].as_u64().unwrap() > 0);
+        let text = content["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("[REDACTED:recognized-secret]"));
+        assert!(text.contains("[truncated]"));
+        assert!(text.ends_with(":TAIL"));
+        assert!(!projection.retained.unwrap().contains("sk-abcdefghijklmnop"));
+    }
+
     #[tokio::test]
     async fn toolhost_stdio_mcp_projects_application_success_and_protocol_results() {
         const SECRET: &str = "sk-abcdefghijklmnop";
@@ -4607,11 +4662,11 @@ mod tests {
             ),
             Step::Read,
             Step::Write(
-                json!({"jsonrpc":"2.0","id":3,"result":{"isError":true,"content":[{"type":"text","text":format!("denied {SECRET}")}]}}),
+                json!({"jsonrpc":"2.0","id":3,"result":{"isError":true,"content":[{"type":"text","text":large_mcp_text("denied")}]}}),
             ),
             Step::Read,
             Step::Write(
-                json!({"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":format!("usable {SECRET}")}]}}),
+                json!({"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":large_mcp_text("usable")}]}}),
             ),
             Step::Read,
             Step::Write(
@@ -4659,6 +4714,8 @@ mod tests {
         let success = host.execute(&name, json!({})).await.unwrap();
         assert!(success.contains("[REDACTED:recognized-secret]"));
         assert!(!success.contains(SECRET));
+        assert_mcp_actor_result(&name, Err(application));
+        assert_mcp_actor_result(&name, Ok(success));
         let failure = host.execute(&name, json!({})).await.unwrap_err();
         assert_eq!(
             failure.to_string(),
@@ -4839,8 +4896,8 @@ mod tests {
             initialized,
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[{"name":"remote","description":"fixture","inputSchema":{"type":"object"}}]})),
-            Reply::rpc(json!({"isError":true,"content":[{"type":"text","text":format!("denied {SECRET}")}]})),
-            Reply::rpc(json!({"content":[{"type":"text","text":format!("usable {SECRET}")}],"structuredContent":{"nested":{"value":7}}})),
+            Reply::rpc(json!({"isError":true,"content":[{"type":"text","text":large_mcp_text("denied")}]})),
+            Reply::rpc(json!({"content":[{"type":"text","text":large_mcp_text("usable")}],"structuredContent":{"nested":{"value":7}}})),
             Reply::json(json!({"id":"$ID","error":{"code":-32000,"message":format!("failed {SECRET}")}})),
             Reply::json(json!({})),
         ]).await;
@@ -4887,10 +4944,14 @@ mod tests {
         let success: Value =
             serde_json::from_str(&host.execute(&name, json!({})).await.unwrap()).unwrap();
         assert_eq!(success["structuredContent"]["nested"]["value"], 7);
-        assert_eq!(
-            success["content"][0]["text"],
-            "usable [REDACTED:recognized-secret]"
+        assert!(
+            success["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("usable [REDACTED:recognized-secret]")
         );
+        assert_mcp_actor_result(&name, Err(application));
+        assert_mcp_actor_result(&name, Ok(success.to_string()));
         let failure = host.execute(&name, json!({})).await.unwrap_err();
         for rendered in [
             failure.to_string(),
@@ -5018,6 +5079,7 @@ mod tests {
         assert!(large.starts_with("HEAD:"));
         assert!(large.ends_with(":TAIL"));
         assert!(large.contains("[truncated]"));
+        assert!(large.contains("B omitted"));
         assert!(
             read_only
                 .execute("file_read", json!({"path":"binary"}))

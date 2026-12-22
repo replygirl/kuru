@@ -313,6 +313,50 @@ initializes the shipped `Microsoft.PowerShell.Management` and
 autoloading remains available. Configured stdio MCP servers keep their own
 inherited environment and explicit configuration overrides.
 
+### Result sizing and private recovery
+
+Producer bounds apply before the part's result allowance. Plain file reads and
+each shell stream keep independent 2 MiB redacted excerpts. Web fetch accepts
+up to 2 MiB and captures up to 64 KiB of redacted UTF-8, preserving both ends.
+The 10,000-entry listing, search and file page bounds above still apply.
+Exceeding the 2 MiB MCP record or A2A response limit fails the call. A direct
+`kuru tool` invocation uses the producer result.
+
+The runtime gives every built-in, cognitive, peer, skill and MCP result or
+error up to 8,192 UTF-8 bytes in its JSON-escaped output string, excluding the
+outer quotes. Direct consultation replies stay inside `peer_send`. Before
+dispatching a batch, Kuru estimates the mandatory continuation using empty
+results for every proposed ID. It subtracts the mandatory input and output
+reserve from the model window and divides the remainder among all calls,
+using two bytes per remaining token for byte-estimated requests and one for
+tokenizer estimates. The minimum allowance of 256 bytes fits essential
+metadata. Normal preflight still rejects an impossible mandatory request.
+
+Plain text cuts use `[truncated]` and a count of omitted projected bytes.
+Structured cuts keep valid JSON, status, exit and cursor fields, and add
+`omitted_bytes`. Short listings place filenames under `entries`. MCP
+application errors carry `isError: true` and the server's projected `content`.
+Paged `file_read` keeps only complete lines and computes `next_offset` and
+`omitted_lines` from delivery. If even the first line cannot fit, byte
+recovery is available and the line cursor stays put.
+
+The actor-only `tool_result_read` takes a `result_id` from a cut, an optional
+one-based UTF-8 byte `offset` (default 1) and optional `limit` (1–8,192,
+default 8,192). It returns `text`, `offset`, `total_bytes`, `next_offset` (null
+at EOF) and trailing `omitted_bytes`. Follow that cursor to avoid splitting a
+character or redaction marker. The source is the producer's projected text
+or serialized JSON, or the selected file text for an oversized line.
+Recovery never dispatches the source tool or restores pre-redaction bytes.
+
+Kuru keeps at most 256 captures and 32 MiB of projected payload in memory.
+Oldest-first eviction, session selection and shutdown can make a reference
+unavailable. Lookup also checks the exact private actor namespace and session.
+The current continuation alone receives a recovered page's text. Private
+history and post hooks receive metadata for that read and the ordinary bounded
+receipt for other calls. The complete hook request must fit 256 KiB. Later
+requests use the usual context window, history and compaction rules. The
+public transcript never includes these receipts or retained captures.
+
 ## Lifecycle hook protocol
 
 Kuru writes one JSON object followed by a newline to each lifecycle hook's
