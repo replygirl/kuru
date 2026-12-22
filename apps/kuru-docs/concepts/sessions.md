@@ -134,6 +134,18 @@ Dreaming consolidates memory and considers changes to membership. Parts propose 
 - Retired parts are archived with their memory intact.
 - Saved prior membership makes the latest accepted membership change reversible.
 
+Kuru checks new names and instructions after any hook rewrite. A name that
+looks like a person, a runtime notice, a relationship or an existing peer can
+be refused. Hidden characters, copied runtime headings, orders to override
+the person or project instructions, and claims of control over peers, tool
+permissions, budgets or private memories also trigger checks.
+
+The dream report names the rule and the affected proposal. Other proposals and
+summaries can still succeed. These checks catch specific wording and may miss
+paraphrases. They leave existing parts unchanged and do not replace runtime
+permissions. In the transcript, `● you` marks your messages. A diamond (`◆`)
+marks peer and relationship replies, even if an older name resembles a notice.
+
 Run a dream in the terminal with `/dream`, or target a saved session:
 
 ```sh
