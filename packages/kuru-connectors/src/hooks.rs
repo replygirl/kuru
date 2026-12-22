@@ -1,12 +1,13 @@
 //! Bounded one-shot lifecycle hook protocol and owned command execution.
 
 use std::{
+    collections::BTreeMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use kuru_core::{HookCommand, HookEvent, LifecycleHooks};
+use kuru_core::{HookCommand, HookEvent, LifecycleHooks, PermissionSelector};
 use kuru_platform::fs::Directory;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -69,6 +70,8 @@ struct HookRequest<'a> {
     actor: &'a str,
     turn_id: Option<&'a str>,
     call_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp: Option<&'a PermissionSelector>,
     payload: &'a Value,
 }
 
@@ -198,7 +201,7 @@ pub struct PreHookRun {
     pub observations: Vec<HookObservation>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct PostHookRun {
     pub annotations: Vec<HookAnnotation>,
     pub failures: Vec<String>,
@@ -226,7 +229,8 @@ pub enum SpeakerHookOutcome {
 #[derive(Clone)]
 pub struct HookHost {
     root: Arc<Directory>,
-    hooks: LifecycleHooks,
+    hooks: Arc<LifecycleHooks>,
+    mcp_selectors: BTreeMap<String, PermissionSelector>,
     /// Configured hooks are reported, never run, below an owned hook launch.
     suppressed: bool,
     workers: Arc<HookWorkers>,
@@ -385,6 +389,16 @@ impl Drop for HookLease {
     }
 }
 
+fn selected(hook: &HookCommand, name: Option<&str>, mcp: Option<&PermissionSelector>) -> bool {
+    hook.matcher.as_ref().is_none_or(|matcher| match mcp {
+        Some(PermissionSelector::Mcp { alias, tool }) => matcher.matches(Some(alias), tool),
+        // Post hooks can also see a rejected, unoffered call. Bound the
+        // model-supplied name before spending work on wildcard matching.
+        _ => name
+            .is_some_and(|name| name.len() <= MAX_TOOL_NAME_BYTES && matcher.matches(None, name)),
+    })
+}
+
 impl HookHost {
     pub fn new(root: Arc<Directory>, hooks: LifecycleHooks) -> Self {
         Self::with_origin(root, hooks, std::env::var_os(HOOK_ORIGIN_ENV).as_deref())
@@ -404,7 +418,8 @@ impl HookHost {
         let suppressed = origin == Some(std::ffi::OsStr::new("1"));
         Self {
             root,
-            hooks,
+            hooks: Arc::new(hooks),
+            mcp_selectors: BTreeMap::new(),
             suppressed,
             workers: HookWorkers::new(),
         }
@@ -412,6 +427,35 @@ impl HookHost {
 
     pub fn configured(&self, event: HookEvent) -> bool {
         !self.hooks.event(event).is_empty()
+    }
+
+    pub(crate) fn with_mcp_selectors(
+        mut self: Arc<Self>,
+        selectors: BTreeMap<String, PermissionSelector>,
+    ) -> Arc<Self> {
+        if (!selectors.is_empty() || !self.mcp_selectors.is_empty())
+            && (self.configured(HookEvent::PreTool) || self.configured(HookEvent::PostTool))
+        {
+            Arc::make_mut(&mut self).mcp_selectors = selectors;
+        }
+        self
+    }
+
+    /// Skip building a potentially large hook payload if every command
+    /// filters out this tool. The host checks each entry again at launch.
+    pub fn configured_for_tool(&self, event: HookEvent, name: &str) -> bool {
+        let mcp = self.mcp_selectors.get(name);
+        self.hooks
+            .event(event)
+            .iter()
+            .any(|hook| selected(hook, Some(name), mcp))
+    }
+
+    fn mcp_identity(&self, event: HookEvent, value: &Value) -> Option<&PermissionSelector> {
+        if !matches!(event, HookEvent::PreTool | HookEvent::PostTool) {
+            return None;
+        }
+        self.mcp_selectors.get(value.get("name")?.as_str()?)
     }
 
     /// Whether configured hooks are reported as suppressed instead of run.
@@ -494,14 +538,16 @@ impl HookHost {
                 observations: vec![],
             };
         }
-        if self.suppressed {
-            return PreHookRun {
-                outcome: Ok(PreHookOutcome::Allowed(value)),
-                observations: self.suppressed_observations(event),
-            };
-        }
+        let mcp = self.mcp_identity(event, &value);
         let mut observations = Vec::new();
         for (index, hook) in self.hooks.event(event).iter().enumerate() {
+            if !selected(hook, value.get("name").and_then(Value::as_str), mcp) {
+                continue;
+            }
+            if self.suppressed {
+                observations.push(observation(event, index, HookOutcomeKind::Suppressed));
+                continue;
+            }
             let response = match invoke(
                 self.root.clone(),
                 self.workers.clone(),
@@ -514,6 +560,7 @@ impl HookHost {
                     actor,
                     turn_id,
                     call_id,
+                    mcp,
                     payload: &value,
                 },
             )
@@ -542,6 +589,7 @@ impl HookHost {
                             actor,
                             turn_id,
                             call_id,
+                            mcp,
                             payload: &rewritten,
                         })?;
                         ensure!(
@@ -612,17 +660,18 @@ impl HookHost {
                 observations: vec![],
             };
         }
-        if self.suppressed {
-            return PostHookRun {
-                annotations: vec![],
-                failures: vec![],
-                observations: self.suppressed_observations(event),
-            };
-        }
+        let mcp = self.mcp_identity(event, value);
         let mut annotations = Vec::new();
         let mut failures = Vec::new();
         let mut observations = Vec::with_capacity(self.hooks.event(event).len());
         for (index, hook) in self.hooks.event(event).iter().enumerate() {
+            if !selected(hook, value.get("name").and_then(Value::as_str), mcp) {
+                continue;
+            }
+            if self.suppressed {
+                observations.push(observation(event, index, HookOutcomeKind::Suppressed));
+                continue;
+            }
             let result = invoke(
                 self.root.clone(),
                 self.workers.clone(),
@@ -635,6 +684,7 @@ impl HookHost {
                     actor,
                     turn_id,
                     call_id,
+                    mcp,
                     payload: value,
                 },
             )
@@ -718,6 +768,7 @@ impl HookHost {
                     actor,
                     turn_id,
                     call_id: None,
+                    mcp: None,
                     payload: value,
                 },
             )
@@ -1418,6 +1469,7 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             timeout_ms: 2_000,
             max_output_bytes: 1024,
+            matcher: None,
         }
     }
 
@@ -1463,6 +1515,152 @@ mod tests {
             "$null = [Console]::In.ReadToEnd(); [Console]::Out.Write('{}')",
             text.replace('\'', "''")
         ));
+    }
+
+    fn matching(mut hook: HookCommand, tool: &str) -> HookCommand {
+        hook.matcher = Some(kuru_core::ToolHookMatcher {
+            tool: tool.into(),
+            alias: None,
+        });
+        hook
+    }
+
+    #[tokio::test]
+    async fn published_hook_example_refuses_only_the_selected_tool() {
+        let page = include_str!("../../../apps/kuru-docs/reference/hooks.md");
+        #[cfg(unix)]
+        let heading = "### POSIX shell";
+        #[cfg(windows)]
+        let heading = "### Stock Windows PowerShell";
+        let (_, section) = page.split_once(heading).unwrap();
+        let (_, block) = section.split_once("```toml\n").unwrap();
+        let (example, _) = block.split_once("\n```").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("example.toml");
+        std::fs::write(&config, example).unwrap();
+        let hooks = kuru_core::Config::load(None, root.path(), Some(&config))
+            .unwrap()
+            .hooks;
+        let host = host_with_hooks(root.path(), hooks);
+        let budget = host.budget();
+        for name in ["file_read", "file_delete"] {
+            let value = serde_json::json!({"name":name,"arguments":{"path":"sample.txt"}});
+            let run = host
+                .run_pre(
+                    &budget,
+                    HookEvent::PreTool,
+                    "id",
+                    "actor",
+                    Some("turn"),
+                    Some("call"),
+                    value.clone(),
+                )
+                .await;
+            let expected = if name == "file_delete" {
+                PreHookOutcome::Denied("Delete files manually after review.".into())
+            } else {
+                PreHookOutcome::Allowed(value)
+            };
+            assert_eq!(run.outcome.unwrap(), expected);
+        }
+        assert_eq!(budget.snapshot().2, 1);
+    }
+
+    #[tokio::test]
+    async fn unmatched_commands_skip_launch_and_budget_without_renumbering() {
+        #[cfg(windows)]
+        warm_hook_launch().await;
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let unexpected = command("cat > unexpected; exit 1");
+        #[cfg(windows)]
+        let unexpected = windows_command(
+            "[IO.File]::WriteAllText('unexpected', [Console]::In.ReadToEnd()); exit 1",
+        );
+        let skip = matching(unexpected, "file_write");
+        let host = host_with_hooks(
+            root.path(),
+            LifecycleHooks {
+                max_invocations: 2,
+                pre_tool: vec![
+                    skip.clone(),
+                    matching(
+                        response_command(serde_json::json!({"decision":"allow"})),
+                        "file_?ead",
+                    ),
+                ],
+                post_tool: vec![
+                    skip,
+                    matching(
+                        response_command(
+                            serde_json::json!({"decision":"annotate","annotation":"read"}),
+                        ),
+                        "file_r*",
+                    ),
+                ],
+                ..LifecycleHooks::default()
+            },
+        );
+        let budget = host.budget();
+        let before = budget.snapshot();
+        let oversized = format!("file_r{}", "x".repeat(MAX_TOOL_NAME_BYTES));
+        assert!(!host.configured_for_tool(HookEvent::PostTool, &oversized));
+        let value = serde_json::json!({"name":"shell","arguments":{}});
+        let run = host
+            .run_pre(
+                &budget,
+                HookEvent::PreTool,
+                "id",
+                "actor",
+                None,
+                Some("call"),
+                value.clone(),
+            )
+            .await;
+        assert_eq!(run.outcome.unwrap(), PreHookOutcome::Allowed(value));
+        assert!(run.observations.is_empty());
+        assert_eq!(budget.snapshot(), before);
+        let value = serde_json::json!({"name":"file_read","arguments":{"path":"a"}});
+        let pre = host
+            .run_pre(
+                &budget,
+                HookEvent::PreTool,
+                "id",
+                "actor",
+                None,
+                Some("read"),
+                value.clone(),
+            )
+            .await;
+        assert_eq!(pre.outcome.unwrap(), PreHookOutcome::Allowed(value.clone()));
+        assert_eq!(
+            pre.observations,
+            [observation(HookEvent::PreTool, 1, HookOutcomeKind::Allowed)]
+        );
+        let post = host
+            .run_post(
+                &budget,
+                HookEvent::PostTool,
+                "id",
+                "actor",
+                None,
+                Some("read"),
+                &value,
+            )
+            .await;
+        assert!(post.failures.is_empty(), "{post:?}");
+        assert_eq!(
+            post.observations,
+            [observation(
+                HookEvent::PostTool,
+                1,
+                HookOutcomeKind::Annotated
+            )]
+        );
+        assert_eq!(post.annotations[0].hook_index, 1);
+        assert_eq!(post.annotations[0].text, "read");
+        assert_eq!(budget.snapshot().2, 2);
+        assert!(!root.path().join("unexpected").exists());
     }
 
     #[tokio::test]
@@ -2420,7 +2618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn suppressed_hosts_report_every_configured_hook_without_running_it() {
+    async fn suppressed_hosts_report_only_selected_hooks_without_running_them() {
         let root = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         let ran = command("cat >/dev/null; : > hook-ran; printf '%s' '{\"decision\":\"deny\"}'");
@@ -2429,7 +2627,12 @@ mod tests {
             r#"$null = [Console]::In.ReadToEnd(); [IO.File]::WriteAllText('hook-ran', ''); [Console]::Out.Write('{"decision":"deny"}')"#,
         );
         let hooks = LifecycleHooks {
-            pre_tool: vec![ran.clone(), ran.clone()],
+            pre_tool: vec![
+                ran.clone(),
+                matching(ran.clone(), "shell"),
+                matching(ran.clone(), "file_*"),
+            ],
+            post_tool: vec![matching(ran.clone(), "shell"), ran.clone()],
             post_turn: vec![ran.clone()],
             speaker_selected: vec![ran],
             ..LifecycleHooks::default()
@@ -2453,13 +2656,32 @@ mod tests {
                 value.clone(),
             )
             .await;
-        assert_eq!(pre.outcome.unwrap(), PreHookOutcome::Allowed(value));
+        assert_eq!(pre.outcome.unwrap(), PreHookOutcome::Allowed(value.clone()));
         assert_eq!(
             pre.observations,
             [
                 observation(HookEvent::PreTool, 0, HookOutcomeKind::Suppressed),
-                observation(HookEvent::PreTool, 1, HookOutcomeKind::Suppressed)
+                observation(HookEvent::PreTool, 2, HookOutcomeKind::Suppressed)
             ]
+        );
+        let tool = host
+            .run_post(
+                &budget,
+                HookEvent::PostTool,
+                "invocation",
+                "actor",
+                None,
+                Some("call"),
+                &value,
+            )
+            .await;
+        assert_eq!(
+            tool.observations,
+            [observation(
+                HookEvent::PostTool,
+                1,
+                HookOutcomeKind::Suppressed
+            )]
         );
         let post = host
             .run_post(
@@ -2582,6 +2804,7 @@ mod tests {
             actor: "actor",
             turn_id: Some("turn"),
             call_id: None,
+            mcp: None,
             payload: &payload,
         })
         .unwrap();
