@@ -16,6 +16,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip     | Remove exactly the pasted text                                                   |
 | <kbd>F6</kbd>                                    | Select the next tool card observed in this session                               |
 | <kbd>F7</kbd>                                    | Expand or collapse the selected tool card                                        |
+| <kbd>F8</kbd>                                    | Stop the selected running parallel read and let the rest of the turn continue    |
 | <kbd>F2</kbd>                                    | Choose a model                                                                   |
 | <kbd>F3</kbd>                                    | Choose reasoning effort                                                          |
 | <kbd>F4</kbd>                                    | Choose a framework                                                               |
@@ -191,7 +192,15 @@ printf 'literal source text' | kuru run 'Summarize this source' --json
 printf 'Explain this text' | kuru run --output-format stream-json
 ```
 
-`--json` keeps the final `TurnOutput` object. `--output-format stream-json` is
+On success, `--json` returns the final `TurnOutput` object. Its events include
+each tool's settled outcome. If a batch fails or is interrupted before an
+answer is committed, Kuru attempts to write a report with `status`,
+`settlement` and a `tools` array. Entries contain `actor`, `call_id`, `name`
+and `outcome` only. Outcomes are `ok`, `error`, `denied`, `cancelled`,
+`not_started` or `unknown`. Check the exit code before reading the answer.
+An unknown effect needs inspection before another attempt.
+
+`--output-format stream-json` is
 mutually exclusive with it and writes JSONL envelopes with `version: 1`,
 increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 
@@ -205,8 +214,8 @@ increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 
 Records are bounded to 256 KiB; stream answer text is bounded to 32 KiB and
 reports truncation. Private summaries, peer messages, tool bodies and raw errors
-are excluded. These stream caps do not truncate final `--json`, which keeps the
-existing complete TurnOutput object and existing turn/provider limits. A signal
+are excluded. These stream caps do not truncate successful `--json` output,
+which keeps the complete TurnOutput object and existing turn/provider limits. A signal
 during the configured exit dream cancels that same shutdown and awaits cleanup;
 it does not cancel an already completed turn. Debug information, hook reports, confirmed compaction notices and
 errors remain on stderr. Progress gaps do not report an exact number of lost
