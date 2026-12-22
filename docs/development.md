@@ -16,9 +16,9 @@ transitives. The [dependency audit](dependencies.md) records latest stable
 versions and the exact upstream constraints on transitive updates. mise.lock contains platform-specific tool URLs and checksums.
 Cospec is a standalone executable with embedded OpenSpec. Its validate/apply
 JSON and managed-file checks run without a project OpenSpec dependency. The
-pinned 0.8.3 release fixes duplicate execution of its embedded OpenSpec 1.13.1
-entrypoint. The standalone clear, hard-blocked, soft-blocked and missing-artifact
-contract passes without the former compatibility preload.
+pinned 1.0.0 release embeds OpenSpec 1.17.0. The delivery package's standalone
+contract test checks the clear, hard-blocked, soft-blocked and missing-artifact
+cases on the installed binary.
 
 The architecture follows this order: apps/ and packages/ ownership, mise
 monorepo tasks, Rust, then other tools. Every app/package owns a mise.toml;
@@ -2167,7 +2167,7 @@ mise run cospec -- new feat example-change
 mise run cospec -- instructions proposal --change example-change
 # Author the indicated artifacts and acceptance ledger.
 mise run cospec -- validate example-change --strict
-mise run cospec -- apply example-change
+mise run cospec -- apply example-change --json
 # Implement, test, and record actual evidence with the full local gate.
 mise run format:code ::: lint:rust ::: lint:windows ::: typecheck ::: coverage ::: lint:tooling ::: cospec:validate ::: cospec:managed:check ::: docs:check
 mise run cospec -- archive example-change
@@ -2179,6 +2179,11 @@ once tasks and evidence are complete, before the final change commit. Generated
 schemas and harness instructions are updated by cospec, not edited manually.
 After archival, replace any generated purpose placeholders in new durable specs
 with their capability purpose and rerun `mise run cospec:validate`.
+
+Keep the requirement text before its first scenario within 500 characters.
+Give each scenario a concrete `WHEN` or `GIVEN` step and a checkable `THEN`.
+Put edge cases there. When modifying a requirement, include all of its
+scenarios in the replacement, including those that still apply unchanged.
 
 hk validates format/tooling/specs before commits, separate concurrent static
 format, lint, typecheck, tooling, cospec, cospec-managed and docs steps before
@@ -2526,13 +2531,10 @@ mise -C apps/kuru-docs lock --platform linux-x64,linux-arm64,macos-arm64,windows
 mise -C packages/kuru-delivery lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64,windows-arm64
 ```
 
-Root `mise.toml` pins the standalone `github:aligned-team/cospec` tool in
-table form with `[tools."github:aligned-team/cospec".platforms.windows-arm64]
-asset_pattern = "cospec-*-windows-x64.zip"`: cospec publishes no
-`windows-arm64` release asset, so this pins the lock's `windows-arm64` entry to
-the existing `windows-x64` asset (`asset_pattern` replaces mise's asset
-autodetection for that platform). Every other tool listed here resolves its
-own `windows-arm64` entry without a pin. Three of those entries are x64
+The root `github:aligned-team/cospec` pin resolves a native
+`cospec-1.0.0-windows-arm64.zip` archive. Check the URL, checksum and
+provenance for each of the five hosts after refreshing the lock.
+Three other Windows Arm64 entries are x64
 executables run under emulation. `aqua:cocogitto/cocogitto` and
 `aqua:taiki-e/cargo-llvm-cov` fall back to their `windows-x64` assets through
 the aqua registry's own `windows_arm_emulation` flag. For cargo-llvm-cov this
@@ -2548,24 +2550,12 @@ its project's own naming (for example `hk-aarch64-pc-windows-msvc.zip`,
 `actionlint_1.7.12_windows_arm64.zip`, `taplo-windows-aarch64.zip` and
 `node-v26.10.0-win-arm64.zip`).
 
-A pattern that matches no asset does not make `mise lock` fail: it reports the
-platform as skipped, exits successfully and writes no `windows-arm64` entry for
-cospec, and only a later `MISE_LOCKED=1` installation fails.
-
-Mise records a per-platform option as a second
-`[[tools."github:aligned-team/cospec"]]` lock element carrying
-`options.asset_pattern`, its own `specifiers` and the `windows-arm64` row (see
-mise's [lockfile format](https://mise.jdx.dev/dev-tools/mise-lock.html), where
-one version can have several entries distinguished by `options`). Unlocked
-installs (including a reinstall of an installed tool) and `mise exec` or
-`mise run` auto-installs rewrite each per-project lockfile from the host's
-resolved toolset. They drop that element's `specifiers`, add rows for other
-host variants (`macos-x64` rows on an Arm64 Mac), and, when the GitHub API refuses the
-query, may omit the `windows-arm64` row. Only `mise lock` restores it. This
-behavior is the same in mise 2026.9.4, 2026.9.13 and 2026.9.18. Repository
-tasks that install tools therefore install with `--locked`: the docs app's
-`setup:tools` (`mise install --locked node npm`, which `format:check`,
-`docs:*` and the hk hooks reach) and the delivery package's cargo-audit setup.
+If a tool needs platform-specific options, check each corresponding
+[lockfile element](https://mise.jdx.dev/dev-tools/mise-lock.html). An asset
+pattern with no matches can make `mise lock` skip a platform and exit
+successfully. An unlocked install can also drop a platform or its specifiers.
+Use `--locked` for routine tool installation, as the docs app's
+`setup:tools` and delivery's cargo-audit setup do.
 The hk hooks run without `MISE_LOCKED=1`. Run ad hoc installs or `mise exec`
 outside an intentional lock refresh with `MISE_LOCKED=1`, which stops
 automatic lockfile updates and fails on a missing entry instead of resolving it
