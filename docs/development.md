@@ -48,11 +48,12 @@ platform for the full maintainer gate.
 ## Change checks
 
 On pull requests the required `ci-gate` runs on Ubuntu against GitHub's proposed
-merge. It checks both parents, then compares the base tree with the merge
-tree. This includes conflict resolutions and deletions. In a stack, the base
-is the preceding branch. Both sides of a move select their own packages.
+merge. It verifies the checkout and the PR head, then compares the merge
+tree to its first parent. For a stack, GitHub constructs this parent by
+merging the preceding PRs into the target branch. The diff includes conflict
+resolutions and deletions. Both sides of a move select their own packages.
 Inspect the plan with
-`bash packages/kuru-delivery/support/pr-checks.sh <base-sha> <merge-sha>`
+`bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`
 in the merge checkout. The script prints task names without running them.
 
 Every PR checks Cospec and generated files. Rust and TOML edits select code
