@@ -53,6 +53,7 @@ pub use store::{
     MAX_STATE_BATCH_BYTES, MAX_STATE_BATCH_KEYS, StateExpectation, StateReadCursor, StateReadPage,
     StateReadProvenance, StateStale, VersionedValue,
 };
+pub use store::{MemorySchema, NewerMemorySchema};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_budgets;

@@ -2687,9 +2687,11 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
         let before_lifecycle = requests.lock().unwrap().len();
         terminal.command("/sessions", Some("Sessions"))?;
         terminal.send(b"\x06")?;
-        terminal.wait_text(&["Settled boundaries", "Enter fork"], &[])?;
+        terminal.wait_text(&["Settled boundaries", "↵ name fork"], &[])?;
         terminal.resize(22, 65)?;
-        terminal.wait_text(&["Settled boundaries", "Enter fork"], &[])?;
+        terminal.wait_text(&["Settled boundaries", "↵ name fork"], &[])?;
+        terminal.send(b"\r")?;
+        terminal.wait_composer_frame(&["Fork name"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
             &["current project memory remains shared", "enter send"],
@@ -3026,7 +3028,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             "new session inherited transcript rows"
         );
         terminal.resize(24, 65)?;
-        terminal.command("/sessions", Some("Sessions"))?;
+        terminal.command("/resume", Some("Sessions"))?;
         let source_prefix = &source[..8];
         terminal.send(source_prefix.as_bytes())?;
         terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
@@ -3055,7 +3057,11 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
         terminal.send(source_prefix.as_bytes())?;
         terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
         terminal.send(b"\x06")?;
-        terminal.wait_text(&["Settled boundaries"], &[])?;
+        terminal.wait_text(&["Settled boundaries", "CLI-PARITY-ORIGIN"], &[])?;
+        terminal.send(b"\r")?;
+        terminal.wait_composer_frame(&["Fork name"], READY_TIMEOUT)?;
+        terminal.send(b"Side trail")?;
+        terminal.wait_composer_frame(&["Side trail", "Fork name"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
             &[
@@ -3082,6 +3088,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             })
             .context("PTY fork missing from CLI catalog")?;
         ensure!(child["fork_provenance"]["source_node_id"] == source_node);
+        ensure!(child["label"] == "Side trail");
         let child_id = child["id"]
             .as_str()
             .context("PTY child ID missing")?
@@ -3091,8 +3098,15 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
         terminal.wait_composer_frame(&["Exported public session", "enter send"], READY_TIMEOUT)?;
         let exported = std::fs::read_to_string(&export)?;
         ensure!(exported.contains("CLI-PARITY-ORIGIN"));
-        terminal.command(&format!("/resume {source}"), None)?;
-        terminal.wait_composer_frame(&["CLI-PARITY-ORIGIN", "enter send"], READY_TIMEOUT)?;
+        terminal.command("/resume", Some("Sessions"))?;
+        terminal.wait_text(&["Sessions", "Side trail"], &[])?;
+        terminal.send(source_prefix.as_bytes())?;
+        terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
+        terminal.send(b"\r")?;
+        terminal.wait_composer_frame(
+            &["Resumed session", "CLI-PARITY-ORIGIN", "enter send"],
+            READY_TIMEOUT,
+        )?;
         ensure!(requests.load(Ordering::SeqCst) == 0);
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;

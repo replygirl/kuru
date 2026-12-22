@@ -93,14 +93,20 @@ async fn active_open_validation_error_returns_only_after_its_server_is_reaped() 
     let root = crate::test_support::tempdir()?;
     let options = options(&root, '5').await?;
     let store = crate::test_support::spawn_gated_open(options.clone()).await?;
-    sqlx::query("UPDATE kuru_schema SET version = 99")
+    let expected = NewerMemorySchema {
+        schema: MemorySchema::Project,
+        found: migrations::CURRENT_VERSION + 1,
+        supported: migrations::CURRENT_VERSION,
+    };
+    sqlx::query("UPDATE kuru_schema SET version = ?")
+        .bind(expected.found)
         .execute(store.pool.as_ref())
         .await?;
     store.close().await?;
     let error = crate::test_support::spawn_gated_open(options.clone())
         .await
         .expect_err("an unsupported schema version cannot open memory");
-    assert!(format!("{error:#}").contains("unsupported"));
+    assert_eq!(error.downcast_ref::<NewerMemorySchema>(), Some(&expected));
     let directory = project_directory(&options.data_dir, &options.project_scope)?;
     assert_reaped(&options, &directory).await
 }

@@ -410,6 +410,12 @@ read cut. Updates between pages cannot mix revisions, and closing a cut releases
 only its own reader. Page bounds do not limit the number of retained identities;
 individual larger records remain subject to the existing service envelope.
 
+The session list, public export and settled-turn picker each use one
+committed revision throughout their reads. Other sessions may continue
+writing. A fork keeps the selected public prefix and uses the project's
+current memory. Private histories and topology stay with the project.
+Only completed reads count as progress during a long predecessor walk.
+
 Writable opens apply compatible Dolt schema upgrades in order before making a
 store available. Each step is built on an isolated internal branch and reaches
 `main` only through a checked fast-forward after its committed receipt and
@@ -417,6 +423,14 @@ schema are validated. Failed or interrupted attempts remain preserved for
 inspection; Kuru does not reset or delete them during startup. A read-only open
 reports an older supported schema without changing it, and an unknown future or
 inconsistent schema fails without modifying the store.
+
+If Kuru reports `newer_memory_schema`, keep the project directory and backup
+intact and open them with a newer Kuru. The message identifies the project
+schema or the independently versioned usage ledger, the version found and the
+highest supported version. Opening memory stops before upgrades or recovery.
+Restoring a newer backup leaves the target absent. A running memory service
+advertising a newer project version also refuses admission before any session
+request. Reinstalling an older executable cannot downgrade the data.
 
 Startup also stops when retained migration attempts are ambiguous or exceed its
 bounded inventory. It preserves those branches and reports the condition for
