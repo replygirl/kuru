@@ -451,8 +451,9 @@ pub enum SessionCommand {
         node: String,
         #[arg(long)]
         child_id: Option<String>,
-        #[arg(long, default_value = "Fork")]
-        label: String,
+        /// Name the new session. Defaults to a label identifying the source.
+        #[arg(long)]
+        label: Option<String>,
     },
     /// Export one session's public transcript without private memory.
     Export {
@@ -1577,13 +1578,14 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let child_id = child_id
                             .clone()
                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        let label = label.clone().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| kuru_runtime::SessionSummary::default_fork_label(&source));
                         memory
                             .fork_session(
                                 &source.session_id,
                                 source.lifecycle_generation,
                                 node,
                                 &child_id,
-                                label,
+                                &label,
                             )
                             .await?
                     }

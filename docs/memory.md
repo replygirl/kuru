@@ -398,6 +398,12 @@ read cut. Updates between pages cannot mix revisions, and closing a cut releases
 only its own reader. Page bounds do not limit the number of retained identities;
 individual larger records remain subject to the existing service envelope.
 
+The session list, public export and settled-turn picker each use one
+committed revision throughout their reads. Other sessions may continue
+writing. A fork keeps the selected public prefix and uses the project's
+current memory. Private histories and topology stay with the project.
+Only completed reads count as progress during a long predecessor walk.
+
 Writable opens apply compatible Dolt schema upgrades in order before making a
 store available. Each step is built on an isolated internal branch and reaches
 `main` only through a checked fast-forward after its committed receipt and
