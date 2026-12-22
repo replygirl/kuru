@@ -16,16 +16,20 @@ pub enum Mode {
 
 impl Mode {
     pub const ALL: [Self; 4] = [Self::Ifs, Self::Polyvagal, Self::Freudian, Self::Jungian];
-}
 
-impl fmt::Display for Mode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::Ifs => "ifs",
             Self::Polyvagal => "polyvagal",
             Self::Freudian => "freudian",
             Self::Jungian => "jungian",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -33,13 +37,14 @@ impl FromStr for Mode {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "ifs" => Ok(Self::Ifs),
-            "polyvagal" => Ok(Self::Polyvagal),
-            "freudian" => Ok(Self::Freudian),
-            "jungian" => Ok(Self::Jungian),
-            _ => bail!("unknown framework mode; expected ifs, polyvagal, freudian, or jungian"),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str().eq_ignore_ascii_case(value.trim()))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown framework mode; expected ifs, polyvagal, freudian, or jungian"
+                )
+            })
     }
 }
 

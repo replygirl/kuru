@@ -1986,6 +1986,9 @@ impl ConfigSnapshot {
 }
 
 impl Config {
+    /// Provider spellings accepted in configuration and invocation overrides.
+    pub const PROVIDERS: [&'static str; 3] = ["codex", "responses", "demo"];
+
     /// Decide a checked invocation. The caller must have validated the physical
     /// workspace root, protected paths and file target before using this result.
     pub fn permission_decision(
@@ -2071,7 +2074,7 @@ impl Config {
             }
         }
         ensure!(
-            matches!(self.provider.as_str(), "codex" | "responses" | "demo"),
+            Self::PROVIDERS.contains(&self.provider.as_str()),
             "provider must be codex, responses, or demo"
         );
         nonempty("model", &self.model, 256)?;

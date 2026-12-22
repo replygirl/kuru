@@ -118,8 +118,8 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru login --device`                                          | Use device authorization                                                                                                    |
 | `kuru auth`                                                    | Print redacted local authentication status as JSON                                                                          |
 | `kuru doctor [--json]`                                         | Inspect bounded local configuration, routes, trust, memory, and embedded-engine status                                      |
-| `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
-| `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
+| `kuru completions SHELL [--external-usage]`                    | Print a script for `bash`, `zsh`, `fish` or `powershell`. The optional flag uses a separately installed Usage executable.   |
+| `kuru man`                                                     | Print the installed command manual as roff.                                                                                 |
 | `kuru canary --model MODEL_ID`                                 | Optionally check the fixed ChatGPT route with one bounded no-tool request                                                   |
 | `kuru logout`                                                  | Clear Kuru's stored ChatGPT credentials                                                                                     |
 | `kuru models`                                                  | Discover provider models and advertised efforts                                                                             |
@@ -160,6 +160,36 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru update`                                                  | [Install an explicit release or source checkout; Unix refuses manager-owned files](/guide/installation#update-deliberately) |
 
 Supply `--resume SESSION_ID` with `dream` or `undo-dream` when targeting a saved conversation.
+
+Use `kuru sessions` to find an ID. A fork also needs a settled node from the
+session's fork boundaries. Add `--label LABEL` for the new title and optionally
+`--child-id ID` for a new unique ID. Session export takes `--format markdown`
+(the default) or `--format jsonl`. Memory export takes `--format json` (the
+default) or `--format markdown` and includes private records. Both write to
+stdout unless you supply `--output PATH`.
+
+```sh
+kuru --provider demo run hello
+kuru sessions
+kuru sessions export SESSION --format jsonl
+kuru sessions fork SESSION NODE --label Review
+kuru memory history --limit 5
+kuru tools
+kuru tool file_list --args '{"path":"."}'
+```
+
+Replace `SESSION` and `NODE` with the IDs you chose. Pass tool arguments as
+one JSON object. Shell execution grants process authority. Use
+`kuru file list [--limit N]` to find file checkpoint IDs, `kuru file inspect ID`
+to check a receipt and `kuru file undo ID` to reverse a matching edit.
+`kuru file prune ID` removes the checkpoint. Adding `--discard-uncertain`
+discards unresolved evidence without undoing the effect.
+
+`kuru serve --bind 127.0.0.1:7437 --token-env KURU_A2A_TOKEN` shows the
+default loopback address and the **name** of the variable holding the bearer
+token. For a native update, pass `--version VERSION --release-base LOCATION`
+with a release URL or local directory. To build from a trusted source checkout,
+use `--source PATH` on its own. See [installation](/guide/installation).
 
 Authentication commands use Kuru's private store, without a Codex CLI or another
 application's tokens. `auth` does not create credentials or open project memory;
@@ -232,22 +262,23 @@ interrupted.
 
 ## Global options
 
-| Option                   | Effect                                                                     |
-| ------------------------ | -------------------------------------------------------------------------- |
-| `-C`, `--directory PATH` | Select the project directory                                               |
-| `--config PATH`          | Add a final configuration-file layer                                       |
-| `--data-dir PATH`        | Choose a separate private storage directory                                |
-| `--debug`                | Add bounded local operational detail for runtime-owning commands           |
-| `--provider NAME`        | Choose `codex`, `responses`, or `demo`                                     |
-| `--mode NAME`            | Choose a framework                                                         |
-| `--model ID`             | Choose a model                                                             |
-| `--effort LEVEL`         | Set reasoning effort                                                       |
-| `--resume ID`            | Resume a saved conversation                                                |
-| `--continue`             | Select the latest nonremoved saved conversation by durable catalog order   |
-| `--allow-write`          | Permit built-in file mutation tools                                        |
-| `--allow-shell`          | Permit shell processes with your account's authority                       |
-| `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting |
-| `--no-dream`             | Disable periodic and session-end dreaming for this invocation              |
+| Option                   | Effect                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `-C`, `--directory PATH` | Select the project directory                                                                     |
+| `--config PATH`          | Add a final configuration-file layer                                                             |
+| `-c KEY=VALUE`           | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
+| `--data-dir PATH`        | Choose a separate private storage directory                                                      |
+| `--debug`                | Add bounded local operational detail for runtime-owning commands                                 |
+| `--provider NAME`        | Choose `codex`, `responses`, or `demo`                                                           |
+| `--mode NAME`            | Choose `ifs`, `polyvagal`, `freudian` or `jungian`. Case is ignored.                             |
+| `--model ID`             | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
+| `--effort LEVEL`         | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
+| `--resume ID`            | Resume a saved conversation                                                                      |
+| `--continue`             | Select the latest nonremoved saved conversation by durable catalog order                         |
+| `--allow-write`          | Permit built-in file mutation tools                                                              |
+| `--allow-shell`          | Permit shell processes with your account's authority                                             |
+| `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting                       |
+| `--no-dream`             | Disable periodic and session-end dreaming for this invocation                                    |
 
 Global options can be used alongside subcommands. Use `kuru COMMAND --help` for command-specific arguments.
 
