@@ -406,6 +406,14 @@ inspection; Kuru does not reset or delete them during startup. A read-only open
 reports an older supported schema without changing it, and an unknown future or
 inconsistent schema fails without modifying the store.
 
+If Kuru reports `newer_memory_schema`, keep the project directory and backup
+intact and open them with a newer Kuru. The message identifies the project
+schema or the independently versioned usage ledger, the version found and the
+highest supported version. Opening memory stops before upgrades or recovery.
+Restoring a newer backup leaves the target absent. A running memory service
+advertising a newer project version also refuses admission before any session
+request. Reinstalling an older executable cannot downgrade the data.
+
 Startup also stops when retained migration attempts are ambiguous or exceed its
 bounded inventory. It preserves those branches and reports the condition for
 recovery rather than deleting or resetting history.

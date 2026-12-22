@@ -465,16 +465,17 @@ impl UsageLedger {
     }
 }
 
-/// Establish the permanent branch only during writable project open.
-pub(super) async fn establish(store: &MemoryStore) -> Result<()> {
-    store.writable()?;
-    let _guard = store.shared.write.lock().await;
-    store.resolve_uncertain().await?;
+/// A newer ledger closes the whole store before candidate cleanup or a main
+/// upgrade. Reuse this checked pool on the ordinary current-schema path.
+pub(super) async fn preflight(
+    server: &Server,
+    main: &MemoryPool,
+) -> Result<Option<Arc<MemoryPool>>> {
     let exists: Vec<String> = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT name FROM dolt_branches WHERE BINARY name = BINARY ? LIMIT 2")
             .bind(BRANCH)
-            .fetch_all(store.pool.as_ref()),
+            .fetch_all(main),
     )
     .await
     .context("usage ledger branch inspection deadline exceeded")??;
@@ -483,6 +484,24 @@ pub(super) async fn establish(store: &MemoryStore) -> Result<()> {
         "usage ledger branch identity is ambiguous"
     );
     if exists.is_empty() {
+        return Ok(None);
+    }
+    let pool = server.pool(BRANCH).await?;
+    migrations::check_usage_version(&pool).await?;
+    Ok(Some(pool))
+}
+
+/// Establish the permanent branch only during writable project open.
+pub(super) async fn establish(
+    store: &MemoryStore,
+    existing: Option<Arc<MemoryPool>>,
+) -> Result<()> {
+    store.writable()?;
+    let _guard = store.shared.write.lock().await;
+    store.resolve_uncertain().await?;
+    let pool = if let Some(pool) = existing {
+        pool
+    } else {
         let base = revision(&store.pool).await?;
         crate::pool::within(
             QUERY_TIMEOUT,
@@ -493,8 +512,8 @@ pub(super) async fn establish(store: &MemoryStore) -> Result<()> {
         )
         .await
         .context("usage ledger branch creation deadline exceeded")??;
-    }
-    let pool = store.shared.server.pool(BRANCH).await?;
+        store.shared.server.pool(BRANCH).await?
+    };
     store.shared.server.open_milestone(Event::UsagePool);
     // Pre-upgrade validation: an invalid ledger is never migrated.
     validate_branch_state(pool.as_ref()).await?;
@@ -2630,7 +2649,8 @@ mod tests {
             .fetch_all(usage_pool.as_ref())
             .await?;
         drop(usage_pool);
-        let error = match establish(&store).await {
+        let existing = preflight(&store.shared.server, &store.pool).await?;
+        let error = match establish(&store, existing).await {
             Ok(()) => {
                 store.close().await?;
                 bail!("establish activated an invalid usage ledger");

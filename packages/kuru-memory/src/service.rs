@@ -2126,6 +2126,14 @@ impl ServiceOwner {
         &self.record.authority
     }
 
+    /// Publish a real isolated endpoint with the next project schema. Keep
+    /// discovery and handshake in agreement without editing the database.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn advertise_newer_schema_for_test(&mut self) -> Result<()> {
+        self.record.authority.schema_version += 1;
+        self.record.publish(&self.data_dir, &self.lock)
+    }
+
     #[cfg(test)]
     pub(crate) fn inspection_store_for_test(&self) -> crate::store::MemoryStore {
         self.store.clone()
@@ -3570,7 +3578,7 @@ async fn connect_handshake_identified<S: AsyncRead + AsyncWrite + Unpin>(
             && version.minor >= authority.version.minor
             && service_generation == authority.service_generation =>
         {
-            Ok(())
+            crate::store::check_project_version(authority.schema_version)
         }
         HandshakeReply::Accepted { .. } => {
             bail!("memory service accepted an incompatible generation or protocol")
