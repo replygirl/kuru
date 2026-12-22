@@ -588,14 +588,24 @@ MCP discovery SHALL validate and publish each configured server alias as one com
 
 ### Requirement: Owned MCP stderr diagnostics
 
-A configured stdio MCP session MUST keep one independent connector owner for the native child tree, stdin, stdout, stderr, retained workspace capability, request framing, and bounded cleanup. The owner MUST revalidate the original retained workspace immediately before process creation, continuously drain stderr until EOF or cleanup, and survive loss of a request future or its parent asynchronous runtime. Unix cleanup MUST consume group and root signal authority before exact root reap and perform no destructive numeric signal afterward; Windows cleanup MUST retain Job ownership through tree quiescence. Shutdown MUST reject new sessions before attempting every existing client within one aggregate bound, and any unconfirmed result MUST leave the independent owner retaining authority until later confirmation.
+A configured stdio MCP session MUST keep one independent connector owner for the native child tree, stdin, stdout, stderr, retained workspace capability, request framing and bounded cleanup. Shutdown MUST close admission, attempt clients concurrently and follow observable progress through confirmation or an explicit unconfirmed result. The independent owner MUST retain authority after caller loss or unconfirmed cleanup until checked settlement.
 
-Recognizable-secret scanning MUST occur on stderr byte chunks before bounded retention. Only a bounded, terminal-escaped human diagnostic tail with saturating byte-count and truncation metadata MAY reach direct CLI stderr. Runtime events, tool errors, provider prompts, memory, serialization, and ordinary error chains MUST contain fixed Kuru-owned status metadata and MUST NOT contain captured stderr, command, arguments, environment, endpoint, response, or raw process error text.
+#### Scenario: Native session startup and loss
+
+- **WHEN** a configured stdio server starts
+- **THEN** the owner revalidates the original retained workspace immediately before process creation, continuously drains stderr until EOF or cleanup and survives loss of a request future or its parent asynchronous runtime
+
+#### Scenario: Native closure evidence
+
+- **WHEN** the owner closes a stdio transport
+- **THEN** Unix consumes group and root signal authority before exact root reap and performs no destructive numeric signal afterward
+- **AND** Windows retains Job ownership through tree quiescence
 
 #### Scenario: Stderr is drained and projected before retention
 
 - **WHEN** a stdio server emits more than the diagnostic limit including a recognizable fake credential split across read boundaries, invalid UTF-8, and terminal controls
 - **THEN** the server does not block, the human diagnostic is bounded and escaped with the credential replaced, and no raw captured byte reaches runtime metadata, prompts, memory, errors, or debug formatting
+- **AND** Recognizable-secret scanning MUST occur on stderr byte chunks before bounded retention. Only a bounded, terminal-escaped human diagnostic tail with saturating byte-count and truncation metadata MAY reach direct CLI stderr. Runtime events, tool errors, provider prompts, memory, serialization, and ordinary error chains MUST contain fixed Kuru-owned status metadata and MUST NOT contain captured stderr, command, arguments, environment, endpoint, response, or raw process error text.
 
 #### Scenario: Owner survives caller and runtime loss
 
@@ -605,7 +615,17 @@ Recognizable-secret scanning MUST occur on stderr byte chunks before bounded ret
 #### Scenario: Shutdown closes admission once
 
 - **WHEN** shutdown races starting, active, and idle aliases
-- **THEN** no new alias is admitted after closure, every already-admitted client receives a cleanup attempt, successful shutdown confirms their cleanup, and the aggregate wait is bounded once rather than once per configured server
+- **THEN** no new alias is admitted after closure, every already-admitted client receives a cleanup attempt, successful shutdown confirms their cleanup, and stalled handoffs are bounded concurrently without summing per-server waits
+
+#### Scenario: Active cleanup outlives a previous limit
+
+- **WHEN** a close advances through lock acquisition, transport closure, bounded pipe progress or shrinking native membership
+- **THEN** Kuru recognizes those transitions and waits for the owner or the checked HTTP close response
+
+#### Scenario: No progress toward settlement
+
+- **WHEN** cleanup remains stalled, including repeated unchanged observations or pipe output beyond the progress bound
+- **THEN** Kuru stops waiting for that phase, confirms independent cleanup or reports uncertainty, and never replays the request
 
 ### Requirement: Turn cancellation stops dispatch admission
 

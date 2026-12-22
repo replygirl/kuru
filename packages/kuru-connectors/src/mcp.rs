@@ -1303,24 +1303,16 @@ impl McpHosts {
             });
         }
         let mut first_error = None;
-        let joined = tokio::time::timeout(IO_TIMEOUT, async {
-            while let Some(result) = clients.join_next().await {
-                match result {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        first_error.get_or_insert(error);
-                    }
-                    Err(_) => {
-                        first_error
-                            .get_or_insert_with(|| anyhow::anyhow!("MCP cleanup task failed"));
-                    }
+        while let Some(result) = clients.join_next().await {
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    first_error.get_or_insert(error);
+                }
+                Err(_) => {
+                    first_error.get_or_insert_with(|| anyhow::anyhow!("MCP cleanup task failed"));
                 }
             }
-        })
-        .await;
-        if joined.is_err() {
-            clients.abort_all();
-            return Err(anyhow::anyhow!("MCP shutdown remains unconfirmed"));
         }
         if let Some(error) = first_error {
             return Err(error);
@@ -1829,7 +1821,11 @@ impl McpClient {
 
     async fn close_held(&self, hold: Option<crate::InvocationHold>) -> Result<()> {
         self.available.store(false, Ordering::Release);
-        let mut state = self.state.lock().await;
+        // No handoff after admission closed and the active call was stopped.
+        // Once acquired, the transport reports its own progress and outcome.
+        let mut state = tokio::time::timeout(IO_TIMEOUT, self.state.lock())
+            .await
+            .context("MCP shutdown remains unconfirmed")?;
         close_transport_held(&mut state, hold).await
     }
 }
@@ -5429,6 +5425,60 @@ mod tests {
                 "tools/call"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_allows_a_delayed_handoff_and_a_progressing_http_close() {
+        use crate::test_support::advance_gap;
+        use tokio::time::Instant;
+
+        let app = Router::new().route(
+            "/mcp",
+            axum::routing::delete(|headers: HeaderMap| async move {
+                assert_eq!(headers["mcp-session-id"], "owned");
+                advance_gap(IO_TIMEOUT * 3 / 4).await;
+                StatusCode::NO_CONTENT
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", socket.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let hosts = McpHosts::new(Path::new("."), &http_config(&url)).unwrap();
+        let mut transport = HttpRpc::new(url, HeaderMap::new()).unwrap();
+        transport.session = Some("owned".into());
+        let mut active = hosts.clients["test"].state.lock().await;
+        active.transport = Some(Transport::Http(transport));
+        let start = Instant::now();
+        let shutdown = hosts.shutdown();
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        assert!(hosts.admission.is_closed());
+        advance_gap(IO_TIMEOUT * 3 / 4).await;
+        drop(active);
+        tokio::time::timeout(IO_TIMEOUT * 2, shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() > IO_TIMEOUT);
+        assert!(hosts.clients["test"].state.lock().await.transport.is_none());
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_shutdown_handoffs_expire_concurrently_without_taking_ownership() {
+        let mut config = http_config("http://127.0.0.1:1");
+        config.insert("other".into(), config["test"].clone());
+        let hosts = McpHosts::new(Path::new("."), &config).unwrap();
+        let first = hosts.clients["test"].state.lock().await;
+        let second = hosts.clients["other"].state.lock().await;
+        let start = tokio::time::Instant::now();
+        let error = hosts.shutdown().await.unwrap_err();
+        assert!(error.to_string().contains("unconfirmed"));
+        assert!(start.elapsed() >= IO_TIMEOUT && start.elapsed() < IO_TIMEOUT * 2);
+        assert!(hosts.clients["test"].state.try_lock().is_err());
+        drop((first, second));
+        hosts.shutdown().await.unwrap();
     }
 
     #[tokio::test]

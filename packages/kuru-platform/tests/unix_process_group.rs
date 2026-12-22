@@ -346,10 +346,15 @@ fn root_exit_with_same_group_descendant_is_signalled_before_exact_reap() {
     let (mut fixture, root_ready) = NativeFixture::shell(script, &[]).unwrap();
     let descendant_marker = fixture.root().join("descendant-started");
     let descendant_ready = fixture.root().join("descendant-ready");
+    let initial = fixture.owner().cleanup_progress();
     let observation = (|| -> Result<(), String> {
         ready(&root_ready)?;
         ready(&descendant_ready)?;
         exited(fixture.owner())?;
+        let exited_root = fixture.owner().cleanup_progress();
+        assert_ne!(exited_root, initial);
+        exited(fixture.owner())?;
+        assert_eq!(fixture.owner().cleanup_progress(), exited_root);
         let bytes = fs::read(&descendant_marker)
             .map_err(|error| format!("descendant marker read: {error}"))?;
         if bytes != b"descendant" {

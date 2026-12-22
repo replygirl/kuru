@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -13,49 +13,43 @@ use kuru_platform::fs::{Directory, NameRetention, Privacy};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
 };
 
 use crate::{
     MAX_BYTES,
     http::{rpc_result, write_frame},
     mcp::Admission,
+    native_cleanup::{self, IdleWindow, Owner, POLL},
     redaction::Scanner,
 };
 
 #[cfg(unix)]
-use kuru_platform::unix::{
-    GroupPresence, OwnedProcessGroup, PreReap, Reap, RootState, StdioPlan, StdioSlot, Termination,
-};
+use kuru_platform::unix::{RootState, StdioPlan, StdioSlot};
 #[cfg(unix)]
 type Input = tokio::process::ChildStdin;
 #[cfg(unix)]
 type Output = tokio::process::ChildStdout;
 #[cfg(unix)]
 type ErrorPipe = tokio::process::ChildStderr;
-#[cfg(unix)]
-type Owner = OwnedProcessGroup;
-
 #[cfg(windows)]
-use kuru_platform::windows::{
-    pipe::Pipe,
-    process::{NativeChild, Stdio as NativeStdio},
-};
+use kuru_platform::windows::{pipe::Pipe, process::Stdio as NativeStdio};
 #[cfg(windows)]
 type Input = Pipe;
 #[cfg(windows)]
 type Output = Pipe;
 #[cfg(windows)]
 type ErrorPipe = Pipe;
-#[cfg(windows)]
-type Owner = NativeChild;
 
 const STDERR_LIMIT: usize = 8 * 1024;
 // Pings and denied server requests can otherwise renew a read indefinitely.
 const MAX_SIDE_MESSAGES: usize = 1024;
-const CLEANUP: Duration = Duration::from_secs(5);
-const GRACE: Duration = Duration::from_millis(300);
-const STDERR_DRAIN: Duration = Duration::from_secs(1);
+#[cfg(test)]
+use native_cleanup::CLEANUP_IDLE as CLEANUP;
+// After stdin closes, detect a server that has stopped advancing toward exit.
+const EXIT_IDLE: Duration = Duration::from_millis(300);
+// A detached writer can keep stderr open after the owned tree is gone.
+const STDERR_IDLE: Duration = Duration::from_secs(1);
 
 /// Transfer confirmed operation ownership with its reply. The receiver releases
 /// it before exposing completion; failed delivery keeps it through owner cleanup.
@@ -91,9 +85,11 @@ enum Command {
         oneshot::Sender<HeldReply<Value>>,
         Option<crate::InvocationHold>,
     ),
+    // A queued close may be dropped when an earlier cancelled operation
+    // finishes cleanup. Release its hold before waking the reply receiver.
     Close(
-        oneshot::Sender<HeldReply<()>>,
         Option<crate::InvocationHold>,
+        oneshot::Sender<HeldReply<()>>,
     ),
 }
 
@@ -159,7 +155,7 @@ impl Rpc {
                     .build()
                 else {
                     drop(hold);
-                    worker_completion.confirmed.store(true, Ordering::Release);
+                    worker_completion.phase.send_replace(Phase::Confirmed);
                     worker_completion.finished.store(true, Ordering::Release);
                     let _ = ready.send(HeldReply::new(
                         Err(anyhow::anyhow!("MCP worker runtime failed")),
@@ -258,15 +254,16 @@ impl Rpc {
 
     pub(crate) async fn close_held(&mut self, hold: Option<crate::InvocationHold>) -> Result<()> {
         let (tx, rx) = oneshot::channel();
-        if self.commands.send(Command::Close(tx, hold)).is_err() {
+        if self.commands.send(Command::Close(hold, tx)).is_err() {
             return self.completion.result();
         }
-        match tokio::time::timeout(CLEANUP + GRACE + STDERR_DRAIN + Duration::from_secs(1), rx)
-            .await
-        {
-            Ok(Ok(result)) => result.finish(),
-            Ok(Err(_)) => self.completion.result(),
-            Err(_) => self.completion.result(),
+        tokio::select! {
+            biased;
+            result = rx => match result {
+                Ok(reply) => reply.finish(),
+                Err(_) => self.completion.result(),
+            },
+            _ = self.completion.stalled_or_retained() => Err(anyhow::anyhow!("MCP cleanup remains unconfirmed")),
         }
     }
 }
@@ -274,7 +271,7 @@ impl Rpc {
 impl Drop for Rpc {
     fn drop(&mut self) {
         let (tx, _) = oneshot::channel();
-        let _ = self.commands.send(Command::Close(tx, None));
+        let _ = self.commands.send(Command::Close(None, tx));
     }
 }
 
@@ -282,6 +279,7 @@ struct Session {
     owner: Owner,
     input: Option<Input>,
     output: Option<BufReader<Output>>,
+    stderr: Arc<StdMutex<StderrTail>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
     completion: Arc<Completion>,
     _root_guard: Arc<Directory>,
@@ -319,7 +317,7 @@ async fn worker(
         Startup::Ready(session) => session,
         Startup::Rejected => {
             drop(hold);
-            completion.confirmed.store(true, Ordering::Release);
+            completion.phase.send_replace(Phase::Confirmed);
             let _ = ready.send(HeldReply::new(
                 Err(anyhow::anyhow!("configured MCP process failed to start")),
                 None,
@@ -327,6 +325,9 @@ async fn worker(
             return;
         }
         Startup::Retaining(mut owner) => {
+            // Setup failed after spawn. Give the owner its first checked
+            // cleanup attempt before reporting any retained uncertainty.
+            completion.phase.send_replace(Phase::Closing);
             let _ = ready.send(HeldReply::new(
                 Err(anyhow::anyhow!("configured MCP process failed to start")),
                 None,
@@ -358,7 +359,7 @@ async fn worker(
                 let result = session.request(&method, params, duration, &mut reply).await;
                 settle(session, reply, result, hold).await
             }
-            Command::Close(reply, hold) => {
+            Command::Close(hold, reply) => {
                 commands.close();
                 let confirmed = session.cleanup(true).await;
                 let result = confirmed
@@ -412,10 +413,11 @@ struct StartupOwner {
 
 impl StartupOwner {
     async fn retain(&mut self) {
-        while !cleanup_owner(&mut self.owner, false, Instant::now() + CLEANUP).await {
+        while native_cleanup::terminate(&mut self.owner).await.is_err() {
+            self.completion.phase.send_replace(Phase::Retained);
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        self.completion.confirmed.store(true, Ordering::Release);
+        self.completion.phase.send_replace(Phase::Confirmed);
     }
 }
 
@@ -502,7 +504,7 @@ impl Session {
                 return Startup::Rejected;
             }
             let piped = StdioPlan::new(StdioSlot::Pipe, StdioSlot::Pipe, StdioSlot::Pipe);
-            let mut owner = match OwnedProcessGroup::spawn(command, piped) {
+            let mut owner = match Owner::spawn(command, piped) {
                 Ok(owner) => owner,
                 Err(_) => return Startup::Rejected,
             };
@@ -587,6 +589,7 @@ impl Session {
             owner,
             input: Some(input),
             output: Some(BufReader::new(output)),
+            stderr: Arc::clone(&stderr),
             stderr_task: Some(tokio::spawn(drain(error, stderr))),
             completion,
             _root_guard: root_guard,
@@ -723,30 +726,68 @@ impl Session {
     }
 
     async fn cleanup(&mut self, graceful: bool) -> bool {
-        self.input.take();
+        if self.input.take().is_some() {
+            self.completion.phase.send_replace(Phase::Closing);
+        }
         self.output.take();
-        let deadline = Instant::now() + CLEANUP;
-        let confirmed = cleanup_owner(&mut self.owner, graceful, deadline).await;
+        // Only one tail's worth of new diagnostic bytes can renew a close.
+        let limit = lock(&self.stderr).raw.saturating_add(STDERR_LIMIT as u64);
+        if graceful {
+            self.wait_for_exit(limit).await;
+        }
+        let confirmed = native_cleanup::terminate(&mut self.owner).await.is_ok();
         if confirmed {
-            self.finish_stderr(Instant::now() + STDERR_DRAIN).await;
-            self.completion.confirmed.store(true, Ordering::Release);
+            if let Some(task) = self.stderr_task.take() {
+                finish_stderr(task, &self.stderr, limit).await;
+            }
+            self.completion.phase.send_replace(Phase::Confirmed);
+        } else {
+            self.completion.phase.send_replace(Phase::Retained);
         }
         confirmed
     }
 
-    async fn finish_stderr(&mut self, deadline: Instant) {
-        let Some(mut task) = self.stderr_task.take() else {
-            return;
-        };
-        if tokio::time::timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            &mut task,
-        )
-        .await
-        .is_err()
-        {
-            task.abort();
-            let _ = task.await;
+    async fn wait_for_exit(&mut self, limit: u64) {
+        let evidence =
+            |owner: &Owner| (owner.cleanup_progress(), lock(&self.stderr).raw.min(limit));
+        let mut window = IdleWindow::new(evidence(&self.owner), EXIT_IDLE);
+        loop {
+            #[cfg(unix)]
+            if !matches!(
+                self.owner.root_state(),
+                RootState::Running | RootState::Interrupted
+            ) {
+                return;
+            }
+            #[cfg(windows)]
+            if !matches!(self.owner.try_wait(), Ok(None)) {
+                return;
+            }
+            if !window.active(evidence(&self.owner)) {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+async fn finish_stderr(
+    mut task: tokio::task::JoinHandle<()>,
+    tail: &StdMutex<StderrTail>,
+    limit: u64,
+) {
+    let observed = || lock(tail).raw.min(limit);
+    let mut window = IdleWindow::new(observed(), STDERR_IDLE);
+    loop {
+        tokio::select! {
+            _ = &mut task => return,
+            _ = tokio::time::sleep(POLL) => {
+                if !window.active(observed()) {
+                    task.abort();
+                    let _ = task.await;
+                    return;
+                }
+            }
         }
     }
 }
@@ -771,15 +812,44 @@ async fn read_frame(output: &mut (impl AsyncBufRead + Unpin), idle: Duration) ->
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Active,
+    Closing,
+    Retained,
+    Confirmed,
+}
+
 struct Completion {
-    confirmed: AtomicBool,
+    phase: watch::Sender<Phase>,
     finished: AtomicBool,
 }
 
+impl Default for Completion {
+    fn default() -> Self {
+        Self {
+            phase: watch::channel(Phase::Active).0,
+            finished: AtomicBool::new(false),
+        }
+    }
+}
+
 impl Completion {
+    async fn stalled_or_retained(&self) {
+        let mut phase = self.phase.subscribe();
+        // A blocked process launch may never accept the close. Once the
+        // worker starts cleanup, rely on its own native and pipe evidence.
+        if tokio::time::timeout(crate::IO_TIMEOUT, phase.wait_for(|p| *p != Phase::Active))
+            .await
+            .is_ok()
+        {
+            // Confirmation must still travel with the reply and its hold.
+            let _ = phase.wait_for(|p| *p == Phase::Retained).await;
+        }
+    }
+
     fn result(&self) -> Result<()> {
-        if self.confirmed.load(Ordering::Acquire) {
+        if *self.phase.borrow() == Phase::Confirmed {
             Ok(())
         } else {
             Err(anyhow::anyhow!("MCP cleanup remains unconfirmed"))
@@ -921,71 +991,6 @@ fn escape_terminal(bytes: &[u8]) -> String {
     escaped
 }
 
-#[cfg(unix)]
-async fn cleanup_owner(owner: &mut Owner, graceful: bool, deadline: Instant) -> bool {
-    if graceful {
-        let grace = Instant::now() + GRACE;
-        while Instant::now() < grace {
-            if matches!(owner.root_state(), RootState::Exited | RootState::Reaped(_)) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-    loop {
-        match owner.terminate_before_reap() {
-            Termination::Signalled(_) | Termination::InvalidPhase => break,
-            Termination::Interrupted => {}
-            Termination::Disarmed(_) => return false,
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    loop {
-        match owner.pre_reap_step(deadline) {
-            PreReap::Ready | PreReap::Reaped | PreReap::Expired => match owner.reap_if_exited() {
-                Reap::Reaped(_) => break,
-                Reap::NotExited | Reap::Interrupted => {}
-                Reap::Disarmed(_) | Reap::InvalidPhase => return false,
-            },
-            PreReap::Pending | PreReap::ExpiredPending | PreReap::Unobserved(_) => {}
-            PreReap::Disarmed(_) | PreReap::InvalidPhase => return false,
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        owner
-            .wait_pre_reap(Duration::from_millis(10), deadline)
-            .await;
-    }
-    let mut listing = owner.permission_listing(deadline);
-    loop {
-        match listing.resolve(owner.presence_after_reap()).await {
-            GroupPresence::Absent | GroupPresence::Recycled => return true,
-            GroupPresence::Present | GroupPresence::PermissionDenied => {}
-            GroupPresence::ObservationError(_) | GroupPresence::InvalidPhase => return false,
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-#[cfg(windows)]
-async fn cleanup_owner(owner: &mut Owner, graceful: bool, deadline: Instant) -> bool {
-    if graceful && owner.wait(GRACE).await.is_ok() {
-        return true;
-    }
-    owner.terminate().is_ok()
-        && owner
-            .wait(deadline.saturating_duration_since(Instant::now()))
-            .await
-            .is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -1114,7 +1119,7 @@ mod tests {
                     rpc.close().await?;
                     Ok(())
                 },
-                IO_TIMEOUT + CLEANUP + GRACE + STDERR_DRAIN,
+                IO_TIMEOUT + CLEANUP + EXIT_IDLE + STDERR_IDLE,
             )
             .await
             .unwrap();
@@ -1136,10 +1141,7 @@ mod tests {
 
     impl Wake for CloseReplyWake {
         fn wake(self: Arc<Self>) {
-            let observation = (
-                self.commands.is_closed(),
-                self.completion.confirmed.load(Ordering::Acquire),
-            );
+            let observation = (self.commands.is_closed(), self.completion.result().is_ok());
             assert!(
                 lock(&self.observation).replace(observation).is_none(),
                 "close reply receiver woke more than once"
@@ -1151,7 +1153,11 @@ mod tests {
     #[tokio::test]
     async fn close_closes_admission_before_publishing_confirmed_completion() {
         let ready = json!({"ready":true});
-        let script = StdioFixture::new([Step::Write(ready.clone()), Step::Eof]);
+        let script = StdioFixture::new([
+            Step::Write(ready.clone()),
+            Step::Eof,
+            Step::Stderr("after-input-closed"),
+        ]);
         let mut rpc = Rpc::spawn(
             script.command(),
             &[],
@@ -1176,9 +1182,9 @@ mod tests {
         let mut context = Context::from_waker(&waker);
         assert!(matches!(result.as_mut().poll(&mut context), Poll::Pending));
 
-        rpc.commands.send(Command::Close(reply, None)).unwrap();
+        rpc.commands.send(Command::Close(None, reply)).unwrap();
         tokio::time::timeout(
-            CLEANUP + GRACE + STDERR_DRAIN + Duration::from_secs(1),
+            CLEANUP + EXIT_IDLE + STDERR_IDLE + Duration::from_secs(1),
             wake.notified.notified(),
         )
         .await
@@ -1186,7 +1192,62 @@ mod tests {
         assert_eq!(*lock(&wake.observation), Some((true, true)));
         result.await.unwrap().finish().unwrap();
         rpc.close().await.unwrap();
+        assert!(
+            rpc.stderr_diagnostic()
+                .unwrap()
+                .contains("after-input-closed")
+        );
         script.assert_completed(1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_distinguishes_stalled_handoff_from_accepted_cleanup_and_retention() {
+        let mut rpc = Rpc::unconfirmed_for_test();
+        let (commands, mut owner) = mpsc::unbounded_channel();
+        rpc.commands = commands;
+        let completion = rpc.completion.clone();
+        let start = tokio::time::Instant::now();
+        assert!(
+            rpc.close()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unconfirmed")
+        );
+        assert!(start.elapsed() >= IO_TIMEOUT);
+        drop(owner.recv().await.unwrap());
+
+        let close = rpc.close();
+        tokio::pin!(close);
+        assert!(futures::poll!(&mut close).is_pending());
+        let command = owner.recv().await.unwrap();
+        completion.phase.send_replace(Phase::Closing);
+        assert!(futures::poll!(&mut close).is_pending());
+        tokio::time::advance(IO_TIMEOUT * 2).await;
+        assert!(futures::poll!(&mut close).is_pending());
+        completion.phase.send_replace(Phase::Retained);
+        assert!(close.await.unwrap_err().to_string().contains("unconfirmed"));
+        drop(command);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_bounded_post_exit_bytes_can_renew_the_stderr_wait() {
+        let tail = StdMutex::new(StderrTail::default());
+        let task = tokio::spawn(std::future::pending());
+        let writer = task.abort_handle();
+        let finish = finish_stderr(task, &tail, STDERR_LIMIT as u64);
+        tokio::pin!(finish);
+        let start = tokio::time::Instant::now();
+        assert!(futures::poll!(&mut finish).is_pending());
+        for _ in 0..3 {
+            lock(&tail).observe(STDERR_LIMIT / 2);
+            tokio::time::advance(STDERR_IDLE * 3 / 4).await;
+            assert!(futures::poll!(&mut finish).is_pending());
+        }
+        lock(&tail).observe(1);
+        finish.await;
+        assert!(writer.is_finished());
+        assert!(start.elapsed() < STDERR_IDLE * 3);
     }
 
     #[tokio::test]
@@ -1423,7 +1484,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(completion.confirmed.load(Ordering::Acquire));
+        assert!(completion.result().is_ok());
         assert_eq!(script.conversations()[0].len(), 1);
     }
 

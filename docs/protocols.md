@@ -406,6 +406,17 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+Shutdown stops new MCP work and closes aliases concurrently. Waiting for an
+alias or worker to accept closure can stall for 60 seconds. Once accepted,
+Kuru follows the HTTP session close or native owner through settlement.
+Normal [stdio shutdown](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#shutdown)
+starts by closing input. Kuru gives the peer 300 ms of inactivity to exit
+before starting owned termination. Native cleanup reports a stall after
+five seconds without progress toward tree absence. After confirmed exit,
+one second of silence stops a remaining stderr drain. At most 8 KiB of new
+diagnostic data can renew a close. If Kuru reports unconfirmed cleanup,
+the independent worker retains the process until it can verify settlement.
+
 For [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
 an empty SSE event can prime the response. If the stream breaks or closes before
 the answer, Kuru waits the server's `retry` interval in milliseconds, then sends
@@ -430,8 +441,8 @@ its own 10-second stall limit. A progressing call can last longer. The 2 MiB
 protocol limit still applies, and each stdio request admits at most 1,024
 notifications and server requests combined. Pagination is bounded and repeated
 cursors are rejected. Tool mutations are not retried automatically after
-transport failure. Discovery validates and
-publishes each configured alias separately, so one failed server does not hide
+transport failure. Discovery validates and publishes each configured alias
+separately, so one failed server does not hide
 built-in tools or tools from healthy servers. Failed aliases report fixed status
 and their prior routes dispatch nothing. A later explicit discovery can recover
 an alias after its complete catalog validates.

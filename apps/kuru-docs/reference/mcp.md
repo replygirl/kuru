@@ -89,6 +89,12 @@ The preferred protocol version is `2025-11-25`. The adapter also accepts `2025-0
 
 HTTP sessions preserve the negotiated session ID and version headers and close when possible. Each stdio subprocess has an independent native owner which drains stderr and retains the child tree and pipes through bounded cleanup.
 
+Shutdown stops new work and closes aliases concurrently. For stdio, Kuru
+closes input first and watches for exit. A shrinking process tree or a bounded
+amount of new stderr data can extend the wait. If Kuru cannot confirm cleanup,
+the owner keeps the process handles and continues checking until the tree
+has settled. Check the effect of an interrupted call before retrying it.
+
 HTTP authorization follows the [MCP 2026-07-28 authorization
 contract](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 over Kuru's existing negotiated MCP transport. This does not claim full support
