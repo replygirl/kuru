@@ -41,6 +41,11 @@ relationship and a subdued input/output token line. That line names tool-call an
 peer-round limits independently. An empty model response appears as a separate
 response outcome rather than a budget, and an older limited result whose cause was
 not stored is labeled as an unspecified legacy limit.
+
+`● you` identifies a message you sent. Replies from peers and relationships
+start with `◆` even with colors disabled. A historic peer named `user` still
+appears as `◆ user`. A part's name cannot turn its reply into a runtime notice.
+
 Saved and reloaded replies, including older pages, restored sessions and search
 results, carry the same speaker name as the live reply: a part's name, or a
 relationship's kind and member names. They follow later part renames and

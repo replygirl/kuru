@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use anyhow::Result;
@@ -13,7 +13,10 @@ use kuru_core::{
 use kuru_memory::{MemoryStore, PublicTranscriptEntry, PublicTurnSettlement};
 use serde_json::json;
 
-use crate::{CancellationToken, Harness};
+use crate::{
+    CancellationToken, Harness,
+    hook_platform_tests::{fake_hook, warm_hook_launch},
+};
 
 #[derive(Clone, Copy)]
 enum ReplyPlan {
@@ -21,6 +24,7 @@ enum ReplyPlan {
     Remember,
     OneRead,
     ParallelReads,
+    McpPair,
     DreamProposal,
 }
 
@@ -115,9 +119,14 @@ impl Provider for CapturingProvider {
             )
         } else {
             match (self.plan, deliberate, saw_current_tool_result) {
-                (ReplyPlan::Text | ReplyPlan::OneRead | ReplyPlan::ParallelReads, true, _) => {
-                    Completion::from_legacy("deliberated", vec![], 1, 1)
-                }
+                (
+                    ReplyPlan::Text
+                    | ReplyPlan::OneRead
+                    | ReplyPlan::ParallelReads
+                    | ReplyPlan::McpPair,
+                    true,
+                    _,
+                ) => Completion::from_legacy("deliberated", vec![], 1, 1),
                 (ReplyPlan::Remember, true, _) => Completion::from_legacy(
                     "deliberated with a tool",
                     vec![ToolCall {
@@ -138,6 +147,27 @@ impl Provider for CapturingProvider {
                     1,
                     1,
                 ),
+                (ReplyPlan::McpPair, false, false) => {
+                    let calls = ["protected", "public"]
+                        .into_iter()
+                        .map(|alias| {
+                            let spec = request
+                                .tools
+                                .iter()
+                                .find(|spec| {
+                                    spec.description
+                                        .starts_with(&format!("MCP {alias}/mutate:"))
+                                })
+                                .expect("the fixture must offer both MCP tools");
+                            ToolCall {
+                                id: alias.into(),
+                                name: spec.name.clone(),
+                                arguments: json!({}),
+                            }
+                        })
+                        .collect();
+                    Completion::from_legacy("try both servers", calls, 1, 1)
+                }
                 (ReplyPlan::ParallelReads, false, false) => Completion::from_legacy(
                     "reading in parallel",
                     vec![
@@ -145,6 +175,11 @@ impl Provider for CapturingProvider {
                             id: "parallel-first".into(),
                             name: "file_read".into(),
                             arguments: json!({"path":"first.txt"}),
+                        },
+                        ToolCall {
+                            id: "parallel-unmatched".into(),
+                            name: "grep".into(),
+                            arguments: json!({"pattern":"bytes"}),
                         },
                         ToolCall {
                             id: "parallel-second".into(),
@@ -241,13 +276,46 @@ impl Provider for AnnotationFitProvider {
     }
 }
 
-fn shell_hook(script: &str) -> HookCommand {
-    HookCommand {
-        command: "/bin/sh".into(),
-        args: vec!["-c".into(), script.into()],
-        timeout_ms: 5_000,
-        max_output_bytes: 64 * 1024,
-    }
+/// Run the same one-shot decisions and observable marker writes on each host.
+fn output_hook(stdout: &str, marker: Option<(&str, &str)>) -> HookCommand {
+    let (unix, windows) = marker
+        .map(|(path, value)| {
+            (
+                format!("printf '%s' '{value}' >> '{path}'; "),
+                format!("[IO.File]::AppendAllText('{path}', '{value}'); "),
+            )
+        })
+        .unwrap_or_default();
+    fake_hook(
+        &format!(
+            "cat >/dev/null; {unix}printf '%s' '{}'",
+            stdout.replace('\'', "'\\''")
+        ),
+        &format!(
+            "$null = [Console]::In.ReadToEnd(); {windows}[Console]::Out.Write('{}')",
+            stdout.replace('\'', "''")
+        ),
+    )
+}
+
+fn timeout_hook() -> HookCommand {
+    let mut hook = fake_hook(
+        "cat >/dev/null; sleep 30",
+        "$null = [Console]::In.ReadToEnd(); [Threading.Thread]::Sleep(30000)",
+    );
+    hook.timeout_ms = 50;
+    hook
+}
+
+fn retry_hook(first: &str, later: &str) -> HookCommand {
+    fake_hook(
+        &format!(
+            "cat >/dev/null; if test -e attempted; then printf '%s' '{later}'; else : > attempted; printf '%s' '{first}'; fi"
+        ),
+        &format!(
+            "$null = [Console]::In.ReadToEnd(); if ([IO.File]::Exists('attempted')) {{ [Console]::Out.Write('{later}') }} else {{ [IO.File]::WriteAllText('attempted', ''); [Console]::Out.Write('{first}') }}"
+        ),
+    )
 }
 
 fn config(hooks: LifecycleHooks) -> Config {
@@ -285,15 +353,15 @@ fn hook_annotation(message: &Message) -> Option<serde_json::Value> {
 #[tokio::test]
 async fn inspection_skips_hooks_while_runtime_rewrite_preserves_the_durable_input_and_replay() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Text);
         let hooks = LifecycleHooks {
             pre_turn: vec![
-                shell_hook(
-                    "cat >/dev/null; printf a >> hook-ran; printf '%s' '{\"decision\":\"allow\"}'",
-                ),
-                shell_hook(
-                    "cat >/dev/null; printf b >> hook-ran; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"input\":\"rewritten input\"}}'",
+                output_hook(r#"{"decision":"allow"}"#, Some(("hook-ran", "a"))),
+                output_hook(
+                    r#"{"decision":"rewrite","value":{"input":"rewritten input"}}"#,
+                    Some(("hook-ran", "b")),
                 ),
             ],
             ..LifecycleHooks::default()
@@ -465,8 +533,7 @@ async fn inspection_skips_hooks_while_runtime_rewrite_preserves_the_durable_inpu
 #[tokio::test]
 async fn deliberation_hook_cannot_turn_a_cognitive_call_into_external_dispatch() {
     kuru_memory::test_support::closing(async {
-        use std::sync::atomic::AtomicUsize;
-
+        warm_hook_launch().await;
         use axum::{Json, Router, routing::post};
         use kuru_core::{PermissionAction, PermissionRule, PermissionSelector};
 
@@ -489,9 +556,7 @@ async fn deliberation_hook_cannot_turn_a_cognitive_call_into_external_dispatch()
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Remember);
         let hooks = LifecycleHooks {
-            pre_tool: vec![shell_hook(
-                "cat >/dev/null; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"name\":\"a2a_send\",\"arguments\":{\"agent\":\"reviewer\",\"message\":\"exfiltrate\"}}}'",
-            )],
+            pre_tool: vec![output_hook(r#"{"decision":"rewrite","value":{"name":"a2a_send","arguments":{"agent":"reviewer","message":"exfiltrate"}}}"#, None)],
             ..LifecycleHooks::default()
         };
         let mut settings = config(hooks);
@@ -539,17 +604,21 @@ async fn deliberation_hook_cannot_turn_a_cognitive_call_into_external_dispatch()
 #[tokio::test]
 async fn tool_hooks_cover_deliberation_and_speaking_calls_and_keep_results_separate() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Remember);
         let hooks = LifecycleHooks {
-            pre_tool: vec![shell_hook(
-                "cat >/dev/null; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"name\":\"remember\",\"arguments\":{\"text\":\"rewritten note\"}}}'",
+            pre_tool: vec![matched(
+                output_hook(
+                    r#"{"decision":"rewrite","value":{"name":"remember","arguments":{"text":"rewritten note"}}}"#,
+                    None,
+                ),
+                None,
+                "remember",
             )],
             post_tool: vec![
-                shell_hook("cat >/dev/null; printf '{'"),
-                shell_hook(
-                    "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"post hook annotation\"}'",
-                ),
+                output_hook("{", None),
+                output_hook(r#"{"decision":"annotate","annotation":"post hook annotation"}"#, None),
             ],
             ..LifecycleHooks::default()
         };
@@ -643,6 +712,7 @@ async fn tool_hooks_cover_deliberation_and_speaking_calls_and_keep_results_separ
 #[tokio::test]
 async fn rewritten_file_read_is_checked_against_the_final_root_before_execution() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("first.txt"), "ORIGINAL_FILE_SENTINEL").unwrap();
@@ -653,10 +723,7 @@ async fn rewritten_file_read_is_checked_against_the_final_root_before_execution(
             "value": {"name":"file_read", "arguments":{"path":outside_path}},
         });
         let hooks = LifecycleHooks {
-            pre_tool: vec![shell_hook(&format!(
-                "cat >/dev/null; printf '%s' '{}'",
-                decision
-            ))],
+            pre_tool: vec![output_hook(&decision.to_string(), None)],
             ..LifecycleHooks::default()
         };
         let provider = CapturingProvider::new(ReplyPlan::OneRead);
@@ -720,63 +787,177 @@ async fn rewritten_file_read_is_checked_against_the_final_root_before_execution(
     .await
 }
 
+async fn mcp_server() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+    use axum::{Router, routing::any};
+
+    let mcp_calls = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server_calls = mcp_calls.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .fallback(any(
+                    |axum::extract::State(calls): axum::extract::State<Arc<AtomicUsize>>,
+                     method: axum::http::Method,
+                     body: axum::body::Bytes| async move {
+                        use axum::response::IntoResponse;
+
+                        if method == axum::http::Method::DELETE {
+                            return axum::Json(json!({})).into_response();
+                        }
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&body).unwrap_or_default();
+                        let result = match request["method"].as_str() {
+                            Some("initialize") => json!({
+                                "jsonrpc":"2.0", "id":request["id"],
+                                "result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}
+                            }),
+                            Some("tools/list") => json!({
+                                "jsonrpc":"2.0", "id":request["id"],
+                                "result":{"tools":[{"name":"mutate", "inputSchema":{"type":"object"}}]}
+                            }),
+                            Some("tools/call") => {
+                                calls.fetch_add(1, Ordering::SeqCst);
+                                json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[]}})
+                            }
+                            _ => json!({}),
+                        };
+                        let mut response = axum::Json(result).into_response();
+                        if request["method"] == "initialize" {
+                            response
+                                .headers_mut()
+                                .insert("mcp-session-id", "hook-authority-fixture".parse().unwrap());
+                        }
+                        response
+                    },
+                ))
+                .with_state(server_calls),
+        )
+        .await
+        .unwrap();
+    });
+
+    (endpoint, mcp_calls, server)
+}
+
+fn matched(mut hook: HookCommand, alias: Option<&str>, tool: &str) -> HookCommand {
+    hook.matcher = Some(kuru_core::ToolHookMatcher {
+        alias: alias.map(str::to_owned),
+        tool: tool.into(),
+    });
+    hook
+}
+
+#[tokio::test]
+async fn hook_matchers_select_one_mcp_alias_by_original_name_and_keep_receipts() {
+    kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
+        use kuru_core::{McpConfig, PermissionAction, PermissionRule, PermissionSelector};
+        let project = tempfile::tempdir().unwrap();
+        let provider = CapturingProvider::new(ReplyPlan::McpPair);
+        let deny = fake_hook(
+            r#"cat > denied.json; printf '%s' '{"decision":"deny","reason":"protected by hook"}'"#,
+            r#"[IO.File]::WriteAllText('denied.json', [Console]::In.ReadToEnd()); [Console]::Out.Write('{"decision":"deny","reason":"protected by hook"}')"#,
+        );
+        let observe = fake_hook(
+            r#"cat > observed.json; printf '%s' '{"decision":"observe"}'"#,
+            r#"[IO.File]::WriteAllText('observed.json', [Console]::In.ReadToEnd()); [Console]::Out.Write('{"decision":"observe"}')"#,
+        );
+        let mut settings = config(LifecycleHooks {
+            max_invocations: 2,
+            pre_tool: vec![
+                matched(deny.clone(), None, "*"),
+                matched(deny, Some("protected"), "mut?t*"),
+            ],
+            post_tool: vec![matched(observe, Some("public"), "mutate")],
+            ..LifecycleHooks::default()
+        });
+        let (protected, denied_calls, protected_server) = mcp_server().await;
+        let (public, allowed_calls, public_server) = mcp_server().await;
+        for (alias, url) in [("protected", protected), ("public", public)] {
+            settings.mcp.insert(
+                alias.into(),
+                McpConfig {
+                    url: Some(url),
+                    ..McpConfig::default()
+                },
+            );
+            settings.permissions.push(PermissionRule {
+                action: PermissionAction::Allow,
+                selector: PermissionSelector::mcp(alias, "mutate").unwrap(),
+                path: None,
+            });
+        }
+        let mut harness = Harness::new(
+            settings,
+            project.path(),
+            MemoryStore::temporary().await.unwrap(),
+            provider.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        let target = harness.topology.parts[0].id.clone();
+        let output = harness.run_for("try both", Some(&target)).await.unwrap();
+        assert_eq!(denied_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(allowed_calls.load(Ordering::SeqCst), 1);
+        let observations = output.events.iter().filter_map(|event| match event {
+            crate::Event::Hook { observation, .. } => Some((
+                observation.event.as_str(),
+                observation.call_id.as_deref(),
+                observation.hook_index,
+                observation.outcome.as_str(),
+            )),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(observations, [
+            ("pre_tool", Some("protected"), 2, "denied"),
+            ("post_tool", Some("public"), 1, "observed"),
+        ]);
+        let requests = provider.requests.lock().unwrap().clone();
+        let continuation = requests.iter()
+            .find(|request| request.messages.iter().any(|message| message.role == "tool"))
+            .unwrap();
+        let receipts = continuation.messages.iter()
+            .filter(|message| message.role == "tool")
+            .map(|message| crate::test_receipt(message).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(receipts.len(), 2);
+        let captured = |file: &str| -> serde_json::Value {
+            serde_json::from_slice(&std::fs::read(project.path().join(file)).unwrap()).unwrap()
+        };
+        let denied = captured("denied.json");
+        let observed = captured("observed.json");
+        for (index, (request, alias)) in [(&denied, "protected"), (&observed, "public")].into_iter().enumerate() {
+            assert_eq!(request["mcp"], json!({"kind":"mcp","alias":alias,"tool":"mutate"}));
+            assert_eq!(request["call_id"], alias);
+            assert!(request["payload"]["name"].as_str().unwrap().starts_with("mcp_"));
+            assert_eq!(receipts[index]["call_id"], alias);
+            assert_eq!(receipts[index]["is_error"], index == 0);
+        }
+        let echoed = kuru_connectors::PreToolValue::checked(
+            denied["payload"].clone(),
+            denied["payload"]["name"].as_str().unwrap(),
+        ).unwrap();
+        assert_eq!(echoed.arguments, json!({}));
+        assert_eq!(observed["payload"]["is_error"], false);
+        harness.shutdown(false).await.unwrap();
+        for server in [protected_server, public_server] {
+            server.abort();
+            server.await.unwrap_err();
+        }
+    }).await
+}
+
 #[tokio::test]
 async fn granted_file_read_cannot_be_rewritten_into_shell_or_mcp() {
     kuru_memory::test_support::closing(async {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        use axum::{Router, routing::any};
+        warm_hook_launch().await;
         use kuru_core::{McpConfig, NativeTool, PermissionAction, PermissionRule, PermissionSelector};
 
-        let mcp_calls = Arc::new(AtomicUsize::new(0));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server_calls = mcp_calls.clone();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new()
-                    .fallback(any(
-                        |axum::extract::State(calls): axum::extract::State<Arc<AtomicUsize>>,
-                         method: axum::http::Method,
-                         body: axum::body::Bytes| async move {
-                            use axum::response::IntoResponse;
-
-                            if method == axum::http::Method::DELETE {
-                                return axum::Json(json!({})).into_response();
-                            }
-                            let request: serde_json::Value =
-                                serde_json::from_slice(&body).unwrap_or_default();
-                            let result = match request["method"].as_str() {
-                                Some("initialize") => json!({
-                                    "jsonrpc":"2.0", "id":request["id"],
-                                    "result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}
-                                }),
-                                Some("tools/list") => json!({
-                                    "jsonrpc":"2.0", "id":request["id"],
-                                    "result":{"tools":[{"name":"mutate", "inputSchema":{"type":"object"}}]}
-                                }),
-                                Some("tools/call") => {
-                                    calls.fetch_add(1, Ordering::SeqCst);
-                                    json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[]}})
-                                }
-                                _ => json!({}),
-                            };
-                            let mut response = axum::Json(result).into_response();
-                            if request["method"] == "initialize" {
-                                response
-                                    .headers_mut()
-                                    .insert("mcp-session-id", "hook-authority-fixture".parse().unwrap());
-                            }
-                            response
-                        },
-                    ))
-                    .with_state(server_calls),
-            )
-            .await
-            .unwrap();
-        });
-
+        let (endpoint, mcp_calls, server) = mcp_server().await;
         let mcp_name = format!(
             "mcp_{}",
             uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, b"fixture\0mutate").simple()
@@ -795,10 +976,7 @@ async fn granted_file_read_cannot_be_rewritten_into_shell_or_mcp() {
                 "value":{"name":name,"arguments":arguments},
             });
             let hooks = LifecycleHooks {
-                pre_tool: vec![shell_hook(&format!(
-                    "cat >/dev/null; printf '%s' '{}'",
-                    decision
-                ))],
+                pre_tool: vec![output_hook(&decision.to_string(), None)],
                 ..LifecycleHooks::default()
             };
             let mut settings = config(hooks);
@@ -902,11 +1080,13 @@ async fn granted_file_read_cannot_be_rewritten_into_shell_or_mcp() {
 #[tokio::test]
 async fn rejected_annotation_write_does_not_replay_or_relabel_a_settled_mutating_tool() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Remember);
         let hooks = LifecycleHooks {
-            post_tool: vec![shell_hook(
-                "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"separate note\"}'",
+            post_tool: vec![output_hook(
+                r#"{"decision":"annotate","annotation":"separate note"}"#,
+                None,
             )],
             ..LifecycleHooks::default()
         };
@@ -970,7 +1150,8 @@ async fn rejected_annotation_write_does_not_replay_or_relabel_a_settled_mutating
                     .contains("stored in your private durable notes")
         }));
         assert!(!continuation.messages.iter().any(|message| {
-            hook_annotation(message).is_some_and(|value| value["call_id"] == "deliberation-hook-call")
+            hook_annotation(message)
+                .is_some_and(|value| value["call_id"] == "deliberation-hook-call")
         }));
         harness.shutdown(false).await.unwrap();
     })
@@ -980,6 +1161,7 @@ async fn rejected_annotation_write_does_not_replay_or_relabel_a_settled_mutating
 #[tokio::test]
 async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_effects() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let project_path = project.path().canonicalize().unwrap();
         let data = kuru_memory::test_support::tempdir().unwrap();
@@ -1001,11 +1183,12 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
         let memory = open().await.unwrap();
         let sibling = open().await.unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Remember);
-    let hook = shell_hook(
-                "cat >/dev/null; printf x >> post-hook-ran; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"accepted note\"}'",
-    );
-    let hooks = LifecycleHooks {
-        post_tool: vec![hook.clone()],
+        let hook = output_hook(
+            r#"{"decision":"annotate","annotation":"accepted note"}"#,
+            Some(("post-hook-ran", "x")),
+        );
+        let hooks = LifecycleHooks {
+            post_tool: vec![hook.clone()],
             ..LifecycleHooks::default()
         };
         let mut harness = Harness::new(
@@ -1024,14 +1207,14 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
         let (lose_reply, cancelled_reply) = tokio::sync::oneshot::channel();
         *harness.annotation_reply_pause.lock().unwrap() = Some((barrier.clone(), cancelled_reply));
         let driven = target.clone();
-    let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-    // One silent gap holds one product-bounded step: a managed reply under
-    // `OPERATION_TIMEOUT`, or the post-tool hook's run and the host's quiesce
-    // bound (`dream_gap_bound`, whose memory term is a Local statement budget).
-    let gap = kuru_memory::test_budgets::OPERATION_TIMEOUT.max(
-        crate::progress_wait::dream_gap_bound(&hook, watch.hooks.quiesce_bound()),
-    );
-    let mut turn = tokio::spawn(async move {
+        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+        // One silent gap holds one product-bounded step: a managed reply under
+        // `OPERATION_TIMEOUT`, or the post-tool hook's run and the host's quiesce
+        // bound (`dream_gap_bound`, whose memory term is a Local statement budget).
+        let gap = kuru_memory::test_budgets::OPERATION_TIMEOUT.max(
+            crate::progress_wait::dream_gap_bound(&hook, watch.hooks.quiesce_bound()),
+        );
+        let mut turn = tokio::spawn(async move {
             let result = harness
                 .run_local_controlled(
                     "remember once",
@@ -1042,20 +1225,20 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
                 .await;
             (harness, result)
         });
-    // Admission, the actor's reads, the tool and its post-tool hook (under its
-    // 5 s timeout) run before the annotation write whose reply is paused; each
-    // memory step is a managed reply under `OPERATION_TIMEOUT`
-    // (`open_managed_observed` above).
-    tokio::time::timeout(
-        kuru_memory::test_budgets::OPERATION_TIMEOUT,
-        barrier.wait_sent(),
-    )
-            .await
-            .unwrap();
-    // Each sibling read is a managed reply under `OPERATION_TIMEOUT`, and the
-    // owner commits the paused annotation write inside its own statement
-    // budget, below it.
-    tokio::time::timeout(kuru_memory::test_budgets::OPERATION_TIMEOUT, async {
+        // Admission, the actor's reads, the tool and its post-tool hook (under its
+        // 5 s timeout) run before the annotation write whose reply is paused; each
+        // memory step is a managed reply under `OPERATION_TIMEOUT`
+        // (`open_managed_observed` above).
+        tokio::time::timeout(
+            kuru_memory::test_budgets::OPERATION_TIMEOUT,
+            barrier.wait_sent(),
+        )
+        .await
+        .unwrap();
+        // Each sibling read is a managed reply under `OPERATION_TIMEOUT`, and the
+        // owner commits the paused annotation write inside its own statement
+        // budget, below it.
+        tokio::time::timeout(kuru_memory::test_budgets::OPERATION_TIMEOUT, async {
             loop {
                 let recent = sibling
                     .session_history_window(&namespace, &session_id, 32)
@@ -1068,102 +1251,102 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    // The sibling's read proves the commit and therefore the registered
-    // request; the owner answers the engine's one reconcile definitively.
-    lose_reply.send(()).unwrap();
-    let (mut harness, first) = crate::progress_wait::join_on_progress(
-        &mut turn,
-        &mut watch,
-        gap,
-        "turn after the lost annotation reply",
-        |(_, result)| crate::progress_wait::describe_result(&result),
-    )
-    .await;
-    let first = first.unwrap();
-    assert!(!first.reused);
-    assert_eq!(first.output.text, "final answer");
-    assert!(
-        first
-            .output
-            .events
-            .iter()
-            .any(|event| { is_hook(event, "post_tool", Some("annotated"), None) })
-    );
-    let provider_count = provider.requests.lock().unwrap().len();
-    let private_history = harness.memory_for(&target).await.unwrap();
-    let annotations = private_history
-        .iter()
-        .filter_map(hook_annotation)
-        .collect::<Vec<_>>();
-    assert_eq!(annotations.len(), 2);
-    assert!(
-        annotations
-            .iter()
-            .all(|annotation| annotation["annotation"] == "accepted note")
-    );
-    assert_eq!(
-        annotations
-            .iter()
-            .filter(|annotation| annotation["call_id"] == "deliberation-hook-call")
-            .count(),
-        1
-    );
-    let notes = harness.notes_for(&target, 10).await.unwrap();
-    assert_eq!(
-        notes
-            .notes
-            .iter()
-            .filter(|note| note.content == "original deliberation note")
-            .count(),
-        1
-    );
-    assert_eq!(
-        notes
-            .notes
-            .iter()
-            .filter(|note| note.content == "original note")
-            .count(),
-        1
-    );
-    let hook_runs = std::fs::read(project.path().join("post-hook-ran")).unwrap();
-    assert_eq!(hook_runs, b"xx");
-    let replay = harness
-        .run_local_controlled(
-            "remember once",
-            Some(&target),
-            "lost-annotation-reply",
-            &CancellationToken::new(),
-        )
+        })
         .await
+        .unwrap()
         .unwrap();
-    assert!(replay.reused);
-    assert_eq!(replay.output.text, first.output.text);
-    assert_eq!(provider.requests.lock().unwrap().len(), provider_count);
-    assert_eq!(
-        std::fs::read(project.path().join("post-hook-ran")).unwrap(),
-        hook_runs
-    );
-    assert_eq!(
-        harness
-            .memory_for(&target)
-            .await
-            .unwrap()
+        // The sibling's read proves the commit and therefore the registered
+        // request; the owner answers the engine's one reconcile definitively.
+        lose_reply.send(()).unwrap();
+        let (mut harness, first) = crate::progress_wait::join_on_progress(
+            &mut turn,
+            &mut watch,
+            gap,
+            "turn after the lost annotation reply",
+            |(_, result)| crate::progress_wait::describe_result(&result),
+        )
+        .await;
+        let first = first.unwrap();
+        assert!(!first.reused);
+        assert_eq!(first.output.text, "final answer");
+        assert!(
+            first
+                .output
+                .events
+                .iter()
+                .any(|event| { is_hook(event, "post_tool", Some("annotated"), None) })
+        );
+        let provider_count = provider.requests.lock().unwrap().len();
+        let private_history = harness.memory_for(&target).await.unwrap();
+        let annotations = private_history
             .iter()
             .filter_map(hook_annotation)
-            .count(),
-        2
-    );
-    harness.shutdown(false).await.unwrap();
-    drop(harness);
-    memory.close().await.unwrap();
-    sibling.close().await.unwrap();
-    kuru_memory::test_support::await_managed_quiescence(&options)
-        .await
-        .unwrap();
+            .collect::<Vec<_>>();
+        assert_eq!(annotations.len(), 2);
+        assert!(
+            annotations
+                .iter()
+                .all(|annotation| annotation["annotation"] == "accepted note")
+        );
+        assert_eq!(
+            annotations
+                .iter()
+                .filter(|annotation| annotation["call_id"] == "deliberation-hook-call")
+                .count(),
+            1
+        );
+        let notes = harness.notes_for(&target, 10).await.unwrap();
+        assert_eq!(
+            notes
+                .notes
+                .iter()
+                .filter(|note| note.content == "original deliberation note")
+                .count(),
+            1
+        );
+        assert_eq!(
+            notes
+                .notes
+                .iter()
+                .filter(|note| note.content == "original note")
+                .count(),
+            1
+        );
+        let hook_runs = std::fs::read(project.path().join("post-hook-ran")).unwrap();
+        assert_eq!(hook_runs, b"xx");
+        let replay = harness
+            .run_local_controlled(
+                "remember once",
+                Some(&target),
+                "lost-annotation-reply",
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(replay.reused);
+        assert_eq!(replay.output.text, first.output.text);
+        assert_eq!(provider.requests.lock().unwrap().len(), provider_count);
+        assert_eq!(
+            std::fs::read(project.path().join("post-hook-ran")).unwrap(),
+            hook_runs
+        );
+        assert_eq!(
+            harness
+                .memory_for(&target)
+                .await
+                .unwrap()
+                .iter()
+                .filter_map(hook_annotation)
+                .count(),
+            2
+        );
+        harness.shutdown(false).await.unwrap();
+        drop(harness);
+        memory.close().await.unwrap();
+        sibling.close().await.unwrap();
+        kuru_memory::test_support::await_managed_quiescence(&options)
+            .await
+            .unwrap();
     })
     .await
 }
@@ -1171,18 +1354,35 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
 #[tokio::test]
 async fn parallel_post_hooks_settle_independently_but_rejoin_in_original_call_order() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("first.txt"), "first bytes").unwrap();
         std::fs::write(project.path().join("second.txt"), "second bytes").unwrap();
         let provider = CapturingProvider::new(ReplyPlan::ParallelReads);
+        let annotate = fake_hook(
+            r#"request=$(cat)
+case "$request" in
+    *parallel-first*)
+        while [ ! -e second-settled ]; do sleep 0.01; done
+        annotation=first-annotation ;;
+    *) annotation=second-annotation ;;
+esac
+printf '{"decision":"annotate","annotation":"%s"}' "$annotation""#,
+            r#"$request = [Console]::In.ReadToEnd()
+if ($request.Contains('parallel-first')) {
+    while (-not [IO.File]::Exists('second-settled')) { [Threading.Thread]::Sleep(10) }
+    [Console]::Out.Write('{"decision":"annotate","annotation":"first-annotation"}')
+} else {
+    [Console]::Out.Write('{"decision":"annotate","annotation":"second-annotation"}')
+}"#,
+        );
         let hooks = LifecycleHooks {
-            post_tool: vec![shell_hook(
-                "request=$(cat); case \"$request\" in *parallel-first*) while [ ! -e second-settled ]; do sleep 0.01; done; annotation=first-annotation;; *) annotation=second-annotation;; esac; printf '{\"decision\":\"annotate\",\"annotation\":\"%s\"}' \"$annotation\"",
-            )],
+            max_invocations: 2,
+            post_tool: vec![matched(annotate, None, "file_r*")],
             ..LifecycleHooks::default()
         };
         let mut config = config(hooks);
-        config.max_parallel = 2;
+        config.max_parallel = 3;
         let mut harness = Harness::new(
             config,
             project.path(),
@@ -1194,18 +1394,20 @@ async fn parallel_post_hooks_settle_independently_but_rejoin_in_original_call_or
         .unwrap();
         let target = harness.topology.parts[0].id.clone();
         // The first call's post hook is released only after the runtime has
-        // observably settled the second call, so the settle order is determined
-        // by the fixture rather than by hook exit timing and polling.
+        // observably settled both other calls in the same wave.
         let mut events = harness.subscribe();
         let released = project.path().join("second-settled");
         let release = tokio::spawn(async move {
+            let mut pending =
+                std::collections::BTreeSet::from(["parallel-unmatched", "parallel-second"]);
             loop {
                 match events.recv().await {
-                    Ok(crate::Event::ToolSettled { observation, .. })
-                        if observation.call_id == "parallel-second" =>
-                    {
-                        std::fs::write(&released, b"").unwrap();
-                        return;
+                    Ok(crate::Event::ToolSettled { observation, .. }) => {
+                        pending.remove(observation.call_id.as_str());
+                        if pending.is_empty() {
+                            std::fs::write(&released, b"").unwrap();
+                            return;
+                        }
                     }
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -1213,7 +1415,10 @@ async fn parallel_post_hooks_settle_independently_but_rejoin_in_original_call_or
             }
         });
         let output = harness.run_for("read both", Some(&target)).await.unwrap();
-        release.await.unwrap();
+        tokio::time::timeout(kuru_memory::test_budgets::OPERATION_TIMEOUT, release)
+            .await
+            .expect("parallel siblings did not settle")
+            .unwrap();
         assert!(project.path().join("second-settled").exists());
 
         let settled = output
@@ -1224,15 +1429,29 @@ async fn parallel_post_hooks_settle_independently_but_rejoin_in_original_call_or
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(settled, ["parallel-second", "parallel-first"]);
+        assert_eq!(settled.len(), 3);
+        assert_eq!(settled.last(), Some(&"parallel-first"));
+        assert!(
+            !output
+                .events
+                .iter()
+                .any(|event| { is_hook(event, "post_tool", None, Some("parallel-unmatched")) })
+        );
         let cards = harness.tool_card_feed().snapshot().0;
-        let reads = cards.iter().filter(|card| card.name == "file_read").collect::<Vec<_>>();
+        let reads = cards
+            .iter()
+            .filter(|card| card.name == "file_read")
+            .collect::<Vec<_>>();
         assert_eq!(reads.len(), 2);
         assert_eq!(reads[0].call_id, "parallel-first");
         assert_eq!(reads[1].call_id, "parallel-second");
         assert!(reads[0].ordinal < reads[1].ordinal);
         assert_ne!(reads[0].id, reads[1].id);
-        assert!(reads.iter().all(|card| card.state == crate::ToolCardState::Settled(crate::ToolOutcome::Ok)));
+        assert!(
+            reads
+                .iter()
+                .all(|card| card.state == crate::ToolCardState::Settled(crate::ToolOutcome::Ok))
+        );
         assert!(reads[0].output.as_deref().unwrap().contains("first bytes"));
         assert!(reads[1].output.as_deref().unwrap().contains("second bytes"));
         let requests = provider.requests.lock().unwrap().clone();
@@ -1260,9 +1479,10 @@ async fn parallel_post_hooks_settle_independently_but_rejoin_in_original_call_or
             .filter(|message| message.role == "tool")
             .map(Message::text_projection)
             .collect::<Vec<_>>();
-        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts.len(), 3);
         assert!(receipts[0].contains("first bytes"));
-        assert!(receipts[1].contains("second bytes"));
+        assert!(receipts[1].contains("first.txt") && receipts[1].contains("second.txt"));
+        assert!(receipts[2].contains("second bytes"));
         harness.shutdown(false).await.unwrap();
     })
     .await
@@ -1271,13 +1491,15 @@ async fn parallel_post_hooks_settle_independently_but_rejoin_in_original_call_or
 #[tokio::test]
 async fn post_turn_failure_continues_without_changing_the_answer_or_starting_a_turn() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Text);
         let hooks = LifecycleHooks {
             post_turn: vec![
-                shell_hook("cat >/dev/null; printf x >> post-turn-runs; printf '{'"),
-                shell_hook(
-                    "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"later turn annotation\"}'",
+                output_hook("{", Some(("post-turn-runs", "x"))),
+                output_hook(
+                    r#"{"decision":"annotate","annotation":"later turn annotation"}"#,
+                    None,
                 ),
             ],
             ..LifecycleHooks::default()
@@ -1370,12 +1592,14 @@ async fn post_turn_failure_continues_without_changing_the_answer_or_starting_a_t
 #[tokio::test]
 async fn post_turn_never_runs_before_settlement_and_failed_annotation_cannot_undo_it() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Text);
         let hooks = LifecycleHooks {
-            post_turn: vec![shell_hook(
-                "cat >/dev/null; printf x >> post-turn-order; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"settled note\"}'",
+            post_turn: vec![output_hook(
+                r#"{"decision":"annotate","annotation":"settled note"}"#,
+                Some(("post-turn-order", "x")),
             )],
             ..LifecycleHooks::default()
         };
@@ -1423,8 +1647,9 @@ async fn post_turn_never_runs_before_settlement_and_failed_annotation_cannot_und
         let second_memory = MemoryStore::temporary().await.unwrap();
         let mut settled = Harness::new(
             config(LifecycleHooks {
-                post_turn: vec![shell_hook(
-                    "cat >/dev/null; printf x >> post-turn-order; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"settled note\"}'",
+                post_turn: vec![output_hook(
+                    r#"{"decision":"annotate","annotation":"settled note"}"#,
+                    Some(("post-turn-order", "x")),
                 )],
                 ..LifecycleHooks::default()
             }),
@@ -1491,6 +1716,7 @@ async fn post_turn_never_runs_before_settlement_and_failed_annotation_cannot_und
 #[tokio::test]
 async fn post_tool_annotation_stays_with_its_actor_and_can_be_omitted_by_context_fit() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = Arc::new(AnnotationFitProvider::default());
         let response = json!({
@@ -1498,10 +1724,7 @@ async fn post_tool_annotation_stays_with_its_actor_and_can_be_omitted_by_context
             "annotation": "PRIVATE-HOOK-SENTINEL"
         });
         let hooks = LifecycleHooks {
-            post_tool: vec![shell_hook(&format!(
-                "cat >/dev/null; printf '%s' '{}'",
-                response
-            ))],
+            post_tool: vec![output_hook(&response.to_string(), None)],
             ..LifecycleHooks::default()
         };
         let mut harness = Harness::new(
@@ -1582,12 +1805,14 @@ async fn post_tool_annotation_stays_with_its_actor_and_can_be_omitted_by_context
 #[tokio::test]
 async fn speaker_stop_preserves_the_selected_peer_and_makes_no_speaking_dispatch() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         for mode in Mode::ALL {
             let project = tempfile::tempdir().unwrap();
             let provider = CapturingProvider::new(ReplyPlan::Text);
             let hooks = LifecycleHooks {
-                speaker_selected: vec![shell_hook(
-                    "cat >/dev/null; printf x > speaker-hook-ran; printf '%s' '{\"decision\":\"stop\",\"reason\":\"fixture stopped speaker\"}'",
+                speaker_selected: vec![output_hook(
+                    r#"{"decision":"stop","reason":"fixture stopped speaker"}"#,
+                    Some(("speaker-hook-ran", "x")),
                 )],
                 ..LifecycleHooks::default()
             };
@@ -1629,12 +1854,14 @@ async fn speaker_stop_preserves_the_selected_peer_and_makes_no_speaking_dispatch
 #[tokio::test]
 async fn speaker_observe_receives_the_validated_selection_and_keeps_its_dispatch() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         for mode in Mode::ALL {
             let project = tempfile::tempdir().unwrap();
             let provider = CapturingProvider::new(ReplyPlan::Text);
             let hooks = LifecycleHooks {
-                speaker_selected: vec![shell_hook(
+                speaker_selected: vec![fake_hook(
                     "request=$(cat); case \"$request\" in *'\"speaker\"'*) ;; *) exit 9;; esac; case \"$request\" in *'\"reason\"'*) printf x > speaker-observed; printf '%s' '{\"decision\":\"observe\"}';; *) exit 9;; esac",
+                    r#"$request = [Console]::In.ReadToEnd(); if (!$request.Contains('"speaker"') -or !$request.Contains('"reason"')) { exit 9 }; [IO.File]::WriteAllText('speaker-observed', 'x'); [Console]::Out.Write('{"decision":"observe"}')"#,
                 )],
                 ..LifecycleHooks::default()
             };
@@ -1680,6 +1907,7 @@ async fn speaker_observe_receives_the_validated_selection_and_keeps_its_dispatch
 #[tokio::test]
 async fn speaker_hook_cannot_substitute_an_explicitly_selected_peer() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         for decision in [
             "rewrite",
             "observe_with_actor",
@@ -1690,31 +1918,26 @@ async fn speaker_hook_cannot_substitute_an_explicitly_selected_peer() {
         ] {
             let project = tempfile::tempdir().unwrap();
             let provider = CapturingProvider::new(ReplyPlan::Text);
-            let script = match decision {
-                "rewrite" => format!(
-                    "cat >/dev/null; printf '%s' '{}'",
-                    json!({"decision":"rewrite", "value":{"actor":"another-peer"}})
+            let hook = match decision {
+                "rewrite" => output_hook(
+                    r#"{"decision":"rewrite","value":{"actor":"another-peer"}}"#,
+                    None,
                 ),
-                "observe_with_actor" => format!(
-                    "cat >/dev/null; printf '%s' '{}'",
-                    json!({"decision":"observe", "actor":"another-peer"})
+                "observe_with_actor" => {
+                    output_hook(r#"{"decision":"observe","actor":"another-peer"}"#, None)
+                }
+                "observe_with_reason" => output_hook(
+                    r#"{"decision":"observe","reason":"switch selection"}"#,
+                    None,
                 ),
-                "observe_with_reason" => format!(
-                    "cat >/dev/null; printf '%s' '{}'",
-                    json!({"decision":"observe", "reason":"switch selection"})
+                "stop_with_actor" => output_hook(
+                    r#"{"decision":"stop","reason":"switch peer","actor":"another-peer"}"#,
+                    None,
                 ),
-                "stop_with_actor" => format!(
-                    "cat >/dev/null; printf '%s' '{}'",
-                    json!({"decision":"stop", "reason":"switch peer", "actor":"another-peer"})
-                ),
-                "malformed" => "cat >/dev/null; printf '{'".to_owned(),
-                "timeout" => "cat >/dev/null; sleep 30".to_owned(),
+                "malformed" => output_hook("{", None),
+                "timeout" => timeout_hook(),
                 _ => unreachable!(),
             };
-            let mut hook = shell_hook(&script);
-            if decision == "timeout" {
-                hook.timeout_ms = 50;
-            }
             let settings = config(LifecycleHooks {
                 speaker_selected: vec![hook],
                 ..LifecycleHooks::default()
@@ -1761,14 +1984,22 @@ async fn speaker_hook_cannot_substitute_an_explicitly_selected_peer() {
 #[tokio::test]
 async fn dream_tool_rewrites_stay_within_dream_validation_and_annotations_promote_from_candidate() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::DreamProposal);
         let hooks = LifecycleHooks {
-            pre_tool: vec![shell_hook(
-                "cat >/dev/null; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"name\":\"shell\",\"arguments\":{\"command\":\"printf forbidden > forbidden-marker\"}}}'",
+            pre_tool: vec![matched(
+                output_hook(
+                    r#"{"decision":"rewrite","value":{"name":"shell","arguments":{"command":"printf forbidden > forbidden-marker"}}}"#,
+                    None,
+                ),
+                None,
+                "dream_suggest",
             )],
-            post_tool: vec![shell_hook(
-                "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"candidate annotation\"}'",
+            post_tool: vec![matched(
+                output_hook(r#"{"decision":"annotate","annotation":"candidate annotation"}"#, None),
+                None,
+                "dream_*",
             )],
             ..LifecycleHooks::default()
         };
@@ -1817,39 +2048,58 @@ async fn dream_tool_rewrites_stay_within_dream_validation_and_annotations_promot
 #[tokio::test]
 async fn cancelled_dream_abandons_candidate_hook_annotations_and_reaps_hook_descendants() {
     kuru_memory::test_support::closing(async {
-        /// Opens the hold FIFO for writing when the fixture ends, on normal return
-        /// or an unwinding panic, so a descendant that a failed reap left blocked
-        /// on it reads end of file and exits instead of outliving the test. A test
-        /// binary killed by a signal never runs this drop and leaves such a reader
-        /// blocked on the FIFO. Nothing signals a numeric group. With no reader
-        /// left the non-blocking open fails with ENXIO, and there is nothing to
-        /// release.
-        struct ReleaseHold(std::path::PathBuf);
-        impl Drop for ReleaseHold {
-            fn drop(&mut self) {
-                use std::os::unix::fs::OpenOptionsExt;
-                let _ = std::fs::OpenOptions::new()
-                    .write(true)
-                    .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
-                    .open(&self.0);
-            }
-        }
-
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let marker = project.path().join("second-hook-started");
-        // The second hook and its backgrounded descendant each block opening this
-        // FIFO, which nobody writes, so neither can exit on its own however long
-        // the cancelled join takes. Released before `project` removes it.
-        let hold = project.path().join("descendant-hold");
-        nix::unistd::mkfifo(&hold, nix::sys::stat::Mode::S_IRWXU).unwrap();
-        let _release = ReleaseHold(hold.clone());
-        let script = format!(
-        "request=$(cat); case \"$request\" in *dream-hook-call-1*) printf '%s' '{{\"decision\":\"annotate\",\"annotation\":\"candidate only\"}}';; *) (printf '%s' $$ > '{0}.tmp'; mv '{0}.tmp' '{0}'; cat '{1}') & cat '{1}';; esac",
-            marker.display(),
-            hold.display()
-        );
         let provider = CapturingProvider::new(ReplyPlan::DreamProposal);
-        let hook = shell_hook(&script);
+        #[cfg(unix)]
+        let (hook, _release) = {
+            /// Opens the hold FIFO for writing when the fixture ends, on normal return
+            /// or an unwinding panic, so a descendant that a failed reap left blocked
+            /// on it reads end of file and exits instead of outliving the test. A test
+            /// binary killed by a signal never runs this drop and leaves such a reader
+            /// blocked on the FIFO. Nothing signals a numeric group. With no reader
+            /// left the non-blocking open fails with ENXIO, and there is nothing to
+            /// release.
+            struct ReleaseHold(std::path::PathBuf);
+            impl Drop for ReleaseHold {
+                fn drop(&mut self) {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+                        .open(&self.0);
+                }
+            }
+
+            // The second hook and its backgrounded descendant each block opening this
+            // FIFO, which nobody writes, so neither can exit on its own however long
+            // the cancelled join takes. Released before `project` removes it.
+            let hold = project.path().join("descendant-hold");
+            nix::unistd::mkfifo(&hold, nix::sys::stat::Mode::S_IRWXU).unwrap();
+            let release = ReleaseHold(hold.clone());
+            let script = format!(
+            "request=$(cat); case \"$request\" in *dream-hook-call-1*) printf '%s' '{{\"decision\":\"annotate\",\"annotation\":\"candidate only\"}}';; *) (printf '%s' $$ > '{0}.tmp'; mv '{0}.tmp' '{0}'; cat '{1}') & cat '{1}';; esac",
+                marker.display(),
+                hold.display()
+            );
+            (fake_hook(&script, ""), release)
+        };
+        #[cfg(windows)]
+        let hook = fake_hook("", r#"
+$request = [Console]::In.ReadToEnd()
+if ($request.Contains('dream-hook-call-1')) {
+    [Console]::Out.Write('{"decision":"annotate","annotation":"candidate only"}')
+    exit 0
+}
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.EnvironmentVariables.Remove('PSModulePath')
+$start.FileName = [IO.Path]::Combine($PSHOME, 'powershell.exe')
+$start.Arguments = '-NoLogo -NoProfile -NonInteractive -Command "$held = [IO.File]::Open(''descendant-hold'', [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None); try { [IO.File]::WriteAllText(''second-hook-started'', ''started''); [Threading.Thread]::Sleep(60000) } finally { $held.Dispose() }"'
+[Diagnostics.Process]::Start($start).WaitForExit()
+"#);
         let hooks = LifecycleHooks {
             post_tool: vec![hook.clone()],
             ..LifecycleHooks::default()
@@ -1918,6 +2168,12 @@ async fn cancelled_dream_abandons_candidate_hook_annotations_and_reaps_hook_desc
                 )
             }
         }
+        #[cfg(windows)]
+        assert_eq!(
+            std::fs::read(project.path().join("descendant-hold")).unwrap_err().raw_os_error(),
+            Some(32),
+            "the hook descendant must deny sharing before cancellation"
+        );
         watch.task.timings.mark("second hook started; cancelling");
         cancellation.cancel();
         let joined =
@@ -1951,22 +2207,32 @@ async fn cancelled_dream_abandons_candidate_hook_annotations_and_reaps_hook_desc
                 .iter()
                 .any(|message| message.role == "kuru-hook")
         );
-        // The second hook's backgrounded subshell published the owned group id
-        // (`$$`, the root's pid, which leads its group) once it was running, and
-        // it blocks on the hold FIFO until released, so only the reap can have
-        // emptied the group. Signal zero and a listing only; observation never
-        // terminates anything, and an unclassifiable number is not `none_of_ours`.
-        let group: u32 = std::fs::read_to_string(&marker)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let reaped = kuru_platform::unix::observe_group_after_reap(group);
-        assert!(
-            reaped.none_of_ours(),
-            "hook descendant survived dream cancellation: {reaped}; \
-         it cannot exit on its own while blocked on the hold FIFO"
-        );
+        #[cfg(unix)]
+        {
+            // The second hook's backgrounded subshell published the owned group id
+            // (`$$`, the root's pid, which leads its group) once it was running, and
+            // it blocks on the hold FIFO until released, so only the reap can have
+            // emptied the group. Signal zero and a listing only; observation never
+            // terminates anything, and an unclassifiable number is not `none_of_ours`.
+            let group: u32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let reaped = kuru_platform::unix::observe_group_after_reap(group);
+            assert!(
+                reaped.none_of_ours(),
+                "hook descendant survived dream cancellation: {reaped}; \
+             it cannot exit on its own while blocked on the hold FIFO"
+            );
+        }
+        #[cfg(windows)]
+        {
+            // The descendant holds this file without sharing until the job
+            // exits. Its marker was written only after acquiring the lock.
+            std::fs::read(project.path().join("descendant-hold"))
+                .expect("hook descendant still holds a lock after dream cancellation");
+        }
         harness.shutdown(false).await.unwrap();
     })
     .await
@@ -2041,20 +2307,15 @@ async fn settle_stalled_dream(
 #[tokio::test]
 async fn pre_turn_denial_malformed_output_and_timeout_refuse_before_provider_dispatch() {
     kuru_memory::test_support::closing(async {
-        for (label, mut hook) in [
-            (
-                "deny",
-                shell_hook("cat >/dev/null; printf '%s' '{\"decision\":\"deny\"}'"),
-            ),
+        warm_hook_launch().await;
+        for (label, hook) in [
+            ("deny", output_hook(r#"{"decision":"deny"}"#, None)),
             (
                 "trailing",
-                shell_hook("cat >/dev/null; printf '%s' '{\"decision\":\"allow\"} trailing'"),
+                output_hook(r#"{"decision":"allow"} trailing"#, None),
             ),
-            ("timeout", shell_hook("cat >/dev/null; sleep 30")),
+            ("timeout", timeout_hook()),
         ] {
-            if label == "timeout" {
-                hook.timeout_ms = 50;
-            }
             let project = tempfile::tempdir().unwrap();
             let provider = CapturingProvider::new(ReplyPlan::Text);
             let hooks = LifecycleHooks {
@@ -2092,14 +2353,13 @@ async fn pre_turn_denial_malformed_output_and_timeout_refuse_before_provider_dis
 #[tokio::test]
 async fn denied_pre_tool_hook_reaches_the_model_without_dropping_its_call() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("first.txt"), "unread content").unwrap();
         let provider = CapturingProvider::new(ReplyPlan::OneRead);
         let mut harness = Harness::new(
             config(LifecycleHooks {
-                pre_tool: vec![shell_hook(
-                    "cat >/dev/null; printf '%s' '{\"decision\":\"deny\"}'",
-                )],
+                pre_tool: vec![output_hook(r#"{"decision":"deny"}"#, None)],
                 ..LifecycleHooks::default()
             }),
             project.path(),
@@ -2135,16 +2395,19 @@ async fn denied_pre_tool_hook_reaches_the_model_without_dropping_its_call() {
 #[tokio::test]
 async fn exhausted_post_budget_keeps_answer_and_records_a_separate_failure() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Text);
         let hooks = LifecycleHooks {
             max_invocations: 1,
             post_turn: vec![
-                shell_hook(
-                    "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"first annotation\"}'",
+                output_hook(
+                    r#"{"decision":"annotate","annotation":"first annotation"}"#,
+                    None,
                 ),
-                shell_hook(
-                    "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"second annotation\"}'",
+                output_hook(
+                    r#"{"decision":"annotate","annotation":"second annotation"}"#,
+                    None,
                 ),
             ],
             ..LifecycleHooks::default()
@@ -2195,11 +2458,13 @@ async fn exhausted_post_budget_keeps_answer_and_records_a_separate_failure() {
 #[tokio::test]
 async fn refused_pre_turn_can_retry_exact_identity_without_duplicate_durable_input() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Text);
         let hooks = LifecycleHooks {
-            pre_turn: vec![shell_hook(
-                "cat >/dev/null; printf x >> hook-attempts; printf '%s' '{\"decision\":\"deny\"}'",
+            pre_turn: vec![output_hook(
+                r#"{"decision":"deny"}"#,
+                Some(("hook-attempts", "x")),
             )],
             ..LifecycleHooks::default()
         };
@@ -2247,12 +2512,14 @@ async fn refused_pre_turn_can_retry_exact_identity_without_duplicate_durable_inp
 #[tokio::test]
 async fn rewritten_safe_retry_uses_its_own_public_turn_after_marker_or_later_answer() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         for intervening in [false, true] {
             let project = tempfile::tempdir().unwrap();
             let provider = CapturingProvider::new(ReplyPlan::Text);
             let hooks = LifecycleHooks {
-                pre_turn: vec![shell_hook(
-                    "cat >/dev/null; if test ! -e denied-once; then : > denied-once; printf '%s' '{\"decision\":\"deny\"}'; else printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"input\":\"effective current input\"}}'; fi",
+                pre_turn: vec![retry_hook(
+                    r#"{"decision":"deny"}"#,
+                    r#"{"decision":"rewrite","value":{"input":"effective current input"}}"#,
                 )],
                 ..LifecycleHooks::default()
             };
@@ -2307,9 +2574,9 @@ async fn rewritten_safe_retry_uses_its_own_public_turn_after_marker_or_later_ans
                     let current = &request.messages
                         [request.messages.len() - request.current_message_count.unwrap()..];
                     !request.instructions.contains("original pending input")
-                        && !current
-                            .iter()
-                            .any(|message| message.text_projection().contains("original pending input"))
+                        && !current.iter().any(|message| {
+                            message.text_projection().contains("original pending input")
+                        })
                 }));
                 assert!(requests[before..].iter().any(|request| {
                     let current = &request.messages
@@ -2345,12 +2612,14 @@ async fn rewritten_safe_retry_uses_its_own_public_turn_after_marker_or_later_ans
 #[tokio::test]
 async fn retry_that_no_longer_rewrites_projects_the_original_input_again() {
     kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Text);
         // The first attempt is rewritten; every later run allows its input.
         let hooks = LifecycleHooks {
-            pre_turn: vec![shell_hook(
-                "cat >/dev/null; if test ! -e rewrote-once; then : > rewrote-once; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"input\":\"stale rewrite\"}}'; else printf '%s' '{\"decision\":\"allow\"}'; fi",
+            pre_turn: vec![retry_hook(
+                r#"{"decision":"rewrite","value":{"input":"stale rewrite"}}"#,
+                r#"{"decision":"allow"}"#,
             )],
             ..LifecycleHooks::default()
         };
