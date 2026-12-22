@@ -2398,8 +2398,8 @@ async fn dream_rejections_stay_out_of_live_topology_history_and_later_requests()
 
 #[tokio::test]
 async fn dream_checks_the_final_hook_rewrite_and_keeps_summaries() {
-    use crate::hook_platform_tests::{fake_hook, warm_hook_launch};
     kuru_memory::test_support::closing(async {
+        use crate::hook_platform_tests::{fake_hook, warm_hook_launch};
         warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let fake = Fake::new(|request| {
