@@ -237,6 +237,9 @@ script still runs its installed `--version` smoke check after publication.
 
 ## If the first launch fails
 
+For a doctor result, a refused operation or a display problem, start with
+the [troubleshooting index](./troubleshooting).
+
 | Symptom                                               | Next step                                                                               |
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `kuru` is not found                                   | Activate mise or add the installation directory to `PATH`.                              |
