@@ -153,6 +153,7 @@ async fn hook_attempt() -> anyhow::Result<()> {
         .to_vec(),
         timeout_ms: WARM_UP_HOOK_TIMEOUT_MS,
         max_output_bytes: 1024,
+        matcher: None,
     };
     let hooks = LifecycleHooks {
         max_total_ms: WARM_UP_HOOK_TIMEOUT_MS,
