@@ -847,9 +847,15 @@ open-timeline milestone stamped inside the open (stamp and advance are paired at
 the site), every completed store-template copy, the stage identity write, every
 8 MiB copied by extraction or hashed by warm-cache verification, and every
 completed migration step. Each engine start advances at its spawn call, its
-supervisor spawn, its Windows channel accept, its Ready frame and its probe, so
-a creation from the template keeps advancing from its `OpeningDatabase` report
-to the stage engine's readiness. `create-start`, `extract-*`, `migrate-*` and
+supervisor spawn, its Windows channel accept, its Ready frame and its probe.
+Between spawn and Ready the opener asks for increasing counts on the same
+private lifetime channel. The supervisor counts lifecycle acquisition,
+private store preparation and completed bootstrap steps after it verifies
+the data directory. Foreign listeners and collision retries cannot renew
+the wait. Only a complete advancing frame restarts the readiness interval.
+Older startup requests still get a single terminal response. Counts never
+replace the authenticated endpoint and database checks.
+`create-start`, `extract-*`, `migrate-*` and
 `cold-created` stay bare stamps beside work that already advances. A stamp
 under a test event hold is taken before its own advance. A new
 site follows the same rule: never advance on a timer, inside a sleep, in a
@@ -2268,12 +2274,13 @@ statement or operation it serves, never by a shorter window of its own:
 - **Read transactions.** `MemoryPool::begin` runs its acquisition and `BEGIN`
   under one `QUERY_TIMEOUT` scope; each statement in the transaction keeps its
   own budget.
-- **Opening.** While memory is opening, a pool's first acquisition keeps the
-  bound derived from the startup budget (`startup_timeout_secs`), never less
-  than `OPENING_POOL_FLOOR` (2 s), with its first-connection release cut and
-  retry. With the 30 s ceiling, that retry is reachable only when
-  `startup_timeout_secs` exceeds 30. The attach probe and its identity check
-  keep their 2 s.
+- **Opening.** Each opening pool, including the initial authenticated probe,
+  gets `startup_timeout_secs` with a floor of `OPENING_POOL_FLOOR` (2 s)
+  for its first authentication, then the same interval for its first
+  connection return and each identity query. A stalled return closes the
+  connection. A retained pool can retry a first acquisition that reaches
+  SQLx's 30 s ceiling while the opening interval is still running. The
+  attach probe and its identity checks each keep their 2 s bound.
 
 Use `pool::within`/`within_until` for memory statement and operation
 budgets in `packages/kuru-memory`, not `tokio::time::timeout`, so an expiry

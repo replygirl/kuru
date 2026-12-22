@@ -2534,7 +2534,7 @@ impl MemoryStore {
             drop(lock);
         }
         // Open-sequence pools, including recovery and the usage ledger above,
-        // shared this server's startup deadline. Later pools are created
+        // used this server's startup silence interval. Later pools are created
         // under one creation budget.
         store.shared.server.finish_opening();
         progress.milestone(open_timeline::Event::StoreReady);

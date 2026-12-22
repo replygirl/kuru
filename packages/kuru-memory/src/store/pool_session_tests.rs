@@ -778,7 +778,7 @@ async fn first_connection_release_held_past_the_creation_budget_ends_creation_at
 }
 
 /// An opening-phase first acquire whose identity callback outlasts the
-/// opening floor, inside the remaining startup deadline, opens the pool on
+/// opening floor, inside its own startup window, opens the pool on
 /// its first attempt: the pool ceiling is the statement budget, so nothing
 /// cuts the callback and no connection is abandoned. The stall is fixed at
 /// one instant past the floor from the first callback.
@@ -812,9 +812,15 @@ async fn opening_first_acquire_outlasting_the_floor_is_one_working_session() -> 
     // The server closes on every outcome, so a failed expectation reports
     // itself rather than an unreaped fixture.
     let outcome = async {
+        // Prior completed work took longer than one window. Simulate that
+        // time between phases, outside the real network operations.
+        let window = Duration::from_secs(config.startup_timeout_secs);
+        tokio::time::pause();
+        tokio::time::advance(window * 2).await;
+        tokio::time::resume();
         ensure!(
-            server.opening_deadline().is_some(),
-            "an owned start did not enter its opening phase"
+            server.opening_window() == Some(window),
+            "startup window was spent by prior work"
         );
         let entered = Arc::new(AtomicBool::new(false));
         server.delay_next_pool_authentication(

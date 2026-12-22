@@ -731,19 +731,17 @@ same stored history. Existing files may keep `memory.service_idle_timeout_secs`
 (integer 0–300, default 30). Kuru still validates the key for compatibility.
 Its value has no effect on shutdown.
 
-The startup timeout is 1–300 seconds (default 30). When a command starts its
-project's memory service, the timeout means "no progress for this long", not a
-limit on the whole start: the command keeps waiting while the service it started
-makes progress, and gives up only after this many seconds without any. The
-first period starts when the service is started, and there is no overall cap. A
-service makes progress when its open begins a new stage or completes a bounded
-step of work: a stage of the open, an engine start or check it reaches, each
-8 MiB of extracting or verifying the bundled engine, or one completed migration
-step. Time alone, waiting for a lock and retrying never count. Each engine start
-inside the service is still limited to this many seconds, so a single engine
-start that takes longer still fails. The wait ends with one of four errors, each
-naming the last stage the service reported, its progress count and the time
-since its last progress:
+The startup timeout is 1–300 seconds (default 30). A command that starts a
+project's memory service keeps waiting as long as the service makes progress.
+The first interval starts at spawn. Each new stage, each 8 MiB extracted or
+verified and each completed migration step starts a fresh interval. Engine
+startup follows the same rule. Progress includes acquiring the lifecycle
+lease, preparing the store, completing database setup steps and authenticating
+the opening connections. Waiting for a lock, retrying a connection or hearing
+from a server that owns another directory never extends the wait.
+
+If the wait fails, each of the four errors names the last stage reported,
+the progress count and the time since the last progress.
 
 - `memory service readiness deadline exceeded` after the timeout passed with no
   progress; it also reports how the wait was split: election, owner probe, spawn
@@ -763,9 +761,11 @@ waiting for a starting service each stay limited to this timeout from the
 command's start, whatever progress is made. So when two commands start the same
 cold project together and its service takes longer than the timeout, the
 command that started it keeps waiting and attaches, and the other fails with
-`memory service election deadline exceeded`. A service whose starting command never
-attaches exits by itself once this timeout has passed since its endpoint was
-published, when no client is attached. See [memory storage](memory.md) for
+`memory service election deadline exceeded`. If the starting command leaves
+before attaching, its private pipe closes and the service retires when the
+last other client and any accepted work finish. If the starter stalls or
+predates the pipe, the service detects silence from endpoint publication.
+See [memory storage](memory.md) for
 migration, revision inspection and backups, or
 [development](development.md#bundled-engine-build-inputs) for build-input settings.
 
