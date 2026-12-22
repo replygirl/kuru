@@ -529,7 +529,7 @@ pub fn canary_exit_code(error: &anyhow::Error) -> Option<i32> {
 pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::doctor::DoctorExit>()
-        .map(|exit| exit.0)
+        .map(|exit| i32::from(*exit))
 }
 
 /// Retention controls referenced by the first-run memory disclosure.
