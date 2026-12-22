@@ -14274,19 +14274,31 @@ mod tests {
         reader.close().await.unwrap();
 
         let store = MemoryStore::open(options.clone()).await.unwrap();
-        sqlx::query("UPDATE kuru_schema SET version = 99")
+        let expected = NewerMemorySchema {
+            schema: MemorySchema::Project,
+            found: migrations::CURRENT_VERSION + 1,
+            supported: migrations::CURRENT_VERSION,
+        };
+        sqlx::query("UPDATE kuru_schema SET version = ?")
+            .bind(expected.found)
             .execute(store.pool.as_ref())
             .await
             .unwrap();
-        assert!(
+        assert_eq!(
             migrations::validate_supported(&store.pool)
                 .await
                 .unwrap_err()
-                .to_string()
-                .contains("unsupported")
+                .downcast_ref::<NewerMemorySchema>(),
+            Some(&expected)
         );
         store.close().await.unwrap();
-        assert!(MemoryStore::open(options).await.is_err());
+        assert_eq!(
+            MemoryStore::open(options)
+                .await
+                .unwrap_err()
+                .downcast_ref::<NewerMemorySchema>(),
+            Some(&expected)
+        );
     }
 
     #[tokio::test]
