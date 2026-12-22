@@ -148,6 +148,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru memory verify PATH`                                      | Independently restore and validate a selected immutable backup                                                              |
 | `kuru memory restore PATH [--remap-project]`                   | Restore into an absent memory target; explicitly select remapping for a different canonical project                         |
 | `kuru dream`                                                   | Run explicit consolidation                                                                                                  |
+| `kuru cancel-dream ID`                                         | Cancel one finishing exit dream using the ID in its closing notice and wait for cleanup                                     |
 | `kuru undo-dream`                                              | Restore the previous topology change                                                                                        |
 | `kuru tools`                                                   | Inspect filtered tools and disabled/live/stale/degraded MCP aliases                                                         |
 | `kuru mcp login ALIAS`                                         | Sign in to one OAuth-enabled MCP alias with a loopback browser callback                                                     |
@@ -207,8 +208,11 @@ Records are bounded to 256 KiB; stream answer text is bounded to 32 KiB and
 reports truncation. Private summaries, peer messages, tool bodies and raw errors
 are excluded. These stream caps do not truncate final `--json`, which keeps the
 existing complete TurnOutput object and existing turn/provider limits. A signal
-during the configured exit dream cancels that same shutdown and awaits cleanup;
-it does not cancel an already completed turn. Debug information, hook reports, confirmed compaction notices and
+during foreground shutdown or delivery cancels a pending exit dream and
+awaits cleanup. A completed turn stays saved. Once the command returns,
+use the exact `kuru cancel-dream ID` command printed on stderr. Run it as
+the same local user from any directory. The ID expires with the dream.
+Debug information, hook reports, confirmed compaction notices and
 errors remain on stderr. Progress gaps do not report an exact number of lost
 tokens. A writable stream receives at most one terminal record after cleanup;
 closed output or Ctrl-C during held output can leave partial records or no

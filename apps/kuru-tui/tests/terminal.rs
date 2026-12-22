@@ -36,6 +36,8 @@ use sqlx::{
 };
 use tokio::sync::watch;
 
+#[path = "support/exit_dream.rs"]
+mod exit_dream;
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]
@@ -1274,6 +1276,99 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         inspector.close().await?;
         kuru_memory::test_support::await_managed_quiescence(&options).await?;
         Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exit_dream_releases_the_shell_and_finishes_on_the_captured_route() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let provider = exit_dream::HeldDream::start(sandbox.root.path()).await?;
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args([
+                "-c",
+                r#""$@" && PS1='KURU_RETURNED$ ' exec /bin/sh -i"#,
+                "kuru-shell",
+            ])
+            .arg(env!("CARGO_BIN_EXE_kuru"))
+            .arg("-C")
+            .arg(&sandbox.project)
+            .arg("--data-dir")
+            .arg(&sandbox.data)
+            .args(["--provider", "responses", "--model", "fixture", "--config"])
+            .arg(&provider.config)
+            .env("KURU_FIXTURE_KEY", "fixture")
+            .env("XDG_CONFIG_HOME", sandbox.root.path().join("config"))
+            .env("TERM", "xterm-256color")
+            .env("ENV", "/dev/null")
+            .env(
+                kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                sandbox.root.owner_diagnostic_path(),
+            );
+        let mut terminal = Terminal::spawn(shell, 35, 120)?;
+        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.send(b"save one answer\r")?;
+        terminal.wait_composer_frame(&["SAVED_EXIT_ANSWER", "enter send"], READY_TIMEOUT)?;
+        // The workspace has not authorised the changed route. Reloading
+        // even a syntactically valid file would lose the captured authority.
+        std::fs::write(&provider.config, "api_base='http://127.0.0.1:9/v1'\n")?;
+        terminal.send(b"/quit\r")?;
+        terminal.wait_text_with_timeout(
+            &[
+                "Exit dream still finishing",
+                "kuru cancel-dream ",
+                "KURU_RETURNED$",
+            ],
+            &["PRIVATE_EXIT_NOTE"],
+            EXIT_TIMEOUT + READY_TIMEOUT,
+        )?;
+        tokio::time::timeout(READY_TIMEOUT, provider.started.notified())
+            .await
+            .context("dream missed the captured provider")?;
+        terminal.send(b"printf 'shell-%s\\n' usable\r")?;
+        terminal.wait_text(&["shell-usable"], &[])?;
+        terminal.send(b"exit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+
+        let mut options = memory_options(&sandbox)?;
+        options.read_only = true;
+        let inspector = MemoryStore::attach_existing_for_inspection(
+            options,
+            sandbox.project.canonicalize()?,
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
+        )
+        .await?
+        .context("worker released the owner before completing")?;
+        let observed = async {
+            ensure!(inspector.live_session_drivers().await?.len() == 1);
+            provider.release.send_replace(true);
+            tokio::time::timeout(EXIT_TIMEOUT, async {
+                while !inspector.live_session_drivers().await?.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("worker did not release its session driver")??;
+            let actor = ModeProfile::builtin(Mode::Ifs).roles.seeds().remove(0).id;
+            let notes =
+                kuru_runtime::read_notes(&inspector, &sandbox.project, Mode::Ifs, &actor, 10)
+                    .await?;
+            ensure!(
+                notes
+                    .notes
+                    .iter()
+                    .any(|note| note.role == "dream" && note.content == "PRIVATE_EXIT_NOTE"),
+                "the settled dream did not publish a note"
+            );
+            Ok(())
+        }
+        .await;
+        inspector.close().await?;
+        observed
     })
     .await
 }

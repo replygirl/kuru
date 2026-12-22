@@ -1828,6 +1828,41 @@ impl MemoryStore {
         store::MemoryStore::inspect_project_structure(data_dir, project_scope)
     }
 
+    /// Identify a live writable service view for a checked client handoff.
+    pub fn handoff_generation(&self) -> Result<&str> {
+        match &self.backend {
+            Backend::Remote(view) if view.pinned_view == "main" && view.candidate.is_none() => {
+                view.ensure_writable()?;
+                Ok(view.session.factory.generation())
+            }
+            _ => bail!("handoff requires a writable main service attachment"),
+        }
+    }
+
+    /// Join a still-attached peer's exact existing store. No election,
+    /// provisioning, recovery, session selection or inspection fallback.
+    pub async fn attach_for_handoff(
+        options: OpenOptions,
+        project: PathBuf,
+        executable: PathBuf,
+        expected_generation: &str,
+    ) -> Result<Self> {
+        ensure!(!options.read_only, "handoff requires writable options");
+        let attachment = service::attach_published(&options, &project)
+            .await?
+            .context("handoff lost the existing memory owner")?;
+        ensure!(
+            attachment.generation() == expected_generation,
+            "handoff memory owner changed"
+        );
+        let remote = RemoteSession::new_view(attachment, options, project, executable)?;
+        Ok(Self {
+            backend: Backend::Remote(remote),
+            #[cfg(any(test, feature = "test-support"))]
+            reject_next_state_write: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
     /// Attach only to an already-published compatible owner. A miss or
     /// retiring owner remains inconclusive; this method never elects, starts,
     /// probes an owner lock, or falls back to a local store open.
@@ -10689,6 +10724,60 @@ mod managed_coverage_contract_tests {
         )
         .await
     }
+    #[tokio::test]
+    async fn handoff_joins_only_the_retained_live_generation_without_election() -> anyhow::Result<()>
+    {
+        use super::*;
+        checked_owner_case(
+            "generation-bound handoff",
+            async |memory, reader, project, _| {
+                let Backend::Remote(remote) = &memory.backend else {
+                    bail!("handoff fixture has no managed owner")
+                };
+                ensure!(reader.handoff_generation().is_err());
+                let generation = memory.handoff_generation()?;
+                let options = remote.session.options.clone();
+                let attach = async |options, expected: &str| {
+                    MemoryStore::attach_for_handoff(
+                        options,
+                        project.to_owned(),
+                        remote.session.executable.clone(),
+                        expected,
+                    )
+                    .await
+                };
+                let mut inspection = options.clone();
+                inspection.read_only = true;
+                ensure!(attach(inspection, generation).await.is_err());
+                let mut absent = options.clone();
+                absent.data_dir = project.join("missing-owner");
+                let error = attach(absent.clone(), generation)
+                    .await
+                    .err()
+                    .context("owner unexpectedly elected")?;
+                ensure!(error.to_string().contains("lost the existing memory owner"));
+                ensure!(
+                    !absent.data_dir.exists(),
+                    "handoff created an election artifact"
+                );
+                let error = attach(options.clone(), &Uuid::new_v4().to_string())
+                    .await
+                    .err()
+                    .context("stale generation accepted")?;
+                ensure!(error.to_string().contains("memory owner changed"));
+                let peer = attach(options, generation).await?;
+                let written = peer.put("handoff", &serde_json::json!(true)).await;
+                peer.clone().close().await?;
+                ensure!(peer.handoff_generation().is_err());
+                written?;
+                ensure!(memory.get("handoff").await? == Some(serde_json::json!(true)));
+                ensure!(memory.handoff_generation()? == generation);
+                Ok(())
+            },
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn attached_inspection_never_elects_and_cannot_mutate_or_retire_its_owner()
     -> anyhow::Result<()> {

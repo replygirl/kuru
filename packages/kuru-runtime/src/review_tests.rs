@@ -1179,7 +1179,9 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
 }
 
 struct HeldShutdownDream {
-    started: tokio::sync::Notify,
+    ready: tokio::sync::Semaphore,
+    release: tokio::sync::watch::Sender<u8>,
+    fail: bool,
 }
 
 #[async_trait]
@@ -1189,22 +1191,33 @@ impl Provider for HeldShutdownDream {
         request: kuru_core::CompletionRequest,
         sink: &mut dyn kuru_connectors::ProviderSink,
     ) -> anyhow::Result<()> {
-        sink.emit(kuru_connectors::ProviderEvent::Completed(
-            self.complete(request).await?,
-        ))
-        .await
+        use kuru_connectors::{ProviderEvent, TextDeltaSource};
+        let answer = if request.instructions.contains("Phase: dream") {
+            let mut release = self.release.subscribe();
+            self.ready.add_permits(1);
+            release.wait_for(|stage| *stage >= 1).await?;
+            if self.fail {
+                anyhow::bail!("provider rejected shutdown dream");
+            }
+            sink.emit(ProviderEvent::TextDelta {
+                item_id: "dream".into(),
+                output_index: 0,
+                content_index: 0,
+                source: TextDeltaSource::OutputText,
+                text: "still working".into(),
+            })
+            .await?;
+            self.ready.add_permits(1);
+            release.wait_for(|stage| *stage >= 2).await?;
+            "final exit summary"
+        } else {
+            "answer before shutdown"
+        };
+        sink.emit(ProviderEvent::Completed(reply(answer))).await
     }
 
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![])
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
-        if request.instructions.contains("Phase: dream") {
-            self.started.notify_one();
-            std::future::pending().await
-        }
-        Ok(reply("answer before shutdown"))
     }
 }
 
@@ -1367,109 +1380,171 @@ async fn cancelled_admitted_peer_consultation_is_not_replayed() {
 }
 
 #[tokio::test]
-async fn shutdown_reports_dream_deadline_and_mcp_cleanup_failure_together() {
+async fn shutdown_dream_progress_cancellation_and_provider_failure_always_clean_up() {
     kuru_memory::test_support::closing(async {
         use axum::{Router, routing::any};
 
-        let state = HeldHttpMcp {
-            requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-            call_seen: Arc::new(tokio::sync::Notify::new()),
-            fail_delete: true,
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server_state = state.clone();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new()
-                    .fallback(any(held_http_mcp))
-                    .with_state(server_state),
-            )
-            .await
-            .unwrap();
-        });
-        let provider = Arc::new(HeldShutdownDream {
-            started: tokio::sync::Notify::new(),
-        });
-        let mut settings = config(Mode::Freudian);
-        settings.dream_on_exit = true;
-        settings.mcp.insert(
-            "cleanup-fails".into(),
-            McpConfig {
-                url: Some(endpoint),
-                ..McpConfig::default()
-            },
-        );
-        let (_project, mut harness) = fixture(settings, provider.clone()).await;
-        let target = harness.topology.parts[0].id.clone();
-        harness
-            .run_controlled(
-                "complete before shutdown",
-                Some(&target),
-                "before-shutdown",
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        let dream_started = provider.started.notified();
-        tokio::pin!(dream_started);
-        let cleanup_seen = state.call_seen.notified();
-        tokio::pin!(cleanup_seen);
-        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-        let mut task = tokio::spawn(async move {
-            let result = harness.shutdown(true).await;
-            (harness, result)
-        });
-        // The shutdown dream reaches its provider after shutdown's reconcile and
-        // the dream's candidate creation (dream.rs:99): memory statements under
-        // the budget `turn_admission_deadline` follows.
-        tokio::time::timeout(crate::tests::turn_admission_deadline(), dream_started)
-            .await
-            .expect("shutdown dream did not start");
-        tokio::time::pause();
-        tokio::time::advance(std::time::Duration::from_secs(31)).await;
-        tokio::time::resume();
-        // After the dream deadline, shutdown aborts and awaits the actors,
-        // reconciles (abandoning the candidate) and then runs the tool host's
-        // cleanup, whose MCP DELETE is sent inside the connectors' I/O bound:
-        // the shutdown guard's enclosure.
-        tokio::time::timeout(crate::tests::shutdown_guard(), cleanup_seen)
-            .await
-            .expect("ToolHost cleanup did not attempt the negotiated MCP DELETE");
-        // What remains is the DELETE's response inside the MCP host's cleanup
-        // join, under the connectors' I/O bound (kuru-connectors src/mcp.rs:1203).
-        let (harness, result) = crate::progress_wait::join_on_progress(
-            &mut task,
-            &mut watch,
-            crate::tests::CONNECTOR_IO_TIMEOUT,
-            "aggregate shutdown after MCP cleanup failure",
-            |(_, result)| crate::progress_wait::describe_result(&result),
-        )
-        .await;
-        let error = format!("{:#}", result.unwrap_err());
-        assert!(
-            error.contains("shutdown dream exceeded 30 seconds"),
-            "{error}"
-        );
-        assert!(error.contains("tool cleanup failed"), "{error}");
-        assert!(
-            error.contains("MCP session DELETE failed: 500 Internal Server Error"),
-            "{error}"
-        );
-        assert_eq!(
-            state
-                .requests
-                .lock()
+        enum Ending {
+            Complete,
+            Cancel,
+            Fail,
+        }
+        for ending in [Ending::Complete, Ending::Cancel, Ending::Fail] {
+            let state = HeldHttpMcp {
+                requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                call_seen: Arc::new(tokio::sync::Notify::new()),
+                fail_delete: matches!(ending, Ending::Fail),
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server_state = state.clone();
+            let server = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    Router::new()
+                        .fallback(any(held_http_mcp))
+                        .with_state(server_state),
+                )
                 .await
-                .iter()
-                .filter(|(method, _)| *method == axum::http::Method::DELETE)
-                .count(),
-            1
-        );
-        harness.memory.close().await.unwrap();
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
+                .unwrap();
+            });
+            let provider = Arc::new(HeldShutdownDream {
+                ready: tokio::sync::Semaphore::new(0),
+                release: tokio::sync::watch::channel(0).0,
+                fail: matches!(ending, Ending::Fail),
+            });
+            let mut settings = config(Mode::Freudian);
+            settings.dream_on_exit = true;
+            settings.mcp.insert(
+                "cleanup-fails".into(),
+                McpConfig {
+                    url: Some(endpoint),
+                    ..McpConfig::default()
+                },
+            );
+            let (_project, mut harness) = fixture(settings, provider.clone()).await;
+            let target = harness.topology.parts[0].id.clone();
+            harness
+                .run_controlled(
+                    "complete before shutdown",
+                    Some(&target),
+                    "before-shutdown",
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let participants = u32::try_from(
+                harness
+                    .topology
+                    .parts
+                    .iter()
+                    .filter(|part| part.active)
+                    .count(),
+            )
+            .unwrap();
+            let cancellation = CancellationToken::new();
+            let signal = cancellation.clone();
+            let cleanup_seen = state.call_seen.notified();
+            tokio::pin!(cleanup_seen);
+            let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+            let mut task = tokio::spawn(async move {
+                let result = harness.shutdown_controlled(true, &signal).await;
+                (harness, result)
+            });
+            // Hold every actor at the provider boundary before advancing the
+            // simulated clock. No SQL statement is pending during either jump.
+            let wait_for_all = || async {
+                tokio::time::timeout(
+                    crate::tests::turn_admission_deadline(),
+                    provider.ready.acquire_many(participants),
+                )
+                .await
+                .expect("dream providers did not reach the gate")
+                .unwrap()
+                .forget();
+            };
+            wait_for_all().await;
+            match ending {
+                Ending::Complete => {
+                    for stage in 1..=2 {
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(16)).await;
+                        tokio::time::resume();
+                        provider.release.send_replace(stage);
+                        if stage == 1 {
+                            wait_for_all().await;
+                        }
+                    }
+                }
+                Ending::Cancel => cancellation.cancel(),
+                Ending::Fail => {
+                    provider.release.send_replace(1);
+                }
+            }
+            tokio::time::timeout(crate::tests::shutdown_guard(), cleanup_seen)
+                .await
+                .expect("ToolHost cleanup did not attempt the negotiated MCP DELETE");
+            // What remains is the DELETE's response inside the MCP host's cleanup
+            // join, under the connectors' I/O bound (kuru-connectors src/mcp.rs:1203).
+            let (harness, result) = crate::progress_wait::join_on_progress(
+                &mut task,
+                &mut watch,
+                crate::tests::CONNECTOR_IO_TIMEOUT,
+                "shutdown after exit dream",
+                |(_, result)| crate::progress_wait::describe_result(&result),
+            )
+            .await;
+            assert!(harness.actors.is_empty());
+            assert!(
+                harness
+                    .memory
+                    .candidate_inventory(None, 10)
+                    .await
+                    .unwrap()
+                    .candidates
+                    .is_empty()
+            );
+            match ending {
+                Ending::Complete => {
+                    result.unwrap();
+                    assert!(
+                        harness
+                            .notes_for(&target, 10)
+                            .await
+                            .unwrap()
+                            .notes
+                            .iter()
+                            .any(|note| note.content == "final exit summary")
+                    );
+                }
+                Ending::Cancel => assert!(turn_was_cancelled(&result.unwrap_err())),
+                Ending::Fail => {
+                    let error = format!("{:#}", result.unwrap_err());
+                    assert!(
+                        error.contains("provider rejected shutdown dream"),
+                        "{error}"
+                    );
+                    assert!(error.contains("tool cleanup failed"), "{error}");
+                    assert!(
+                        error.contains("MCP session DELETE failed: 500 Internal Server Error"),
+                        "{error}"
+                    );
+                }
+            }
+            assert_eq!(
+                state
+                    .requests
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(method, _)| *method == axum::http::Method::DELETE)
+                    .count(),
+                1
+            );
+            harness.memory.close().await.unwrap();
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+        }
     })
     .await
 }

@@ -1116,6 +1116,9 @@ async fn rejected_subscription_rotates_once_without_changing_account_or_route() 
     assert_eq!(sent[2].headers["chatgpt-account-id"], "account-one");
     assert_eq!(sent[0].body, sent[2].body);
     drop(sent);
+    let after_refresh = native_catalog_provider(&manager).await.unwrap();
+    assert!(provider.login_binding().is_some());
+    assert_eq!(provider.login_binding(), after_refresh.login_binding());
     assert_eq!(
         manager
             .credentials(AuthRoute::Chatgpt)
@@ -1353,6 +1356,8 @@ async fn replacement_login_rejects_old_provider_before_sending_pending_context()
             .seed_test_session("new-access", "new-refresh", account)
             .await
             .unwrap();
+        let replacement = native_catalog_provider(&manager).await.unwrap();
+        assert_ne!(provider.login_binding(), replacement.login_binding());
         input
             .messages
             .push(Message::tool_result("c1", json!("private-result"), false));

@@ -2253,7 +2253,7 @@ pub(crate) async fn run_with_notice_and_commands(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
 ) -> Result<()> {
-    run_with_notice_commands_and_config(harness, models, notice, registry, None).await
+    run_with_notice_commands_and_config(harness, models, notice, registry, None, None).await
 }
 
 pub(crate) async fn run_with_notice_commands_and_config(
@@ -2262,6 +2262,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
+    exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -2283,6 +2284,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
         config_projection,
         terminal_integration::Signals::new(guard.title.supported(), true)
             .with_color_depth(color_depth),
+        exit_sender,
     )
     .await;
     // Ratatui's Drop may show its cursor. Finish that while terminal output
@@ -2966,6 +2968,7 @@ where
         commands::Registry::default(),
         None,
         terminal_integration::Signals::default(),
+        None,
     )
     .await
 }
@@ -2983,6 +2986,7 @@ async fn run_loop_with_stream_and_notice<B, S>(
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
     mut terminal_signals: terminal_integration::Signals,
+    mut exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()>
 where
     B: Backend,
@@ -3306,11 +3310,14 @@ where
                             preview_fence.clear();
                             let harness = harness.clone();
                             let tx = tx.clone();
+                            let exit_sender = exit_sender.take();
                             job = Some(tokio::spawn(async move {
-                                let result = harness
-                                    .lock()
-                                    .await
-                                    .shutdown(true)
+                                let result = crate::exit_dream::shutdown(
+                                    &mut *harness.lock().await,
+                                    true,
+                                    exit_sender,
+                                    &CancellationToken::new(),
+                                )
                                     .await
                                     .map(|()| DispatchOutcome::Command(String::new()));
                                 let _ = tx.send((generation, result)).await;

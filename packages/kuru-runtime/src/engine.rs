@@ -56,7 +56,6 @@ use crate::{
     topology_state::{self, MembershipRecord, ReportInventory},
 };
 
-const SHUTDOWN_DREAM_TIMEOUT: Duration = Duration::from_secs(30);
 const ABORTED_TURN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long metadata lookups use the fallback catalog after a failed provider
 /// listing before one of them lists again. Each attempt is itself bounded by
@@ -727,6 +726,11 @@ pub struct HarnessAdmission {
 }
 
 impl HarnessAdmission {
+    /// Compare the exact catalog target already selected under this driver.
+    pub fn matches_session(&self, expected: &SessionCatalogRecord) -> bool {
+        matches!(&self.target, SessionDriverTarget::Catalog(row) if row.as_ref() == expected)
+    }
+
     /// End setup that failed before construction; await the concrete presence
     /// close rather than relying on a later database cleanup to discover EOF.
     pub async fn close(self) -> Result<()> {
@@ -1314,6 +1318,31 @@ impl Harness {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some_and(|retry_at| std::time::Instant::now() < retry_at)
     }
+
+    /// Capture the precise session and active instructions before relinquishing
+    /// its driver. A successor must independently claim this unchanged target.
+    pub async fn exit_dream_target(&self) -> Result<Option<(SessionCatalogRecord, String)>> {
+        if !self.exit_dream_enabled() {
+            return Ok(None);
+        }
+        let session = self
+            .memory
+            .session_catalog_record(&self.session.id)
+            .await?
+            .context("exit dream session is absent from the catalog")?;
+        ensure!(
+            session.lifecycle_state == SessionLifecycleState::Active
+                && session.lifecycle_generation == self.session.lifecycle_generation
+                && session.mode == self.session.mode,
+            "exit dream session changed before handoff"
+        );
+        Ok(Some((session, self.instructions.clone())))
+    }
+
+    fn exit_dream_enabled(&self) -> bool {
+        self.config.dream_on_exit && self.session.turns > 0
+    }
+
     pub async fn shutdown(&mut self, dream: bool) -> Result<()> {
         let cancellation = CancellationToken::new();
         self.shutdown_controlled(dream, &cancellation).await
@@ -1327,23 +1356,10 @@ impl Harness {
     ) -> Result<()> {
         let result = async {
             self.reconcile().await?;
-            if dream
-                && self.config.dream_on_exit
-                && self.session.turns > 0
-                && !cancellation.is_cancelled()
-            {
-                match tokio::time::timeout(
-                    SHUTDOWN_DREAM_TIMEOUT,
-                    self.dream_controlled(cancellation),
-                )
-                .await
-                {
-                    Ok(result) => result?,
-                    Err(_) => {
-                        cancellation.cancel();
-                        bail!("shutdown dream exceeded 30 seconds");
-                    }
-                };
+            if dream && self.exit_dream_enabled() && !cancellation.is_cancelled() {
+                // Keep the actor and candidate futures off the much smaller
+                // foreground shutdown path, including every disabled exit.
+                Box::pin(self.dream_at_exit(cancellation)).await?;
             }
             Ok::<_, anyhow::Error>(())
         }

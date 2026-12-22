@@ -255,8 +255,8 @@ work.
 
 The returned event trace freezes with the response. Periodic dreaming runs as
 later maintenance, so its activity or failure cannot remove a completed answer.
-Exit dreaming has a finite deadline; Kuru still attempts actor and tool cleanup
-when the 30-second deadline or the dream itself fails.
+An exit dream can finish after the shell returns. It has no overall time
+limit. Provider failure or cancellation ends it through the usual cleanup.
 
 Each serialized event remains exactly `{ "kind", "actor", "detail" }`, while
 the runtime and terminal consume typed, projected event values. A settled tool
@@ -299,7 +299,23 @@ merge, replay, or automatically abandon a candidate.
 `kuru --resume SESSION_ID undo-dream` restores the previous accepted topology.
 Periodic dreaming follows `dream_every`; session-end dreaming follows
 `dream_on_exit`. `--no-dream` disables automatic dreaming for that invocation.
-The CLI prints a completed answer before performing any configured exit dream.
+
+After normal quit with completed work or a fresh successful `kuru run`, Kuru
+hands the exit dream to a separate Kuru process. The shell returns after
+handoff, without waiting for inference. A notice on stderr gives the exact
+`kuru cancel-dream ID` command. Run it from any directory on the same machine
+as the same user. It waits for the worker to finish cleanup. The ID expires
+with that dream. Before the foreground command returns, Ctrl-C during Run
+delivery cancels the handoff and leaves the saved answer intact. Reusing a
+completed turn ID starts no new dream.
+
+The worker keeps that session busy while it runs. It uses the captured
+workspace, instructions, model and provider route, with no interactive
+approval prompts. If the session, workspace, live memory owner or login
+changes before admission, Kuru refuses the handoff. The worker can incur
+provider usage after the shell returns. A later failure cannot change an
+already delivered exit status. Inspect `kuru memory history` for published
+changes and `kuru memory candidates` for retained work after an interruption.
 
 ## Workspace tools
 
