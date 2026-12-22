@@ -166,6 +166,51 @@ fn rpc(url: &str) -> HttpRpc {
 }
 
 #[tokio::test]
+async fn progressing_resume_outlives_a_single_read_interval_without_reposting() {
+    use crate::test_support::advance_gap;
+
+    let posted = Arc::new(AtomicBool::new(false));
+    let dispatch = posted.clone();
+    let app = Router::new().route(
+        "/mcp",
+        post(move |axum::Json(message): axum::Json<Value>| async move {
+            assert_eq!(message["method"], "tools/call");
+            assert!(!dispatch.swap(true, Ordering::Relaxed));
+            advance_gap(IO_TIMEOUT * 3 / 4).await;
+            (
+                [("content-type", "text/event-stream")],
+                "id: accepted\ndata:\n\n",
+            )
+        })
+        .get(|headers: HeaderMap| async move {
+            assert_eq!(headers["last-event-id"], "accepted");
+            advance_gap(IO_TIMEOUT * 3 / 4).await;
+            (
+                [("content-type", "text/event-stream")],
+                "data: {\"id\":1,\"result\":{\"ok\":true}}\n\n",
+            )
+        }),
+    );
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let mut transport = Transport::Http(rpc(&base));
+    let start = tokio::time::Instant::now();
+    let result = tokio::time::timeout(
+        IO_TIMEOUT * 3,
+        transport.request_held("tools/call", json!({"name":"write"}), None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result["ok"], true);
+    assert!(start.elapsed() > IO_TIMEOUT);
+    assert!(posted.load(Ordering::Relaxed));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+}
+
+#[tokio::test]
 async fn resumed_initialize_can_assign_the_session_without_leaking_its_cursor() {
     let mut result = stream(format!(
         "data: {}\n\n",

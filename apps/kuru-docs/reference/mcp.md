@@ -96,7 +96,13 @@ for the 2026 stateless wire protocol. Kuru validates protected-resource and
 authorization-server discovery, exact resource binding, PKCE S256, state, and
 the [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207) issuer parameter before
 redeeming a code. Advertised [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)
-device flow honors server pacing, expiry, denial, and cancellation.
+device flow honors server pacing, expiry, denial, and cancellation. The
+device grant lifetime starts when Kuru receives it. Each `slow_down` adds
+five seconds to subsequent polling intervals, even past one minute.
+
+Browser login requires a validated callback within ten minutes of the URL
+becoming ready. A partial or invalid callback cannot extend the lifetime of
+the state. Loopback reads and writes each have a five-second idle limit.
 
 Credentials live only in Kuru's native operating-system secret store. Kuru does
 not read another harness's credentials and has no plaintext or session-only
@@ -125,7 +131,14 @@ once discovery succeeds.
 
 ## Bounds and permissions
 
-Calls are limited to 60 seconds and 2 MiB. Pagination is bounded; repeated cursors fail. Transport failures and ambiguous cancellation do not automatically retry mutations. An MCP application-error response does not disable an otherwise healthy server.
+A call can run longer than 60 seconds while its response progresses. Kuru
+stops after 60 seconds of silence on an HTTP read or a stdio read, write, or
+flush. HTTP connection setup has a ten-second stall limit. Protocol messages
+remain limited to 2 MiB. Each stdio request can handle at most 1,024
+notifications and server requests combined. Pagination is bounded and repeated
+cursors fail. Transport failures and ambiguous cancellation do not automatically
+retry mutations. An MCP application-error response does not disable an
+otherwise healthy server.
 
 For direct commands, an unavailable stdio server can include a recent bounded stderr tail on stderr. Kuru replaces its documented finite set of recognizable secret patterns before retention, then escapes terminal controls. This can miss encoded, transformed, new, or deliberately disguised secrets, and ordinary server-authored paths, URLs, or configuration-like text can remain. Runtime events, model input, and memory receive only fixed unavailable metadata, not the captured tail.
 

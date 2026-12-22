@@ -507,7 +507,7 @@ impl McpHosts {
             &authority.metadata,
             &authority.resource,
             authority.scopes.as_ref(),
-            std::time::Duration::from_secs(10 * 60),
+            crate::mcp_oauth::STATE_LIFETIME,
             oauth_url_policy(),
         )
         .await?;
@@ -2098,24 +2098,12 @@ impl Transport {
             Self::Http(_) => None,
         }
     }
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
-        match self {
-            Self::Stdio(rpc) => rpc.request(method, params, IO_TIMEOUT).await,
-            Self::Http(rpc) => tokio::time::timeout(IO_TIMEOUT, rpc.request(method, params))
-                .await
-                .context("MCP HTTP request timed out")?,
-        }
-    }
-
     async fn request_held(
         &mut self,
         method: &str,
         params: Value,
         hold: Option<crate::InvocationHold>,
     ) -> Result<Value> {
-        if hold.is_none() {
-            return self.request(method, params).await;
-        }
         match self {
             Self::Stdio(rpc) => match hold {
                 Some(hold) => {
@@ -2124,9 +2112,7 @@ impl Transport {
                 }
                 None => rpc.request(method, params, IO_TIMEOUT).await,
             },
-            Self::Http(rpc) => tokio::time::timeout(IO_TIMEOUT, rpc.request(method, params))
-                .await
-                .context("MCP HTTP request timed out")?,
+            Self::Http(rpc) => rpc.request(method, params).await,
         }
     }
     async fn notify_held(
@@ -2143,16 +2129,14 @@ impl Transport {
                     None => rpc.send(message).await,
                 }
             }
-            Self::Http(rpc) => tokio::time::timeout(IO_TIMEOUT, async {
+            Self::Http(rpc) => {
                 http::body(
                     rpc.post(&json!({"jsonrpc":"2.0","method":method,"params":params}))
                         .await?,
                 )
                 .await?;
                 Ok(())
-            })
-            .await
-            .context("MCP HTTP notification timed out")?,
+            }
         }
     }
     async fn close(&mut self) -> Result<()> {

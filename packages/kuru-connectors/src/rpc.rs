@@ -12,11 +12,16 @@ use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::{Directory, NameRetention, Privacy};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader},
     sync::{mpsc, oneshot},
 };
 
-use crate::{MAX_BYTES, http::rpc_result, mcp::Admission, redaction::Scanner};
+use crate::{
+    MAX_BYTES,
+    http::{rpc_result, write_frame},
+    mcp::Admission,
+    redaction::Scanner,
+};
 
 #[cfg(unix)]
 use kuru_platform::unix::{
@@ -46,6 +51,8 @@ type ErrorPipe = Pipe;
 type Owner = NativeChild;
 
 const STDERR_LIMIT: usize = 8 * 1024;
+// Pings and denied server requests can otherwise renew a read indefinitely.
+const MAX_SIDE_MESSAGES: usize = 1024;
 const CLEANUP: Duration = Duration::from_secs(5);
 const GRACE: Duration = Duration::from_millis(300);
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
@@ -593,7 +600,7 @@ impl Session {
         message: Value,
         reply: &mut oneshot::Sender<HeldReply<()>>,
     ) -> Operation<()> {
-        let operation = self.send_wire(message);
+        let operation = self.send_wire(message, crate::IO_TIMEOUT);
         tokio::pin!(operation);
         tokio::select! {
             biased;
@@ -610,7 +617,7 @@ impl Session {
         if let Some(event) = self.events.pop_front() {
             return Operation::Complete(Ok(event));
         }
-        let operation = self.read_wire();
+        let operation = self.read_wire(crate::IO_TIMEOUT);
         tokio::pin!(operation);
         tokio::select! {
             biased;
@@ -630,68 +637,74 @@ impl Session {
         reply: &mut oneshot::Sender<HeldReply<Value>>,
     ) -> Operation<Value> {
         self.next_id = self.next_id.saturating_add(1);
-        let operation = self.request_wire(json!(self.next_id), method, params);
+        let operation = self.request_wire(json!(self.next_id), method, params, duration);
         tokio::pin!(operation);
         tokio::select! {
             biased;
             _ = reply.closed() => Operation::CallerLost,
-            _ = tokio::time::sleep(duration) => Operation::Stop(
-                Err(anyhow::anyhow!("JSON-RPC request timed out"))
-            ),
             result = &mut operation => match result {
                 Ok(value) => Operation::Complete(Ok(value)),
+                Err(error) if error.is::<tokio::time::error::Elapsed>() => {
+                    Operation::Stop(Err(anyhow::anyhow!("JSON-RPC request timed out")))
+                }
                 Err(_) => Operation::Stop(Err(anyhow::anyhow!("JSON-RPC protocol failure"))),
             },
         }
     }
 
-    async fn request_wire(&mut self, id: Value, method: &str, params: Value) -> Result<Value> {
-        self.send_wire(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await?;
+    async fn request_wire(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        idle: Duration,
+    ) -> Result<Value> {
+        self.send_wire(
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            idle,
+        )
+        .await?;
+        let mut side_messages = 0;
         loop {
-            let message = self.read_wire().await?;
-            if self.reject_request(&message).await? {
-                continue;
-            }
-            if message.get("id") == Some(&id) {
+            let message = self.read_wire(idle).await?;
+            if message.get("id") == Some(&id) && message.get("method").is_none() {
                 return rpc_result(message, &id);
             }
+            ensure!(side_messages < MAX_SIDE_MESSAGES, "too many side messages");
+            side_messages += 1;
+            if self.reject_request(&message, idle).await? {
+                continue;
+            }
             ensure!(message.get("id").is_none(), "unexpected response ID");
-            ensure!(self.events.len() < 1024, "notification queue limit");
+            ensure!(
+                self.events.len() < MAX_SIDE_MESSAGES,
+                "notification queue limit"
+            );
             self.events.push_back(message);
         }
     }
 
-    async fn send_wire(&mut self, message: Value) -> Result<()> {
+    async fn send_wire(&mut self, message: Value, idle: Duration) -> Result<()> {
         let mut bytes = serde_json::to_vec(&message)?;
         ensure!(bytes.len() <= MAX_BYTES, "request size limit");
         bytes.push(b'\n');
         let input = self.input.as_mut().context("connection closed")?;
-        input.write_all(&bytes).await?;
-        input.flush().await?;
-        Ok(())
+        write_frame(input, &bytes, idle).await
     }
 
-    async fn read_wire(&mut self) -> Result<Value> {
+    async fn read_wire(&mut self, idle: Duration) -> Result<Value> {
         let output = self.output.as_mut().context("connection closed")?;
-        let mut bytes = Vec::new();
-        let count = output
-            .take((MAX_BYTES + 1) as u64)
-            .read_until(b'\n', &mut bytes)
-            .await?;
-        ensure!(count > 0, "closed output");
-        ensure!(count <= MAX_BYTES, "response size limit");
-        Ok(serde_json::from_slice(&bytes)?)
+        read_frame(output, idle).await
     }
 
-    async fn reject_request(&mut self, message: &Value) -> Result<bool> {
+    async fn reject_request(&mut self, message: &Value, idle: Duration) -> Result<bool> {
         if message.get("method").is_some() && message.get("id").is_some() {
             let response = if message["method"] == "ping" {
                 json!({"jsonrpc":"2.0","id":message["id"],"result":{}})
             } else {
                 json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"Kuru does not authorize server-initiated tools or approvals"}})
             };
-            self.send_wire(response).await?;
+            self.send_wire(response, idle).await?;
             return Ok(true);
         }
         Ok(false)
@@ -736,6 +749,26 @@ impl Session {
             let _ = task.await;
         }
     }
+}
+
+async fn read_frame(output: &mut (impl AsyncBufRead + Unpin), idle: Duration) -> Result<Value> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = tokio::time::timeout(idle, output.fill_buf()).await??;
+        if available.is_empty() {
+            ensure!(!bytes.is_empty(), "closed output");
+            break;
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let count = newline.map_or(available.len(), |index| index + 1);
+        ensure!(count <= MAX_BYTES - bytes.len(), "response size limit");
+        bytes.extend_from_slice(&available[..count]);
+        output.consume(count);
+        if newline.is_some() {
+            break;
+        }
+    }
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[derive(Default)]
@@ -1201,6 +1234,77 @@ mod tests {
         assert_eq!(requests[1], json!({"jsonrpc":"2.0","id":900,"result":{}}));
         assert_eq!(requests[2]["id"], 900);
         assert_eq!(requests[2]["error"]["code"], -32601);
+    }
+
+    #[tokio::test]
+    async fn fragmented_frames_progress_and_idle_read_and_write_expire() {
+        use tokio::{io::AsyncWriteExt, time::advance};
+        tokio::time::pause();
+        let idle = Duration::from_secs(4);
+        let gap = Duration::from_secs(3);
+        let (mut peer, stream) = tokio::io::duplex(32);
+        let mut output = BufReader::new(stream);
+        {
+            let read = read_frame(&mut output, idle);
+            tokio::pin!(read);
+            assert!(futures::poll!(&mut read).is_pending());
+            advance(gap).await;
+            peer.write_all(b"{\"id\":").await.unwrap();
+            assert!(futures::poll!(&mut read).is_pending());
+            advance(gap).await;
+            peer.write_all(b"1}\n2\n").await.unwrap();
+            assert_eq!(read.await.unwrap()["id"], 1);
+        }
+        assert_eq!(read_frame(&mut output, idle).await.unwrap(), 2);
+        let error = read_frame(&mut output, idle).await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+
+        let (mut peer, mut input) = tokio::io::duplex(1);
+        {
+            let write = write_frame(&mut input, b"123", idle);
+            tokio::pin!(write);
+            for byte in b"12" {
+                assert!(futures::poll!(&mut write).is_pending());
+                advance(gap).await;
+                assert_eq!(peer.read_u8().await.unwrap(), *byte);
+            }
+            write.await.unwrap();
+        }
+        let error = write_frame(&mut input, b"4", idle).await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        assert_eq!(peer.read_u8().await.unwrap(), b'3');
+    }
+
+    #[tokio::test]
+    async fn ping_and_notify_share_one_request_limit() {
+        let steps = [
+            Step::Read,
+            Step::Write(json!({"id":1,"method":"ping"})),
+            Step::Read,
+        ]
+        .into_iter()
+        .chain((0..MAX_SIDE_MESSAGES).map(|_| Step::Write(json!({"method":"notice"}))))
+        .chain([Step::Write(json!({"id":1,"result":true})), Step::Eof]);
+        let script = StdioFixture::new(steps);
+        let mut rpc = Rpc::spawn(
+            script.command(),
+            &[],
+            &BTreeMap::new(),
+            Path::new("."),
+            root_guard(),
+            Arc::new(Admission::new()),
+        )
+        .unwrap();
+        rpc.ready().await.unwrap();
+        let error = rpc
+            .request("test", json!({}), IO_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("protocol failure"), "{error}");
+        rpc.close().await.unwrap();
+        let requests = script.conversations().remove(0);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1], json!({"jsonrpc":"2.0","id":1,"result":{}}));
     }
 
     #[tokio::test]
