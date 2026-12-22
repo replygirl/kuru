@@ -276,7 +276,7 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
     let outcome = (|| {
         let mut environment = sandbox.environment.clone();
         environment.insert("KURU_REDUCED_MOTION".into(), "1".into());
-        // MemoryStore::temporary in the test child bypasses the CLI config.
+        // The child opens its temporary store without reading the CLI config.
         // Keep the shared template out of the sandbox's isolated TEMP.
         environment.insert(
             "KURU_DOLT_CACHE".into(),
