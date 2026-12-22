@@ -36,6 +36,8 @@ use sqlx::{
 };
 use tokio::sync::watch;
 
+#[path = "support/markdown.rs"]
+mod markdown;
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]

@@ -295,6 +295,7 @@ pub struct View {
     pub frame: u64,
     pub motion: bool,
     theme: Theme,
+    hyperlinks: bool,
     pub part_activity: BTreeMap<String, String>,
     pub relationships: Vec<Relationship>,
     pub focus: Option<String>,
@@ -610,6 +611,7 @@ impl View {
             frame: 0,
             motion,
             theme: Theme::new(&UiConfig::default(), ColorDepth::Rgb),
+            hyperlinks: false,
             part_activity: BTreeMap::new(),
             relationships: runtime.relationships,
             focus: runtime.focus,
@@ -2282,7 +2284,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
         registry,
         config_projection,
         terminal_integration::Signals::new(guard.title.supported(), true)
-            .with_color_depth(color_depth),
+            .with_terminal_capabilities(color_depth),
     )
     .await;
     // Ratatui's Drop may show its cursor. Finish that while terminal output
@@ -2994,6 +2996,7 @@ where
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
     view.config_projection = config_projection;
     view.theme = Theme::new(&harness.config.ui, terminal_signals.color_depth);
+    view.hyperlinks = terminal_signals.hyperlinks;
     let permission_service = harness.permission_service();
     refresh_permission_state(&permission_service, &mut view)?;
     // Only `/status` reads this; a failed status read must not stop the chat.
@@ -4097,7 +4100,7 @@ mod tests {
     use kuru_runtime::{HookObservation, ToolObservation};
     use ratatui::backend::TestBackend;
 
-    fn progress(turn_id: &str, request_round: u32, seq: u64) -> FacingProgress {
+    pub(super) fn progress(turn_id: &str, request_round: u32, seq: u64) -> FacingProgress {
         FacingProgress {
             turn_id: turn_id.into(),
             request_round,
@@ -4655,7 +4658,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> View {
+    pub(super) fn fixture() -> View {
         View::from_initial(
             InitialViewData {
                 transcript: vec![].into(),

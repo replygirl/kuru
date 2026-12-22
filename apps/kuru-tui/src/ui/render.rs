@@ -16,6 +16,11 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::{Picker, View, editor_layout, scene, theme};
 use theme::{Role, Theme};
 
+mod markdown;
+#[cfg(test)]
+mod markdown_tests;
+use markdown::{BodyResume, Capture, Flow, Format};
+
 const INK: Role = Role::Background;
 const SURFACE: Role = Role::Surface;
 const RAISED: Role = Role::Raised;
@@ -42,12 +47,6 @@ struct ItemLayout {
     footer: Option<u64>,
     height: usize,
 }
-#[derive(Clone, Copy)]
-struct BodyResume {
-    byte: usize,
-    row: usize,
-    code: bool,
-}
 struct ActiveViewport {
     item: super::transcript::ItemId,
     projection: uuid::Uuid,
@@ -57,6 +56,7 @@ struct ActiveViewport {
 struct TranscriptCache {
     view_identity: Option<uuid::Uuid>,
     width: u16,
+    hyperlinks: bool,
     items: BTreeMap<super::transcript::ItemId, ItemLayout>,
     heights: Vec<usize>,
     active: Option<ActiveViewport>,
@@ -73,10 +73,14 @@ fn style(theme: &Theme, color: Role) -> Style {
 }
 
 fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16) {
-    if cache.view_identity != Some(view.tool_card_cache_identity.0) || cache.width != width {
+    if cache.view_identity != Some(view.tool_card_cache_identity.0)
+        || cache.width != width
+        || cache.hyperlinks != view.hyperlinks
+    {
         cache.items.clear();
         cache.active = None;
         cache.width = width;
+        cache.hyperlinks = view.hyperlinks;
         cache.view_identity = Some(view.tool_card_cache_identity.0);
     }
     cache
@@ -106,10 +110,7 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
                 })
         });
         if !same {
-            let mut height = 0;
-            visit_item_rows_with_source(view, index, usize::from(width.max(1)), None, |_, _| {
-                height += 1
-            });
+            let height = item_layout(view, index, width, Capture::Count, None).0.row;
             cache.items.insert(
                 item.id.clone(),
                 ItemLayout {
@@ -479,34 +480,32 @@ fn draw_preview(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let info_height = (info.len() as u16).min(inner.height.saturating_sub(1));
     let text_height = inner.height.saturating_sub(info_height);
     let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
-    let text = if preview.text_tail.is_empty() {
-        vec![Line::from(Span::styled(
+    let mut flow = Flow::new(
+        view,
+        usize::from(inner.width),
+        Capture::Tail(usize::from(text_height)),
+    );
+    if preview.text_tail.is_empty() {
+        flow.literal(Line::from(Span::styled(
             "Waiting for the selected voice…",
             style(theme, MUTED),
-        ))]
+        )));
     } else {
-        preview
-            .text_tail
-            .lines()
-            .map(|line| Line::from(Span::styled(safe_preview(line), style(theme, TEXT))))
-            .collect()
-    };
-    let wrapped = wrap_lines(text, inner.width as usize);
-    let title = if preview.text_truncated || wrapped.len() > text_height as usize {
+        flow.body(
+            &preview.text_tail,
+            Format::Draft {
+                truncated: preview.text_truncated,
+            },
+            None,
+        );
+    }
+    let title = if preview.text_truncated || flow.row > usize::from(text_height) {
         " draft · earlier text omitted "
     } else {
         " draft · provisional "
     };
     frame.render_widget(panel(theme, title, MINT), area);
-    let visible = wrapped
-        .into_iter()
-        .rev()
-        .take(text_height as usize)
-        .collect::<Vec<_>>();
-    frame.render_widget(
-        Paragraph::new(visible.into_iter().rev().collect::<Vec<_>>()),
-        text_area,
-    );
+    markdown::paint(frame, view, text_area, flow.rows);
     if info_height > 0 {
         frame.render_widget(
             Paragraph::new(
@@ -517,12 +516,6 @@ fn draw_preview(frame: &mut Frame<'_>, view: &View, area: Rect) {
             Rect::new(inner.x, text_area.bottom(), inner.width, info_height),
         );
     }
-}
-
-fn safe_preview(text: &str) -> String {
-    text.chars()
-        .filter(|character| !character.is_control() || *character == '\n')
-        .collect()
 }
 
 fn safe_preview_line(text: &str) -> String {
@@ -628,15 +621,17 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
                         && active.resume.row <= offset
                 })
                 .map(|active| active.resume);
-            let remembered = visit_item_rows(
+            let (flow, remembered) = item_layout(
                 view,
                 index,
-                usize::from(content.width.max(1)),
-                offset,
-                usize::from(content.height).saturating_sub(visible.len()),
+                content.width,
+                Capture::Window {
+                    start: offset,
+                    take: usize::from(content.height).saturating_sub(visible.len()),
+                },
                 resume,
-                |line| visible.push(line),
             );
+            visible.extend(flow.rows);
             if !retained_start {
                 cache.active = remembered.map(|resume| ActiveViewport {
                     item: item.id.clone(),
@@ -650,7 +645,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 break;
             }
         }
-        frame.render_widget(Paragraph::new(visible), content);
+        markdown::paint(frame, view, content, visible);
     });
     if let Some(search) = &view.transcript_search {
         let label = format!(
@@ -703,34 +698,6 @@ fn transcript_offset(
     maximum_from_bottom - requested_from_bottom.min(maximum_from_bottom)
 }
 
-fn visit_item_rows(
-    view: &View,
-    index: usize,
-    width: usize,
-    start: usize,
-    take: usize,
-    resume: Option<BodyResume>,
-    mut visit: impl FnMut(Line<'static>),
-) -> Option<BodyResume> {
-    let mut remembered = None;
-    let mut row = resume.map_or(0, |resume| resume.row);
-    visit_item_rows_with_source_at(
-        view,
-        index,
-        width,
-        Some((start, take)),
-        resume,
-        &mut remembered,
-        |line, _| {
-            if row >= start && row - start < take {
-                visit(line);
-            }
-            row += 1;
-        },
-    );
-    remembered
-}
-
 pub(super) fn source_row(
     view: &View,
     id: &super::transcript::ItemId,
@@ -740,58 +707,27 @@ pub(super) fn source_row(
     let Some(index) = view.transcript.items.iter().position(|item| &item.id == id) else {
         return 0;
     };
-    let mut row = 0;
-    let mut found = None;
-    visit_item_rows_with_source(view, index, usize::from(width.max(1)), None, |_, source| {
-        if found.is_none() && source.is_some_and(|(_, end)| byte < end) {
-            found = Some(row);
-        }
-        row += 1;
-    });
-    found.unwrap_or(0)
+    let body = &view.transcript[index].1;
+    if byte >= body.len() {
+        return 0;
+    }
+    let address = body.as_ptr() as usize + byte;
+    item_layout(view, index, width, Capture::Find(address), None)
+        .0
+        .found
+        .unwrap_or(0)
 }
 
-fn visit_item_rows_with_source(
+fn item_layout(
     view: &View,
     index: usize,
-    width: usize,
-    render: Option<(usize, usize)>,
-    visit: impl FnMut(Line<'static>, Option<(usize, usize)>),
-) {
-    visit_item_rows_with_source_at(view, index, width, render, None, &mut None, visit);
-}
-
-fn visit_item_rows_with_source_at(
-    view: &View,
-    index: usize,
-    width: usize,
-    render: Option<(usize, usize)>,
+    width: u16,
+    capture: Capture,
     resume: Option<BodyResume>,
-    remembered: &mut Option<BodyResume>,
-    mut visit: impl FnMut(Line<'static>, Option<(usize, usize)>),
-) {
+) -> (Flow<'_>, Option<BodyResume>) {
+    let mut flow = Flow::new(view, usize::from(width), capture);
     let theme = &view.theme;
     let (speaker, body) = &view.transcript[index];
-    let source_line = std::cell::Cell::new(None);
-    let window = RowWindow {
-        range: render,
-        row: std::cell::Cell::new(resume.map_or(0, |resume| resume.row)),
-    };
-    let mut row_visit = |line, source| {
-        window.row.set(window.row.get() + 1);
-        visit(line, source);
-    };
-    let visit = std::cell::RefCell::new(&mut row_visit);
-    let emit = |line: Line<'_>| {
-        emit_wrapped(
-            line,
-            width,
-            body,
-            source_line.get(),
-            &window,
-            &mut **visit.borrow_mut(),
-        )
-    };
     let color = match speaker.as_str() {
         "user" => BLUE,
         "system" | "help" => AMBER,
@@ -799,100 +735,30 @@ fn visit_item_rows_with_source_at(
         _ => identity_color(speaker),
     };
     let label = if speaker == "user" { "you" } else { speaker };
-    if resume.is_none() {
-        emit(Line::from(vec![
+    if let Some(point) = resume {
+        flow.row = point.row;
+    } else {
+        flow.literal(Line::from(vec![
             Span::styled("● ", style(theme, color)),
             Span::styled(label, bold(theme, color)),
         ]));
     }
-    if window.done() {
-        return;
+    // Public adapters can supply an answer's display label without its
+    // raw id. Only Kuru's own rows are literal. A known speaker takes
+    // precedence even if its display label matches a built-in category.
+    let format = if view.transcript.items[index].speaker.is_none()
+        && matches!(
+            speaker.as_str(),
+            "kuru" | "system" | "help" | "status" | "config" | "error" | "notice" | "mcp" | "tool"
+        ) {
+        Format::Literal
+    } else {
+        Format::Message
+    };
+    let remembered = flow.body(body, format, resume);
+    if flow.done() {
+        return (flow, remembered);
     }
-    let mut code = resume.is_some_and(|resume| resume.code);
-    let remaining = resume
-        .and_then(|resume| body.get(resume.byte..))
-        .unwrap_or(body);
-    for line in remaining.lines() {
-        if window.done() {
-            return;
-        }
-        let start = line.as_ptr() as usize - body.as_ptr() as usize;
-        if render.is_some_and(|(start, _)| window.row.get() <= start) {
-            *remembered = Some(BodyResume {
-                byte: start,
-                row: window.row.get(),
-                code,
-            });
-        }
-        source_line.set(Some((start, start + line.len())));
-        if let Some(language) = line.trim_start().strip_prefix("```") {
-            code = !code;
-            emit(if code {
-                Line::from(vec![
-                    Span::styled("  ┌─ ", style(theme, MUTED)),
-                    Span::styled(
-                        if language.is_empty() {
-                            "code"
-                        } else {
-                            language
-                        },
-                        style(theme, MUTED),
-                    ),
-                ])
-            } else {
-                Line::from(Span::styled("  └─", style(theme, MUTED)))
-            });
-        } else if code {
-            emit(Line::from(vec![
-                Span::styled("  │ ", style(theme, EDGE)),
-                Span::styled(line, bg(theme, style(theme, AMBER), RAISED)),
-            ]));
-        } else if let Some(quote) = line.strip_prefix("> ") {
-            emit_inline(
-                theme,
-                Line::from(Span::styled("  ▎ ", style(theme, LILAC))),
-                quote,
-                MUTED,
-                width,
-                body,
-                source_line.get(),
-                &window,
-                &mut **visit.borrow_mut(),
-            );
-        } else if line.starts_with('#') && line.trim_start_matches('#').starts_with(' ') {
-            emit(Line::from(vec![
-                Span::raw("  "),
-                Span::styled(
-                    line.trim_start_matches('#').trim_start(),
-                    bold(theme, LILAC),
-                ),
-            ]));
-        } else {
-            let mut prefix = vec![Span::raw("  ")];
-            let text =
-                if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
-                    prefix.push(Span::styled("• ", style(theme, MINT)));
-                    item
-                } else {
-                    line
-                };
-            emit_inline(
-                theme,
-                Line::from(prefix),
-                text,
-                TEXT,
-                width,
-                body,
-                source_line.get(),
-                &window,
-                &mut **visit.borrow_mut(),
-            );
-        }
-    }
-    if window.done() {
-        return;
-    }
-    source_line.set(None);
     let mut detail = Vec::new();
     if let Some(metadata) = view
         .transcript
@@ -912,9 +778,12 @@ fn visit_item_rows_with_source_at(
         draw_card_lines(view, card, &mut detail);
     }
     for line in detail {
-        emit(line);
+        flow.literal(line);
+        if flow.done() {
+            return (flow, remembered);
+        }
     }
-    emit(Line::default());
+    flow.literal(Line::default());
     if index + 1 == view.transcript.len()
         && (!view.tool_cards.is_empty() || view.tool_cards_omitted > 0)
     {
@@ -923,213 +792,12 @@ fn visit_item_rows_with_source_at(
         } else {
             String::new()
         };
-        emit(Line::from(Span::styled(
+        flow.literal(Line::from(Span::styled(
             format!("Tool cards · F6 select · F7 expand/collapse{omitted}"),
             style(theme, MUTED),
         )));
     }
-}
-
-struct RowWindow {
-    range: Option<(usize, usize)>,
-    row: std::cell::Cell<usize>,
-}
-impl RowWindow {
-    fn wanted(&self) -> bool {
-        self.range
-            .is_some_and(|(start, take)| self.row.get() >= start && self.row.get() - start < take)
-    }
-    fn done(&self) -> bool {
-        self.range
-            .is_some_and(|(start, take)| self.row.get() >= start.saturating_add(take))
-    }
-}
-
-/// Borrow source spans and emit one wrapped row at a time. Only the visible
-/// rows escape this visitor; layout counting retains no message characters.
-fn emit_wrapped(
-    line: Line<'_>,
-    width: usize,
-    body: &str,
-    fallback: Option<(usize, usize)>,
-    window: &RowWindow,
-    visit: &mut impl FnMut(Line<'static>, Option<(usize, usize)>),
-) {
-    let body_start = body.as_ptr() as usize;
-    let body_end = body_start + body.len();
-    let mut characters = line
-        .spans
-        .iter()
-        .flat_map(|span| {
-            let address = span.content.as_ptr() as usize;
-            let borrowed = matches!(&span.content, std::borrow::Cow::Borrowed(_))
-                && address >= body_start
-                && address + span.content.len() <= body_end;
-            span.content
-                .grapheme_indices(true)
-                .filter(|(_, grapheme)| {
-                    !grapheme.chars().any(|character| character.is_control()) || *grapheme == "\t"
-                })
-                .map(move |(byte, grapheme)| {
-                    (
-                        if grapheme == "\t" { " " } else { grapheme },
-                        line.style.patch(span.style),
-                        borrowed.then(|| {
-                            (
-                                address - body_start + byte,
-                                address - body_start + byte + grapheme.len(),
-                            )
-                        }),
-                    )
-                })
-        })
-        .peekable();
-    emit_units(&mut characters, width, fallback, window, visit);
-}
-
-fn emit_units<'a>(
-    characters: &mut impl Iterator<Item = (&'a str, Style, Option<(usize, usize)>)>,
-    width: usize,
-    fallback: Option<(usize, usize)>,
-    window: &RowWindow,
-    visit: &mut impl FnMut(Line<'static>, Option<(usize, usize)>),
-) {
-    let mut characters = characters.peekable();
-    let mut pending = std::collections::VecDeque::new();
-    let width = width.max(1);
-    let mut emitted = false;
-    loop {
-        if window.done() {
-            return;
-        }
-        let mut cells = Vec::new();
-        let mut used = 0usize;
-        while let Some((character, selected, source)) =
-            pending.pop_front().or_else(|| characters.next())
-        {
-            let count = character.width();
-            if used + count > width && !cells.is_empty() {
-                pending.push_front((character, selected, source));
-                break;
-            }
-            used += count;
-            cells.push((character, selected, source));
-        }
-        if cells.is_empty() {
-            if !emitted {
-                visit(Line::default(), fallback);
-            }
-            break;
-        }
-        if (!pending.is_empty() || characters.peek().is_some())
-            && let Some(boundary) = cells
-                .iter()
-                .rposition(|(character, _, _)| character.chars().all(char::is_whitespace))
-            && boundary + 1 > 2
-            && boundary + 1 < cells.len()
-        {
-            for cell in cells.drain(boundary + 1..).rev() {
-                pending.push_front(cell);
-            }
-        }
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut range = None;
-        for (character, selected, source) in cells {
-            if let Some((start, end)) = source {
-                range = Some(range.map_or((start, end), |(first, _)| (first, end)));
-            }
-            if window.wanted() {
-                if let Some(span) = spans.last_mut().filter(|span| span.style == selected) {
-                    span.content.to_mut().push_str(character);
-                } else {
-                    spans.push(Span::styled(character.to_owned(), selected));
-                }
-            }
-        }
-        visit(Line::from(spans), range.or(fallback));
-        emitted = true;
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private logical-row formatter carries only source/layout facts and the row visitor"
-)]
-fn emit_inline(
-    theme: &Theme,
-    prefix: Line<'_>,
-    text: &str,
-    color: Role,
-    width: usize,
-    body: &str,
-    fallback: Option<(usize, usize)>,
-    window: &RowWindow,
-    visit: &mut impl FnMut(Line<'static>, Option<(usize, usize)>),
-) {
-    let mut remaining = text;
-    let mut pending = None;
-    let pieces = std::iter::from_fn(move || {
-        if let Some(piece) = pending.take() {
-            return Some(piece);
-        }
-        if remaining.is_empty() {
-            return None;
-        }
-        let marker = remaining
-            .find('`')
-            .map(|index| (index, "`", bg(theme, style(theme, AMBER), RAISED)))
-            .into_iter()
-            .chain(
-                remaining
-                    .find("**")
-                    .map(|index| (index, "**", bold(theme, color))),
-            )
-            .min_by_key(|(index, _, _)| *index);
-        if let Some((start, delimiter, selected)) = marker {
-            let after = &remaining[start + delimiter.len()..];
-            if let Some(end) = after.find(delimiter) {
-                let before = &remaining[..start];
-                let selected_text = &after[..end];
-                remaining = &after[end + delimiter.len()..];
-                if before.is_empty() {
-                    return Some((selected_text, selected));
-                }
-                pending = Some((selected_text, selected));
-                return Some((before, style(theme, color)));
-            }
-        }
-        let result = Some((remaining, style(theme, color)));
-        remaining = "";
-        result
-    });
-    let start = body.as_ptr() as usize;
-    let prefix_units = prefix.spans.iter().flat_map(|span| {
-        span.content
-            .graphemes(true)
-            .map(move |grapheme| (grapheme, span.style, None))
-    });
-    let body_units = pieces.flat_map(|(piece, selected)| {
-        piece
-            .grapheme_indices(true)
-            .filter(|(_, grapheme)| !grapheme.chars().any(char::is_control) || *grapheme == "\t")
-            .map(move |(byte, grapheme)| {
-                (
-                    if grapheme == "\t" { " " } else { grapheme },
-                    selected,
-                    Some((
-                        piece.as_ptr() as usize - start + byte,
-                        piece.as_ptr() as usize - start + byte + grapheme.len(),
-                    )),
-                )
-            })
-    });
-    emit_units(
-        &mut prefix_units.chain(body_units),
-        width,
-        fallback,
-        window,
-        visit,
-    );
+    (flow, remembered)
 }
 
 fn card_detail(
@@ -1251,98 +919,6 @@ fn draw_card_lines(
             MUTED,
         );
     }
-}
-
-#[cfg(test)]
-fn inline_spans(theme: &Theme, text: &str, color: Role) -> Vec<Span<'static>> {
-    let mut spans = vec![];
-    let mut remaining = text;
-    while !remaining.is_empty() {
-        let marker = remaining
-            .find('`')
-            .map(|index| (index, "`", bg(theme, style(theme, AMBER), RAISED)))
-            .into_iter()
-            .chain(
-                remaining
-                    .find("**")
-                    .map(|index| (index, "**", bold(theme, color))),
-            )
-            .min_by_key(|(index, _, _)| *index);
-        let Some((start, delimiter, selected)) = marker else {
-            spans.push(Span::styled(remaining.to_owned(), style(theme, color)));
-            break;
-        };
-        let after = &remaining[start + delimiter.len()..];
-        let Some(end) = after.find(delimiter) else {
-            spans.push(Span::styled(remaining.to_owned(), style(theme, color)));
-            break;
-        };
-        if start > 0 {
-            spans.push(Span::styled(
-                remaining[..start].to_owned(),
-                style(theme, color),
-            ));
-        }
-        spans.push(Span::styled(after[..end].to_owned(), selected));
-        remaining = &after[end + delimiter.len()..];
-    }
-    spans
-}
-
-/// Wrap once using terminal cells, retaining span styles and every source character.
-fn wrap_lines(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(1);
-    let mut wrapped = vec![];
-    for line in lines {
-        let cells = line
-            .spans
-            .iter()
-            .flat_map(|span| {
-                span.content
-                    .chars()
-                    .map(|character| (character, line.style.patch(span.style)))
-            })
-            .collect::<Vec<_>>();
-        if cells.is_empty() {
-            wrapped.push(Line::default());
-            continue;
-        }
-        let mut start = 0;
-        while start < cells.len() {
-            let mut end = start;
-            let mut used = 0;
-            let mut boundary = None;
-            while end < cells.len() {
-                let character = cells[end].0;
-                let count = character.width().unwrap_or(0);
-                if used + count > width {
-                    break;
-                }
-                used += count;
-                end += 1;
-                if character.is_whitespace() {
-                    boundary = Some(end);
-                }
-            }
-            if end < cells.len()
-                && let Some(word_end) = boundary.filter(|&index| index > start + 2)
-            {
-                end = word_end;
-            }
-            end = end.max(start + 1);
-            let mut spans: Vec<Span<'static>> = vec![];
-            for &(character, selected) in &cells[start..end] {
-                if let Some(span) = spans.last_mut().filter(|span| span.style == selected) {
-                    span.content.to_mut().push(character);
-                } else {
-                    spans.push(Span::styled(character.to_string(), selected));
-                }
-            }
-            wrapped.push(Line::from(spans));
-            start = end;
-        }
-    }
-    wrapped
 }
 
 fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
@@ -2334,82 +1910,6 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn text(lines: &[Line<'_>]) -> String {
-        lines
-            .iter()
-            .flat_map(|line| line.spans.iter().map(|span| span.content.as_ref()))
-            .collect()
-    }
-
-    #[test]
-    fn wrapping_preserves_unicode_spaces_and_styles_at_word_boundaries() {
-        let theme = &Theme::new(&kuru_core::UiConfig::default(), theme::Depth::Rgb);
-        let original = vec![Line::from(vec![
-            Span::styled("Build ", bold(theme, MINT)),
-            Span::styled("猫 tools safely", style(theme, AMBER)),
-        ])];
-        let wrapped = wrap_lines(original, 9);
-        assert_eq!(text(&wrapped), "Build 猫 tools safely");
-        assert_eq!(text(&wrapped[..1]), "Build 猫 ");
-        assert!(wrapped.iter().all(|line| line.width() <= 9));
-        assert_eq!(wrapped[0].spans[0].style, bold(theme, MINT));
-        assert_eq!(wrapped[0].spans[1].style, style(theme, AMBER));
-        assert!(
-            wrapped
-                .last()
-                .unwrap()
-                .spans
-                .iter()
-                .all(|span| span.style == style(theme, AMBER))
-        );
-    }
-
-    #[test]
-    fn inline_formatting_distinguishes_code_bold_and_literal_unmatched_markers() {
-        let theme = &Theme::new(&kuru_core::UiConfig::default(), theme::Depth::Rgb);
-        let spans = inline_spans(
-            theme,
-            "Use `cargo check` for **validation**, keep `unfinished",
-            TEXT,
-        );
-        let line = Line::from(spans);
-        assert_eq!(
-            text(std::slice::from_ref(&line)),
-            "Use cargo check for validation, keep `unfinished"
-        );
-        let code = line
-            .spans
-            .iter()
-            .find(|span| span.content == "cargo check")
-            .unwrap();
-        assert_eq!(code.style.fg, theme.color(AMBER));
-        assert_eq!(code.style.bg, theme.color(RAISED));
-        let emphasis = line
-            .spans
-            .iter()
-            .find(|span| span.content == "validation")
-            .unwrap();
-        assert!(emphasis.style.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn long_tokens_combining_marks_and_empty_lines_survive_wrapping() {
-        let lines = wrap_lines(
-            vec![
-                Line::from("a\u{301}bcdef"),
-                Line::default(),
-                Line::from("猫"),
-            ],
-            2,
-        );
-        assert_eq!(text(&lines), "a\u{301}bcdef猫");
-        assert_eq!(text(&lines[..1]), "a\u{301}b");
-        assert!(lines.iter().all(|line| line.width() <= 2));
-        assert!(lines[3].spans.is_empty());
-        assert_eq!(clipped("猫猫", 3), "猫…");
-        assert_eq!(clipped("word", 0), "");
-    }
 
     #[test]
     fn transcript_offset_clamps_after_content_and_viewport_shrink() {

@@ -44,6 +44,7 @@ pub(super) struct Signals {
     pub(super) completion: bool,
     title: String,
     pub(super) color_depth: super::theme::Depth,
+    pub(super) hyperlinks: bool,
 }
 
 impl Signals {
@@ -55,8 +56,17 @@ impl Signals {
         }
     }
 
-    pub(super) fn with_color_depth(mut self, depth: super::theme::Depth) -> Self {
+    /// Called only after checking that both input and output are terminals.
+    pub(super) fn with_terminal_capabilities(mut self, depth: super::theme::Depth) -> Self {
         self.color_depth = depth;
+        self.hyperlinks = supports_hyperlinks(
+            std::env::var("TERM").ok().as_deref(),
+            std::env::var("TERM_PROGRAM").ok().as_deref(),
+            std::env::var_os("WT_SESSION").is_some(),
+            ["TMUX", "STY", "ZELLIJ"]
+                .iter()
+                .any(|key| std::env::var_os(key).is_some()),
+        );
         self
     }
 
@@ -90,9 +100,71 @@ impl Signals {
     }
 }
 
+// A multiplexer can inherit TERM_PROGRAM without forwarding OSC 8.
+fn supports_hyperlinks(
+    term: Option<&str>,
+    program: Option<&str>,
+    windows_terminal: bool,
+    multiplexed: bool,
+) -> bool {
+    !multiplexed
+        && !term.is_some_and(|name| {
+            matches!(name, "dumb" | "linux")
+                || name.starts_with("screen")
+                || name.starts_with("tmux")
+        })
+        && (windows_terminal
+            || matches!(term, Some("xterm-kitty" | "xterm-ghostty"))
+            || matches!(
+                program,
+                Some("iTerm.app" | "WezTerm" | "ghostty" | "vscode")
+            ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn markdown_hyperlinks_require_positive_terminal_hints_and_no_multiplexer() {
+        for term in [
+            "screen",
+            "screen-256color",
+            "tmux-256color",
+            "dumb",
+            "linux",
+        ] {
+            assert!(!supports_hyperlinks(
+                Some(term),
+                Some("WezTerm"),
+                true,
+                false
+            ));
+        }
+        for program in ["WezTerm", "iTerm.app", "ghostty", "vscode"] {
+            assert!(supports_hyperlinks(
+                Some("xterm-256color"),
+                Some(program),
+                false,
+                false
+            ));
+            assert!(!supports_hyperlinks(
+                Some("xterm-256color"),
+                Some(program),
+                false,
+                true
+            ));
+        }
+        assert!(supports_hyperlinks(None, None, true, false));
+        assert!(supports_hyperlinks(Some("xterm-kitty"), None, false, false));
+        assert!(!supports_hyperlinks(
+            Some("xterm-256color"),
+            None,
+            false,
+            false
+        ));
+        assert!(!supports_hyperlinks(None, None, false, false));
+    }
+
     #[test]
     fn terminal_metadata_pairs_title_stack_and_never_contains_content_or_escape_suffixes() {
         let mut bytes = Vec::new();
