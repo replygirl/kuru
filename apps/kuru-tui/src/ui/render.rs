@@ -13,7 +13,7 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{Picker, View, editor_layout, scene, theme};
+use super::{Picker, View, editor_layout, scene, theme, transcript::Origin};
 use theme::{Role, Theme};
 
 mod markdown;
@@ -761,23 +761,32 @@ fn item_layout(
     let mut flow = Flow::new(view, usize::from(width), capture);
     let theme = &view.theme;
     let (speaker, body) = &view.transcript[index];
-    let color = match speaker.as_str() {
-        "user" => BLUE,
-        "system" | "help" => AMBER,
-        "error" => ROSE,
-        _ => identity_color(speaker),
+    let origin = view.transcript.items[index].origin;
+    let (label, color) = match origin {
+        Origin::Person => ("you", BLUE),
+        Origin::Notice if matches!(speaker.as_str(), "system" | "help") => {
+            (speaker.as_str(), AMBER)
+        }
+        Origin::Notice if speaker == "error" => (speaker.as_str(), ROSE),
+        _ => (speaker.as_str(), identity_color(speaker)),
     };
-    let label = if speaker == "user" { "you" } else { speaker };
     if resume.is_none() {
         flow.literal(Line::from(vec![
-            Span::styled("● ", style(theme, color)),
+            Span::styled(
+                if origin == Origin::Reply {
+                    "◆ "
+                } else {
+                    "● "
+                },
+                style(theme, color),
+            ),
             Span::styled(label, bold(theme, color)),
         ]));
     }
     // Public adapters can supply an answer's display label without its
     // raw id. Only Kuru's own rows are literal. A known speaker takes
     // precedence even if its display label matches a built-in category.
-    let format = if view.transcript.items[index].speaker.is_none()
+    let format = if origin == Origin::Notice
         && matches!(
             speaker.as_str(),
             "kuru" | "system" | "help" | "status" | "config" | "error" | "notice" | "mcp" | "tool"
