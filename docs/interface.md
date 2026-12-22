@@ -109,6 +109,18 @@ Help, settings, status messages, errors, notices and tool data remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
 
+### Selection and terminal clipboard
+
+Click targets come from the completed frame. A bar marks the selected public
+message even with color and motion disabled. Header clicks toggle tool cards.
+Composer clicks reuse the grapheme and wrapping rules used for keyboard
+movement. A compact paste treats each edge as a caret position.
+
+The clipboard writer accepts one bounded source text on an explicit request.
+It reports only the handoff to the terminal. Native selection remains available
+through mouse release. See [Select and copy](../apps/kuru-docs/reference/commands.md#select-and-copy)
+for shortcuts, limits and fallbacks.
+
 ### Reading fenced code
 
 Put the language on the opening fence to distinguish keywords, strings,

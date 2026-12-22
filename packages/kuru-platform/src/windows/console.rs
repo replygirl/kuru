@@ -108,6 +108,18 @@ impl ConsoleModeGuard {
         )
     }
 
+    /// Hand selection to the console without restoring line input or changing
+    /// resize reporting. Quick Edit requires ENABLE_EXTENDED_FLAGS, even when
+    /// the pre-session console did not enable Quick Edit.
+    pub fn release_mouse(&self) -> io::Result<()> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_EXTENDED_FLAGS, ENABLE_MOUSE_INPUT, ENABLE_QUICK_EDIT_MODE,
+        };
+        let released = (mode(&self.input)? | ENABLE_EXTENDED_FLAGS | ENABLE_QUICK_EDIT_MODE)
+            & !ENABLE_MOUSE_INPUT;
+        set(&self.input, released)
+    }
+
     /// Attempt both restorations even if one fails; retain handles for retry.
     pub fn restore(&mut self) -> io::Result<()> {
         let input = set(&self.input, self.original.input);
@@ -127,13 +139,8 @@ impl Drop for ConsoleModeGuard {
 /// Test-facing native records: VT focus sequences do not exercise ReadConsoleInput.
 #[cfg(feature = "test-support")]
 pub fn inject_focus(focused: bool) -> io::Result<()> {
-    queue_focus(&stream(StandardStream::Input)?, focused)
-}
-
-#[cfg(feature = "test-support")]
-fn queue_focus(input: &OwnedHandle, focused: bool) -> io::Result<()> {
     use windows_sys::Win32::System::Console::{
-        FOCUS_EVENT, FOCUS_EVENT_RECORD, INPUT_RECORD, INPUT_RECORD_0, WriteConsoleInputW,
+        FOCUS_EVENT, FOCUS_EVENT_RECORD, INPUT_RECORD, INPUT_RECORD_0,
     };
     let record = INPUT_RECORD {
         EventType: FOCUS_EVENT as u16,
@@ -143,6 +150,58 @@ fn queue_focus(input: &OwnedHandle, focused: bool) -> io::Result<()> {
             },
         },
     };
+    queue_input(&stream(StandardStream::Input)?, record)
+}
+
+#[cfg(feature = "test-support")]
+pub enum TestMouse {
+    Click,
+    ScrollUp,
+    ScrollDown,
+}
+
+/// Inject native records into the same input buffer as the ConPTY child.
+/// The fixture's alternate buffer starts at (0, 0). A wheel notch is a signed
+/// 120 in the high word, per Microsoft's MOUSE_EVENT_RECORD contract.
+#[cfg(feature = "test-support")]
+pub fn inject_mouse(event: TestMouse, column: i16, row: i16) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{
+        COORD, FROM_LEFT_1ST_BUTTON_PRESSED, INPUT_RECORD, INPUT_RECORD_0, MOUSE_EVENT,
+        MOUSE_EVENT_RECORD, MOUSE_WHEELED,
+    };
+    let input = stream(StandardStream::Input)?;
+    let send = |state, flags| {
+        queue_input(
+            &input,
+            INPUT_RECORD {
+                EventType: MOUSE_EVENT as u16,
+                Event: INPUT_RECORD_0 {
+                    MouseEvent: MOUSE_EVENT_RECORD {
+                        dwMousePosition: COORD { X: column, Y: row },
+                        dwButtonState: state,
+                        dwControlKeyState: 0,
+                        dwEventFlags: flags,
+                    },
+                },
+            },
+        )
+    };
+    match event {
+        TestMouse::Click => {
+            send(FROM_LEFT_1ST_BUTTON_PRESSED, 0)?;
+            send(0, 0)
+        }
+        TestMouse::ScrollUp => send(120 << 16, MOUSE_WHEELED),
+        TestMouse::ScrollDown => send((-120_i32 as u32) << 16, MOUSE_WHEELED),
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn queue_input(
+    input: &OwnedHandle,
+    record: windows_sys::Win32::System::Console::INPUT_RECORD,
+) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::WriteConsoleInputW;
     let mut written = 0;
     // SAFETY: one fully initialized matching union variant and a valid count
     // pointer remain alive until the synchronous console call completes.
@@ -150,7 +209,7 @@ fn queue_focus(input: &OwnedHandle, focused: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if written != 1 {
-        return Err(io::Error::other("focus record was not queued"));
+        return Err(io::Error::other("input record was not queued"));
     }
     Ok(())
 }

@@ -55,10 +55,12 @@ use crate::{
 
 mod ansi16;
 mod composer;
+mod pointer;
 mod render;
 #[cfg(test)]
 mod runtime_tests;
 mod scene;
+mod selection;
 mod syntax;
 pub(crate) mod theme;
 use theme::{Depth as ColorDepth, Theme};
@@ -320,6 +322,8 @@ pub struct View {
     memory_directory: Option<String>,
     completion_locked: bool,
     completion_signal_pending: bool,
+    targets: pointer::Targets,
+    mouse_released: bool,
     transcript_navigation: transcript::Navigation,
     transcript_search: Option<transcript::Search>,
     active_source_view: Option<String>,
@@ -633,6 +637,8 @@ impl View {
             memory_directory: None,
             completion_locked: false,
             completion_signal_pending: false,
+            targets: pointer::Targets::default(),
+            mouse_released: false,
             transcript_navigation: transcript::Navigation::default(),
             transcript_search: None,
             active_source_view: None,
@@ -1163,6 +1169,9 @@ impl View {
                 self.memory_notice = None;
                 self.key(key)
             }
+            TerminalEvent::Paste(_) if self.transcript_navigation.selection.keyboard => {
+                return (false, None);
+            }
             TerminalEvent::Paste(text) => {
                 self.memory_notice = None;
                 let search_owns_input = self.picker.is_none()
@@ -1195,13 +1204,21 @@ impl View {
                 None
             }
             TerminalEvent::Mouse(event)
-                if self.picker.is_none()
+                if !self.mouse_released
+                    && self.picker.is_none()
+                    && self.transcript_search.is_none()
+                    && self.saved_input.is_none()
                     && self.permission_prompt.is_none()
                     && self.instruction_prompt.is_none()
                     && self.permission_rows.is_none()
                     && self.recall.is_none() =>
             {
                 match event.kind {
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if event.modifiers.is_empty() =>
+                    {
+                        return (self.click(event.column, event.row), None);
+                    }
                     crossterm::event::MouseEventKind::ScrollUp => {
                         self.transcript_navigation.scroll(-3)
                     }
@@ -1212,7 +1229,10 @@ impl View {
                 }
                 None
             }
-            TerminalEvent::Resize(_, _) => None,
+            TerminalEvent::Resize(_, _) => {
+                self.targets.clear();
+                None
+            }
             _ => return (false, None),
         };
         (true, command)
@@ -1224,6 +1244,12 @@ impl View {
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Some(if self.busy { "/cancel" } else { "/quit" }.into());
+        }
+        if key.code == KeyCode::F(12) && key.modifiers.is_empty() {
+            if key.kind == KeyEventKind::Press {
+                self.mouse_released = !self.mouse_released;
+            }
+            return None;
         }
         if let Some(prompt) = &mut self.instruction_prompt {
             if key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.is_empty() {
@@ -1452,6 +1478,14 @@ impl View {
             self.status = "Session rename cancelled".into();
             return None;
         }
+        if self.permission_prompt.is_none()
+            && self.recall.is_none()
+            && self.saved_input.is_none()
+            && self.transcript_search.is_none()
+            && let Some(command) = self.selection_key(key)
+        {
+            return command;
+        }
         if self.permission_prompt.is_none() && self.handle_recall_key(key) {
             return None;
         }
@@ -1459,6 +1493,7 @@ impl View {
             && key.code == KeyCode::Char('f')
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
+            self.transcript_navigation.end_selection();
             self.transcript_navigation.epoch = self.transcript_navigation.epoch.wrapping_add(1);
             let cursor = match &self.transcript_navigation.position {
                 transcript::Position::Reading(anchor) => self.transcript.cursor_for(&anchor.item),
@@ -2137,33 +2172,64 @@ fn live_relationships(harness: &Harness) -> Vec<Relationship> {
         .collect()
 }
 
+/// The editor and click targets share the exact wrapping and grapheme rules.
+/// A newline has an empty display string at the previous line's end.
+struct EditorCell<'a> {
+    index: usize,
+    x: usize,
+    end: usize,
+    y: usize,
+    display: &'a str,
+}
+
+fn editor_cells(input: &str, width: usize) -> impl Iterator<Item = EditorCell<'_>> {
+    let (mut x, mut y) = (0, 0);
+    input.grapheme_indices(true).map(move |(index, grapheme)| {
+        let display = match grapheme {
+            "\n" | "\r\n" => "",
+            "\t" => "    ",
+            value if value.chars().any(char::is_control) => "�",
+            value => value,
+        };
+        let cells = display.width().min(width);
+        if x + cells > width {
+            y += 1;
+            x = 0;
+        }
+        let cell = EditorCell {
+            index,
+            x,
+            end: x + cells,
+            y,
+            display,
+        };
+        if display.is_empty() {
+            y += 1;
+            x = 0;
+        } else {
+            x += cells;
+        }
+        cell
+    })
+}
+
 fn editor_layout(input: &str, cursor: usize, width: usize) -> (Vec<Line<'static>>, usize, usize) {
     let mut lines = vec![String::new()];
     let mut x = 0;
     let mut position = (0, 0);
-    for (index, grapheme) in input.grapheme_indices(true) {
-        let newline = matches!(grapheme, "\n" | "\r\n");
-        let display = if grapheme == "\t" {
-            "    "
-        } else if grapheme.chars().any(char::is_control) && !newline {
-            "�"
-        } else {
-            grapheme
-        };
-        let cells = display.width().min(width);
-        if !newline && x + cells > width {
+    for cell in editor_cells(input, width) {
+        if cell.y == lines.len() {
             lines.push(String::new());
-            x = 0;
         }
-        if index == cursor {
-            position = (x, lines.len() - 1);
+        if cell.index == cursor {
+            position = (cell.x, cell.y);
         }
-        if newline {
+        if cell.display.is_empty() {
             lines.push(String::new());
             x = 0;
         } else {
-            lines.last_mut().unwrap().push_str(display);
-            x += cells;
+            lines.last_mut().unwrap().push_str(cell.display);
+            x = cell.end;
         }
     }
     if cursor == input.len() {
@@ -2213,6 +2279,23 @@ impl TerminalSession {
             terminal_integration::title_stack_supported(std::env::var("TERM").ok().as_deref()),
         )?;
         Ok(guard)
+    }
+
+    /// Release only mouse reporting while this session retains responsibility
+    /// for exact restoration, including on an error during this transition.
+    pub fn set_mouse_capture(&self, output: &mut impl io::Write, capture: bool) -> io::Result<()> {
+        if self.restored {
+            return Err(io::Error::other("terminal session already restored"));
+        }
+        if capture {
+            return execute!(output, event::EnableMouseCapture);
+        }
+        // Restoring the original Windows raw mode alone can leave mouse input
+        // enabled and Quick Edit off. Keep using the session's retained handle.
+        #[cfg(windows)]
+        return self.console.release_mouse();
+        #[cfg(not(windows))]
+        execute!(output, event::DisableMouseCapture)
     }
 
     pub fn restore(&mut self) -> Result<()> {
@@ -2295,7 +2378,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
         registry,
         config_projection,
         terminal_integration::Signals::new(guard.title.supported(), true)
-            .with_terminal_capabilities(color_depth),
+            .with_terminal_capabilities(&guard, color_depth),
     )
     .await;
     // Ratatui's Drop may show its cursor. Finish that while terminal output
@@ -2363,7 +2446,12 @@ async fn cancel_stale_public_read(
         *tag = None;
     }
 }
-fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
+fn apply_public_read(
+    view: &mut View,
+    source_view: &str,
+    read: PublicRead,
+    output: &mut impl io::Write,
+) {
     if read.session != view.session
         || read.view != source_view
         || read.epoch != view.transcript_navigation.epoch
@@ -2376,8 +2464,9 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
         Ok(page) => match read.kind {
             PublicReadKind::Older => {
                 if view.transcript.install_older(page, &label) {
-                    view.transcript_navigation.scroll(-10);
+                    view.adjacent_page(selection::Direction::Older);
                 } else {
+                    view.transcript_navigation.selection.stepping = None;
                     view.notify("Transcript changed; return to the latest page");
                 }
             }
@@ -2386,14 +2475,25 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
             PublicReadKind::Newer { target, entry } => {
                 if page.next.as_ref() == Some(&target) {
                     if view.transcript.install_newer(page, entry, &label) {
-                        view.transcript_navigation.scroll(10);
+                        view.adjacent_page(selection::Direction::Newer);
+                    } else {
+                        view.transcript_navigation.selection.stepping = None;
+                        view.notify("Transcript changed · return to the latest page");
                     }
                 } else if let Some(cursor) = page.next {
                     view.transcript_navigation.newer_needed = true;
                     view.transcript_navigation.newer_scan = Some(Some(cursor));
                 } else {
+                    view.transcript_navigation.selection.stepping = None;
                     view.notify("Newer public page unavailable; return to the latest page");
                 }
+            }
+            PublicReadKind::Copy if page.session_id == read.session && page.view == source_view => {
+                view.copy_page(output, Transcript::from_page(page, &label));
+            }
+            PublicReadKind::Copy => {
+                view.transcript_navigation.selection.lookup = None;
+                view.notify("Public message source changed");
             }
             PublicReadKind::Search(query) => {
                 if let Some(search) = &mut view.transcript_search
@@ -2426,6 +2526,8 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
             }
         },
         Err(_) => {
+            view.transcript_navigation.selection.lookup = None;
+            view.transcript_navigation.selection.stepping = None;
             if let Some(search) = &mut view.transcript_search {
                 search.status = "Stale or unavailable public scan · restart search".into();
                 search.requested = false;
@@ -2443,6 +2545,7 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
 
 #[derive(Clone)]
 enum PublicReadKind {
+    Copy,
     Older,
     Newest,
     Restore,
@@ -2995,7 +3098,7 @@ async fn run_loop_with_stream_and_notice<B, S>(
     mut notice: Option<MemoryNotice>,
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
-    mut terminal_signals: terminal_integration::Signals,
+    mut terminal_signals: terminal_integration::Signals<'_>,
 ) -> Result<()>
 where
     B: Backend,
@@ -3082,6 +3185,8 @@ where
                         if search.requested { search.requested = false;
                             Some((PublicReadKind::Search(search.query.clone()), search.cursor.clone()))
                         } else { None }
+                    } else if let Some(lookup) = &view.transcript_navigation.selection.lookup {
+                        Some((PublicReadKind::Copy, lookup.cursor.clone()))
                     } else if view.transcript_navigation.newer_needed {
                         if let Some(target) = view.transcript.newer_target() {
                             let entry = view.transcript_navigation.newer_scan.take().flatten();
@@ -3109,9 +3214,11 @@ where
                     &view.session,
                     std::mem::take(&mut view.completion_signal_pending),
                 )?;
+                let mut targets = std::mem::take(&mut view.targets);
                 terminal
-                    .draw(|frame| draw(frame, &view))
+                    .draw(|frame| render::draw_with_targets(frame, &view, &mut targets))
                     .map_err(|error| anyhow::anyhow!("terminal draw: {error}"))?;
+                view.targets = targets;
                 dirty = false;
                 if preview_paint.pending {
                     preview_paint.painted(TokioInstant::now());
@@ -3215,7 +3322,13 @@ where
                 LoopWake::PublicRead(result) => {
                     public_read = None;
                     public_read_tag = None;
-                    if let Ok(read) = *result { apply_public_read(&mut view, &public_source.view, read); }
+                    if let Ok(read) = *result {
+                        apply_public_read(&mut view, &public_source.view, read, &mut io::stdout());
+                    } else {
+                        view.transcript_navigation.selection.lookup = None;
+                        view.transcript_navigation.selection.stepping = None;
+                        view.notify("Public message unavailable");
+                    }
                     dirty = true;
                     continue;
                 }
@@ -3225,7 +3338,11 @@ where
             match wake {
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
+                    let released = view.mouse_released;
                     let (redraw, command) = view.terminal_event(event);
+                    if released != view.mouse_released && let Some(session) = terminal_signals.session {
+                        session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
+                    }
                     dirty |= redraw;
                     if let Some(command) = command {
                         let registered = commands::parse(&command);
@@ -3329,6 +3446,12 @@ where
                                     .map(|()| DispatchOutcome::Command(String::new()));
                                 let _ = tx.send((generation, result)).await;
                             }));
+                        } else if command_id == Some(CommandId::Copy) {
+                            if no_args {
+                                view.request_copy(&mut io::stdout(), terminal_signals.clipboard);
+                            } else {
+                                view.notify("/copy takes no arguments");
+                            }
                         } else if command_id == Some(CommandId::Help) && no_args {
                             view.transcript.push(("help".into(), view.command_registry.help_text()));
                             view.show_scene = false;
@@ -3676,6 +3799,7 @@ async fn dispatch_controlled_inner(
     }
     let args = registered.map_or("", |request| request.args);
     let feedback = match registered.map(|request| request.id) {
+        Some(CommandId::Copy) => anyhow::bail!("/copy requires an interactive terminal"),
         Some(CommandId::Config) => anyhow::bail!("/config is a local read-only TUI command"),
         Some(CommandId::Parts) => serde_json::to_string_pretty(&harness.topology)?,
         Some(CommandId::Mode) => {
@@ -4103,6 +4227,7 @@ async fn dispatch_controlled_inner(
 }
 #[cfg(test)]
 mod tests {
+    mod message_selection;
     use super::*;
     use kuru_core::{
         ContextBudget, ContextEstimate, Framework, Message, MoneyEstimate, RelationshipKind,
@@ -7003,7 +7128,7 @@ mod tests {
             kind,
             page,
         };
-        apply_public_read(view, "main", read);
+        apply_public_read(view, "main", read, &mut io::sink());
     }
 
     #[test]
@@ -7303,6 +7428,7 @@ mod tests {
                         kind: PublicReadKind::Newest,
                         page: Err(anyhow::anyhow!("obsolete read")),
                     },
+                    &mut io::sink(),
                 );
                 assert_eq!(
                     before,

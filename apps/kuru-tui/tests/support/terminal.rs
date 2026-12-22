@@ -349,8 +349,12 @@ impl Terminal {
         Ok(())
     }
 
+    pub fn frame(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
     pub fn screen(&self) -> String {
-        self.parser.screen().contents()
+        self.frame().contents()
     }
 
     #[allow(dead_code)] // Used by cli.rs; each integration target compiles this support module alone.

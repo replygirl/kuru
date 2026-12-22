@@ -14,6 +14,7 @@ pub(crate) enum CommandId {
     Clear,
     Compact,
     Config,
+    Copy,
     Cost,
     Dream,
     Effort,
@@ -79,6 +80,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/config",
         usage: "/config",
         summary: "Inspect captured effective configuration and provenance",
+    },
+    CommandSpec {
+        id: CommandId::Copy,
+        name: "/copy",
+        usage: "/copy",
+        summary: "Send the selected message or latest reply to the terminal clipboard",
     },
     CommandSpec {
         id: CommandId::Cost,
@@ -330,7 +337,7 @@ pub(crate) fn names_matching(prefix: &str) -> Vec<&'static str> {
 
 pub(crate) fn help_text() -> String {
     let mut help = String::from(
-        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nTab completes a leading slash command.\n",
+        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nF11 select messages · Alt+Y copy · F12 release or retake mouse\nTab completes a leading slash command.\n",
     );
     for spec in BUILT_INS {
         help.push_str(spec.usage);

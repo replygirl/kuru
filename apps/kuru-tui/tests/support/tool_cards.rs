@@ -269,6 +269,7 @@ mod unix {
         let mut parser = vt100::Parser::new(40, width, 0);
         parser.process(&terminal.output);
         check_changes(parser.screen(), width, colors)?;
+        crate::mouse::check_header(terminal, WARM)?;
         folded(terminal, "file_edit", WARM)?;
         for (tool, expected) in [
             (
@@ -396,8 +397,13 @@ mod unix {
                 })?;
                 terminal.wait_composer_frame(&["▸ web_fetch", "draft remains"], READY_TIMEOUT)?;
                 terminal.send(&[0x7f; "draft remains".len()])?;
+                terminal.wait_composer_frame(&["What shall we explore"], READY_TIMEOUT)?;
+                crate::mouse::exercise(&mut terminal, width)?;
+                crate::mouse::toggle_capture(&mut terminal)?;
+                terminal.wait_composer_frame(&["Mouse released"], READY_TIMEOUT)?;
                 terminal.send(b"/quit\r")?;
                 terminal.wait_exit(EXIT_TIMEOUT)?;
+                ensure!(terminal.frame().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
                 terminal.assert_restored()?;
                 ensure!(std::fs::read_to_string(sandbox.project.join("invoked"))? == "run");
                 ensure!(state.calls.lock().unwrap().as_slice() == ["live"]);
@@ -463,6 +469,7 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
                     terminal.screen().contains("PARTS /") == (width == 120)
                 })?;
                 terminal.frame_text(&[WARM, COOL, "+// new phrase", "enter send"], READY)?;
+                crate::mouse::check_header(&mut terminal, WARM)?;
             }
             terminal.committed_key(KeyCode::F(7), KeyModifiers::NONE)?;
             terminal.wait("card folded", READY, |terminal| {
@@ -470,6 +477,11 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
             })?;
             terminal.frame_text(&["▸ file_edit", "CARDS_FINAL", "enter send"], READY)?;
             ensure!(!terminal.screen().contains(WARM));
+            for width in [80, 120] {
+                crate::mouse::exercise(&mut terminal, width)?;
+            }
+            crate::mouse::toggle_capture(&mut terminal)?;
+            terminal.frame_text(&["Mouse released"], READY)?;
             terminal.send(b"/quit\r")?;
             ensure!(terminal.finish(EXIT)?["status"] == 0);
             Ok(())

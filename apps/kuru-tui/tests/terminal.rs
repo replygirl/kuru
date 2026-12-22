@@ -44,6 +44,8 @@ mod markdown;
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/mouse.rs"]
+mod mouse;
 #[path = "support/notice_https.rs"]
 mod notice_https;
 #[path = "support/terminal.rs"]
@@ -1527,6 +1529,7 @@ fn terminal_fixture_process() -> Result<()> {
         "error-unwind" => {
             let report = std::path::PathBuf::from(std::env::var("KURU_TERMINAL_ERROR_REPORT")?);
             let mut session = kuru::ui::TerminalSession::enter(&mut std::io::stdout())?;
+            session.set_mouse_capture(&mut std::io::stdout(), false)?;
             // The parent waits for this completed frame before sending the
             // key below. The fixture owns one real EventStream until that
             // input is observed, then drops it before restoration.
@@ -1992,6 +1995,7 @@ fn real_pty_error_unwind_restores_terminal_and_reports_the_original_error() -> R
     let report = directory.path().join("error.txt");
     let mut terminal = error_unwind_fixture(&report)?;
     terminal.wait_composer_frame(&["EVENTSTREAM_READY"], READY_TIMEOUT)?;
+    ensure!(terminal.frame().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
     terminal.send(b"x")?;
     terminal.wait_exit(EXIT_TIMEOUT)?;
     let report = std::fs::read_to_string(report)?;
@@ -2001,6 +2005,7 @@ fn real_pty_error_unwind_restores_terminal_and_reports_the_original_error() -> R
         "{report}"
     );
     assert!(report.contains("restore: Ok(())"), "{report}");
+    ensure!(terminal.frame().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
     terminal.assert_restored()
 }
 
@@ -2070,6 +2075,8 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
     kuru_memory::test_support::closing(async {
         use kuru_core::Message;
         use kuru_memory::{PublicTurnSettlement, SessionTurnCheckpoint};
+        const EARLIER: &str =
+            "older answer SEARCH_OLD_063 猫 **bold**\n```rust\n\tlet mark = \"👩‍💻\";\n```\n";
         let sandbox = Sandbox::warmed().await?;
         let created = sandbox
             .command("demo")
@@ -2135,6 +2142,8 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
                         "{}END_SINGLE_ITEM\nATTACK\u{1b}]2;FOREIGN_TITLE\u{7}",
                         "LONG_PUBLIC_ROW 👨‍👩‍👧‍👦 👍🏽 e\u{301}\n".repeat(70_000)
                     )
+                } else if index == 63 {
+                    EARLIER.into()
                 } else {
                     format!("older answer {marker}")
                 };
@@ -2212,6 +2221,38 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             READY_TIMEOUT,
         )?;
         ensure!(!String::from_utf8_lossy(&terminal.output).contains("\u{1b}]2;FOREIGN_TITLE"));
+        let start = terminal.output.len();
+        terminal.send(b"\x1by")?;
+        terminal.wait_composer_frame(
+            &["Over 64 KiB", "/export", "literal draft 猫"],
+            READY_TIMEOUT,
+        )?;
+        ensure!(
+            !terminal.output[start..]
+                .windows(5)
+                .any(|part| part == b"\x1b]52;")
+        );
+        terminal.send(b"\x1b[23~")?;
+        terminal.wait_composer_frame(&["Copy ·", "literal draft 猫"], READY_TIMEOUT)?;
+        // Two eligible messages per turn. The last step crosses a public
+        // page boundary and must select the previous reply after the read.
+        terminal.send(&b"\x1b[A".repeat(64))?;
+        terminal.wait_composer_frame(
+            &["older answer SEARCH_OLD_063", "Copy ·", "literal draft 猫"],
+            READY_TIMEOUT,
+        )?;
+        let start = terminal.output.len();
+        terminal.send(b"\r")?;
+        mouse::exact_copy(&mut terminal, start, EARLIER)?;
+        ensure!(
+            terminal.screen().contains("outside this window")
+                && terminal.screen().contains(" ↑ history · PgDn to return ")
+                && terminal.screen().contains("↵ copy"),
+            "copy controls overlapped the history counter: {}",
+            terminal.screen()
+        );
+        terminal.send(b"\x1b")?;
+        terminal.wait_composer_frame(&["enter send", "literal draft 猫"], READY_TIMEOUT)?;
         terminal.send(b"\x03")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;
