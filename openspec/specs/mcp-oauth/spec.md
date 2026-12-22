@@ -19,7 +19,12 @@ For an OAuth-enabled HTTP MCP alias, Kuru SHALL discover Protected Resource Meta
 
 ### Requirement: Client registration uses supported mechanisms in stable order
 
-Kuru SHALL prefer configured preregistered client information for an alias, otherwise use a configured HTTPS Client ID Metadata Document only when the authorization server advertises `client_id_metadata_document_supported`, and otherwise use deprecated compatibility Dynamic Client Registration only when the server advertises a registration endpoint. DCR requests MUST declare `application_type` as `native`. Kuru MUST bind registered client information to the exact alias, canonical resource and issuer, store returned client secrets only through the native secret store, and MUST NOT invent a universal client identifier or submit registration to an unadvertised endpoint.
+Kuru SHALL prefer alias-specific preregistration, then a configured HTTPS Client ID Metadata Document when advertised. Kuru MUST use the exact configured metadata URL as a public client ID during login, storage, validation, refresh and revocation, without normalization or a client secret. Kuru MUST bind registered client information to the exact alias, canonical resource and issuer, and store returned client secrets only through the native secret store.
+
+#### Scenario: Compatibility registration
+
+- **WHEN** neither client identity is configured and the issuer advertises a registration endpoint
+- **THEN** Kuru MAY use deprecated compatibility Dynamic Client Registration with `application_type` set to `native` and MUST NOT invent a universal client identifier or submit registration to an unadvertised endpoint
 
 #### Scenario: Advertised registration choices overlap
 - **WHEN** an alias has valid preregistered client information and its issuer also advertises CIMD and DCR
@@ -28,6 +33,14 @@ Kuru SHALL prefer configured preregistered client information for an alias, othe
 #### Scenario: No registration mechanism is usable
 - **WHEN** no configured registration is valid and the issuer advertises neither a usable configured CIMD nor DCR
 - **THEN** login stops with setup guidance before authorization and stores no client or token material
+
+#### Scenario: Public metadata client consumes a stored grant
+- **WHEN** an issuer advertises metadata support and a browser or device flow uses an HTTPS document URL with an explicit default port
+- **THEN** the original spelling is the client identity for authorization, token exchange, status, refresh, protected use and logout, with no registration POST or client secret
+
+#### Scenario: Configured metadata is unsupported
+- **WHEN** an alias declares a metadata identity but the issuer omits support even while advertising dynamic registration
+- **THEN** Kuru refuses login before issuing authorization requests or storing credentials
 
 ### Requirement: Interactive authorization binds state code and resource
 

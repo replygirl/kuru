@@ -1,3 +1,5 @@
+mod stream;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -921,187 +923,8 @@ impl McpHosts {
                 let hold = hold.clone();
                 async move {
                     let mut state = client.state.lock().await;
-                    ensure_open(&self.admission)?;
-                    let mut disable = DisableOnDrop::new(&client.available);
-                    let static_headers = match client.resolved_http_headers() {
-                        Ok(headers) => headers,
-                        Err(_) => {
-                            self.routes
-                                .write()
-                                .await
-                                .retain(|_, (owner, _)| owner != alias);
-                            return Ok::<_, anyhow::Error>((
-                                Vec::new(),
-                                BTreeMap::new(),
-                                McpStatus {
-                                    alias: alias.clone(),
-                                    availability: McpAvailability::Degraded,
-                                    diagnostic: Some(
-                                        "configured MCP static header is unavailable".into(),
-                                    ),
-                                },
-                            ));
-                        }
-                    };
-                    let (mut headers, mut credential_generation) = match client
-                        .oauth_headers(alias, self.credentials.get(), static_headers.clone(), false)
+                    self.discover_alias(alias, client, &mut state, hold, true)
                         .await
-                    {
-                        Ok(headers) => headers,
-                        Err(error) => {
-                            let _ = close_transport_held(&mut state, hold.clone()).await;
-                            self.routes
-                                .write()
-                                .await
-                                .retain(|_, (owner, _)| owner != alias);
-                            state.diagnostic = Some(error.to_string());
-                            return Ok::<_, anyhow::Error>((
-                                Vec::new(),
-                                BTreeMap::new(),
-                                McpStatus {
-                                    alias: alias.clone(),
-                                    availability: McpAvailability::Degraded,
-                                    diagnostic: state.diagnostic.clone(),
-                                },
-                            ));
-                        }
-                    };
-                    let mut context =
-                        catalog_context(alias, &client.config, &headers, credential_generation)?;
-                    let cached = self.load_cache(alias, context).await;
-                    let mut cache_invalid = cached.is_err();
-                    let mut cached = cached.ok().flatten();
-                    let mut listed = match &hold {
-                        Some(hold) => {
-                            client
-                                .list_held(&mut state, headers.clone(), Some(hold.clone()))
-                                .await
-                        }
-                        None => client.list(&mut state, headers.clone()).await,
-                    };
-                    if listed.as_ref().is_err_and(|error| {
-                        error
-                            .downcast_ref::<McpHttpAuthorizationFailure>()
-                            .is_some_and(McpHttpAuthorizationFailure::invalid_token)
-                    }) {
-                        match client
-                            .oauth_headers(alias, self.credentials.get(), static_headers, true)
-                            .await
-                        {
-                            Ok((refreshed_headers, refreshed_generation)) => {
-                                headers = refreshed_headers;
-                                credential_generation = refreshed_generation;
-                                context = catalog_context(
-                                    alias,
-                                    &client.config,
-                                    &headers,
-                                    credential_generation,
-                                )?;
-                                let refreshed_cache = self.load_cache(alias, context).await;
-                                cache_invalid = refreshed_cache.is_err();
-                                cached = refreshed_cache.ok().flatten();
-                                listed = client.list_held(&mut state, headers, hold.clone()).await;
-                            }
-                            Err(error) => listed = Err(error),
-                        }
-                    }
-                    let tools = match listed {
-                        Ok(tools) => tools,
-                        Err(error) => {
-                            if !state.close_attempted {
-                                let _ = close_transport_held(&mut state, hold.clone()).await;
-                            }
-                            state.diagnostic.get_or_insert_with(|| error.to_string());
-                            self.routes
-                                .write()
-                                .await
-                                .retain(|_, (owner, _)| owner != alias);
-                            let (tools, selectors, availability) = match cached {
-                                Some(cached) => {
-                                    let (tools, selectors) = project_cached(alias, cached)?;
-                                    (tools, selectors, McpAvailability::Stale)
-                                }
-                                None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
-                            };
-                            return Ok::<_, anyhow::Error>((
-                                tools,
-                                selectors,
-                                McpStatus {
-                                    alias: alias.clone(),
-                                    availability,
-                                    diagnostic: state.diagnostic.clone().or_else(|| {
-                                        cache_invalid.then(|| {
-                                    "configured MCP server and its cached catalog are unavailable"
-                                        .into()
-                                })
-                                    }),
-                                },
-                            ));
-                        }
-                    };
-                    let candidate = project_live(alias, &client.config, tools);
-                    match candidate {
-                        Ok((candidate_routes, candidate_specs, selectors, cached_tools)) => {
-                            let mut routes = self.routes.write().await;
-                            if candidate_routes.keys().any(|name| {
-                                routes.get(name).is_some_and(|(owner, _)| owner != alias)
-                            }) {
-                                routes.retain(|_, (owner, _)| owner != alias);
-                                drop(routes);
-                                let _ = close_transport_held(&mut state, hold.clone()).await;
-                                return Ok::<_, anyhow::Error>((
-                                    Vec::new(),
-                                    BTreeMap::new(),
-                                    McpStatus {
-                                        alias: alias.clone(),
-                                        availability: McpAvailability::Degraded,
-                                        diagnostic: state.diagnostic.clone(),
-                                    },
-                                ));
-                            }
-                            routes.retain(|_, (owner, _)| owner != alias);
-                            for (name, route) in candidate_routes {
-                                routes.insert(name, route);
-                            }
-                            client.available.store(true, Ordering::Release);
-                            disable.disarm();
-                            let cache_failure =
-                                self.save_cache(alias, context, cached_tools).await.is_err();
-                            Ok::<_, anyhow::Error>((
-                                candidate_specs,
-                                selectors,
-                                McpStatus {
-                                    alias: alias.clone(),
-                                    availability: McpAvailability::Live,
-                                    diagnostic: cache_failure
-                                        .then(|| "MCP catalog cache could not be updated".into()),
-                                },
-                            ))
-                        }
-                        Err(_) => {
-                            let _ = close_transport_held(&mut state, hold.clone()).await;
-                            self.routes
-                                .write()
-                                .await
-                                .retain(|_, (owner, _)| owner != alias);
-                            let (tools, selectors, availability) = match cached {
-                                Some(cached) => {
-                                    let (tools, selectors) = project_cached(alias, cached)?;
-                                    (tools, selectors, McpAvailability::Stale)
-                                }
-                                None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
-                            };
-                            Ok::<_, anyhow::Error>((
-                                tools,
-                                selectors,
-                                McpStatus {
-                                    alias: alias.clone(),
-                                    availability,
-                                    diagnostic: state.diagnostic.clone(),
-                                },
-                            ))
-                        }
-                    }
                 }
             });
         let mut specs = Vec::new();
@@ -1133,6 +956,208 @@ impl McpHosts {
             selectors,
             statuses,
         })
+    }
+
+    // Callers keep the alias lock through every page and route publication.
+    // A failed call can enter here once with recovery disabled.
+    async fn discover_alias(
+        &self,
+        alias: &str,
+        client: &McpClient,
+        state: &mut ClientState,
+        hold: Option<crate::InvocationHold>,
+        allow_recovery: bool,
+    ) -> Result<(
+        Vec<ToolSpec>,
+        BTreeMap<String, PermissionSelector>,
+        McpStatus,
+    )> {
+        ensure_open(&self.admission)?;
+        let mut disable = DisableOnDrop::new(&client.available);
+        let static_headers = match client.resolved_http_headers() {
+            Ok(headers) => headers,
+            Err(_) => {
+                self.routes
+                    .write()
+                    .await
+                    .retain(|_, (owner, _)| owner != alias);
+                return Ok((
+                    Vec::new(),
+                    BTreeMap::new(),
+                    McpStatus {
+                        alias: alias.to_owned(),
+                        availability: McpAvailability::Degraded,
+                        diagnostic: Some("configured MCP static header is unavailable".into()),
+                    },
+                ));
+            }
+        };
+        let (mut headers, mut credential_generation) = match client
+            .oauth_headers(alias, self.credentials.get(), static_headers.clone(), false)
+            .await
+        {
+            Ok(headers) => headers,
+            Err(error) => {
+                let _ = close_transport_held(state, hold.clone()).await;
+                self.routes
+                    .write()
+                    .await
+                    .retain(|_, (owner, _)| owner != alias);
+                state.diagnostic = Some(error.to_string());
+                return Ok((
+                    Vec::new(),
+                    BTreeMap::new(),
+                    McpStatus {
+                        alias: alias.to_owned(),
+                        availability: McpAvailability::Degraded,
+                        diagnostic: state.diagnostic.clone(),
+                    },
+                ));
+            }
+        };
+        let mut context = catalog_context(alias, &client.config, &headers, credential_generation)?;
+        let cached = self.load_cache(alias, context).await;
+        let mut cache_invalid = cached.is_err();
+        let mut cached = cached.ok().flatten();
+        let mut listed = match &hold {
+            Some(hold) => {
+                client
+                    .list_held(state, headers.clone(), Some(hold.clone()))
+                    .await
+            }
+            None => client.list(state, headers.clone()).await,
+        };
+        if allow_recovery
+            && listed.as_ref().is_err_and(|error| {
+                error
+                    .downcast_ref::<McpHttpAuthorizationFailure>()
+                    .is_some_and(McpHttpAuthorizationFailure::invalid_token)
+            })
+        {
+            match client
+                .oauth_headers(alias, self.credentials.get(), static_headers, true)
+                .await
+            {
+                Ok((refreshed_headers, refreshed_generation)) => {
+                    headers = refreshed_headers;
+                    credential_generation = refreshed_generation;
+                    context =
+                        catalog_context(alias, &client.config, &headers, credential_generation)?;
+                    let refreshed_cache = self.load_cache(alias, context).await;
+                    cache_invalid = refreshed_cache.is_err();
+                    cached = refreshed_cache.ok().flatten();
+                    listed = client.list_held(state, headers.clone(), hold.clone()).await;
+                }
+                Err(error) => listed = Err(error),
+            }
+        }
+        // The old session has already been retired. Start at page one,
+        // discarding any results and cursors from the expired session.
+        if allow_recovery
+            && listed
+                .as_ref()
+                .is_err_and(|error| error.is::<ExpiredSession>())
+        {
+            listed = client.list_held(state, headers, hold.clone()).await;
+        }
+        let tools = match listed {
+            Ok(tools) => tools,
+            Err(error) => {
+                if !state.close_attempted {
+                    let _ = close_transport_held(state, hold.clone()).await;
+                }
+                state.diagnostic.get_or_insert_with(|| error.to_string());
+                self.routes
+                    .write()
+                    .await
+                    .retain(|_, (owner, _)| owner != alias);
+                let (tools, selectors, availability) = match cached {
+                    Some(cached) => {
+                        let (tools, selectors) = project_cached(alias, cached)?;
+                        (tools, selectors, McpAvailability::Stale)
+                    }
+                    None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
+                };
+                return Ok((
+                    tools,
+                    selectors,
+                    McpStatus {
+                        alias: alias.to_owned(),
+                        availability,
+                        diagnostic: state.diagnostic.clone().or_else(|| {
+                            cache_invalid.then(|| {
+                                "configured MCP server and its cached catalog are unavailable"
+                                    .into()
+                            })
+                        }),
+                    },
+                ));
+            }
+        };
+        let candidate = project_live(alias, &client.config, tools);
+        match candidate {
+            Ok((candidate_routes, candidate_specs, selectors, cached_tools)) => {
+                let mut routes = self.routes.write().await;
+                if candidate_routes
+                    .keys()
+                    .any(|name| routes.get(name).is_some_and(|(owner, _)| owner != alias))
+                {
+                    routes.retain(|_, (owner, _)| owner != alias);
+                    drop(routes);
+                    let _ = close_transport_held(state, hold.clone()).await;
+                    return Ok((
+                        Vec::new(),
+                        BTreeMap::new(),
+                        McpStatus {
+                            alias: alias.to_owned(),
+                            availability: McpAvailability::Degraded,
+                            diagnostic: state.diagnostic.clone(),
+                        },
+                    ));
+                }
+                routes.retain(|_, (owner, _)| owner != alias);
+                for (name, route) in candidate_routes {
+                    routes.insert(name, route);
+                }
+                drop(routes);
+                client.available.store(true, Ordering::Release);
+                disable.disarm();
+                let cache_failure = self.save_cache(alias, context, cached_tools).await.is_err();
+                Ok((
+                    candidate_specs,
+                    selectors,
+                    McpStatus {
+                        alias: alias.to_owned(),
+                        availability: McpAvailability::Live,
+                        diagnostic: cache_failure
+                            .then(|| "MCP catalog cache could not be updated".into()),
+                    },
+                ))
+            }
+            Err(_) => {
+                let _ = close_transport_held(state, hold.clone()).await;
+                self.routes
+                    .write()
+                    .await
+                    .retain(|_, (owner, _)| owner != alias);
+                let (tools, selectors, availability) = match cached {
+                    Some(cached) => {
+                        let (tools, selectors) = project_cached(alias, cached)?;
+                        (tools, selectors, McpAvailability::Stale)
+                    }
+                    None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
+                };
+                Ok((
+                    tools,
+                    selectors,
+                    McpStatus {
+                        alias: alias.to_owned(),
+                        availability,
+                        diagnostic: state.diagnostic.clone(),
+                    },
+                ))
+            }
+        }
     }
 
     async fn load_cache(
@@ -1191,14 +1216,23 @@ impl McpHosts {
         ensure_open(&self.admission).map_err(McpCallFailure::route)?;
         let mut state = client.state.lock().await;
         ensure_open(&self.admission).map_err(McpCallFailure::route)?;
-        if !client.available.load(Ordering::Acquire) {
+        // A concurrent discovery or renewal may have replaced these routes
+        // while this call was queued for the alias lock.
+        if !client.available.load(Ordering::Acquire)
+            || self
+                .routes
+                .read()
+                .await
+                .get(name)
+                .is_none_or(|(owner, tool)| owner != &alias || tool != &original)
+        {
             return Err(McpCallFailure::call(&alias));
         }
         let mut disable = DisableOnDrop::new(&client.available);
-        let result = match hold {
+        let result = match &hold {
             Some(hold) => {
                 client
-                    .call_held(&mut state, &original, arguments, Some(hold))
+                    .call_held(&mut state, &original, arguments, Some(hold.clone()))
                     .await
             }
             None => client.call(&mut state, &original, arguments).await,
@@ -1207,6 +1241,24 @@ impl McpHosts {
             Ok(result) => {
                 disable.disarm();
                 result
+            }
+            Err(error) if error.is::<ExpiredSession>() => {
+                // The outcome of this call remains unconfirmed even if the
+                // replacement catalog succeeds. Never submit it a second time.
+                drop(disable);
+                if self
+                    .discover_alias(&alias, client, &mut state, hold, false)
+                    .await
+                    .is_ok_and(|(_, _, status)| status.available())
+                {
+                    return Err(McpCallFailure {
+                        kind: ToolFailureKind::McpCall,
+                        error: anyhow::anyhow!(
+                            "MCP session for {alias} expired. Kuru renewed the session without replaying the call."
+                        ),
+                    });
+                }
+                return Err(McpCallFailure::call(&alias));
             }
             Err(_) => return Err(McpCallFailure::call(&alias)),
         };
@@ -1414,6 +1466,7 @@ fn is_reserved_header(name: &HeaderName) -> bool {
             | "content-length"
             | "content-type"
             | "host"
+            | "last-event-id"
             | "mcp-protocol-version"
             | "mcp-session-id"
             | "te"
@@ -1620,14 +1673,7 @@ impl McpClient {
         hold: Option<crate::InvocationHold>,
     ) -> Result<()> {
         state.transport = Some(if let Some(url) = &self.config.url {
-            Transport::Http(HttpRpc {
-                client: http::client()?,
-                url: url.clone(),
-                headers,
-                session: None,
-                version: None,
-                next_id: 0,
-            })
+            Transport::Http(HttpRpc::new(url.clone(), headers)?)
         } else {
             Transport::Stdio(Box::new(Rpc::spawn_held(
                 self.config
@@ -1830,9 +1876,11 @@ fn validate_local_credential(
             "stored MCP OAuth client identity no longer matches this alias"
         ),
         (None, Some(client_id), McpRegistrationKind::ClientMetadata) => {
-            let client_id = CheckedUrl::parse(client_id, oauth_url_policy())?;
+            // Parsing can drop an explicit default port. The configured
+            // spelling is the public client identity throughout the grant.
+            CheckedUrl::parse(client_id, UrlPolicy::Https)?;
             ensure!(
-                credential.client_id == client_id.as_str(),
+                credential.client_id == client_id && credential.client_secret.is_none(),
                 "stored MCP OAuth client identity no longer matches this alias"
             );
         }
@@ -2097,9 +2145,7 @@ impl Transport {
             }
             Self::Http(rpc) => tokio::time::timeout(IO_TIMEOUT, async {
                 http::body(
-                    rpc.post()
-                        .json(&json!({"jsonrpc":"2.0","method":method,"params":params}))
-                        .send()
+                    rpc.post(&json!({"jsonrpc":"2.0","method":method,"params":params}))
                         .await?,
                 )
                 .await?;
@@ -2120,18 +2166,8 @@ impl Transport {
                 None => rpc.close().await,
             },
             Self::Http(rpc) => {
-                if let Some(session) = rpc.session.clone() {
-                    let mut request = rpc
-                        .client
-                        .delete(&rpc.url)
-                        .header("Mcp-Session-Id", session);
-                    for (name, value) in &rpc.headers {
-                        request = request.header(name, value);
-                    }
-                    if let Some(version) = &rpc.version {
-                        request = request.header("MCP-Protocol-Version", version);
-                    }
-                    let result = request.send().await?;
+                if rpc.session.is_some() {
+                    let result = rpc.prepare(reqwest::Method::DELETE).send().await?;
                     ensure!(
                         result.status().is_success()
                             || matches!(result.status().as_u16(), 404 | 405),
@@ -2145,6 +2181,17 @@ impl Transport {
         }
     }
 }
+
+#[derive(Debug)]
+struct ExpiredSession;
+
+impl std::fmt::Display for ExpiredSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("MCP HTTP session expired")
+    }
+}
+
+impl std::error::Error for ExpiredSession {}
 
 struct HttpRpc {
     client: reqwest::Client,
@@ -2224,14 +2271,27 @@ fn http_authorization_failure(response: &reqwest::Response) -> Result<anyhow::Er
 }
 
 impl HttpRpc {
-    fn post(&self) -> reqwest::RequestBuilder {
+    fn new(url: String, headers: HeaderMap) -> Result<Self> {
+        // Only the MCP layer knows when recovery is safe. A lower-level
+        // retry could repeat an effect or consume an uncounted resume.
+        let client = http::client_builder()?
+            .retry(reqwest::retry::never())
+            .build()?;
+        Ok(Self {
+            client,
+            url,
+            headers,
+            session: None,
+            version: None,
+            next_id: 0,
+        })
+    }
+
+    fn prepare(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
         let mut request = self
             .client
-            .post(&self.url)
-            .header("Accept", "application/json, text/event-stream");
-        for (name, value) in &self.headers {
-            request = request.header(name, value);
-        }
+            .request(method, &self.url)
+            .headers(self.headers.clone());
         if let Some(session) = &self.session {
             request = request.header("Mcp-Session-Id", session);
         }
@@ -2241,15 +2301,21 @@ impl HttpRpc {
         request
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
-        self.next_id += 1;
-        let id = json!(self.next_id);
-        let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        ensure!(
-            message.to_string().len() <= MAX_BYTES,
-            "MCP request exceeds size limit"
-        );
-        let mut response = self.post().json(&message).send().await?;
+    async fn post(&mut self, message: &Value) -> Result<reqwest::Response> {
+        let response = self
+            .prepare(reqwest::Method::POST)
+            .header("Accept", "application/json, text/event-stream")
+            .json(message)
+            .send()
+            .await?;
+        self.check(response)
+    }
+
+    fn check(&mut self, response: reqwest::Response) -> Result<reqwest::Response> {
+        if response.status() == reqwest::StatusCode::NOT_FOUND && self.session.take().is_some() {
+            // The server already terminated this session. Do not DELETE it.
+            return Err(ExpiredSession.into());
+        }
         if matches!(
             response.status(),
             reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
@@ -2261,7 +2327,12 @@ impl HttpRpc {
             "MCP HTTP request failed: {}",
             response.status()
         );
-        if let Some(session) = response.headers().get("Mcp-Session-Id") {
+        // Initialization may complete on a resumed GET. Once assigned, keep
+        // the same session ID across the rest of the operation and session.
+        if self.version.is_none()
+            && self.session.is_none()
+            && let Some(session) = response.headers().get("Mcp-Session-Id")
+        {
             self.session = Some(
                 session
                     .to_str()
@@ -2269,74 +2340,27 @@ impl HttpRpc {
                     .into(),
             );
         }
-        if response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"))
-        {
-            let mut parser = Sse::default();
-            while let Some(chunk) = response.chunk().await? {
-                for event in parser.push(&chunk)? {
-                    if event.get("id") == Some(&id) && event.get("method").is_none() {
-                        return http::rpc_result(event, &id);
-                    }
-                    if event.get("method").is_some() && event.get("id").is_some() {
-                        let response = if event["method"] == "ping" {
-                            json!({"jsonrpc":"2.0","id":event["id"],"result":{}})
-                        } else {
-                            json!({"jsonrpc":"2.0","id":event["id"],"error":{"code":-32601,"message":"Client capability not supported"}})
-                        };
-                        http::body(self.post().json(&response).send().await?).await?;
-                    }
-                }
-            }
-            bail!("MCP SSE stream ended before response");
-        }
-        http::rpc_result(http::json(response).await?, &id)
+        Ok(response)
     }
-}
 
-#[derive(Default)]
-struct Sse {
-    pending: Vec<u8>,
-    data: Vec<String>,
-    total: usize,
-}
-
-impl Sse {
-    fn push(&mut self, bytes: &[u8]) -> Result<Vec<Value>> {
-        self.total += bytes.len();
+    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.next_id += 1;
+        let id = json!(self.next_id);
+        let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         ensure!(
-            self.total <= MAX_BYTES,
-            "MCP SSE response exceeds size limit"
+            message.to_string().len() <= MAX_BYTES,
+            "MCP request exceeds size limit"
         );
-        self.pending.extend_from_slice(bytes);
-        let mut events = Vec::new();
-        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<_> = self.pending.drain(..=end).collect();
-            let line = std::str::from_utf8(&line)
-                .context("invalid SSE UTF-8")?
-                .trim_end_matches(['\r', '\n']);
-            if line.is_empty() {
-                if !self.data.is_empty() {
-                    events.push(
-                        serde_json::from_str(&self.data.join("\n"))
-                            .context("invalid MCP SSE JSON")?,
-                    );
-                    self.data.clear();
-                }
-            } else if let Some(data) = line.strip_prefix("data:") {
-                self.data
-                    .push(data.strip_prefix(' ').unwrap_or(data).to_owned());
-            }
-        }
-        Ok(events)
+        let response = self.post(&message).await?;
+        stream::read(self, response, &id).await
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod client_metadata;
+    mod recovery;
+
     use super::*;
     #[cfg(unix)]
     use crate::test_support::drain_bounded;
@@ -2755,14 +2779,7 @@ mod tests {
         for (case, invalid, step_up) in [("invalid", true, false), ("step-up", false, true)] {
             let mut headers = HeaderMap::new();
             headers.insert("x-case", case.parse().unwrap());
-            let mut rpc = HttpRpc {
-                client: http::client().unwrap(),
-                url: format!("{base}/mcp"),
-                headers,
-                session: None,
-                version: None,
-                next_id: 0,
-            };
+            let mut rpc = HttpRpc::new(format!("{base}/mcp"), headers).unwrap();
             let error = rpc.request("tools/list", json!({})).await.unwrap_err();
             let failure = error.downcast_ref::<McpHttpAuthorizationFailure>().unwrap();
             assert_eq!(failure.invalid_token(), invalid);
@@ -4418,7 +4435,21 @@ mod tests {
 
     #[tokio::test]
     async fn http_session_paginated_discovery_call_and_shutdown() {
-        let peer = HttpFixture::new(vec![initialized(),Reply::json(json!({})),Reply::rpc(json!({"tools":[tool("file_read")],"nextCursor":"p2"})),Reply::sse(json!({"tools":[tool("second")]})),Reply::sse(json!({"content":[{"type":"text","text":"called"}],"structuredContent":{"value":42}})),Reply::json(json!({}))]).await;
+        fn primed(result: Value) -> Reply {
+            let mut reply = Reply::sse(result);
+            reply.body.insert_str(0, "id: prime\ndata:\n\n");
+            reply
+        }
+        let mut initialize = primed(json!({"protocolVersion":VERSION,"capabilities":{"tools":{}}}));
+        initialize.session = true;
+        let peer = HttpFixture::new(vec![
+            initialize,
+            Reply::json(json!({})),
+            Reply::rpc(json!({"tools":[tool("file_read")],"nextCursor":"p2"})),
+            primed(json!({"tools":[tool("second")]})),
+            primed(json!({"content":[{"type":"text","text":"called"}],"structuredContent":{"value":42}})),
+            Reply::json(json!({})),
+        ]).await;
         let root = tempfile::tempdir().unwrap();
         let hosts = McpHosts::new(root.path(), &http_config(&peer.url)).unwrap();
         let specs = hosts.specs().await.unwrap();
@@ -4437,7 +4468,7 @@ mod tests {
         let requests = peer.requests.lock().await;
         assert_eq!(requests[0].body["params"]["protocolVersion"], VERSION);
         assert_eq!(requests[1].body["method"], "notifications/initialized");
-        assert_eq!(requests[1].headers["mcp-session-id"], "fixture-session");
+        assert_eq!(requests[1].headers["mcp-session-id"], "fixture-session-1");
         assert_eq!(requests[2].headers["mcp-protocol-version"], VERSION);
         assert_eq!(requests[3].body["params"]["cursor"], "p2");
         assert_eq!(requests[4].body["params"]["name"], "file_read");
@@ -5665,25 +5696,6 @@ mod tests {
         );
         hosts.shutdown().await.unwrap();
         assert!(script.conversations().iter().all(Vec::is_empty));
-    }
-
-    #[test]
-    fn sse_parses_fragmented_crlf_multiline_and_bounds_malformed_streams() {
-        let mut parser = Sse::default();
-        assert!(
-            parser
-                .push(b": hello\r\ndata: {\r\ndata: \"id\": 1,\r\ndata: \"result\":")
-                .unwrap()
-                .is_empty()
-        );
-        let values = parser.push(b" {}\r\ndata: }\r\n\r\n").unwrap();
-        assert_eq!(
-            values,
-            json!([{ "id":1,"result":{} }]).as_array().unwrap().clone()
-        );
-        assert!(Sse::default().push(b"data: invalid\n\n").is_err());
-        assert!(Sse::default().push(&[255, b'\n']).is_err());
-        assert!(Sse::default().push(&vec![b'a'; MAX_BYTES + 1]).is_err());
     }
 
     #[tokio::test]

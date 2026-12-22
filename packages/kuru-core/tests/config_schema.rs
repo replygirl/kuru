@@ -372,6 +372,7 @@ fn mcp_catalog_controls_keep_native_and_schema_validation_in_parity() {
     for text in [
         "[mcp.local]\ncommand='runner'\nheader_env={Authorization='MCP_AUTH'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Host='MCP_HOST'}",
+        "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={'Last-Event-ID'='MCP_CURSOR'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={'bad name'='MCP_AUTH'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Authorization='BAD-NAME'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nallow_tools=['bad[set]']",
@@ -404,6 +405,7 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
     for text in [
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={X-Tenant='MCP_TENANT'}\n[mcp.remote.oauth]\nenabled=true\nclient_id='kuru'\nclient_secret_env='MCP_SECRET'\nscopes=['files:read']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test/kuru.json'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://Client.example.test:443/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Authorization='MCP_AUTH'}\n[mcp.remote.oauth]\nenabled=false",
     ] {
@@ -419,12 +421,26 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_id='a'\nclient_metadata_url='https://client.example.test/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_secret_env='MCP_SECRET'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='http://client.example.test/kuru.json'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test/'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test?doc=/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nscopes=['same','same']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nscopes=['bad scope']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nrefresh_token='secret'",
     ] {
         assert!(!validator.is_valid(&json_from_toml(text)), "schema: {text}");
         assert!(parse_config(text).is_err(), "parser: {text}");
+    }
+
+    // The native OAuth credential format limits client IDs to 2048 bytes.
+    for bytes in [2048, 2049] {
+        let prefix = "https://client.example.test/";
+        let url = format!("{prefix}{}", "x".repeat(bytes - prefix.len()));
+        let text = format!(
+            "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='{url}'"
+        );
+        assert_eq!(validator.is_valid(&json_from_toml(&text)), bytes == 2048);
+        assert_eq!(parse_config(&text).is_ok(), bytes == 2048);
     }
 
     let too_many = (0..65)

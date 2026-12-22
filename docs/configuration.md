@@ -638,6 +638,12 @@ Resolved values are limited to 16 KiB each and 64 KiB across one server.
 Resolved values stay out of configuration, status, diagnostics, and discovery
 cache records.
 
+Leave `Last-Event-ID` out of `header_env`. Kuru sets it when resuming an
+interrupted Streamable HTTP response by GET, using the same endpoint and
+headers. A session-bound HTTP 404 triggers one new session and a fresh tool
+listing. An expired tool call still fails and is never replayed. See the
+[MCP protocol](protocols.md#mcp) for limits and cancellation.
+
 Enabled OAuth aliases require HTTPS and one configured `client_id`, one
 `client_metadata_url`, or advertised dynamic registration. Configured scopes are
 a ceiling over challenge/metadata authority. OAuth rejects static
@@ -646,6 +652,16 @@ headers are sent only to the protected resource. Alias credentials are
 generation-bound native secret-store records with no plaintext fallback. Browser
 and advertised device login, redacted status, and local deletion are exposed by
 the `mcp` command family; remote revocation is a separate reported outcome.
+
+To use a public metadata client, replace `client_id` in the example with
+`client_metadata_url = "https://client.example.com/kuru.json"` and omit
+`client_secret_env`. Supply a non-root HTTPS document path with a URL of at
+most 2048 bytes. Host a JSON document listing `client_name`, `client_id` equal
+to that exact URL and `redirect_uris` including
+`http://127.0.0.1/oauth/callback`. Kuru chooses a loopback port for each
+browser login. The issuer must allow this port to vary and advertise
+`client_id_metadata_document_supported`. Without that advertisement, Kuru
+refuses login before authorization, even if dynamic registration is available.
 
 Servers default to `enabled = true`. A disabled server is reported without
 resolving its headers, starting its process, connecting, or loading cached tools.

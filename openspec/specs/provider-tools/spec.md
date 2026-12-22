@@ -549,9 +549,12 @@ semantics MUST remain unchanged.
 
 ### Requirement: Alias-local MCP availability
 
-MCP discovery SHALL validate and publish each configured server alias as one complete unit. A start, initialization, catalog transport, pagination, size, or schema failure MUST mark only that alias unavailable, omit all of its tools from the returned catalog, and report a fixed alias-specific status while built-in tools and completely validated healthy aliases remain usable. Previously known routes for an unavailable alias MUST reject without dispatch until a later explicit catalog operation completely validates and republishes that alias.
+MCP discovery SHALL validate and publish each configured server alias as one complete unit. Initialization, every catalog page, tool calls, close, and alias-state publication MUST be serialized as logical operations per alias without serializing independent aliases. A failed or cancelled call MUST NOT be automatically resent. A session-bound HTTP 404 MAY restore availability only through fresh, completely validated discovery.
 
-Initialization, every catalog page, tool calls, close, and alias-state publication MUST be serialized as logical operations per alias without serializing independent aliases. A call transport or protocol failure after possible dispatch, including caller cancellation, MUST make that alias unavailable and MUST NOT automatically resend the call. An MCP `isError=true` response MUST remain a projected application result and MUST NOT degrade a healthy session.
+#### Scenario: Alias discovery or dispatch fails
+
+- **WHEN** an alias encounters a start, initialization, catalog transport, pagination, size or schema failure or a call transport or protocol failure after possible dispatch, including caller cancellation
+- **THEN** Kuru MUST mark only that alias unavailable, omit its live tools, report fixed alias-specific status and reject use of its previous routes until a complete catalog operation validates and republishes that alias
 
 #### Scenario: One failed alias does not abort the turn
 
@@ -565,13 +568,23 @@ Initialization, every catalog page, tool calls, close, and alias-state publicati
 
 #### Scenario: Ambiguous call is not replayed
 
-- **WHEN** a server receives a tool call and the response fails or the caller disappears before completion
+- **WHEN** a server receives a tool call and the response fails without recoverable session expiration or the caller disappears before completion
 - **THEN** Kuru sends that call at most once, marks the alias unavailable, and rejects another call on its prior route without network or stdin dispatch until explicit successful rediscovery
 
 #### Scenario: Application error keeps the alias healthy
 
 - **WHEN** a server completes a tool call with `isError=true`
-- **THEN** Kuru returns its recognizable-secret-projected useful content and later calls may use the same healthy session
+- **THEN** Kuru MUST keep the session healthy and return its recognizable-secret-projected useful content and later calls may use the same healthy session
+
+#### Scenario: Expired listing or call
+
+- **WHEN** a request carrying an MCP session ID receives HTTP 404
+- **THEN** Kuru abandons that ID, initializes at most one fresh session without it and restarts the entire filtered listing before publishing routes. A failed call stays failed and later calls can use only newly validated routes.
+
+#### Scenario: Replacement session refused
+
+- **WHEN** initialization or listing fails during session replacement
+- **THEN** the alias stays unavailable, the previous routes cannot dispatch and other aliases remain usable
 
 ### Requirement: Owned MCP stderr diagnostics
 
@@ -945,3 +958,22 @@ An admitted shell call MAY expose a separately bounded partial preview consistin
 #### Scenario: Incomplete timeout diagnostic
 - **WHEN** timeout cleanup has not observed stderr EOF
 - **THEN** the operational diagnostic retains its existing pending-EOF contract even when a separate safe partial card preview exists.
+
+### Requirement: Request-scoped MCP event stream recovery
+
+Kuru SHALL accept empty priming events and resume an interrupted Streamable HTTP response by GET to the same endpoint with the latest committed `Last-Event-ID`, authorization, static, session and version headers. Kuru MUST NOT follow redirects, repeat the originating POST or increase the response byte limit across reconnects. Retry waits MUST honor server milliseconds, remain cancellable and stop after three consecutive GETs without cursor progress.
+
+#### Scenario: Primed tool response disconnects
+
+- **WHEN** a server disconnects after a completed event ID and before the matching response
+- **THEN** Kuru waits only the requested retry interval, resumes with the committed cursor, answers server requests as before, and returns the matching result after exactly one tool POST
+
+#### Scenario: Cursor cannot advance
+
+- **WHEN** the stream ends without a usable cursor, exhausts resume attempts, exceeds the shared byte limit or is cancelled
+- **THEN** recovery ends with no further request and no replay of the originating operation
+
+#### Scenario: The endpoint replays earlier events
+
+- **WHEN** a resumed body ends at a cursor already used for this response, even after several intermediate events
+- **THEN** Kuru counts that GET toward the stall limit and resets the count only for a previously unused resume cursor
