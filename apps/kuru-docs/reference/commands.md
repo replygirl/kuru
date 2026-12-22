@@ -6,7 +6,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 
 | Key                                              | Action                                                                           |
 | ------------------------------------------------ | -------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd>                                 | Send while idle, queue while busy or select the highlighted picker item          |
+| <kbd>Enter</kbd> (↵)                             | Send while idle, queue while busy or accept a selection                          |
 | <kbd>F9</kbd> during work                        | Queue the draft                                                                  |
 | <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>       | Select the next / previous queued entry                                          |
 | <kbd>Alt</kbd>+<kbd>D</kbd>                      | Discard the selected entry                                                       |
@@ -24,13 +24,13 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>F3</kbd>                                    | Choose reasoning effort                                                          |
 | <kbd>F4</kbd>                                    | Choose a framework                                                               |
 | Type or paste in a picker                        | Filter its choices                                                               |
-| <kbd>Escape</kbd>                                | Close a picker or cancel active work                                             |
+| <kbd>Escape</kbd>                                | Close suggestions or a picker, then cancel active work                           |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd>                     | Cancel work; quit while idle                                                     |
 | <kbd>Page Up</kbd> / <kbd>Page Down</kbd>        | Read older/newer public transcript pages; return to the tail at the newest edge  |
 | Mouse wheel                                      | Scroll the public transcript (enabled by default)                                |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd>                     | Find literal, case-sensitive text in the saved public transcript                 |
 | <kbd>Enter</kbd> / <kbd>Escape</kbd> in find     | Visit the next match / restore the previous reading position                     |
-| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Cycle matching slash-command names before the first argument                     |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Fill and cycle command names or local argument values                            |
 
 Prompt history is bounded and held only in memory for the current run. It is
 separate from durable conversation history and is grouped by session. Pasted
@@ -93,7 +93,7 @@ stack and displays a sanitized session suffix. Other terminals keep their title.
 | `/new`                                       | Start another session using current shared project memory                                |
 | `/sessions`                                  | Open the session picker for resume, rename, remove, restore and fork                     |
 | `/resume SESSION_ID`                         | Resume one exact active session                                                          |
-| `/export [PATH]`                             | Export this public session as Markdown                                                   |
+| `/export PATH`                               | Export this public session as Markdown                                                   |
 | `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally  |
 | `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally |
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                |
@@ -127,7 +127,19 @@ Model, effort, and framework selections made here are [saved for the project](./
 
 Ctrl-C cancels an active headless run and waits for its operation and memory cleanup. Confirmed compaction notices remain on stderr. Plain/final JSON output begins after a completed turn; opt-in stream JSON can already contain public progress. Interrupting output never undoes a completed turn.
 
-Tab completes only the leading command name and leaves its arguments unchanged. `/clear` affects only the current terminal view: stored conversation, usage, and session identity remain available, including after resume. `/status` uses the local session snapshot, includes the escaped memory directory, and makes no provider request. Local output such as `/help` stays where it appeared as later turns complete.
+Type `/` to see commands, usage and descriptions. Search ignores case and
+hyphens. Exact names come first, then prefixes, later words in names and words
+in descriptions. During work, each command shows whether it runs now, queues
+or is refused. Browsing and filling suggestions use only local information.
+
+Up and Down move the highlight. Tab completes just the command name. Enter
+runs the selected command or waits for missing arguments. Description matches
+start unselected. To quit, remove or reverse stored work, move onto the command
+or type its full name. After a space, Tab or Enter on a value you highlighted
+fills just that argument. Without a selection Enter submits your draft as
+written. Escape closes the list without editing or cancelling.
+
+`/clear` clears this terminal view. Stored conversation, usage and session identity remain available after resume. `/status` uses the local session snapshot, includes the escaped memory directory, and makes no provider request. Local output such as `/help` stays where it appeared as later turns complete.
 
 Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/NAME.md` under Kuru's user configuration directory. A file needs YAML `name` and `description` frontmatter followed by a nonempty Markdown prompt. `/NAME` sends the captured prompt as a normal turn; optional arguments are separately labeled literal text. It never runs a shell command. Built-in names win collisions, followed by project and user entries. After workspace trust, `/help` and Tab show only effective commands. Project entries join the complete base authority manifest; see [skills and custom prompts](./configuration#skills-and-custom-prompts).
 

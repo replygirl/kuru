@@ -60,7 +60,7 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
         .into_response()
 }
 
-async fn start(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
+async fn launch(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
     let (tx, rx) = mpsc::channel(8);
     let router = Router::new()
         .route(
@@ -93,18 +93,18 @@ async fn start(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, 
         config.to_str().context("fixture path")?,
     ];
     #[cfg(unix)]
-    let mut terminal = {
+    let terminal = {
         let mut command = sandbox.command("responses");
         command
             .args(args)
             .env("KURU_QUEUE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 34, 100)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal
     };
     #[cfg(windows)]
-    let mut terminal = {
+    let terminal = {
         let mut terminal = sandbox.start(
             "native-queue",
             "app",
@@ -113,9 +113,14 @@ async fn start(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, 
             "responses",
             &[("KURU_QUEUE_KEY", "fixture")],
         )?;
-        terminal.frame_text(&["enter send"], sandbox.startup)?;
+        terminal.frame_text(&["↵ send"], sandbox.startup)?;
         terminal
     };
+    Ok((terminal, rx, server))
+}
+
+async fn start(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
+    let (mut terminal, rx, server) = launch(sandbox).await?;
     terminal.send(b"opening thought\r")?;
     Ok((terminal, rx, server))
 }
@@ -172,6 +177,10 @@ fn frame(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
 
 fn quit(terminal: &mut Terminal) -> Result<()> {
     terminal.send(b"/quit\r")?;
+    finish(terminal)
+}
+
+fn finish(terminal: &mut Terminal) -> Result<()> {
     #[cfg(unix)]
     {
         terminal.wait_exit(EXIT)?;
@@ -181,6 +190,9 @@ fn quit(terminal: &mut Terminal) -> Result<()> {
     assert_eq!(terminal.finish(EXIT)?["status"], 0);
     Ok(())
 }
+
+#[path = "palette.rs"]
+mod palette;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -> Result<()> {
@@ -228,7 +240,7 @@ async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -
         frame(&mut terminal, &["FIRST_DONE", "F9 queue"])?;
         ensure!(!terminal.screen().contains("Queued "));
         last.send(Some("LAST_DONE")).unwrap();
-        frame(&mut terminal, &["LAST_DONE", "enter send"])?;
+        frame(&mut terminal, &["LAST_DONE", "↵ send"])?;
         ensure!(!terminal.screen().contains("DISCARD_THIS"));
         quit(&mut terminal)?;
         ensure!(requests.is_empty());
@@ -269,10 +281,7 @@ async fn queue_reviews_once_for_each_dispatch_even_with_the_same_file_scope() ->
         terminal.send(b"4")?;
         let denied = next(&mut terminal, &mut requests, "next write", "fixture")?;
         denied.send(Some("DENIED_DONE")).unwrap();
-        frame(
-            &mut terminal,
-            &["DENIED_DONE", "remaining draft", "enter send"],
-        )?;
+        frame(&mut terminal, &["DENIED_DONE", "remaining draft", "↵ send"])?;
         assert_eq!(std::fs::read_to_string(&file)?, "first");
         terminal.send(b"\x03")?;
         terminal.wait_exit(EXIT)?;
@@ -317,13 +326,13 @@ async fn queued_edits_rejoin_at_the_tail_and_draining_preserves_the_live_paste()
             "fixture",
         )?;
         edited.send(Some("EDIT_DONE")).unwrap();
-        frame(&mut terminal, &["EDIT_DONE", "lines]xy", "enter send"])?;
+        frame(&mut terminal, &["EDIT_DONE", "lines]xy", "↵ send"])?;
         terminal.send(b"-")?;
         frame(&mut terminal, &["lines]x-y"])?;
         terminal.send(b"\r")?;
         let live = next(&mut terminal, &mut requests, "a\nb\nc\ndx-y", "fixture")?;
         live.send(Some("LIVE_DONE")).unwrap();
-        frame(&mut terminal, &["LIVE_DONE", "enter send"])?;
+        frame(&mut terminal, &["LIVE_DONE", "↵ send"])?;
         quit(&mut terminal)?;
         ensure!(requests.is_empty());
         Ok(())
@@ -357,7 +366,7 @@ async fn queue_returns_unsent_drafts_and_withdraws_commands_on_cancel_and_failur
                     "one",
                     "two",
                     "live",
-                    "enter send",
+                    "↵ send",
                 ],
             )?;
             ensure!(!terminal.screen().contains("Queued "));
@@ -365,7 +374,7 @@ async fn queue_returns_unsent_drafts_and_withdraws_commands_on_cancel_and_failur
             terminal.send(b"\r")?;
             let restored = next(&mut terminal, &mut requests, "one\ntwo\nlive", "fixture")?;
             restored.send(Some("RETURN_DONE")).unwrap();
-            frame(&mut terminal, &["RETURN_DONE", "enter send"])?;
+            frame(&mut terminal, &["RETURN_DONE", "↵ send"])?;
             quit(&mut terminal)?;
             ensure!(requests.is_empty());
         }

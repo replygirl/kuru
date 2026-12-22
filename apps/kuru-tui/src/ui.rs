@@ -55,6 +55,8 @@ use crate::{
 
 mod ansi16;
 mod composer;
+mod palette;
+use palette::CommandCompletion;
 mod queue;
 mod render;
 #[cfg(test)]
@@ -92,14 +94,6 @@ pub struct InstructionPrompt {
     pub display: String,
     pub persistent_allowed: bool,
     pub scroll: u16,
-}
-
-#[derive(Debug, Clone)]
-struct CommandCompletion {
-    original_prefix: String,
-    matches: Vec<String>,
-    selected: usize,
-    rendered: String,
 }
 
 type SavedDraft = (String, usize, composer::PasteChips);
@@ -552,7 +546,7 @@ impl View {
                 selected,
                 ..
             }) => Some(format!(
-                "reverse search ‘{}’ · {}/{} · enter use esc draft",
+                "reverse search ‘{}’ · {}/{} · ↵ use esc draft",
                 query.chars().take(24).collect::<String>(),
                 usize::from(!choices.is_empty()) + selected,
                 choices.len()
@@ -769,59 +763,6 @@ impl View {
         )
     }
 
-    fn complete_command(&mut self, backwards: bool) {
-        if self.busy || !self.input.starts_with('/') {
-            self.command_completion = None;
-            return;
-        }
-        let token_end = self
-            .input
-            .find(char::is_whitespace)
-            .unwrap_or(self.input.len());
-        if self.cursor > token_end {
-            self.command_completion = None;
-            return;
-        }
-        let completion = self
-            .command_completion
-            .take()
-            .filter(|previous| previous.rendered == self.input);
-        let (original_prefix, matches, selected) = if let Some(previous) = completion {
-            let selected = if backwards {
-                (previous.selected + previous.matches.len() - 1) % previous.matches.len()
-            } else {
-                (previous.selected + 1) % previous.matches.len()
-            };
-            (previous.original_prefix, previous.matches, selected)
-        } else {
-            let prefix = self.input[..self.cursor].to_owned();
-            let matches = self.command_registry.names_matching(&prefix);
-            if matches.is_empty() {
-                return;
-            }
-            let selected = if backwards { matches.len() - 1 } else { 0 };
-            (prefix, matches, selected)
-        };
-        let completed_len = self
-            .input
-            .len()
-            .saturating_sub(token_end)
-            .saturating_add(matches[selected].len());
-        if completed_len > composer::DRAFT_BYTE_LIMIT {
-            self.notify("Draft is at its 128 KiB limit");
-            return;
-        }
-        if !self.edit_range(0, token_end, &matches[selected]) {
-            return;
-        }
-        self.command_completion = Some(CommandCompletion {
-            original_prefix,
-            matches,
-            selected,
-            rendered: self.input.clone(),
-        });
-    }
-
     pub fn apply_runtime(&mut self, runtime: RuntimeSnapshot) {
         self.turns = runtime.turns;
         self.mode = runtime.mode;
@@ -839,6 +780,13 @@ impl View {
         });
         if roster_changed {
             self.relabel_transcript();
+        }
+        if self
+            .command_completion
+            .as_ref()
+            .is_some_and(CommandCompletion::values)
+        {
+            self.refresh_palette();
         }
     }
 
@@ -865,10 +813,10 @@ impl View {
         }
     }
 
-    pub fn options(&self) -> Vec<String> {
-        let options: Vec<String> = match self.picker {
-            Some(Picker::Models) => self.models.iter().map(|m| m.id.clone()).collect(),
-            Some(Picker::Efforts) => {
+    fn picker_choices(&self, picker: Picker) -> Vec<String> {
+        match picker {
+            Picker::Models => self.models.iter().map(|m| m.id.clone()).collect(),
+            Picker::Efforts => {
                 let mut efforts = vec!["default".to_owned()];
                 if let Some(model) = self.models.iter().find(|m| m.id == self.model) {
                     efforts.extend(
@@ -881,20 +829,22 @@ impl View {
                 }
                 efforts
             }
-            Some(Picker::Modes) => ["ifs", "polyvagal", "freudian", "jungian"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            Some(Picker::Sessions) => self.sessions.iter().map(session_picker_label).collect(),
-            Some(Picker::SessionBoundaries) => self
+            Picker::Modes => Mode::ALL.into_iter().map(|mode| mode.to_string()).collect(),
+            Picker::Sessions => self.sessions.iter().map(session_picker_label).collect(),
+            Picker::SessionBoundaries => self
                 .session_boundaries
                 .iter()
                 .map(|boundary| boundary.label.clone())
                 .collect(),
-            None => vec![],
+        }
+    }
+
+    pub fn options(&self) -> Vec<String> {
+        let Some(picker) = self.picker else {
+            return Vec::new();
         };
         let query = self.query.to_lowercase();
-        options
+        self.picker_choices(picker)
             .into_iter()
             .filter(|option| option.to_lowercase().contains(&query))
             .collect()
@@ -1476,7 +1426,11 @@ impl View {
             self.status = "Session rename cancelled".into();
             return None;
         }
+        if self.palette_key(key) {
+            return None;
+        }
         if self.permission_prompt.is_none() && self.handle_recall_key(key) {
+            self.command_completion = None;
             return None;
         }
         if self.recall.is_none()
@@ -1552,13 +1506,10 @@ impl View {
             }
             return None;
         }
-        if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            self.command_completion = None;
-        }
         self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
+        let old_cursor = self.cursor;
+        let old_len = self.input.len();
         match key.code {
-            KeyCode::Tab if !self.busy => self.complete_command(false),
-            KeyCode::BackTab if !self.busy => self.complete_command(true),
             KeyCode::F(5) if !self.busy => return Some("/permissions".into()),
             KeyCode::F(6) if self.permission_prompt.is_none() && self.recall.is_none() => {
                 self.select_tool_card();
@@ -1660,6 +1611,9 @@ impl View {
             _ => {}
         }
         self.cursor = self.paste_chips.snap_cursor(&self.input, self.cursor);
+        if old_cursor != self.cursor || old_len != self.input.len() {
+            self.refresh_palette();
+        }
         None
     }
 
@@ -1692,6 +1646,7 @@ impl View {
             self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
             let start = self.cursor;
             if self.edit_range(start, start, text) {
+                self.refresh_palette();
                 let large =
                     text.len() >= 512 || text.bytes().filter(|byte| *byte == b'\n').count() >= 3;
                 if large && !self.paste_chips.add_paste(start, text) {
@@ -5304,6 +5259,115 @@ mod tests {
     }
 
     #[test]
+    fn palette_uses_the_local_picker_values_and_replaces_only_the_active_argument() {
+        for (draft, filled) in [
+            ("/mode   ju", "/mode   jungian"),
+            ("/model d", "/model demo"),
+            ("/effort h", "/effort high"),
+            ("/focus au", "/focus auto"),
+        ] {
+            let mut view = fixture();
+            view.paste(&format!("{draft}zzz  猫 after"));
+            view.cursor = draft.len();
+            view.refresh_palette();
+            let before = view.input.clone();
+            assert_eq!(view.key(key(KeyCode::Down)), None);
+            assert_eq!(view.input, before);
+            assert_eq!(view.key(key(KeyCode::Enter)), None);
+            assert_eq!(view.input, format!("{filled}  猫 after"));
+            assert_eq!(view.cursor, filled.len());
+            assert_eq!(view.key(key(KeyCode::Esc)), None);
+            assert!(view.palette().is_none());
+            assert_eq!(view.input, format!("{filled}  猫 after"));
+        }
+        let mut view = fixture();
+        view.paste("/memory ");
+        let part = view.parts[0].0.clone();
+        assert_eq!(view.key(key(KeyCode::Tab)), None);
+        assert_eq!(view.input, format!("/memory {part}"));
+        assert_eq!(
+            view.key(key(KeyCode::Enter)),
+            Some(format!("/memory {part}"))
+        );
+        view.paste("/mode unlisted");
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/mode unlisted")
+        );
+    }
+
+    #[test]
+    fn palette_requires_deliberate_selection_and_keeps_other_surfaces_in_charge() {
+        let mut view = fixture();
+        view.paste("/mo");
+        view.key(key(KeyCode::Down));
+        assert_eq!(view.input, "/mo");
+        view.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/model"));
+        view.paste("/undo-d");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/undo-dream");
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/undo-dream")
+        );
+        view.paste("/qu");
+        view.key(key(KeyCode::Down));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/quit"));
+        view.paste("/expo");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/export ");
+        assert_eq!(view.palette().unwrap().hint, "PATH");
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/export "));
+        view.record_submitted_prompt("plain-session", "/sta");
+        view.key(key(KeyCode::Up));
+        assert_eq!(view.input, "/sta");
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Char('t')));
+        assert!(view.palette().is_some());
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/status"));
+    }
+
+    #[test]
+    fn palette_scrolls_every_command_in_monochrome_and_obeys_the_shared_draft_limit() {
+        let mut view = fixture();
+        view.theme = Theme::new(&UiConfig::default(), ColorDepth::None);
+        view.busy = true;
+        view.paste("/");
+        for command in commands::BUILT_INS {
+            view.key(key(KeyCode::Down));
+            let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+            terminal.draw(|frame| draw(frame, &view)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen = buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            let policy = match view.command_registry.while_busy(command.name) {
+                commands::BusyAction::Now => "now",
+                commands::BusyAction::Queue => "queue",
+                commands::BusyAction::Refuse(_) => "refused",
+            };
+            assert!(
+                screen.contains(&format!("› {policy} {}", command.name)),
+                "{screen}"
+            );
+            assert_eq!(view.input, "/");
+        }
+        view.key(key(KeyCode::Esc));
+        view.key(key(KeyCode::Backspace));
+        view.paste(&"a".repeat(composer::DRAFT_BYTE_LIMIT - 5));
+        view.key(key(KeyCode::Enter));
+        view.paste("/qu");
+        assert_eq!(view.key(key(KeyCode::Tab)), None);
+        assert_eq!(view.input, "/qu");
+        assert_eq!(view.queue.len(), 1);
+    }
+
+    #[test]
     fn slash_completion_cycles_names_without_touching_arguments_or_modal_input() {
         let mut view = fixture();
         view.input = "/mem".into();
@@ -6832,7 +6896,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect::<String>();
         assert!(text.contains("Models"));
-        assert!(text.contains("Enter selects"));
+        assert!(text.contains("↵ selects"));
     }
 
     #[test]

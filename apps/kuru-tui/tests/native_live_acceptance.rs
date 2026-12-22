@@ -588,7 +588,7 @@ fn native_live_acceptance() -> Result<()> {
         DEADLINE,
         |terminal| Ok(String::from_utf8_lossy(&terminal.output).contains("LIVE_REPLAY_READY")),
     )?;
-    terminal.wait_composer_frame(&["SYNTHETIC_ACCEPTED", "enter send"], DEADLINE)?;
+    terminal.wait_composer_frame(&["SYNTHETIC_ACCEPTED", "↵ send"], DEADLINE)?;
     terminal.send(b"/quit\r")?;
     terminal.wait_exit(DEADLINE)?;
     terminal.assert_restored()?;
