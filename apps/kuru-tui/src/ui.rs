@@ -2063,7 +2063,12 @@ async fn append_missing_interruption_markers(harness: &Harness, view: &mut View)
     let displayed = view
         .transcript
         .iter()
-        .filter(|(speaker, body)| speaker == "kuru" && body == INTERRUPTION_TEXT)
+        .zip(&view.transcript.items)
+        .filter(|((speaker, body), item)| {
+            item.origin == transcript::Origin::Notice
+                && speaker == "kuru"
+                && body == INTERRUPTION_TEXT
+        })
         .count();
     let durable = harness
         .history()
