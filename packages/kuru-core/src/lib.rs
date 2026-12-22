@@ -22,8 +22,8 @@ pub use config::{
     ConfigDisplayBounds, ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot, HookCommand,
     HookEvent, InvocationOverrides, LifecycleHooks, ManifestDigest, McpConfig, McpOAuthConfig,
     MemoryConfig, ModelPreference, ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay,
-    SafeManifest, SafeSource, SelectionOverrides, UiConfig, UiThemeName, UpdateConfig,
-    load_instructions,
+    SafeManifest, SafeSource, SelectionOverrides, ToolHookMatcher, UiConfig, UiThemeName,
+    UpdateConfig, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,
@@ -33,6 +33,7 @@ pub use context::{
 };
 pub use framework::{
     Framework, Mode, Part, Relationship, RelationshipKind, canonical_peer_instruction,
+    screen_dream_addition,
 };
 pub use model_catalog::{
     ModelCatalog, ModelRoute, TokenizerEncoding, advertised_metadata, enrich_model,
