@@ -55,6 +55,7 @@ use crate::{
 
 mod ansi16;
 mod composer;
+mod mentions;
 mod palette;
 use palette::CommandCompletion;
 mod queue;
@@ -256,6 +257,7 @@ pub struct View {
     pub input: String,
     pub cursor: usize,
     command_completion: Option<CommandCompletion>,
+    mentions: Option<mentions::Picker>,
     command_registry: Arc<commands::Registry>,
     saved_input: Option<SavedDraft>,
     queue: queue::Queue,
@@ -578,6 +580,7 @@ impl View {
             input: String::new(),
             cursor: 0,
             command_completion: None,
+            mentions: None,
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
             queue: queue::Queue::default(),
@@ -1190,6 +1193,7 @@ impl View {
             return None;
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.mentions = None;
             return Some(if self.busy { "/cancel" } else { "/quit" }.into());
         }
         if let Some(prompt) = &mut self.instruction_prompt {
@@ -1426,7 +1430,7 @@ impl View {
             self.status = "Session rename cancelled".into();
             return None;
         }
-        if self.palette_key(key) {
+        if self.mention_key(key) || self.palette_key(key) {
             return None;
         }
         if self.permission_prompt.is_none() && self.handle_recall_key(key) {
@@ -1612,6 +1616,7 @@ impl View {
         }
         self.cursor = self.paste_chips.snap_cursor(&self.input, self.cursor);
         if old_cursor != self.cursor || old_len != self.input.len() {
+            self.refresh_mentions(key, old_cursor);
             self.refresh_palette();
         }
         None
@@ -1619,6 +1624,7 @@ impl View {
 
     pub fn paste(&mut self, text: &str) {
         self.command_completion = None;
+        self.mentions = None;
         if self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
@@ -2422,6 +2428,7 @@ enum PublicReadKind {
 }
 
 enum LoopWake {
+    Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
     Instruction(Option<InstructionReviewRequest>),
     Context(Result<(), watch::error::RecvError>),
@@ -2987,6 +2994,7 @@ where
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
     let diff_reader = harness.file_checkpoint_diff_reader();
+    let mut scanner = mentions::Scanner::new(harness.mention_source());
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
     let mut diff_tag: Option<tool_cards::DiffResult> = None;
     let mut public_read: Option<JoinHandle<PublicRead>> = None;
@@ -3021,6 +3029,7 @@ where
             cancel_stale_public_read(&mut public_read, &mut public_read_tag,
                 &view.session, &public_source.view, view.transcript_navigation.epoch).await;
             if dirty {
+                scanner.update(&view);
                 view.refresh_tool_cards(tool_feed.snapshot_for_session(&view.session));
                 view.completion_metadata.retain(|id, _| view.transcript.items.iter().any(|item| &item.id == id));
                 while !view.busy && diff_job.is_none()
@@ -3105,6 +3114,7 @@ where
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
                 page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
                 diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
+                names = scanner.next() => LoopWake::Mention(names),
                 wake = next_wake_with_progress(
                     &scheduler,
                     &mut input,
@@ -3177,6 +3187,11 @@ where
                     if view.tool_preview(&id, preview) {
                         preview_paint.mark();
                     }
+                    continue;
+                }
+                LoopWake::Mention(result) => {
+                    view.accept_names(result);
+                    dirty = true;
                     continue;
                 }
                 LoopWake::ToolDiff(result) => {
@@ -3578,6 +3593,7 @@ where
         read.abort();
         let _ = read.await;
     }
+    scanner.finish().await;
     if let Some(job) = diff_job.take() {
         let _ = job.await;
     }
@@ -4681,7 +4697,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> View {
+    pub(super) fn fixture() -> View {
         View::from_initial(
             InitialViewData {
                 transcript: vec![].into(),

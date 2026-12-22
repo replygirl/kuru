@@ -84,8 +84,8 @@ pub use tool_output::is_permission_denied;
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;
 pub use tools::{
-    ActorToolOutcome, ParallelReadAdmission, ParallelReadCancellation, PreparedRead, ToolCatalog,
-    ToolHost, ToolInvocationContext,
+    ActorToolOutcome, MentionListing, MentionSource, ParallelReadAdmission,
+    ParallelReadCancellation, PreparedRead, ToolCatalog, ToolHost, ToolInvocationContext,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.

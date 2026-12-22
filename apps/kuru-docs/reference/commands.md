@@ -44,6 +44,22 @@ Paste chips and whole-block rejection require bracketed-paste events, currently
 received on Unix. Windows receives console keystrokes and cannot identify an
 atomic paste block; review multiline input before sending it.
 
+## Mention a path
+
+Type `@` at the beginning of the draft or after whitespace. Try `@rvbk` to
+find `src/river_bank.rs`. Use the arrow keys to choose a file or directory.
+<kbd>Enter</kbd> or <kbd>Tab</kbd> replaces the query with the relative path.
+Directories end with a slash. Names containing spaces, quotes or non-ASCII
+characters appear in double quotes. <kbd>Escape</kbd> keeps your literal
+text, even during a turn. Bracketed paste stays literal. On Windows a pasted
+`@` can open the picker because the console delivers it as a keystroke.
+
+Hidden entries are included. <kbd>F10</kbd> toggles ignored names. Links,
+private state, protected names and explicit read or list denials stay hidden.
+The picker flags incomplete results. Reopen it for a fresh scan.
+An ask rule allows the name to appear without granting access. Your message
+includes just the path. Reading the file still requires a separate tool call.
+
 ## Work with waiting input
 
 During a turn, compaction or dream, the queue shows numbered previews.
