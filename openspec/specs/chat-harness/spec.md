@@ -500,3 +500,11 @@ Only when the environment variable `KURU_OPEN_MARKERS` is exactly `1`, the relea
 #### Scenario: Marker while waiting
 - **WHEN** a project-ownership wait happens (is observed), even if a later stage replaces the waiting sentence before it is drawn
 - **THEN** exactly one `waiting-ownership` marker is written for that open.
+
+### Requirement: Transcript roles survive display name collisions
+
+The terminal SHALL use the origin of a message to distinguish a peer reply, the person's message and a runtime notice through live display, relabeling and page installation. A peer name MUST NOT select the person's label or notice behavior.
+
+#### Scenario: Historic part named user
+- **WHEN** a saved reply belongs to an existing part named `user`
+- **THEN** the transcript preserves its peer presentation and only the person's message is shown as `you`.
