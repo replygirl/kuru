@@ -56,7 +56,6 @@ use crate::{
     topology_state::{self, MembershipRecord, ReportInventory},
 };
 
-const ABORTED_TURN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long metadata lookups use the fallback catalog after a failed provider
 /// listing before one of them lists again. Each attempt is itself bounded by
 /// the connector's HTTP timeout.
@@ -3217,14 +3216,7 @@ impl Harness {
             {
                 aborted.cancellation.cancel();
             }
-            tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT,
-                join_all(self.actors.values().map(Actor::drain)),
-            )
-            .await
-            .context("owner-loss actor cleanup exceeded 30 seconds")?
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
+            self.drain_cancelled_actors().await?;
             self.tools.hook_host().quiesce().await?;
         }
         self.rebind_main_if_retired().await?;
@@ -4770,6 +4762,16 @@ impl Harness {
         result
     }
 
+    /// Each FIFO acknowledgement follows the worker's cancellation and
+    /// accounting settlement. Underlying operations detect provider and
+    /// memory silence. A lost mailbox is an error at the barrier itself.
+    async fn drain_cancelled_actors(&self) -> Result<()> {
+        for result in join_all(self.actors.values().map(Actor::drain)).await {
+            result?;
+        }
+        Ok(())
+    }
+
     async fn recover_aborted_turn(&mut self) -> Result<()> {
         let aborted = self
             .aborted_turn
@@ -4787,14 +4789,7 @@ impl Harness {
         // It cannot enqueue more Work; each FIFO acknowledgement follows all
         // already enqueued Work and its complete accounting settlement.
         aborted.cancellation.cancel();
-        tokio::time::timeout(
-            ABORTED_TURN_DRAIN_TIMEOUT,
-            join_all(self.actors.values().map(Actor::drain)),
-        )
-        .await
-        .context("aborted turn actor cleanup exceeded 30 seconds")?
-        .into_iter()
-        .collect::<Result<Vec<_>>>()?;
+        self.drain_cancelled_actors().await?;
         self.reconcile_with_refresh(false).await?;
         let key = self.turn_journal_key(&aborted.turn_id);
         let stored = self.memory.get(&key).await?;
@@ -8958,7 +8953,7 @@ mod publication_tests {
             let mut retained = None;
             let mut paused_selection = None;
             let outcome = std::panic::AssertUnwindSafe(tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT.saturating_mul(4), async {
+                kuru_memory::test_support::fixture_deadline(1, 0), async {
                 let memory = MemoryStore::open_managed_observed(
                     options.clone(), project.clone(), executable,
                 ).1.await?;
@@ -9090,7 +9085,7 @@ mod publication_tests {
             let mut opened = Vec::new();
             let mut retained = None;
             let outcome = std::panic::AssertUnwindSafe(tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT.saturating_mul(4), async {
+                kuru_memory::test_support::fixture_deadline(1, 1), async {
                 let memory = MemoryStore::open_managed_observed(
                     options.clone(), project.clone(), executable.clone(),
                 ).1.await?;
@@ -9229,10 +9224,29 @@ mod publication_tests {
                     result = &mut operation => panic!("held provider completed early: {result:?}"),
                 }
             }
-            // The future is dropped while actual provider work is held. The
-            // selection call must settle that work and its old journal before
-            // publishing a different private session.
-            let next = harness.new_session().await.unwrap();
+            // Keep one FIFO barrier pending across the former drain limit.
+            // Selection has already requested cancellation when we advance.
+            let mailbox = harness.actors.values().next().unwrap().tx.clone();
+            let held = mailbox.reserve_many(mailbox.max_capacity()).await.unwrap();
+            let driver = harness.driver.clone();
+            let next = {
+                let selection = harness.new_session();
+                tokio::pin!(selection);
+                tokio::time::pause();
+                let pending = futures::poll!(selection.as_mut()).is_pending();
+                tokio::time::advance(Duration::from_secs(31)).await;
+                let still_pending = futures::poll!(selection.as_mut()).is_pending();
+                tokio::time::resume();
+                assert!(pending && still_pending);
+                assert!(cancellation.is_cancelled());
+                assert_eq!(driver.proof().unwrap().unwrap().session_id, original);
+                drop(held);
+                drop(mailbox);
+                tokio::time::timeout(crate::tests::turn_admission_deadline(), selection)
+                    .await
+                    .expect("selection stalled after releasing the actor barrier")
+                    .unwrap()
+            };
             assert_ne!(next, original);
             assert_eq!(harness.session.id, next);
             assert!(cancellation.is_cancelled());

@@ -75,7 +75,8 @@ pub type MemoryView = MemoryStore;
 // Leave room under the owner's 32-attachment ceiling for other local clients,
 // candidates and exports while allowing concurrent reads within one runtime.
 const MAX_PARALLEL_CLIENT_CONNECTIONS: usize = 16;
-const DREAM_LEASE_WAIT: Duration = Duration::from_secs(660);
+/// Pace retries after a definite refusal. Only actual lease release can
+/// admit the waiter. Each managed exchange retains its reply silence check.
 const DREAM_LEASE_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
@@ -2733,59 +2734,54 @@ impl MemoryStore {
 
     pub async fn acquire_dream_lease(&self) -> Result<DreamLease> {
         match &self.backend {
-            Backend::Local(store) => {
-                let guard = tokio::time::timeout(DREAM_LEASE_WAIT, store.acquire_dream_lease())
-                    .await
-                    .context("dream lease acquisition deadline exceeded")?;
-                Ok(DreamLease {
-                    _backend: DreamLeaseBackend::Local { _guard: guard },
-                })
-            }
+            Backend::Local(store) => Ok(DreamLease {
+                _backend: DreamLeaseBackend::Local {
+                    _guard: store.acquire_dream_lease().await,
+                },
+            }),
             Backend::Remote(remote) => {
                 remote.session.ensure_open()?;
                 ensure!(!remote.read_only, "this memory view is read-only");
-                tokio::time::timeout(DREAM_LEASE_WAIT, async {
-                    // Ownership acquisition must precede exact uncertain-write
-                    // recovery. It does not authorize a mutation or clear that
-                    // view's fence; the dedicated attachment owns only the lease.
-                    let attachment = service::attach_or_start_existing(
-                        &remote.session.options,
-                        &remote.session.project,
-                        &remote.session.executable,
-                        remote.session.factory.store_instance(),
-                    )
-                    .await?;
-                    ensure!(
-                        attachment.store_instance() == remote.session.factory.store_instance(),
-                        "memory store identity changed before dream lease acquisition"
-                    );
-                    let dedicated = RemoteSession::new_view(
-                        attachment,
-                        remote.session.options.clone(),
-                        remote.session.project.clone(),
-                        remote.session.executable.clone(),
-                    )?;
-                    loop {
-                        match dedicated
-                            .call_raw(ServiceCall::TryAcquireDreamLease)
-                            .await?
-                        {
-                            ServiceValue::DreamLease { acquired: true } => {
-                                return Ok(DreamLease {
-                                    _backend: DreamLeaseBackend::Remote { _view: dedicated },
-                                });
-                            }
-                            ServiceValue::DreamLease { acquired: false } => {
-                                #[cfg(any(test, feature = "test-support"))]
-                                remote.session.dream_lease_refused.notify_one();
-                                tokio::time::sleep(DREAM_LEASE_POLL).await;
-                            }
-                            _ => bail!("memory service returned the wrong dream-lease response"),
+                // Ownership acquisition must precede exact uncertain-write
+                // recovery. It does not authorize a mutation or clear that
+                // view's fence; the dedicated attachment owns only the lease.
+                let attachment = service::attach_or_start_existing(
+                    &remote.session.options,
+                    &remote.session.project,
+                    &remote.session.executable,
+                    remote.session.factory.store_instance(),
+                )
+                .await?;
+                ensure!(
+                    attachment.store_instance() == remote.session.factory.store_instance(),
+                    "memory store identity changed before dream lease acquisition"
+                );
+                let dedicated = RemoteSession::new_view(
+                    attachment,
+                    remote.session.options.clone(),
+                    remote.session.project.clone(),
+                    remote.session.executable.clone(),
+                )?;
+                loop {
+                    remote.session.ensure_open()?;
+                    match dedicated
+                        .call_raw(ServiceCall::TryAcquireDreamLease)
+                        .await?
+                    {
+                        ServiceValue::DreamLease { acquired: true } => {
+                            remote.session.ensure_open()?;
+                            return Ok(DreamLease {
+                                _backend: DreamLeaseBackend::Remote { _view: dedicated },
+                            });
                         }
+                        ServiceValue::DreamLease { acquired: false } => {
+                            #[cfg(any(test, feature = "test-support"))]
+                            remote.session.dream_lease_refused.notify_one();
+                            tokio::time::sleep(DREAM_LEASE_POLL).await;
+                        }
+                        _ => bail!("memory service returned the wrong dream-lease response"),
                     }
-                })
-                .await
-                .context("dream lease acquisition deadline exceeded")?
+                }
             }
         }
     }
@@ -8657,6 +8653,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_dream_lease_waits_for_release_beyond_the_old_deadline() -> Result<()> {
+        crate::test_support::closing(async {
+            let memory = MemoryStore::temporary().await?;
+            let held = memory.acquire_dream_lease().await?;
+            let waiting = memory.acquire_dream_lease();
+            tokio::pin!(waiting);
+            tokio::time::pause();
+            let contended = futures::poll!(waiting.as_mut()).is_pending();
+            tokio::time::advance(Duration::from_secs(661)).await;
+            let still_waiting = futures::poll!(waiting.as_mut()).is_pending();
+            tokio::time::resume();
+            ensure!(
+                contended && still_waiting,
+                "contention ended on elapsed time"
+            );
+            drop(held);
+            let acquired = futures::poll!(waiting.as_mut());
+            ensure!(matches!(acquired, std::task::Poll::Ready(Ok(_))));
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn managed_dream_lease_serializes_dreams_without_blocking_ordinary_memory() -> Result<()>
     {
         crate::test_support::warm_runtime_cache().await?;
@@ -8743,12 +8763,10 @@ mod tests {
                             let first = first.clone();
                             async move { first.acquire_dream_lease().await }
                         });
-                        ensure!(
-                            tokio::time::timeout(Duration::from_millis(250), &mut cancelled)
-                                .await
-                                .is_err(),
-                            "the cancellation probe acquired while another dream held the lease"
-                        );
+                        tokio::select! {
+                            refused = first.fixture_wait_for_dream_lease_refusal() => refused?,
+                            _ = &mut cancelled => bail!("the cancellation probe ended before refusal"),
+                        }
                         cancelled.abort();
                         let cancelled = tokio::time::timeout(Duration::from_secs(5), cancelled)
                             .await
@@ -8757,6 +8775,15 @@ mod tests {
                             cancelled.is_err_and(|error| error.is_cancelled()),
                             "the dream-lease acquisition completed instead of being cancelled"
                         );
+                        let closing = open().await?;
+                        let acquiring = closing.acquire_dream_lease();
+                        tokio::pin!(acquiring);
+                        tokio::select! {
+                            refused = closing.fixture_wait_for_dream_lease_refusal() => refused?,
+                            _ = &mut acquiring => bail!("the close probe ended before refusal"),
+                        }
+                        closing.clone().close().await?;
+                        ensure!(acquiring.await.is_err(), "a closed waiter acquired the lease");
                         drop(second_lease);
 
                         let final_lease = tokio::time::timeout(

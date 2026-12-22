@@ -247,12 +247,15 @@ lifecycle authority. A later standalone command starts a successor after
 shutdown completes. The old `memory.service_idle_timeout_secs` setting has no
 effect on this sequence.
 
-A service that a command started waits for that command to attach before it may
-retire, so another client that attaches and detaches first does not end it. If
-the command never attaches, for example because it died first, the service keeps
-serving other clients and exits at its first empty moment once
-`memory.startup_timeout_secs` has passed since it published its endpoint, with a
-warning in its log. A command that starts while the previous service is still
+A new service waits for the command that started it to attach. Other clients can
+come and go during that wait. If the command exits or stops waiting before it
+attaches, its private startup pipe closes. The published service then shuts down
+as soon as all other clients and accepted work have finished. If the command
+stalls or is an older client without a pipe, the service logs a warning and
+retires once empty after `memory.startup_timeout_secs` of silence since it
+published its endpoint.
+
+A command that starts while the previous service is still
 shutting down waits for that shutdown, shows the waiting sentence while it does,
 and then starts or attaches to a successor, within the same timeout; meeting a
 retiring service is not an error in itself. If the shutdown outlasts the timeout, the error says the previous
