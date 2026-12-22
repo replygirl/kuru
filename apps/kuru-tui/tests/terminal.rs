@@ -2386,6 +2386,9 @@ fn real_pty_parallel_activity_tracks_each_same_name_call() -> Result<()> {
     let mut terminal = fixture("parallel-tool-activity")?;
     terminal.wait_composer_frame(&["activity · Calling file_read · 2 active"], READY_TIMEOUT)?;
     terminal.send(b"n")?;
+    // Both frames contain the tool name and a valid cursor trailer. Observe
+    // the count change before checking that the new frame has finished.
+    terminal.wait_text(&["activity · Calling file_read"], &["2 active"])?;
     terminal.wait_composer_frame(&["activity · Calling file_read"], READY_TIMEOUT)?;
     ensure!(
         !terminal.screen().contains("2 active"),
