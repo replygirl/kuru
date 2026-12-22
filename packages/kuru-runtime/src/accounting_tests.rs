@@ -125,6 +125,12 @@ async fn real_dolt_accounts_deliberation_and_speaking_once_across_exact_retry() 
         assert_eq!(first.known_usage.cached_input_tokens, Some(0));
         assert!(!first.component_complete.reasoning_output_tokens);
         assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
+        let metrics = harness.metrics();
+        assert_eq!(
+            metrics.counts(),
+            [("turn", "ok", 1), ("provider_request", "ok", 2)]
+        );
+        let before_replay = metrics.snapshot();
         let retried = harness
             .run_controlled(
                 "hello",
@@ -135,6 +141,7 @@ async fn real_dolt_accounts_deliberation_and_speaking_once_across_exact_retry() 
             .await
             .unwrap();
         assert_eq!(retried.text, output.text);
+        assert_eq!(metrics.snapshot(), before_replay);
         assert_eq!(harness.session_usage().await.unwrap().invocation_count, 2);
         assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
         harness.shutdown(false).await.unwrap();
@@ -241,6 +248,10 @@ async fn provider_failure_keeps_partial_observation_and_unknown_terminal() {
         let usage = harness.session_usage().await.unwrap();
         assert_eq!(usage.invocation_count, 1);
         assert_eq!(usage.incomplete_invocations, 1);
+        assert_eq!(
+            harness.metrics().counts(),
+            [("turn", "error", 1), ("provider_request", "error", 1)]
+        );
         assert_eq!(usage.known_usage.input_tokens, Some(9));
         assert_eq!(usage.known_usage.output_tokens, Some(2));
         assert_eq!(usage.known_usage.cached_input_tokens, None);
@@ -1622,6 +1633,11 @@ async fn compact_failure_cancellation_and_later_operation_keep_exact_usage_and_r
             .unwrap();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains("source sequences (0, 1]"));
+        assert_eq!(harness.metrics().counts(), [
+            ("provider_request", "ok", 1),
+            ("provider_request", "error", 1),
+            ("provider_request", "cancelled", 1),
+        ]);
         let cursor = memory
             .context_summary_cursor(&namespace, &harness.session.id, &namespace)
             .await
@@ -3074,6 +3090,7 @@ async fn fit_retries_same_invocation_with_whole_optional_rows_and_exact_current_
         let context = harness.subscribe_context().borrow().latest.clone().unwrap();
         assert_eq!(context.phase, UsagePhase::Speak);
         assert_eq!(context.omitted_private_rows, 4);
+        assert_eq!(harness.metrics().counts(), [("provider_request", "ok", 1)]);
         assert_eq!(
             memory
                 .history_window(&namespace, 100)

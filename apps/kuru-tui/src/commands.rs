@@ -31,6 +31,7 @@ pub(crate) enum CommandId {
     MemoryHistory,
     MemoryStatus,
     Mcp,
+    Metrics,
     Mode,
     Model,
     New,
@@ -181,6 +182,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/memory-status",
         usage: "/memory-status",
         summary: "Inspect managed memory status",
+    },
+    CommandSpec {
+        id: CommandId::Metrics,
+        name: "/metrics",
+        usage: "/metrics [json]",
+        summary: "Show operation totals for this invocation",
     },
     CommandSpec {
         id: CommandId::Mode,

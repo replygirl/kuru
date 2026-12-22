@@ -5,6 +5,7 @@ mod context_compaction;
 mod dream;
 mod engine;
 mod event;
+mod metrics;
 mod progress;
 pub mod server;
 mod tool_batches;
@@ -23,6 +24,7 @@ pub use event::{
     CompactionNotice, Event, HookObservation, StateReport, ToolObservation, ToolOutcome,
     TurnLimitReason,
 };
+pub use metrics::{OperationMetric, OperationMetrics};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,

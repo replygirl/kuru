@@ -267,6 +267,15 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             usage_before_retry.invocation_count
         )));
         assert!(cost.contains("API-equivalent estimate (not a subscription charge)"));
+        let report = command_text(dispatch(&mut h, &models, "/metrics json").await.unwrap());
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["scope"], "current_harness");
+        assert_eq!(report["metrics"][0]["name"], "turn");
+        assert_eq!(report["metrics"][0]["count"], 1);
+        assert_eq!(
+            command_text(dispatch(&mut h, &models, "/metrics invalid").await.unwrap()),
+            "Usage: /metrics [json]"
+        );
         let history = h.history().await.unwrap();
         let retry = match dispatch(&mut h, &models, "/retry").await.unwrap() {
             DispatchOutcome::Turn(result) => result,

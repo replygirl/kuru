@@ -19,6 +19,8 @@ use crate::tool_cards::ToolCardBinding;
 pub(crate) struct OutstandingCall {
     pub call: ToolCall,
     pub card: Option<ToolCardBinding>,
+    // Kept only in this harness for a receipt recovered after a dropped turn.
+    pub started: Option<tokio::time::Instant>,
     pub effect: Option<Arc<AtomicBool>>,
 }
 
@@ -88,6 +90,7 @@ impl ToolBatches {
                     OutstandingCall {
                         call,
                         card: None,
+                        started: None,
                         effect: None,
                     }
                 })
@@ -102,7 +105,13 @@ impl ToolBatches {
         Ok(marker)
     }
 
-    pub(crate) fn admit(&self, actor: &str, call: &ToolCall, card: Option<ToolCardBinding>) {
+    pub(crate) fn admit(
+        &self,
+        actor: &str,
+        call: &ToolCall,
+        card: Option<ToolCardBinding>,
+        started: tokio::time::Instant,
+    ) {
         let mut batches = self.lock();
         let Some(batch) = batches.get_mut(actor) else {
             return;
@@ -110,6 +119,7 @@ impl ToolBatches {
         let entry = &mut batch.pending[batch.admitted];
         entry.call.name.clone_from(&call.name);
         entry.card = card;
+        entry.started = Some(started);
         batch.admitted += 1;
     }
 

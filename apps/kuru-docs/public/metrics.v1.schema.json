@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://replygirl.github.io/kuru/metrics.v1.schema.json",
+  "title": "Kuru operation metrics v1",
+  "description": "Settled work in this harness, across session switches. Missing combinations are zero.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "scope", "metrics"],
+  "properties": {
+    "version": { "const": 1 },
+    "scope": { "const": "current_harness" },
+    "metrics": {
+      "type": "array",
+      "maxItems": 22,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "outcome", "count", "elapsed_ms"],
+        "properties": {
+          "name": { "enum": ["turn", "tool_call", "provider_request", "provider_retry", "dream"] },
+          "outcome": {
+            "enum": ["ok", "error", "cancelled", "interrupted", "denied", "not_started", "unknown"]
+          },
+          "count": { "type": "integer", "minimum": 1 },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sum of elapsed whole milliseconds. Concurrent operations overlap."
+          }
+        },
+        "if": { "properties": { "name": { "const": "provider_retry" } } },
+        "then": { "properties": { "outcome": { "enum": ["ok", "error", "interrupted"] } } },
+        "else": {
+          "if": { "properties": { "name": { "not": { "const": "tool_call" } } } },
+          "then": {
+            "properties": { "outcome": { "enum": ["ok", "error", "cancelled", "interrupted"] } }
+          }
+        }
+      }
+    }
+  }
+}

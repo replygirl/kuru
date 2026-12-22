@@ -59,6 +59,7 @@ use crate::{
 };
 
 pub use crate::headless::OutputFormat;
+pub use crate::metrics::MetricsFormat;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -107,6 +108,13 @@ pub struct Cli {
         help = "Record additional bounded local operational diagnostics"
     )]
     pub debug: bool,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        help = "Report settled operations on stderr at exit for chat, run, dream or serve"
+    )]
+    pub metrics: Option<MetricsFormat>,
     #[arg(
         long,
         global = true,
@@ -936,6 +944,14 @@ pub async fn execute(cli: Cli) -> Result<()> {
 }
 
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    ensure!(
+        cli.metrics.is_none()
+            || matches!(
+                cli.command,
+                None | Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+            ),
+        "--metrics is available for chat, run, dream and serve"
+    );
     let mut invocation_signal = None;
     // Input completes before paths, configuration/trust or any configured
     // provider, tool, memory or diagnostic authority can activate.
@@ -1501,6 +1517,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // lease until the owned supervisor has reaped Dolt.
     let mut memory_to_close = existing_memory.clone();
     let mut run_delivery = None;
+    let mut metrics = None;
     let result = async {
         let preferences = if let Some(memory) = &existing_memory {
             Harness::load_preferences(memory, &cwd).await?
@@ -1818,6 +1835,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             tools,
         )
         .await?;
+        metrics = cli.metrics.map(|format| (format, harness.metrics()));
         match cli.command {
             Some(Command::Run {
                 prompt,
@@ -2004,11 +2022,18 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // The stdout-only worker cannot extend the project writer lifetime.
     drop(project_startup);
     drop(project_maintenance);
-    if let Some(delivery) = run_delivery {
+    let result = if let Some(delivery) = run_delivery {
         delivery.finish(settled).await
     } else {
         settled
+    };
+    if let Some((format, metrics)) = metrics {
+        // A slow diagnostic pipe must not occupy an async worker. Neither a
+        // closed pipe nor a failed writer can replace the settled result.
+        let _ =
+            tokio::task::spawn_blocking(move || format.report(&metrics, io::stderr().lock())).await;
     }
+    result
 }
 
 /// Retain the first-polled Ctrl-C listener and settle one already-owned memory

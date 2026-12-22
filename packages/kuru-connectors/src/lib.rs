@@ -66,7 +66,7 @@ pub use permissions::{
 pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, ContextPrefixEstimate,
     DemoProvider, Provider, ProviderEvent, ProviderFailureKind, ProviderReasoningSummary,
-    ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
+    ProviderRetryOutcome, ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
     discover_subscription_models, largest_fitting_context_prefix, provider,
     provider_for_private_state, subscription_canary, subscription_canary_with_auth,
 };

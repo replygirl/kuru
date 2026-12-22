@@ -36,6 +36,7 @@ use crate::{
 type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
 mod batch_outcomes;
+mod metrics;
 
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
 /// not strand a checked read's spawn_blocking worker inside the gate, because
@@ -2487,6 +2488,10 @@ async fn dreaming_rejects_last_role_removal_unknown_roles_names_and_capacity_ove
                 .await
                 .is_err()
         );
+        assert_eq!(
+            harness.metrics().counts(),
+            [("dream", "ok", 1), ("dream", "error", 1)]
+        );
     })
     .await
 }
@@ -2526,8 +2531,21 @@ async fn dreaming_uses_isolated_actor_histories_and_runs_periodically() {
             );
         }
         harness.config.dream_on_exit = true;
+        let metrics = harness.metrics();
         harness.shutdown(true).await.unwrap();
         assert!(harness.actors.is_empty());
+        assert_eq!(
+            metrics.counts(),
+            [
+                ("turn", "ok", 1),
+                (
+                    "provider_request",
+                    "ok",
+                    fake.requests.lock().unwrap().len() as u64
+                ),
+                ("dream", "ok", 2),
+            ]
+        );
         assert_eq!(
             fake.requests
                 .lock()

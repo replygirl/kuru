@@ -276,9 +276,21 @@ pub enum ProviderFailureKind {
     Error,
 }
 
+/// The HTTP send ends at headers. Stream settlement belongs to the logical
+/// completion. No send is reported for a backoff that never led to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRetryOutcome {
+    Ok,
+    Error,
+    Interrupted,
+}
+
 /// Async, fallible callback for provider observations. Implementations must
 /// retain bounded state; an error stops the provider request.
 pub trait ProviderSink: Send {
+    /// Local counters only. A retry does not count as stream progress.
+    fn retry(&mut self, _outcome: ProviderRetryOutcome, _elapsed: Duration) {}
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -321,6 +333,12 @@ struct CompletionCollector<'a> {
 }
 
 impl ProviderSink for CompletionCollector<'_> {
+    fn retry(&mut self, outcome: ProviderRetryOutcome, elapsed: Duration) {
+        if let Some(observer) = self.observer.as_mut() {
+            observer.retry(outcome, elapsed);
+        }
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -636,6 +654,7 @@ impl ResponsesProvider {
         builder: reqwest::RequestBuilder,
         operation: diagnostics::Operation,
         budget: &OperationBudget,
+        mut sink: Option<&mut dyn ProviderSink>,
     ) -> Result<reqwest::Response> {
         let started = Instant::now();
         let environment = match &self.auth {
@@ -676,10 +695,23 @@ impl ResponsesProvider {
                     current,
                 )?;
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|error| diagnostics::transport(operation, error))?;
+            let retry = sink
+                .as_mut()
+                .filter(|_| budget.provider_attempts() > 1)
+                .map(|sink| RetrySend {
+                    sink: *sink,
+                    start: tokio::time::Instant::now(),
+                    outcome: ProviderRetryOutcome::Interrupted,
+                });
+            let response = request.send().await;
+            if let Some(mut retry) = retry {
+                retry.outcome = if response.as_ref().is_ok_and(|r| r.status().is_success()) {
+                    ProviderRetryOutcome::Ok
+                } else {
+                    ProviderRetryOutcome::Error
+                };
+            }
+            let response = response.map_err(|error| diagnostics::transport(operation, error))?;
             if response.status().is_success() {
                 return Ok(response);
             }
@@ -729,6 +761,18 @@ impl ResponsesProvider {
             .entry(name.into())
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone())
+    }
+}
+
+struct RetrySend<'a> {
+    sink: &'a mut dyn ProviderSink,
+    start: tokio::time::Instant,
+    outcome: ProviderRetryOutcome,
+}
+
+impl Drop for RetrySend<'_> {
+    fn drop(&mut self) {
+        self.sink.retry(self.outcome, self.start.elapsed());
     }
 }
 
@@ -1187,8 +1231,11 @@ impl Provider for ResponsesProvider {
                     .append_pair("client_version", CATALOG_COMPATIBILITY);
             }
             let builder = self.client.get(url).timeout(crate::IO_TIMEOUT);
-            let value =
-                diagnostics::json(self.send(builder, operation, &budget).await?, operation).await?;
+            let value = diagnostics::json(
+                self.send(builder, operation, &budget, None).await?,
+                operation,
+            )
+            .await?;
             if self.is_subscription() {
                 return self.enrich_models(subscription_models(&value)?);
             }
@@ -1359,7 +1406,7 @@ impl ResponsesProvider {
             .body(payload);
         builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
         let operation = self.operation(false);
-        let response = self.send(builder, operation, budget).await?;
+        let response = self.send(builder, operation, budget, Some(sink)).await?;
         let response = sse::response(
             response,
             crate::STREAM_IDLE_TIMEOUT,
@@ -1839,8 +1886,12 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Events(Vec<ProviderEvent>);
+    struct Events(Vec<ProviderEvent>, Arc<AtomicUsize>);
     impl ProviderSink for Events {
+        fn retry(&mut self, _: ProviderRetryOutcome, _: Duration) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn emit<'a>(
             &'a mut self,
             event: ProviderEvent,
@@ -3477,11 +3528,12 @@ mod tests {
             })
             .collect();
         let peer = HttpFixture::new(replies).await;
-        let error = ResponsesProvider::new(&peer.url, "")
-            .unwrap()
-            .complete(request())
+        let mut observer = Events::default();
+        let provider = ResponsesProvider::new(&peer.url, "").unwrap();
+        let error = collect_completion(&provider, request(), Some(&mut observer))
             .await
             .unwrap_err();
+        assert_eq!(observer.1.load(Ordering::SeqCst), 2);
         assert_eq!(
             error.to_string(),
             "Responses completion retry budget exhausted after 3 provider attempts"
@@ -3506,10 +3558,14 @@ mod tests {
             false,
         ));
         continuation.current_message_count = Some(1);
+        let mut observer = Events::default();
+        let retries = observer.1.clone();
         let task = {
             let provider = provider.clone();
             let continuation = continuation.clone();
-            tokio::spawn(async move { provider.complete(continuation).await })
+            tokio::spawn(async move {
+                collect_completion(provider.as_ref(), continuation, Some(&mut observer)).await
+            })
         };
         // The second request (the 503 attempt) is sent inside the stream's
         // `COMPLETION_TIMEOUT` (providers.rs:1110-1117,612-634).
@@ -3531,6 +3587,11 @@ mod tests {
         // `Retry-After`. This 1 s exceeds that, so the count below shows none.
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(peer.requests.lock().await.len(), 2);
+        assert_eq!(
+            retries.load(Ordering::SeqCst),
+            0,
+            "a cancelled backoff is not a send"
+        );
         provider.complete(continuation).await.unwrap();
         let sent = peer.requests.lock().await;
         assert_eq!(sent.len(), 3);

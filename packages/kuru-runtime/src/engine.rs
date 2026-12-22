@@ -53,6 +53,7 @@ use crate::{
     bus::PeerMessage,
     context_compaction::CompactionNotices,
     event::{Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
+    metrics::{Operation, OperationMetrics, Outcome},
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
     tool_batches::ToolBatches,
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
@@ -221,7 +222,7 @@ impl std::error::Error for ToolStop {}
 struct PreparedToolCall {
     position: usize,
     call: ToolCall,
-    admitted: std::time::Instant,
+    admitted: tokio::time::Instant,
     read: Box<PreparedRead>,
 }
 
@@ -573,6 +574,7 @@ pub struct Harness {
     compaction_notices: CompactionNotices,
     tool_cards: ToolCards,
     tool_batches: ToolBatches,
+    pub(crate) metrics: OperationMetrics,
     tool_read_control: ToolReadControl,
     progress: watch::Sender<Option<FacingProgress>>,
     context: watch::Sender<ContextSnapshot>,
@@ -1055,6 +1057,7 @@ impl Harness {
             compaction_notices: CompactionNotices::default(),
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
+            metrics: OperationMetrics::default(),
             tool_read_control: ToolReadControl::default(),
             progress,
             context,
@@ -1105,6 +1108,11 @@ impl Harness {
         // the accepted state is durable, publishing workers has no await.
         harness.sync_actors_with(&actor_namespaces);
         Ok(harness)
+    }
+
+    /// Invocation-scoped operation totals, including work across session switches.
+    pub fn metrics(&self) -> OperationMetrics {
+        self.metrics.clone()
     }
 
     pub fn tool_card_feed(&self) -> ToolCardFeed {
@@ -2160,11 +2168,18 @@ impl Harness {
                 continue;
             };
             for (index, pending) in pending.into_iter().enumerate() {
+                let started = pending.started.unwrap_or_else(tokio::time::Instant::now);
                 let (card, error) = if index >= admitted {
                     // Metadata only. This proposal never passed admission, so
                     // neither arguments nor an invented start event are shown.
-                    let card =
-                        self.admit_tool_card(&actor, &invocation, turn_id, &pending.call, true);
+                    let card = self.admit_tool_card(
+                        &actor,
+                        &invocation,
+                        turn_id,
+                        &pending.call,
+                        true,
+                        started,
+                    );
                     (card, anyhow::Error::new(ToolStop::NotStarted))
                 } else if pending
                     .effect
@@ -2178,7 +2193,7 @@ impl Harness {
                     &actor,
                     &pending.call,
                     &Err(error),
-                    std::time::Instant::now(),
+                    started,
                     true,
                     card.as_ref(),
                 );
@@ -2509,7 +2524,14 @@ impl Harness {
             .collect::<Vec<_>>();
         let mut running = FuturesUnordered::new();
         for prepared in wave {
-            let card = self.admit_tool_card(actor, invocation_id, turn_id, &prepared.call, false);
+            let card = self.admit_tool_card(
+                actor,
+                invocation_id,
+                turn_id,
+                &prepared.call,
+                false,
+                prepared.admitted,
+            );
             let read_cancellation = cancellation.inner.for_read();
             let active = card.as_ref().map(|card| {
                 self.tool_read_control
@@ -2596,6 +2618,7 @@ impl Harness {
         turn_id: &str,
         call: &ToolCall,
         metadata_only: bool,
+        admitted: tokio::time::Instant,
     ) -> Option<ToolCardBinding> {
         let card = self.tool_cards.admit(
             &kuru_connectors::ToolInvocationContext {
@@ -2608,7 +2631,7 @@ impl Harness {
             call,
             metadata_only || is_cognitive(&call.name),
         );
-        self.tool_batches.admit(actor, call, card.clone());
+        self.tool_batches.admit(actor, call, card.clone(), admitted);
         card
     }
 
@@ -2623,8 +2646,15 @@ impl Harness {
     ) -> Option<String> {
         self.tool_cards
             .begin(&self.session.id, self.memory.selected_view_name());
-        self.admit_tool_card(actor, "fixture-missing-observation", turn, call, false)
-            .map(|binding| binding.id)
+        self.admit_tool_card(
+            actor,
+            "fixture-missing-observation",
+            turn,
+            call,
+            false,
+            tokio::time::Instant::now(),
+        )
+        .map(|binding| binding.id)
     }
 
     fn record_tool(
@@ -2632,7 +2662,7 @@ impl Harness {
         actor: &str,
         call: &ToolCall,
         result: &Result<String>,
-        admitted: std::time::Instant,
+        admitted: tokio::time::Instant,
         project_receipt: bool,
         card: Option<&ToolCardBinding>,
     ) -> (Message, Event) {
@@ -2685,6 +2715,13 @@ impl Harness {
             outcome,
             receipt.as_ref().and_then(Value::as_str).map(str::to_owned),
         );
+        let elapsed = if outcome == ToolOutcome::NotStarted {
+            Duration::ZERO
+        } else {
+            admitted.elapsed()
+        };
+        self.metrics
+            .record(Operation::ToolCall, outcome.into(), elapsed);
         let settled = Event::ToolSettled {
             actor: actor.into(),
             observation: ToolObservation::from_projected_receipt(
@@ -2693,7 +2730,7 @@ impl Harness {
                 call.arguments.clone(),
                 outcome,
                 receipt,
-                admitted.elapsed(),
+                elapsed,
             ),
         };
         (message, settled)
@@ -4536,6 +4573,7 @@ impl Harness {
             self.instruction_parts(control.topology.unwrap_or(&self.topology), id, phase)?;
         let work = Work {
             memory: memory.clone(),
+            metrics: self.metrics(),
             compaction_notices: self.compaction_notices.clone(),
             events: self.events.clone(),
             scope: self.scope.clone(),
@@ -4959,7 +4997,7 @@ impl Harness {
             turn = turn.as_str(),
             operation = "turn"
         );
-        let started = std::time::Instant::now();
+        let measurement = self.metrics.start(Operation::Turn);
         let result = Box::pin(
             self.run_admitted(
                 prompt,
@@ -4977,7 +5015,7 @@ impl Harness {
         // A cancelled turn dropped its hook futures; their owned trees finish
         // cleanup before the turn is recorded or returned.
         self.await_hook_cleanup().await;
-        match result {
+        let (result, outcome) = match result {
             Err(error) => {
                 let settled = self.record_interruption(&key, journal).await?;
                 if self.active_turn.swap(false, Ordering::AcqRel) {
@@ -4985,24 +5023,29 @@ impl Harness {
                         .store(true, Ordering::Release);
                 }
                 if let Some(output) = settled {
-                    tracing::info!(target: "kuru.runtime", parent: &span, status = "interrupted", elapsed_ms = started.elapsed().as_millis() as u64, "turn finished");
-                    Ok(ControlledTurnOutput {
-                        output,
-                        reused: false,
-                    })
+                    (
+                        Ok(ControlledTurnOutput {
+                            output,
+                            reused: false,
+                        }),
+                        Outcome::Interrupted,
+                    )
                 } else {
-                    tracing::info!(target: "kuru.runtime", parent: &span, status = if turn_was_cancelled(&error) { "cancelled" } else { "error" }, elapsed_ms = started.elapsed().as_millis() as u64, "turn finished");
-                    Err(error)
+                    let outcome = Outcome::failure(&error);
+                    (Err(error), outcome)
                 }
             }
-            Ok(output) => {
-                tracing::info!(target: "kuru.runtime", parent: &span, status = "ok", elapsed_ms = started.elapsed().as_millis() as u64, "turn finished");
+            Ok(output) => (
                 Ok(ControlledTurnOutput {
                     output,
                     reused: false,
-                })
-            }
-        }
+                }),
+                Outcome::Ok,
+            ),
+        };
+        let elapsed_ms = measurement.finish(outcome);
+        tracing::info!(target: "kuru.runtime", parent: &span, status = outcome.label(), elapsed_ms, "turn finished");
+        result
     }
 
     async fn refresh_topology_for_turn(&mut self) -> Result<()> {
@@ -5279,7 +5322,7 @@ impl Harness {
                 });
                 for original in completion.calls() {
                     cancellation.check()?;
-                    let admitted = std::time::Instant::now();
+                    let admitted = tokio::time::Instant::now();
                     let admission = if used >= self.config.max_tool_calls {
                         ToolHookAdmission::Dispatch(original)
                     } else {
@@ -5297,7 +5340,8 @@ impl Harness {
                         ToolHookAdmission::Dispatch(call) => (call, None),
                         ToolHookAdmission::Settled(call, result) => (call, Some(result)),
                     };
-                    let card = self.admit_tool_card(&id, &invocation_id, turn_id, &call, true);
+                    let card =
+                        self.admit_tool_card(&id, &invocation_id, turn_id, &call, true, admitted);
                     let result = if let Some(result) = pre_settled {
                         used += 1;
                         self.emit_event(Event::ToolStarted {
@@ -5491,12 +5535,12 @@ impl Harness {
             inputs = vec![];
             let mut instructions_refreshed = false;
             let mut call_index = 0;
-            let mut pending_admission: Option<(ToolHookAdmission, std::time::Instant)> = None;
+            let mut pending_admission: Option<(ToolHookAdmission, tokio::time::Instant)> = None;
             while call_index < calls.len() || pending_admission.is_some() {
                 cancellation.check()?;
                 let admitted = pending_admission
                     .as_ref()
-                    .map_or_else(std::time::Instant::now, |(_, admitted)| *admitted);
+                    .map_or_else(tokio::time::Instant::now, |(_, admitted)| *admitted);
                 if pending_admission.is_none()
                     && used < self.config.max_tool_calls
                     && !instructions_refreshed
@@ -5546,7 +5590,7 @@ impl Harness {
                             {
                                 let original = calls[call_index].clone();
                                 call_index += 1;
-                                let next_admitted = std::time::Instant::now();
+                                let next_admitted = tokio::time::Instant::now();
                                 let next = self
                                     .run_pre_tool_hooks(
                                         &hook_host,
@@ -5627,8 +5671,14 @@ impl Harness {
                     || used >= self.config.max_tool_calls
                     || instructions_refreshed
                     || is_cognitive(&call.name);
-                let card =
-                    self.admit_tool_card(&speaker, &invocation_id, turn_id, &call, project_receipt);
+                let card = self.admit_tool_card(
+                    &speaker,
+                    &invocation_id,
+                    turn_id,
+                    &call,
+                    project_receipt,
+                    admitted,
+                );
                 let result = if let Some(result) = pre_settled {
                     used += 1;
                     self.emit_event(Event::ToolStarted {
@@ -6604,7 +6654,11 @@ fn tool_diagnostic_status(call: &ToolCall, result: &Result<String>) -> &'static 
 /// offered for that request and phase, or a pre-tool hook denial, failure or
 /// invalid rewrite. It carries the tool category and status only, never the
 /// tool name, arguments or a hook's reason.
-fn trace_settled_admission(call: &ToolCall, result: &Result<String>, admitted: std::time::Instant) {
+fn trace_settled_admission(
+    call: &ToolCall,
+    result: &Result<String>,
+    admitted: tokio::time::Instant,
+) {
     tracing::info!(
         target: "kuru.tool",
         tool = if is_cognitive(&call.name) { "cognitive" } else { "external" },

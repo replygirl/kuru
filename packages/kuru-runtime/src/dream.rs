@@ -21,6 +21,7 @@ use crate::{
         prepared_actor_namespaces, run_post_tool_hooks, spec, turn_was_cancelled, user,
         validate_topology_with_profile,
     },
+    metrics::{Operation, Outcome},
     topology_state::{self, MembershipRecord},
 };
 
@@ -58,14 +59,16 @@ impl Harness {
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<DreamReport> {
-        self.dream_controlled_inner(cancellation, true).await
+        let measurement = self.metrics.start(Operation::Dream);
+        measurement.settle(self.dream_controlled_inner(cancellation, true).await)
     }
 
     pub(crate) async fn dream_controlled_during_turn(
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<DreamReport> {
-        self.dream_controlled_inner(cancellation, false).await
+        let measurement = self.metrics.start(Operation::Dream);
+        measurement.settle(self.dream_controlled_inner(cancellation, false).await)
     }
 
     async fn dream_controlled_inner(
@@ -135,20 +138,29 @@ impl Harness {
                             report.summaries += 1;
                         }
                         for (index, original) in reply.calls().into_iter().enumerate() {
+                            // Dream suggestions settle locally on the candidate. They
+                            // do not pass through a conversational tool batch.
+                            let measurement = self.metrics.start(Operation::ToolCall);
                             // The authored proposal cap is checked before any hook sees
                             // the call; the shared pre-tool admission then settles a call
                             // outside the offered dream tool before any hook runs.
                             let admission = if index >= plan.max_proposals_per_part {
                                 ToolHookAdmission::Dispatch(original)
                             } else {
-                                self.run_pre_tool_hooks(
+                                match self.run_pre_tool_hooks(
                                     &hook_host,
                                     &hook_budget,
                                     (&id, &invocation_id, None),
                                     OfferedTools::Exact(&dream_tools),
                                     original,
                                     cancellation,
-                                ).await?
+                                ).await {
+                                    Ok(admission) => admission,
+                                    Err(error) => {
+                                        measurement.finish(Outcome::failure(&error));
+                                        return Err(error);
+                                    }
+                                }
                             };
                             let (call, pre_settled) = match admission {
                                 ToolHookAdmission::Dispatch(call) => (call, None),
@@ -179,15 +191,23 @@ impl Harness {
                                         let error =
                                             format!("{id}: parts may only retire themselves");
                                         report.rejected.push(error.clone());
+                                        measurement.finish(Outcome::Error);
                                         (error, false)
                                     } else {
                                         proposals.push(proposal);
+                                        measurement.finish(Outcome::Ok);
                                         ("proposal submitted for validation".to_string(), true)
                                     }
                                 }
                                 Err(error) => {
+                                    let status = if kuru_connectors::is_permission_denied(&error) {
+                                        Outcome::Denied
+                                    } else {
+                                        Outcome::failure(&error)
+                                    };
                                     let error = format!("{id}: {error}");
                                     report.rejected.push(error.clone());
+                                    measurement.finish(status);
                                     (error, false)
                                 }
                             };
@@ -251,6 +271,14 @@ impl Harness {
     }
 
     pub async fn apply_dream(&mut self, proposals: Vec<DreamProposal>) -> Result<DreamReport> {
+        let measurement = self.metrics.start(Operation::Dream);
+        measurement.settle(self.apply_dream_proposals(proposals).await)
+    }
+
+    async fn apply_dream_proposals(
+        &mut self,
+        proposals: Vec<DreamProposal>,
+    ) -> Result<DreamReport> {
         self.reconcile().await?;
         let _dream_lease = self.memory.acquire_dream_lease().await?;
         let candidate = self.memory.begin_candidate("dream").await?;
