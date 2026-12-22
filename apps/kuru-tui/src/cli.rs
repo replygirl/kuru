@@ -60,6 +60,8 @@ use crate::{
 
 pub use crate::headless::OutputFormat;
 
+mod legacy;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "kuru",
@@ -545,11 +547,14 @@ Memory and chat do not expire automatically.
 pub enum MemoryCommand {
     /// List bounded project scopes in the legacy SQLite source without opening Dolt.
     Inventory,
-    /// Import one inventoried source scope into this canonical project.
+    /// Import this legacy project, a moved scope, or all projects under their original identities.
     Import {
         /// Opaque source scope from `kuru memory inventory`; omit for exact-scope import.
         #[arg(long)]
         source_scope: Option<String>,
+        /// Import every eligible scope separately using user-level memory settings.
+        #[arg(long, conflicts_with = "source_scope")]
+        all_projects: bool,
     },
     /// Show the active project, engine version and revision.
     Status,
@@ -997,24 +1002,24 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             command: MemoryCommand::Inventory,
         })
     ) {
-        let inventory = match MemoryStore::legacy_inventory(&data) {
-            Ok(inventory) => inventory,
-            Err(error) => {
-                if let Some(refusal) = error.downcast_ref::<kuru_memory::LegacyInventoryRefusal>() {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "refusal": refusal,
-                        }))?
-                    );
-                }
-                return Err(error.context(
-                    "legacy inventory could not be verified; preserve the source and inspect it",
-                ));
-            }
-        };
+        let inventory = legacy::inventory(data).await?;
         println!("{}", serde_json::to_string_pretty(&inventory)?);
         return Ok(());
+    }
+
+    // No individual workspace controls maintenance of the whole legacy source.
+    if matches!(
+        cli.command,
+        Some(Command::Memory {
+            command: MemoryCommand::Import {
+                all_projects: true,
+                ..
+            },
+        })
+    ) {
+        let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
+        let config = ConfigSnapshot::user_memory(user.as_deref(), &cwd, managed.as_deref())?;
+        return legacy::import_all(&exclusion, config, &mut invocation_signal).await;
     }
 
     // Login and logout are fixed ChatGPT account operations. In particular,
@@ -1258,7 +1263,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let scope = kuru_runtime::project_scope(&cwd)?;
     let memory_config = snapshot.memory_config().clone();
     if let Some(Command::Memory {
-        command: MemoryCommand::Import { source_scope },
+        command:
+            MemoryCommand::Import {
+                source_scope,
+                all_projects: false,
+            },
     }) = &cli.command
     {
         let retained_data = Directory::open(&data, Privacy::OwnerOnly, NameRetention::Movable)
