@@ -271,11 +271,20 @@ impl Sandbox {
 async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation()
 -> Result<()> {
     let _serial = SERIAL.lock().await;
-    let sandbox = Sandbox::warmed().await?;
+    let cache = std::path::absolute(kuru_memory::test_support::warmed_cache_dir().await?)?;
+    let sandbox = Sandbox::with_cache(&cache)?;
     let outcome = (|| {
         let mut environment = sandbox.environment.clone();
         environment.insert("KURU_REDUCED_MOTION".into(), "1".into());
-        // This child is a test executable that opens its own temporary store.
+        // The child opens its temporary store without reading the CLI config.
+        // Keep the shared template out of the sandbox's isolated TEMP.
+        environment.insert(
+            "KURU_DOLT_CACHE".into(),
+            cache
+                .to_str()
+                .context("non-Unicode test cache path")?
+                .into(),
+        );
         // Use the ordinary supervisor snapshot only when the parent does.
         if let Ok(value) = std::env::var("KURU_TEST_SUPERVISOR_PREPARED") {
             environment.insert("KURU_TEST_SUPERVISOR_PREPARED".into(), value);
@@ -311,6 +320,10 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
             terminal.send(b"/quit\r")?;
             ensure!(terminal.finish(EXIT)?["status"] == 0);
         }
+        ensure!(
+            !sandbox.root.join("tmp/kuru-dolt-test-cache").try_exists()?,
+            "batch child created a second Dolt cache under TEMP"
+        );
         Ok(())
     })();
     sandbox.release(outcome)
