@@ -72,3 +72,8 @@ key variable is populated and ask an existing memory owner for status. It
 leaves a cold database closed and makes no provider request, sign-in refresh
 or repair. Find your [report result](./troubleshooting#report-states-and-exit-codes)
 to see what to try next.
+
+Use `kuru doctor --online` to make one authenticated model listing and
+check for an update. A successful listing confirms catalog access only.
+An expired sign-in stays untouched. The [online results](./troubleshooting#online-checks)
+explain how to retry without exposing a key or changing the memory store.

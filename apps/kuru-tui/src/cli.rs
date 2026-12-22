@@ -155,6 +155,9 @@ pub enum Command {
         /// Emit the fixed diagnostic report as JSON.
         #[arg(long)]
         json: bool,
+        /// Also check the selected model catalog and host update without refreshing credentials.
+        #[arg(long)]
+        online: bool,
     },
     /// Check the fixed ChatGPT subscription route without opening workspace tools or memory.
     Canary {
@@ -961,8 +964,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(command @ (Command::Completions { .. } | Command::Man)) = &cli.command {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
     }
-    if let Some(Command::Doctor { json }) = &cli.command {
-        return crate::doctor::run_from_cli(&cli, *json).await;
+    if let Some(Command::Doctor { json, online }) = &cli.command {
+        let signal = online.then(|| {
+            invocation_signal
+                .take()
+                .unwrap_or_else(|| Box::pin(ctrl_c_cancellation()))
+        });
+        return crate::doctor::run_from_cli(&cli, *json, signal).await;
     }
     if let Some(Command::Update {
         version,

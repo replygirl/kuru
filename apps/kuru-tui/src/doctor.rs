@@ -1,4 +1,6 @@
-//! Fixed, bounded local observations for `kuru doctor`.
+//! Bounded local observations and explicitly requested online diagnostics.
+
+mod online;
 
 use std::{path::Path, sync::Arc};
 
@@ -26,6 +28,8 @@ enum CheckId {
     WorkspaceTrust,
     Memory,
     EmbeddedEngine,
+    ProviderCatalog,
+    Release,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -64,6 +68,16 @@ enum Condition {
     PayloadConsistent,
     PayloadInvalid,
     InvocationInvalid,
+    CatalogAccepted,
+    CatalogRejected,
+    CatalogIncompatible,
+    CatalogUnreachable,
+    CatalogNeedsRefresh,
+    CatalogSkipped,
+    UpdateAvailable,
+    UpdateCurrent,
+    UpdateUnreachable,
+    UpdateMalformed,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -80,6 +94,10 @@ enum Action {
     ReinstallKuru,
     UpgradeKuru,
     CheckInvocation,
+    RetryOnline,
+    CheckProvider,
+    RefreshSignIn,
+    ReviewUpdate,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,6 +108,8 @@ struct Finding {
     action: Action,
     #[serde(skip_serializing_if = "Option::is_none")]
     versions: Option<kuru_memory::NewerMemorySchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<online::Release>,
 }
 
 impl Finding {
@@ -100,6 +120,7 @@ impl Finding {
             condition,
             action,
             versions: None,
+            release: None,
         }
     }
 }
@@ -132,6 +153,10 @@ impl Report {
             println!("{}", serde_json::to_string(self)?);
         } else {
             println!("Kuru doctor (schema {})", self.schema_version);
+            let online = self
+                .checks
+                .iter()
+                .any(|check| matches!(check.id, CheckId::ProviderCatalog));
             for check in &self.checks {
                 if let Some(versions) = check.versions {
                     println!(
@@ -145,14 +170,30 @@ impl Report {
                     "{}: {} — {}. {}",
                     human_id(check.id),
                     human_state(check.state),
-                    human_condition(check.condition),
+                    if online && matches!(check.condition, Condition::RouteVariablePresent) {
+                        "the selected environment variable is non-empty"
+                    } else {
+                        human_condition(check.condition)
+                    },
                     human_action(check.action)
                 );
+                if let Some(release) = &check.release {
+                    println!(
+                        "  Installed {} · latest for this host {}",
+                        release.installed, release.latest
+                    );
+                    if let Some(command) = &release.command {
+                        println!("  {command}");
+                    }
+                }
             }
             println!(
                 "Exit code {}: {}.",
                 i32::from(self.exit_code),
                 match self.exit_code {
+                    DoctorExit::Healthy if online => "no actionable issue was found",
+                    DoctorExit::Unverified if online => "one or more checks could not be completed",
+                    DoctorExit::Problem if online => "one or more actionable issues were found",
                     DoctorExit::Healthy => "no actionable local issue was found",
                     DoctorExit::Unverified => "one or more checks could not be completed locally",
                     DoctorExit::Problem => "one or more actionable local issues were found",
@@ -172,6 +213,8 @@ fn human_id(value: CheckId) -> &'static str {
         CheckId::WorkspaceTrust => "Workspace trust",
         CheckId::Memory => "Project memory",
         CheckId::EmbeddedEngine => "Bundled Dolt engine",
+        CheckId::ProviderCatalog => "Provider model catalog",
+        CheckId::Release => "Kuru update",
         CheckId::Invocation => "Invocation",
     }
 }
@@ -214,6 +257,20 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::PayloadConsistent => "the embedded archive matches its target catalog",
         Condition::PayloadInvalid => "the embedded archive does not match its target catalog",
         Condition::InvocationInvalid => "the workspace or data directory could not be resolved",
+        Condition::CatalogAccepted => "the selected provider accepted the model listing",
+        Condition::CatalogRejected => "the provider denied access to its model listing",
+        Condition::CatalogIncompatible => {
+            "the response was incompatible with the selected model catalog"
+        }
+        Condition::CatalogUnreachable => "the provider listing could not be reached or completed",
+        Condition::CatalogNeedsRefresh => {
+            "the stored sign-in needs a refresh before listing models"
+        }
+        Condition::CatalogSkipped => "no provider request was sent",
+        Condition::UpdateAvailable => "a newer Kuru is available for this host",
+        Condition::UpdateCurrent => "the installed version is current for this host",
+        Condition::UpdateUnreachable => "the update check could not be completed",
+        Condition::UpdateMalformed => "the manifest lacks a single valid release for this host",
     }
 }
 
@@ -237,6 +294,10 @@ fn human_action(value: Action) -> &'static str {
         }
         Action::ReinstallKuru => "Reinstall Kuru from a verified release.",
         Action::UpgradeKuru => "Open this memory with a newer Kuru.",
+        Action::RetryOnline => "Check connectivity and retry `kuru doctor --online`.",
+        Action::CheckProvider => "Check the selected provider and model listing access.",
+        Action::RefreshSignIn => "Run `kuru --provider codex models` to allow a refresh.",
+        Action::ReviewUpdate => "Review the update command in the installation guide.",
         Action::CheckInvocation => {
             "Check `-C`, `--data-dir`, and the local data-directory environment."
         }
@@ -268,7 +329,11 @@ impl std::fmt::Display for DoctorExit {
 
 impl std::error::Error for DoctorExit {}
 
-pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
+pub(crate) async fn run_from_cli(
+    cli: &Cli,
+    json: bool,
+    online: Option<crate::headless::RunSignal>,
+) -> Result<()> {
     let (cwd, data, user) = match cli::paths(cli) {
         Ok(paths) => paths,
         Err(_) => return invocation_failure(json),
@@ -285,7 +350,7 @@ pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
         Ok(exclusion) => Arc::new(exclusion),
         Err(_) => return invocation_failure(json),
     };
-    run(cli, user.as_deref(), &root, exclusion, json).await
+    run(cli, user.as_deref(), &root, exclusion, json, online).await
 }
 
 fn invocation_failure(json: bool) -> Result<()> {
@@ -309,8 +374,10 @@ async fn run(
     root: &Directory,
     exclusion: Arc<DirectoryExclusion>,
     json: bool,
+    online: Option<crate::headless::RunSignal>,
 ) -> Result<()> {
-    let mut checks = Vec::with_capacity(6);
+    let mut checks = Vec::with_capacity(if online.is_some() { 8 } else { 6 });
+    let mut route = online::Route::Skip(Action::CheckConfiguration);
     let captured = capture_configuration(cli, user, root, exclusion.clone()).await;
     match captured {
         Ok((snapshot, chatgpt_selected)) => {
@@ -344,7 +411,15 @@ async fn run(
                 let trust = workspace_trust(root, &snapshot, &exclusion);
                 let route_authorized = trust.route_authorized || cli.trust_workspace_once;
                 checks.push(trust.finding);
-                checks.push(responses_route(&snapshot, route_authorized));
+                let (finding, responses) = responses_route(&snapshot, route_authorized);
+                route = if chatgpt_selected {
+                    online::Route::Subscription
+                } else if let Some(responses) = responses {
+                    online::Route::Responses(responses)
+                } else {
+                    online::Route::Skip(finding.action)
+                };
+                checks.push(finding);
             }
         }
         Err(ConfigurationFailure::Invalid) => {
@@ -408,6 +483,20 @@ async fn run(
         )
     });
 
+    if let Some(signal) = online {
+        if root.revalidate().is_err() {
+            route = online::Route::Skip(Action::RetryInspection);
+        }
+        let observations = tokio::select! {
+            biased;
+            result = signal => {
+                result?;
+                return Err(crate::headless::RunExit(130).into());
+            }
+            observations = online::observe(route, exclusion) => observations,
+        };
+        checks.extend(observations);
+    }
     let report = Report::new(checks);
     report.print(json)?;
     match report.exit_code {
@@ -545,23 +634,32 @@ fn workspace_trust(
     }
 }
 
-fn responses_route(snapshot: &ConfigSnapshot, authorized: bool) -> Finding {
+fn responses_route(
+    snapshot: &ConfigSnapshot,
+    authorized: bool,
+) -> (Finding, Option<kuru_core::ResponsesRouteConfig>) {
+    let local =
+        |state, condition, action| Finding::new(CheckId::ResponsesRoute, state, condition, action);
     let route = match snapshot.responses_route() {
         Ok(Some(route)) => route,
         Ok(None) => {
-            return Finding::new(
-                CheckId::ResponsesRoute,
-                State::NotConfigured,
-                Condition::RouteNotSelected,
-                Action::None,
+            return (
+                local(
+                    State::NotConfigured,
+                    Condition::RouteNotSelected,
+                    Action::None,
+                ),
+                None,
             );
         }
         Err(_) => {
-            return Finding::new(
-                CheckId::ResponsesRoute,
-                State::Unverified,
-                Condition::RouteUnverified,
-                Action::RetryInspection,
+            return (
+                local(
+                    State::Unverified,
+                    Condition::RouteUnverified,
+                    Action::RetryInspection,
+                ),
+                None,
             );
         }
     };
@@ -571,26 +669,32 @@ fn responses_route(snapshot: &ConfigSnapshot, authorized: bool) -> Finding {
         .iter()
         .any(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute);
     if requires_review && !authorized {
-        return Finding::new(
-            CheckId::ResponsesRoute,
-            State::Unverified,
-            Condition::RouteUnverified,
-            Action::ReviewWorkspaceTrust,
+        return (
+            local(
+                State::Unverified,
+                Condition::RouteUnverified,
+                Action::ReviewWorkspaceTrust,
+            ),
+            None,
         );
     }
     if std::env::var_os(route.api_key_env()).is_some_and(|value| !value.is_empty()) {
-        Finding::new(
-            CheckId::ResponsesRoute,
-            State::Healthy,
-            Condition::RouteVariablePresent,
-            Action::None,
+        (
+            local(
+                State::Healthy,
+                Condition::RouteVariablePresent,
+                Action::None,
+            ),
+            Some(route),
         )
     } else {
-        Finding::new(
-            CheckId::ResponsesRoute,
-            State::Problem,
-            Condition::RouteKeyAbsent,
-            Action::ConfigureResponses,
+        (
+            local(
+                State::Problem,
+                Condition::RouteKeyAbsent,
+                Action::ConfigureResponses,
+            ),
+            None,
         )
     }
 }
