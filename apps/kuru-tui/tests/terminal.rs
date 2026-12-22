@@ -3154,6 +3154,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             post_turn: vec![HookCommand {
                 command: "/bin/sh".into(),
@@ -3164,6 +3165,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
@@ -3271,6 +3273,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             speaker_selected: vec![HookCommand {
                 command: "/bin/sh".into(),
@@ -3280,6 +3283,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
@@ -3392,6 +3396,7 @@ async fn hook_started_kuru_run_reaches_provider_without_reentering_hooks() -> Re
                 ],
                 timeout_ms: 15_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
