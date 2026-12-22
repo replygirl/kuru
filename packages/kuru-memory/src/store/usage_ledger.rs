@@ -3412,67 +3412,7 @@ mod tests {
         store.close().await
     }
 
-    enum PlanArg<'a> {
-        Bytes(&'a [u8]),
-        Text(Option<&'a str>),
-        Int(i64),
-    }
-
-    /// `EXPLAIN PLAN` for `sql` with `args` bound through sqlx as production
-    /// binds them. Dolt 2.3.5 prepares `EXPLAIN` with zero parameters and has
-    /// no `EXPLAIN` for an executed statement, so the bound values reach the
-    /// planner as session variables set by one bound `SET`, in place of each
-    /// `?`. A `LIMIT ?` takes its integer literally: Dolt refuses a variable
-    /// there.
-    async fn explain_bound(pool: &MemoryPool, sql: &str, args: &[PlanArg<'_>]) -> Result<String> {
-        ensure!(
-            sql.matches('?').count() == args.len(),
-            "argument count does not match {sql}"
-        );
-        let mut pieces = sql.split('?');
-        let mut explained = format!("EXPLAIN PLAN {}", pieces.next().unwrap_or_default());
-        let mut variables = Vec::new();
-        let mut bound = Vec::new();
-        for (n, (arg, piece)) in args.iter().zip(pieces).enumerate() {
-            match arg {
-                PlanArg::Int(value) if explained.ends_with("LIMIT ") => {
-                    explained.push_str(&value.to_string());
-                }
-                arg => {
-                    let variable = format!("@kuru_plan_{n}");
-                    explained.push_str(&variable);
-                    variables.push(format!("{variable} = ?"));
-                    bound.push(arg);
-                }
-            }
-            explained.push_str(piece);
-        }
-        let mut connection = pool.acquire().await?;
-        let set = format!("SET {}", variables.join(", "));
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(set));
-        for arg in bound {
-            query = match arg {
-                PlanArg::Bytes(value) => query.bind(*value),
-                PlanArg::Text(value) => query.bind(*value),
-                PlanArg::Int(value) => query.bind(*value),
-            };
-        }
-        query.execute(&mut *connection).await?;
-        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(explained))
-            .fetch_all(&mut *connection)
-            .await?;
-        Ok(rows
-            .iter()
-            .map(|row| row.try_get::<String, _>(0))
-            .collect::<sqlx::Result<Vec<_>>>()?
-            .join("\n"))
-    }
-
-    /// The node names of an `EXPLAIN PLAN` tree, without the tree drawing.
-    fn plan_nodes(plan: &str) -> impl Iterator<Item = &str> {
-        plan.lines()
-            .map(|line| line.trim_start_matches(|c: char| c.is_whitespace() || "└├│─".contains(c)))
-    }
+    use crate::store::plans::{PlanArg, explain_bound, plan_nodes};
 
     fn plan_bytes(bytes: &[u8]) -> String {
         let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();

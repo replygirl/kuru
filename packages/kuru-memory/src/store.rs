@@ -24,6 +24,7 @@ pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 mod public_transcript_proof;
 mod session_claims;
+mod session_queries;
 use public_transcript_proof::PublicTranscriptProof;
 mod state_read_cut;
 pub use candidate_reconciliation::{
@@ -1812,6 +1813,8 @@ mod creation_worker;
 mod export;
 pub(crate) mod marker_fixture;
 mod migrations;
+#[cfg(test)]
+mod plans;
 pub(crate) use migrations::check_project_version;
 pub use migrations::{MemorySchema, NewerMemorySchema};
 pub(crate) mod purge;
@@ -2886,17 +2889,15 @@ impl MemoryStore {
         let mut transaction = self.pool.begin().await?;
         let total_rows: i64 = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM messages WHERE namespace = ? AND session_id = ?",
-            )
-            .bind(namespace.as_bytes())
-            .bind(session_id.as_bytes())
-            .fetch_one(&mut *transaction),
+            sqlx::query_scalar(session_queries::HISTORY_COUNT)
+                .bind(namespace.as_bytes())
+                .bind(session_id.as_bytes())
+                .fetch_one(&mut *transaction),
         )
         .await
         .context("session history count deadline exceeded")??;
         let mut messages = crate::pool::within(QUERY_TIMEOUT, async {
-            let mut source = sqlx::query("SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? AND session_id = ? ORDER BY sequence DESC LIMIT ?")
+            let mut source = sqlx::query(session_queries::HISTORY)
                 .bind(namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(i64::try_from(limit).context("session history limit exceeds integer range")?)
@@ -2953,22 +2954,23 @@ impl MemoryStore {
         .context("session cursor history revision deadline exceeded")??;
         let total_rows: i64 = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM messages WHERE namespace = ? AND session_id = ? AND sequence > ?",
-            )
-            .bind(namespace.as_bytes())
-            .bind(session_id.as_bytes())
-            .bind(after_exclusive)
-            .fetch_one(&mut *transaction),
+            sqlx::query_scalar(session_queries::HISTORY_AFTER_COUNT)
+                .bind(namespace.as_bytes())
+                .bind(session_id.as_bytes())
+                .bind(after_exclusive)
+                .fetch_one(&mut *transaction),
         )
         .await
         .context("session cursor history count deadline exceeded")??;
         let mut rows = crate::pool::within(QUERY_TIMEOUT, async {
-            let mut source = sqlx::query("SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? AND session_id = ? AND sequence > ? ORDER BY sequence DESC LIMIT ?")
+            let mut source = sqlx::query(session_queries::HISTORY_AFTER)
                 .bind(namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(after_exclusive)
-                .bind(i64::try_from(limit).context("session cursor history limit exceeds integer range")?)
+                .bind(
+                    i64::try_from(limit)
+                        .context("session cursor history limit exceeds integer range")?,
+                )
                 .fetch(&mut *transaction);
             let mut rows = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
@@ -3043,36 +3045,30 @@ impl MemoryStore {
                 "session catalog continuation revision changed"
             );
         }
-        let state = lifecycle_state.map(session_lifecycle_sql);
-        let total_rows: i64 = crate::pool::within(
-            QUERY_TIMEOUT,
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM session_catalog WHERE ? IS NULL OR lifecycle_state = ?",
-            )
-            .bind(state)
-            .bind(state)
-            .fetch_one(&mut *transaction),
-        )
-        .await
-        .context("session catalog count deadline exceeded")??;
         let cursor_order = cursor
             .map(|cursor| i64::try_from(cursor.updated_order))
             .transpose()
-            .context("session catalog cursor order exceeds SQL range")?;
-        let cursor_id = cursor.map(|cursor| cursor.session_id.as_bytes());
+            .context("session catalog cursor order exceeds SQL range")?
+            .unwrap_or(i64::MAX);
+        let cursor_id = cursor.map_or(&[][..], |cursor| cursor.session_id.as_bytes());
         let query_limit = i64::try_from(limit.saturating_add(1))
             .context("session catalog query limit exceeds SQL range")?;
-        let mut source = sqlx::query(
-            "SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE (? IS NULL OR lifecycle_state = ?) AND (? IS NULL OR updated_order < ? OR (updated_order = ? AND session_id > ?)) ORDER BY updated_order DESC, session_id ASC LIMIT ?",
+        let (total_rows, states, floor) = session_queries::page_bounds(
+            &mut transaction,
+            lifecycle_state,
+            cursor_order,
+            query_limit,
         )
-        .bind(state)
-        .bind(state)
-        .bind(cursor_order)
-        .bind(cursor_order)
-        .bind(cursor_order)
-        .bind(cursor_id)
-        .bind(query_limit)
-        .fetch(&mut *transaction);
+        .await?;
+        let mut source = sqlx::query(session_queries::PAGE)
+            .bind(states[0])
+            .bind(states[1])
+            .bind(floor)
+            .bind(cursor_order)
+            .bind(cursor_order)
+            .bind(cursor_id)
+            .bind(query_limit)
+            .fetch(&mut *transaction);
         let mut records = Vec::new();
         let mut budget = SessionSourceBudget::new(limit);
         let mut has_more = false;
@@ -3131,7 +3127,7 @@ impl MemoryStore {
         );
         let row = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ?")
+            sqlx::query(session_queries::SESSION)
                 .bind(session_id.as_bytes())
                 .fetch_optional(self.pool.as_ref()),
         )
@@ -3408,7 +3404,7 @@ impl MemoryStore {
 
         let catalog_row = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ?")
+            sqlx::query(session_queries::SESSION)
                 .bind(session_id.as_bytes())
                 .fetch_optional(&mut *transaction),
         )
@@ -3680,7 +3676,7 @@ impl MemoryStore {
         let _guard = self.shared.write.lock().await;
         let captured_revision = revision(&self.pool).await?;
         let rows = crate::pool::within(QUERY_TIMEOUT, async {
-            let mut source = sqlx::query("SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? AND session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?")
+            let mut source = sqlx::query(session_queries::HISTORY_FORWARD)
                 .bind(source_namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(after_exclusive)
@@ -5090,7 +5086,7 @@ async fn validate_session_fork_source(
     source_node_id: &str,
 ) -> Result<ValidatedSessionFork> {
     let mut transaction = connection.begin().await?;
-    let source = sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ?")
+    let source = sqlx::query(session_queries::SESSION)
         .bind(source_session_id.as_bytes())
         .fetch_optional(&mut *transaction)
         .await?
@@ -5788,13 +5784,13 @@ async fn apply_session_lifecycle(
 ) -> Result<SessionLifecycleOutcome> {
     let mut transaction = connection.begin().await?;
     let session_id = mutation.session_id().to_owned();
-    let existing = sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ? FOR UPDATE")
+    let existing = sqlx::query(session_queries::LOCK_SESSION)
         .bind(session_id.as_bytes())
         .fetch_optional(&mut *transaction)
         .await?
         .map(|row| decode_session_catalog_row(&row))
         .transpose()?;
-    let next_order: i64 = sqlx::query_scalar("SELECT CAST(GREATEST(COALESCE(MAX(created_order), 0), COALESCE(MAX(updated_order), 0)) + 1 AS SIGNED) FROM session_catalog")
+    let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
         .fetch_one(&mut *transaction)
         .await?;
     ensure!(next_order > 0, "session catalog order overflowed");
@@ -5919,7 +5915,7 @@ async fn apply_session_lifecycle(
                     && validated.selected.node_id == source_node_id,
                 "session fork validation coordinates changed"
             );
-            let current_source = sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ? FOR UPDATE")
+            let current_source = sqlx::query(session_queries::LOCK_SESSION)
                 .bind(source_session_id.as_bytes())
                 .fetch_optional(&mut *transaction)
                 .await?
@@ -6034,7 +6030,7 @@ async fn apply_session_mode_checkpoint(
     values: &[(String, String)],
     checkpoint: &SessionModeCheckpoint,
 ) -> Result<()> {
-    let row = sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ? FOR UPDATE")
+    let row = sqlx::query(session_queries::LOCK_SESSION)
         .bind(session_id.as_bytes())
         .fetch_optional(&mut **transaction)
         .await?
@@ -6075,7 +6071,7 @@ async fn apply_session_mode_checkpoint(
             == Some(checkpoint.expected_generation),
         "mode checkpoint runtime state has a different lifecycle generation"
     );
-    let next_order: i64 = sqlx::query_scalar("SELECT CAST(GREATEST(COALESCE(MAX(created_order), 0), COALESCE(MAX(updated_order), 0)) + 1 AS SIGNED) FROM session_catalog")
+    let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
         .fetch_one(&mut **transaction)
         .await?;
     ensure!(next_order > 0, "session catalog order overflowed");
@@ -6119,7 +6115,7 @@ async fn apply_session_turn_checkpoint(
     values: &[(String, String)],
     checkpoint: &EncodedSessionTurnCheckpoint,
 ) -> Result<()> {
-    let row = sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id = ? FOR UPDATE")
+    let row = sqlx::query(session_queries::LOCK_SESSION)
         .bind(session_id.as_bytes())
         .fetch_optional(&mut **transaction)
         .await?;
@@ -6156,7 +6152,7 @@ async fn apply_session_turn_checkpoint(
         return Err(SessionTurnRejected(SessionTurnRefusal::GenerationChanged).into());
     }
     let node_id = public_turn_node_id(session_id, turn_id)?;
-    let next_order: i64 = sqlx::query_scalar("SELECT CAST(GREATEST(COALESCE(MAX(created_order), 0), COALESCE(MAX(updated_order), 0)) + 1 AS SIGNED) FROM session_catalog")
+    let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
         .fetch_one(&mut **transaction)
         .await?;
     ensure!(next_order > 0, "session catalog order overflowed");
@@ -7186,7 +7182,7 @@ async fn load_public_turn_metadata(
     #[cfg(test)]
     public_page_fixture::metadata_read();
     validate_public_node_id("public transcript node", node_id)?;
-    let row = sqlx::query("SELECT node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry IS NOT NULL AS has_user_entry, record_format FROM session_public_turns WHERE node_id = ?")
+    let row = sqlx::query(session_queries::TURN_METADATA)
         .bind(node_id)
         .fetch_optional(&mut *transaction)
         .await?;
@@ -7238,7 +7234,7 @@ async fn load_public_turn(
     node_id: &str,
 ) -> Result<Option<PublicTurnRecord>> {
     validate_public_node_id("public transcript node", node_id)?;
-    let row = sqlx::query("SELECT node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry, speaker_id, terminal_entries, record_format FROM session_public_turns WHERE node_id = ?")
+    let row = sqlx::query(session_queries::TURN)
         .bind(node_id)
         .fetch_optional(&mut *transaction)
         .await?;
@@ -7979,7 +7975,7 @@ async fn context_summary_range_is_bounded(
 ) -> Result<bool> {
     let query_limit = i64::try_from(MAX_SESSION_SOURCE_ROWS + 1)
         .context("session source row bound exceeds integer range")?;
-    let mut source = sqlx::query("SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? AND session_id = ? AND sequence > ? AND sequence <= ? ORDER BY sequence LIMIT ?")
+    let mut source = sqlx::query(session_queries::HISTORY_RANGE)
         .bind(record.source_namespace.as_bytes())
         .bind(record.session_id.as_bytes())
         .bind(record.after_sequence)
