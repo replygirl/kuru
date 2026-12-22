@@ -13,7 +13,10 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 
 | Control | Action |
 | --- | --- |
-| Enter | Send the input |
+| Enter | Send while idle or queue while busy |
+| F9 during work | Queue the draft for a later turn |
+| Alt+J / Alt+K | Select the next / previous waiting entry |
+| Alt+D / Alt+E | Discard the selected entry / return it for editing |
 | Alt+Enter | Insert a newline |
 | F2 / F3 / F4 | Select model / effort / framework |
 | F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
@@ -73,6 +76,18 @@ its earlier marker remains visible. If external dispatch may have occurred, Kuru
 refuses the retry and explains that entering a new prompt starts new work. Kuru
 never retries automatically and does not provide an arbitrary turn-history
 browser.
+
+During a turn, compaction or dream, watch the numbered queue above the model
+controls. Taking back a message puts it before your draft. Take back a command
+only into an empty draft. Submitting the edit adds it at the end. The queue
+and draft share 128 KiB. Wait for any review prompt to clear before queueing.
+
+`/help`, `/status`, `/config`, `/parts`, `/cost` and `/quit` run immediately.
+Session changes and pickers must wait until idle. Other commands join the
+queue. Each result, even a limited answer, starts the next entry with its
+own permission checks. Cancellation, failure, switching sessions or opening
+a picker restores queued messages above your draft and lists withdrawn
+commands. Quitting drops waiting entries and reports how many were unsent.
 
 Tab completion changes only the command name before the first argument; editing
 the draft starts a new completion cycle. `/clear` drops rendered conversation rows

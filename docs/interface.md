@@ -66,6 +66,23 @@ previews of other modes show their built-in members and are labeled as previews.
 No-match results remain editable. Settings cannot change halfway through active
 work; the status line explains that constraint without losing the draft.
 
+During a turn, compaction or dream, Enter or F9 moves the draft into a
+numbered queue above the model controls. Alt+J and Alt+K select the next
+or previous entry. Alt+D discards it. Alt+E puts it before the current
+draft for editing. A command needs an empty draft for take-back.
+The draft and waiting entries share the 128 KiB limit, including the
+newlines needed to restore them. Review prompts take priority over queue keys.
+
+A successful result, including a limited answer, starts the next entry.
+Each goes through the usual history, command, instruction and permission
+checks. Local help, status, configuration, roster and cost views and
+`/quit` run immediately. Picker and session commands leave the draft in
+place with an explanation. Other commands wait, so a queued model,
+effort or mode change applies to later turns. Cancellation, failure, a
+session change or a picker opening returns messages ahead of the draft
+and lists withdrawn commands separately. Quitting reports how many entries
+were unsent. The queue disappears on exit or a crash.
+
 Permission requests appear above the composer, with a redacted operation preview
 and the exact file or whole-tool grant scope. Alt+1–4 select once, session,
 always or deny without consuming ordinary draft input. Remembered choices are

@@ -218,6 +218,19 @@ fn spinner(view: &View) -> &'static str {
     }
 }
 
+fn dock_control_rows(view: &View, width: u16) -> u16 {
+    // Model, effort and mode wrap with width. Meters and permissions
+    // always have a row each. Waiting input uses one row when present.
+    let chips = if width >= 72 {
+        1
+    } else if width >= 38 {
+        2
+    } else {
+        3
+    };
+    chips + 2 + u16::from(view.queue.len() > 0)
+}
+
 /// Draw from presentation state only; no timers, random values or runtime work.
 pub fn draw(frame: &mut Frame<'_>, view: &View) {
     let theme = &view.theme;
@@ -233,14 +246,7 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
         draw_tiny(frame, view, area);
         return;
     }
-    // Chip rows, then the standing cost/context meters, then permissions.
-    let control_rows = 2 + if area.width >= 72 {
-        1
-    } else if area.width >= 38 {
-        2
-    } else {
-        3
-    };
+    let control_rows = dock_control_rows(view, area.width);
     let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
     let input_rows = editor_layout(
         &projected_input,
@@ -305,13 +311,7 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
         view.scroll = 0;
         return;
     }
-    let control_rows = 2 + if size.width >= 72 {
-        1
-    } else if size.width >= 38 {
-        2
-    } else {
-        3
-    };
+    let control_rows = dock_control_rows(view, size.width);
     let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
     let input_rows = editor_layout(
         &projected_input,
@@ -1573,6 +1573,34 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn queue_line(view: &View, width: u16) -> Line<'static> {
+    let theme = &view.theme;
+    let label = format!("Queued {} ", view.queue.len());
+    let available = usize::from(width).saturating_sub(label.width());
+    let count = (available / 22).clamp(1, 3).min(view.queue.len());
+    let mut spans = vec![Span::styled(label, bold(theme, BLUE))];
+    for (position, text, selected) in view.queue.previews(count) {
+        let marker = if selected { '›' } else { ' ' };
+        let number = format!("{marker}{position} ");
+        let budget = (available / count).saturating_sub(number.width() + 1);
+        let preview: String = text
+            .chars()
+            .take(budget + 1)
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let entry = format!("{number}{} ", clipped(&preview, budget));
+        spans.push(Span::styled(
+            entry,
+            if selected {
+                bold(theme, TEXT)
+            } else {
+                style(theme, MUTED)
+            },
+        ));
+    }
+    Line::from(spans)
+}
+
 fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     let theme = &view.theme;
     let identity = scene::identity(&view.mode);
@@ -1616,6 +1644,9 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     } else {
         vec![Line::from(model), Line::from(effort), Line::from(mode)]
     };
+    if view.queue.len() > 0 {
+        rows.insert(0, queue_line(view, width));
+    }
     rows.push(Line::from(Span::styled(
         clipped(&dock_meters(view, width), usize::from(width)),
         style(theme, AMBER),
@@ -2120,8 +2151,10 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, area: Rect) {
         );
         return;
     }
-    let hint = if view.busy {
-        "  esc cancel  ·  alt+enter newline"
+    let hint = if view.queue.len() > 0 {
+        "  esc cancel  ·  Alt+J/K select  ·  Alt+D discard  ·  Alt+E edit"
+    } else if view.busy {
+        "  esc cancel  ·  F9 queue  ·  alt+enter newline"
     } else {
         "  enter send  ·  alt+enter newline"
     };

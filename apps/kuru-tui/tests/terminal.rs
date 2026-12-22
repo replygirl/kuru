@@ -42,6 +42,8 @@ mod mcp_oauth_https;
 mod memory;
 #[path = "support/notice_https.rs"]
 mod notice_https;
+#[path = "support/queue.rs"]
+mod queue;
 #[path = "support/terminal.rs"]
 mod terminal;
 use kuru_memory::test_budgets::OPERATION_TIMEOUT;
