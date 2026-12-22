@@ -48,6 +48,8 @@ mod memory;
 mod notice_https;
 #[path = "support/terminal.rs"]
 mod terminal;
+#[path = "support/tool_cards.rs"]
+mod tool_cards;
 use kuru_memory::test_budgets::OPERATION_TIMEOUT;
 use mcp_oauth_https::HttpsMcpFixture;
 use terminal::{FRAME_ALLOWANCE, IO_TIMEOUT, READY_TIMEOUT, Terminal, startup_timeout};

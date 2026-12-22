@@ -38,7 +38,7 @@ pub use auth::{AuthManager, AuthStatus, BrowserLogin, DeviceLogin};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{
     CheckpointDiff, CheckpointDiffReader, CheckpointState, CheckpointStore, CheckpointSummary,
-    FileEffect,
+    DiffCursor, DiffPage, FileEffect,
 };
 pub use hooks::{
     HookAnnotation, HookBudget, HookHost, HookObservation, HookOutcomeKind,

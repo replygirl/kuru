@@ -16,6 +16,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use super::{Picker, View, editor_layout, scene, theme};
 use theme::{Role, Theme};
 
+mod cards;
 mod markdown;
 #[cfg(test)]
 mod markdown_tests;
@@ -39,6 +40,7 @@ struct CardLayout {
     card: std::sync::Arc<kuru_runtime::ToolCard>,
     epoch: u64,
     expanded: bool,
+    rows: std::ops::Range<usize>,
 }
 struct ItemLayout {
     projection: uuid::Uuid,
@@ -119,7 +121,18 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
                 })
         });
         if !same {
-            let height = item_layout(view, index, width, Capture::Count, None).0.row;
+            let mut cards = cards
+                .into_iter()
+                .map(|card| CardLayout {
+                    card: card.card.clone(),
+                    epoch: card.layout_epoch,
+                    expanded: card.expanded,
+                    rows: 0..0,
+                })
+                .collect::<Vec<_>>();
+            let height = layout_with_cards(view, index, width, Capture::Count, None, &mut cards)
+                .0
+                .row;
             cache.items.insert(
                 item.id.clone(),
                 ItemLayout {
@@ -127,14 +140,7 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
                     metadata: metadata.cloned(),
                     footer,
                     height,
-                    cards: cards
-                        .into_iter()
-                        .map(|card| CardLayout {
-                            card: card.card.clone(),
-                            epoch: card.layout_epoch,
-                            expanded: card.expanded,
-                        })
-                        .collect(),
+                    cards,
                 },
             );
         }
@@ -353,6 +359,7 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
     };
     let content = inset(conversation, u16::from(conversation.width >= 12) * 2, 1);
     if let Some((item, byte)) = view.transcript_navigation.match_byte.take() {
+        view.transcript_navigation.card_focus = false;
         let row = source_row(view, &item, byte, content.width);
         view.transcript_navigation.position =
             super::transcript::Position::Reading(super::transcript::Anchor { item, row });
@@ -365,6 +372,19 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
         // resizing alone continues to preserve a valid Reading anchor.
         let maximum = total.saturating_sub(usize::from(content.height).max(1));
         let navigation = &mut view.transcript_navigation;
+        if navigation.card_focus
+            && let Some(id) = &view.selected_tool_card
+            && let Some((item, row)) = cache.items.iter().find_map(|(item, layout)| {
+                layout
+                    .cards
+                    .iter()
+                    .find(|card| &card.card.id == id)
+                    .map(|card| (item.clone(), card.rows.start))
+            })
+        {
+            navigation.position =
+                super::transcript::Position::Reading(super::transcript::Anchor { item, row });
+        }
         if let super::transcript::Position::Reading(anchor) = &navigation.position
             && !view
                 .transcript
@@ -394,6 +414,10 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
                 })
             }
         };
+        // Keep earlier context visible when the entire card and the tail fit.
+        if navigation.card_focus {
+            offset = offset.min(maximum);
+        }
         let pending = std::mem::take(&mut navigation.pending_rows);
         navigation.older_needed |= pending < 0
             && pending.unsigned_abs() > offset as u64
@@ -654,7 +678,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
                         && active.resume.row <= offset
                 })
                 .map(|active| active.resume);
-            let (flow, remembered) = item_layout(
+            let (flow, remembered) = layout_with_cards(
                 view,
                 index,
                 content.width,
@@ -663,6 +687,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
                     take: usize::from(content.height).saturating_sub(visible.len()),
                 },
                 resume,
+                &mut cache.items.get_mut(&item.id).expect("cached item").cards,
             );
             visible.extend(flow.rows);
             if !retained_start {
@@ -711,7 +736,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
     }
     if view.scroll > 0 && area.width > 28 {
         frame.render_widget(
-            Paragraph::new(" ↑ history · PgDn to return ").style(bg(
+            Paragraph::new("↑ history · PgDn to return").style(bg(
                 theme,
                 style(theme, AMBER),
                 SURFACE,
@@ -758,6 +783,22 @@ fn item_layout(
     capture: Capture,
     resume: Option<BodyResume>,
 ) -> (Flow<'_>, Option<BodyResume>) {
+    layout_with_cards(view, index, width, capture, resume, &mut [])
+}
+
+fn layout_with_cards<'a>(
+    view: &'a View,
+    index: usize,
+    width: u16,
+    capture: Capture,
+    resume: Option<BodyResume>,
+    cached: &mut [CardLayout],
+) -> (Flow<'a>, Option<BodyResume>) {
+    let counting = matches!(capture, Capture::Count);
+    let skip = match capture {
+        Capture::Window { start, .. } => start,
+        _ => 0,
+    };
     let mut flow = Flow::new(view, usize::from(width), capture);
     let theme = &view.theme;
     let (speaker, body) = &view.transcript[index];
@@ -790,166 +831,61 @@ fn item_layout(
     if flow.done() {
         return (flow, remembered);
     }
-    let mut detail = Vec::new();
     if let Some(metadata) = view
         .transcript
         .item_id(index)
         .and_then(|id| view.completion_metadata.get(id))
     {
-        detail.push(Line::from(Span::styled(
+        flow.literal(Line::from(Span::styled(
             format!("  {metadata}"),
             style(theme, MUTED),
         )));
     }
-    for card in view
+    for (number, card) in view
         .tool_cards
         .iter()
         .filter(|card| card.anchor.as_ref() == view.transcript.item_id(index))
+        .enumerate()
     {
-        draw_card_lines(view, card, &mut detail);
-    }
-    for line in detail {
-        flow.literal(line);
         if flow.done() {
             return (flow, remembered);
         }
+        // Avoid parsing, lexing and wrapping expanded calls above this frame.
+        if skip > 0
+            && let Some(layout) = cached.get(number)
+            && layout.rows.end <= skip
+        {
+            flow.row = layout.rows.end;
+            continue;
+        }
+        let start = flow.row;
+        cards::draw(view, card, usize::from(width), &mut flow);
+        if counting && let Some(layout) = cached.get_mut(number) {
+            layout.rows = start..flow.row;
+        }
+    }
+    if flow.done() {
+        return (flow, remembered);
     }
     flow.literal(Line::default());
     if index + 1 == view.transcript.len()
         && (!view.tool_cards.is_empty() || view.tool_cards_omitted > 0)
     {
-        let omitted = if view.tool_cards_omitted > 0 {
-            format!(" · {} older details unavailable", view.tool_cards_omitted)
-        } else {
-            String::new()
-        };
+        if view.tool_cards_omitted > 0 {
+            flow.literal(Line::from(Span::styled(
+                format!("{} older details unavailable", view.tool_cards_omitted),
+                style(theme, MUTED),
+            )));
+        }
+        if flow.done() {
+            return (flow, remembered);
+        }
         flow.literal(Line::from(Span::styled(
-            format!("Tool cards · F6 select · F7 expand/collapse{omitted}"),
+            "Tool cards · F6 select · Shift+F6 previous · F7 expand/collapse",
             style(theme, MUTED),
         )));
     }
     (flow, remembered)
-}
-
-fn card_detail(
-    theme: &Theme,
-    lines: &mut Vec<Line<'static>>,
-    text: &str,
-    limit: usize,
-    color: Role,
-) {
-    let safe = super::tool_cards::safe(text);
-    lines.extend(
-        safe.lines()
-            .take(limit)
-            .map(|line| Line::from(Span::styled(format!("    {line}"), style(theme, color)))),
-    );
-    if safe.lines().count() > limit {
-        lines.push(Line::from(Span::styled(
-            "    [remaining lines omitted in this view]",
-            style(theme, AMBER),
-        )));
-    }
-}
-
-fn draw_card_lines(
-    view: &View,
-    card: &super::tool_cards::CardView,
-    lines: &mut Vec<Line<'static>>,
-) {
-    let theme = &view.theme;
-    use kuru_runtime::{ToolCardState, ToolOutcome};
-    let (state, color) = match card.card.state {
-        ToolCardState::Pending => ("Pending", AMBER),
-        ToolCardState::Settled(ToolOutcome::Ok) => ("Complete", MINT),
-        ToolCardState::Settled(ToolOutcome::Error) => ("Failed", ROSE),
-        ToolCardState::Settled(ToolOutcome::Denied) => ("Denied", AMBER),
-        ToolCardState::Settled(ToolOutcome::Cancelled) => ("Cancelled", AMBER),
-        ToolCardState::Interrupted => ("Interrupted · exact outcome unavailable", AMBER),
-    };
-    let selected = view.selected_tool_card.as_deref() == Some(card.card.id.as_str());
-    lines.push(Line::from(vec![
-        Span::styled(if selected { "  ▸ " } else { "  ▹ " }, style(theme, color)),
-        Span::styled(super::tool_cards::safe(&card.card.name), bold(theme, color)),
-        Span::styled(
-            format!(
-                " · #{} · {} · {state}",
-                card.card.ordinal,
-                super::tool_cards::safe(&short_name(view, &card.card.actor_id))
-            ),
-            style(theme, MUTED),
-        ),
-    ]));
-    if !card.expanded {
-        return;
-    }
-    if card.card.source_view != "main" {
-        card_detail(
-            theme,
-            lines,
-            &format!("Candidate view: {}", card.card.source_view),
-            1,
-            MUTED,
-        );
-    }
-    if card.card.private_content {
-        card_detail(theme, lines, "Arguments and result withheld", 1, MUTED);
-        return;
-    }
-    if let Some(arguments) = &card.card.arguments {
-        card_detail(theme, lines, &format!("Arguments: {arguments}"), 8, MUTED);
-    }
-    if let Some(output) = &card.card.output {
-        card_detail(theme, lines, output, 48, TEXT);
-    } else {
-        card_detail(
-            theme,
-            lines,
-            if card.card.state == ToolCardState::Pending {
-                "Settled result not available yet"
-            } else {
-                "No settled output available; no outcome is inferred from a partial preview"
-            },
-            2,
-            MUTED,
-        );
-    }
-    if !card.stdout.is_empty() {
-        card_detail(theme, lines, "stdout (partial)", 1, MUTED);
-        card_detail(theme, lines, &card.stdout, 24, TEXT);
-    }
-    if !card.stderr.is_empty() {
-        card_detail(theme, lines, "stderr (partial)", 1, MUTED);
-        card_detail(theme, lines, &card.stderr, 24, AMBER);
-    }
-    if card.gap {
-        card_detail(
-            theme,
-            lines,
-            "Partial preview truncated or updates omitted; settled result is authoritative",
-            2,
-            AMBER,
-        );
-    }
-    if let Some(diff) = &card.diff {
-        card_detail(theme, lines, "checked recorded file diff", 1, MUTED);
-        match diff {
-            kuru_connectors::CheckpointDiff::Available { text, .. } => {
-                card_detail(theme, lines, text, 64, TEXT)
-            }
-            kuru_connectors::CheckpointDiff::Unavailable { reason } => {
-                card_detail(theme, lines, reason, 2, AMBER)
-            }
-        }
-    } else if card.card.checkpoint_id.is_some() {
-        card_detail(
-            theme,
-            lines,
-            "Checked file diff available after this operation settles",
-            2,
-            MUTED,
-        );
-    }
 }
 
 fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {

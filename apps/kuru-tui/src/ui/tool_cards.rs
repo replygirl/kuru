@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use kuru_connectors::{CheckpointDiff, ShellPreviewSnapshot};
+use kuru_connectors::{CheckpointDiff, DiffCursor, DiffPage, ShellPreviewSnapshot};
 use kuru_runtime::{ToolCard, ToolCardState};
 
 use super::View;
@@ -28,6 +28,8 @@ pub(super) struct DiffResult {
     pub session: String,
     pub card: String,
     pub receipt: String,
+    epoch: u64,
+    pub cursor: Option<DiffCursor>,
     pub diff: CheckpointDiff,
 }
 
@@ -41,12 +43,28 @@ pub(super) struct CardView {
     pub sequence: u64,
     pub layout_epoch: u64,
     pub gap: bool,
-    pub diff: Option<CheckpointDiff>,
+    pub diff: Option<Arc<CheckpointDiff>>,
+    pub show_all: bool,
+    pub loading: bool,
+    cursor: Option<DiffCursor>,
+}
+
+impl CardView {
+    // A short detail page can hold the entire change. Keep the way back to
+    // its overview even when the detail itself has no omissions.
+    pub(super) fn paged_diff(&self) -> Option<&DiffPage> {
+        match self.diff.as_deref()? {
+            CheckpointDiff::Available {
+                truncated, page, ..
+            } if *truncated || self.cursor.is_some() => Some(page),
+            _ => None,
+        }
+    }
 }
 
 pub(super) fn safe(text: &str) -> String {
     text.chars()
-        .filter(|character| !character.is_control() || *character == '\n')
+        .filter(|character| !character.is_control() || matches!(*character, '\n' | '\t'))
         .collect()
 }
 
@@ -93,6 +111,9 @@ impl View {
                         sequence: 0,
                         layout_epoch: 0,
                         diff: None,
+                        cursor: None,
+                        show_all: false,
+                        loading: false,
                     }
                 }
             })
@@ -106,30 +127,46 @@ impl View {
             .is_some_and(|id| !self.tool_cards.iter().any(|card| &card.card.id == id))
         {
             self.selected_tool_card = None;
+            self.transcript_navigation.card_focus = false;
         }
         if changed {
             self.tool_card_epoch = self.tool_card_epoch.wrapping_add(1);
         }
     }
 
-    pub(super) fn select_tool_card(&mut self) {
+    pub(super) fn select_tool_card(&mut self, previous: bool) {
         if self.tool_cards.is_empty() {
             self.notify("Tool output is available only for calls observed in this session");
             return;
         }
-        let next = self
+        let len = self.tool_cards.len();
+        let current = self
             .selected_tool_card
             .as_ref()
             .and_then(|id| self.tool_cards.iter().position(|card| &card.card.id == id))
-            .map_or(0, |index| (index + 1) % self.tool_cards.len());
+            .unwrap_or(if previous { 0 } else { len - 1 });
+        let step = |n| {
+            if previous {
+                (current + len - n) % len
+            } else {
+                (current + n) % len
+            }
+        };
+        // A retained card can outlive its transcript page. Prefer calls with
+        // a visible anchor and never attach a card to a different message.
+        let next = (1..=len)
+            .map(step)
+            .find(|&index| self.tool_cards[index].anchor.is_some())
+            .unwrap_or_else(|| step(1));
         self.selected_tool_card = Some(self.tool_cards[next].card.id.clone());
+        self.transcript_navigation.card_focus = true;
         self.tool_card_epoch = self.tool_card_epoch.wrapping_add(1);
         self.show_scene = false;
     }
 
     pub(super) fn toggle_tool_card(&mut self) {
         if self.selected_tool_card.is_none() {
-            self.select_tool_card();
+            self.select_tool_card(false);
         }
         if let Some(card) = self
             .tool_cards
@@ -137,10 +174,38 @@ impl View {
             .find(|card| Some(&card.card.id) == self.selected_tool_card.as_ref())
         {
             card.expanded = !card.expanded;
+            card.show_all = false;
+            card.loading = false;
+            card.diff = None;
+            card.cursor = None;
             card.layout_epoch = card.layout_epoch.wrapping_add(1);
             self.tool_card_epoch = self.tool_card_epoch.wrapping_add(1);
             self.show_scene = false;
         }
+    }
+
+    pub(super) fn reveal_tool_card(&mut self) {
+        let Some(card) = self
+            .tool_cards
+            .iter_mut()
+            .find(|card| Some(&card.card.id) == self.selected_tool_card.as_ref())
+        else {
+            self.toggle_tool_card();
+            return;
+        };
+        if card.loading {
+            return;
+        }
+        if let Some(page) = card.paged_diff() {
+            card.cursor = page.next;
+            card.loading = true;
+        } else {
+            card.show_all = !card.show_all;
+        }
+        card.expanded = true;
+        card.layout_epoch = card.layout_epoch.wrapping_add(1);
+        self.tool_card_epoch = self.tool_card_epoch.wrapping_add(1);
+        self.show_scene = false;
     }
 
     pub(super) fn tool_preview(&mut self, id: &str, preview: ShellPreviewSnapshot) -> bool {
@@ -173,16 +238,25 @@ impl View {
         true
     }
 
-    pub(super) fn next_diff(&self) -> Option<(String, String)> {
+    pub(super) fn next_diff(&self) -> Option<DiffResult> {
         self.tool_cards.iter().find_map(|card| {
-            (card.expanded && card.diff.is_none() && card.card.state != ToolCardState::Pending)
-                .then(|| {
-                    card.card
-                        .checkpoint_id
-                        .as_ref()
-                        .map(|receipt| (card.card.id.clone(), receipt.clone()))
-                })
-                .flatten()
+            if !card.expanded
+                || card.card.private_content
+                || card.card.state == ToolCardState::Pending
+                || (card.diff.is_some() && !card.loading)
+            {
+                return None;
+            }
+            Some(DiffResult {
+                receipt: card.card.checkpoint_id.clone()?,
+                card: card.card.id.clone(),
+                session: self.session.clone(),
+                cursor: card.cursor,
+                epoch: card.layout_epoch,
+                diff: CheckpointDiff::Unavailable {
+                    reason: "Checked file diff unavailable",
+                },
+            })
         })
     }
 
@@ -191,11 +265,18 @@ impl View {
             return false;
         }
         let Some(card) = self.tool_cards.iter_mut().find(|card| {
-            card.card.id == result.card && card.card.checkpoint_id.as_ref() == Some(&result.receipt)
+            card.card.id == result.card
+                && card.card.checkpoint_id.as_ref() == Some(&result.receipt)
+                && card.expanded
+                && !card.card.private_content
+                && card.cursor == result.cursor
+                && card.layout_epoch == result.epoch
+                && (card.diff.is_none() || card.loading)
         }) else {
             return false;
         };
-        card.diff = Some(result.diff);
+        card.diff = Some(Arc::new(result.diff));
+        card.loading = false;
         card.layout_epoch = card.layout_epoch.wrapping_add(1);
         self.tool_card_epoch = self.tool_card_epoch.wrapping_add(1);
         true

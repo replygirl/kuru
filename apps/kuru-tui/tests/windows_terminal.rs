@@ -24,6 +24,8 @@ mod memory;
 mod notice_https;
 #[path = "support/windows_terminal.rs"]
 mod terminal;
+#[path = "support/tool_cards.rs"]
+mod tool_cards;
 #[path = "support/windows_recall.rs"]
 mod windows_recall;
 use terminal::{EXIT, READY, Terminal};

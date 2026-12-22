@@ -1,0 +1,247 @@
+//! Show the bounded, already projected result. No card action retrieves data.
+
+use super::*;
+use serde_json::Value;
+use std::borrow::Cow;
+
+struct Output<'a, 'view> {
+    flow: &'a mut Flow<'view>,
+    theme: &'a Theme,
+    lines: usize,
+    bytes: usize,
+    hidden_lines: usize,
+    hidden_bytes: usize,
+}
+
+impl Output<'_, '_> {
+    fn show(&mut self, text: &str, role: Role) {
+        for line in text.lines() {
+            if self.flow.done() {
+                return;
+            }
+            if self.lines == 0 || self.bytes == 0 {
+                self.hidden_lines += 1;
+                self.hidden_bytes += line.len();
+                continue;
+            }
+            let end = line.floor_char_boundary(self.bytes.min(line.len()));
+            self.lines -= 1;
+            self.bytes = self.bytes.saturating_sub(line.len());
+            self.hidden_bytes += line.len() - end;
+            if line.is_empty() {
+                self.flow.literal(Line::default());
+            } else if end != line.len() {
+                detail(self.flow, self.theme, &format!("{}…", &line[..end]), role);
+            } else {
+                detail(self.flow, self.theme, line, role);
+            }
+        }
+    }
+
+    fn value(&mut self, key: &str, value: &Value, depth: usize) {
+        if self.flow.done() {
+            return;
+        }
+        let indent = "  ".repeat(depth.min(6));
+        match value {
+            Value::Object(map)
+                if map.len() == 2
+                    && value["type"] == "text"
+                    && let Some(text) = value["text"].as_str() =>
+            {
+                self.show(&format!("{indent}{key}{text}"), TEXT);
+            }
+            Value::Object(map) if !map.is_empty() => {
+                if !key.is_empty() {
+                    self.show(&format!("{indent}{key}"), MUTED);
+                }
+                for (name, child) in map {
+                    if depth == 0 && name == "omitted_bytes" && child.is_u64() {
+                        continue;
+                    }
+                    self.value(
+                        &format!("{name} "),
+                        child,
+                        depth + usize::from(!key.is_empty()),
+                    );
+                }
+            }
+            Value::Array(items) if !items.is_empty() => {
+                if !key.is_empty() {
+                    self.show(&format!("{indent}{key}"), MUTED);
+                }
+                for item in items {
+                    self.value("· ", item, depth + 1);
+                }
+            }
+            Value::String(text) => self.show(&format!("{indent}{key}{text}"), TEXT),
+            other => self.show(&format!("{indent}{key}{other}"), TEXT),
+        }
+    }
+
+    fn matches(&mut self, results: &Value, items: &[Value]) {
+        let unit = if items.len() == 1 { "match" } else { "matches" };
+        self.show(&format!("{} {unit}", items.len()), MUTED);
+        if let Some(omissions) = results["omitted"].as_object() {
+            for (key, count) in omissions {
+                if count.as_u64().is_some_and(|n| n > 0) || count == true {
+                    self.show(
+                        &format!("omitted · {} {count}", key.replace('_', " ")),
+                        AMBER,
+                    );
+                }
+            }
+        }
+        for item in items {
+            if let (Some(path), Some(line), Some(text)) = (
+                item["path"].as_str(),
+                item["line"].as_u64(),
+                item["text"].as_str(),
+            ) {
+                self.show(&format!("{path}:{line}  {text}"), TEXT);
+            } else {
+                self.value("", item, 0);
+            }
+        }
+    }
+
+    // Return whether the settled result includes both shell streams.
+    fn structured(&mut self, name: &str, value: &Value) -> bool {
+        if let Some(bytes) = value["omitted_bytes"].as_u64() {
+            self.show(&format!("{bytes} B omitted from retained result"), AMBER);
+        }
+        match name {
+            "shell"
+                if let (Some(stdout), Some(stderr)) =
+                    (value["stdout"].as_str(), value["stderr"].as_str()) =>
+            {
+                self.show(
+                    &format!("exit {} · success {}", value["exit_code"], value["success"]),
+                    MUTED,
+                );
+                for (label, text, role) in [("stdout", stdout, TEXT), ("stderr", stderr, AMBER)] {
+                    if text.is_empty() {
+                        self.show(&format!("{label} (empty)"), MUTED);
+                    } else {
+                        self.show(label, MUTED);
+                        self.show(text, role);
+                    }
+                }
+                return true;
+            }
+            "file_list"
+                if let Some(entries) =
+                    value["entries"].as_object().or_else(|| value.as_object()) =>
+            {
+                let unit = if entries.len() == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                };
+                self.show(&format!("{} {unit}", entries.len()), MUTED);
+                for (path, kind) in entries {
+                    self.show(&format!("{}  {path}", kind.as_str().unwrap_or("?")), TEXT);
+                }
+            }
+            "file_read"
+                if let (Some(offset), Some(count), Some(text)) = (
+                    value["offset"].as_u64(),
+                    value["line_count"].as_u64(),
+                    value["text"].as_str(),
+                ) =>
+            {
+                self.show(&format!("from line {offset} of {count}"), MUTED);
+                if let Some(next) = value["next_offset"].as_u64() {
+                    self.show(
+                        &format!(
+                            "next offset {next} · {} lines omitted",
+                            value["omitted_lines"]
+                        ),
+                        AMBER,
+                    );
+                }
+                self.show(text, TEXT);
+            }
+            "grep" | "glob" if let Some(items) = value["matches"].as_array() => {
+                self.matches(value, items)
+            }
+            "web_fetch" if let Some(body) = value["content"].as_str() => {
+                self.show(
+                    &format!(
+                        "untrusted response · {} B · truncated {}",
+                        value["body_bytes"], value["truncated"]
+                    ),
+                    AMBER,
+                );
+                self.show(body, TEXT);
+            }
+            _ => self.value("", value, 0),
+        }
+        false
+    }
+}
+
+// The model may receive an opaque recovery handle. It is neither a terminal
+// affordance nor something a card should ever expose, including on malformed
+// or older clipped output.
+fn without_handles(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("result_id");
+            map.values_mut().for_each(without_handles);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_handles),
+        _ => {}
+    }
+}
+
+fn plain(text: &str) -> Cow<'_, str> {
+    if let Some((head, rest)) = text.split_once(" (result_id=")
+        && let Some((_, tail)) = rest.split_once(')')
+        && !head.contains("result_id")
+        && !tail.contains("result_id")
+    {
+        return Cow::Owned(format!("{head}{tail}"));
+    }
+    if text.contains("result_id") {
+        Cow::Borrowed("[detail withheld]")
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+pub(super) fn draw(flow: &mut Flow<'_>, theme: &Theme, name: &str, text: &str, all: bool) -> bool {
+    let mut output = Output {
+        flow,
+        theme,
+        lines: if all { usize::MAX } else { 10 },
+        bytes: if all { usize::MAX } else { 1152 },
+        hidden_lines: 0,
+        hidden_bytes: 0,
+    };
+    let streams = if text.is_empty() {
+        output.show("(empty result)", MUTED);
+        false
+    } else if let Ok(mut value) = serde_json::from_str::<Value>(text)
+        && (name != "file_read"
+            || (value["offset"].is_u64()
+                && value["line_count"].is_u64()
+                && value["text"].is_string()))
+    {
+        without_handles(&mut value);
+        output.structured(name, &value)
+    } else {
+        output.show(&plain(text), TEXT);
+        false
+    };
+    let (lines, bytes) = (output.hidden_lines, output.hidden_bytes);
+    if lines != 0 || bytes != 0 {
+        detail(
+            flow,
+            theme,
+            &format!("[{lines} lines, {bytes} B hidden · Shift+F7 more]"),
+            AMBER,
+        );
+    }
+    streams
+}

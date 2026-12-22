@@ -439,6 +439,8 @@ impl Terminal {
             (KeyCode::Up, KeyModifiers::NONE) => (38, 0, 0),
             (KeyCode::Down, KeyModifiers::NONE) => (40, 0, 0),
             (KeyCode::Left, KeyModifiers::NONE) => (37, 0, 0),
+            (KeyCode::F(6), KeyModifiers::NONE) => (117, 0, 0),
+            (KeyCode::F(7), KeyModifiers::NONE) => (118, 0, 0),
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => (82, 18, 8),
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => (69, 5, 8),
             _ => bail!("unsupported committed fixture key {key:?}/{modifiers:?}"),
