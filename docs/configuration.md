@@ -587,8 +587,9 @@ credential store, and tokens do not belong in TOML or project files.
 
 `kuru auth` prints redacted local status without creating credentials or opening
 project memory. It does not prove that a live model request will succeed.
-`kuru logout` clears Kuru's stored ChatGPT credentials; it does not change an
-API key supplied by the environment. Kuru refreshes its own session when needed;
+`kuru logout` requests [revocation](protocols.md#openai-authentication-and-models)
+and signs out locally. Environment API keys stay unchanged.
+Kuru refreshes its own session when needed;
 if refresh fails or its outcome is uncertain, follow the error's sign-in guidance.
 
 The `responses` provider uses the API key from `api_key_env`, which defaults to

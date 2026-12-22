@@ -1319,7 +1319,10 @@ fn malformed_configuration_diagnostics_do_not_echo_values_or_controls() {
     }
     let logout = logout.output().unwrap();
     assert!(logout.status.success(), "{}", text(&logout.stderr));
-    assert!(text(&logout.stdout).contains("Signed out"));
+    let message = text(&logout.stdout);
+    assert!(message.contains("Signed out of ChatGPT in Kuru."));
+    assert!(message.contains("no stored grant to revoke"));
+    assert!(message.contains("Environment API keys are unchanged"));
     let output = sandbox.run(&["config"]);
     assert!(!output.status.success());
     let error = text(&output.stderr);
