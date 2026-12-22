@@ -177,6 +177,14 @@ requests. The `responses` provider uses an API key; `api_base` and `api_key_env`
 apply only to that provider. Setting an API key does not change the selected
 provider, and ChatGPT credentials are never sent to the configurable API base.
 
+Model catalog requests have a 60-second deadline. Both provider routes allow
+up to 600 seconds to start a response, including retries and credential
+rotation. After successful response headers, a progressing stream has no
+total time limit. A stream fails after 300 seconds without a wire chunk. A
+turn or compaction model call also fails after 300 seconds without a provider
+event, excluding time Kuru spends handling events. Call, token and cost
+budgets still apply.
+
 Provider diagnostics use fixed status and supported-code categories. Kuru does
 not show remote error messages, unknown codes, raw parser input, or configured
 endpoint queries. Failed provider bodies are read only up to 8 KiB and two
