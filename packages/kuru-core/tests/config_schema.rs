@@ -64,6 +64,40 @@ fn published_schema_accepts_defaults_and_documented_configuration() {
 }
 
 #[test]
+fn syntax_palette_roles_are_optional_and_share_the_exact_schema_and_parser_bounds() {
+    let validator = schema();
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let palette = &schema["properties"]["ui"]["properties"]["palette"];
+    let roles = palette["propertyNames"]["enum"].as_array().unwrap();
+    assert_eq!(palette["maxProperties"], roles.len());
+    let mut text = String::from("[ui.palette]\n");
+    for role in roles {
+        text.push_str(&format!("{} = '#5AB378'\n", role.as_str().unwrap()));
+    }
+    assert!(validator.is_valid(&json_from_toml(&text)));
+    let parsed = parse_config(&text).unwrap();
+    assert_eq!(parsed.ui.palette.len(), roles.len());
+    for name in [
+        "comment",
+        "keyword",
+        "string",
+        "number",
+        "type",
+        "function",
+        "variable",
+        "operator",
+        "punctuation",
+    ] {
+        assert_eq!(parsed.ui.palette[name], "#5AB378");
+    }
+    for invalid in ["keyword = '#abc'", "commentary = '#0055aa'"] {
+        let text = format!("[ui.palette]\n{invalid}");
+        assert!(!validator.is_valid(&json_from_toml(&text)));
+        assert!(parse_config(&text).is_err());
+    }
+}
+
+#[test]
 fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim() {
     let validator = schema();
     for text in [

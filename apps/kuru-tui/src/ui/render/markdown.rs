@@ -1,6 +1,7 @@
 //! Conversation presentation over the original, line-addressable source.
 
 use super::*;
+use crate::ui::syntax::Lexer;
 
 mod inline;
 mod layout;
@@ -11,9 +12,47 @@ pub(super) use layout::{Capture, Flow, paint};
 use layout::{Run, wrap};
 use table::Table;
 
+// A visible restart never needs to revisit more than one physical line.
+// Check the whole block bound before emitting the first highlighted token.
+const MAX_BLOCK: usize = 64 * 1024;
+const MAX_LINE: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct Fence {
+    marker: char,
+    size: usize,
+    lexer: Option<Lexer>,
+}
+
+impl Fence {
+    fn closes(&self, line: &str) -> bool {
+        fence(line).is_some_and(|(ch, count, info)| {
+            ch == self.marker && count >= self.size && info.is_empty()
+        })
+    }
+
+    fn highlight(&self, label: &str, source: &str, draft: bool) -> Option<Lexer> {
+        let lexer = Lexer::new(label)?;
+        // Include room for a closing line after exactly MAX_BLOCK bytes.
+        // Limit the slice before calling lines() so even a single enormous
+        // unterminated line cannot force extra scanning on each repaint.
+        let bounded = &source[..source.floor_char_boundary(MAX_BLOCK + MAX_LINE + 2)];
+        for line in bounded.lines() {
+            let byte = line.as_ptr() as usize - source.as_ptr() as usize;
+            if byte > MAX_BLOCK || line.len() > MAX_LINE {
+                return None;
+            }
+            if self.closes(line) && (byte + line.len() < source.len() || !draft) {
+                return Some(lexer);
+            }
+        }
+        (draft && source.len() <= MAX_BLOCK).then_some(lexer)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Blocks {
-    fence: Option<(char, usize)>,
+    fence: Option<Fence>,
     table: Option<Table>,
     list: bool,
 }
@@ -56,6 +95,10 @@ impl Flow<'_> {
             _ => 0,
         };
         let mut unknown = matches!(format, Format::Draft { truncated: true });
+        let resume = resume.filter(|point| !draft || point.byte == first && !unknown);
+        if let Some(point) = resume {
+            self.row = point.row;
+        }
         let mut blocks = resume.map_or_else(Blocks::default, |point| point.blocks);
         let mut lines = body[resume.map_or(0, |point| point.byte)..]
             .lines()
@@ -67,7 +110,12 @@ impl Flow<'_> {
             }
             let start = self.row;
             let byte = line.as_ptr() as usize - body.as_ptr() as usize;
-            if matches!(self.capture, Capture::Window { start, .. } if self.row <= start) {
+            if matches!(self.capture, Capture::Window { start, .. } if self.row <= start)
+                || byte == first
+                    && first > 0
+                    && !matches!(format, Format::Draft { truncated: true })
+                    && blocks.fence.is_some_and(|block| block.lexer.is_some())
+            {
                 remembered = Some(BodyResume {
                     byte,
                     row: start,
@@ -91,12 +139,8 @@ impl Flow<'_> {
                 if unknown && complete && fence(line).is_some_and(|(_, _, info)| info.is_empty()) {
                     unknown = false;
                 }
-            } else if let Some((marker, size)) = blocks.fence {
-                if complete
-                    && fence(line).is_some_and(|(ch, count, info)| {
-                        ch == marker && count >= size && info.is_empty()
-                    })
-                {
+            } else if let Some(block) = &mut blocks.fence {
+                if complete && block.closes(line) {
                     blocks.fence = None;
                     if !emit_rows {
                         continue;
@@ -106,10 +150,28 @@ impl Flow<'_> {
                         [Run::new("└─", style(self.theme, MUTED))],
                     );
                 } else if emit_rows {
-                    self.code(margin, line);
+                    self.code(margin, line, block.lexer.as_mut());
+                } else if let Some(lexer) = &mut block.lexer {
+                    // Hidden lines may open or close a multiline literal.
+                    lexer.line(line).for_each(drop);
                 }
             } else if complete && let Some((marker, size, language)) = fence(line) {
-                blocks.fence = Some((marker, size));
+                let mut block = Fence {
+                    marker,
+                    size,
+                    lexer: None,
+                };
+                if !matches!(self.capture, Capture::Count | Capture::Find(_))
+                    && self.theme.depth() != theme::Depth::None
+                {
+                    let tail = &body[byte + line.len()..];
+                    let source = tail
+                        .strip_prefix("\r\n")
+                        .or_else(|| tail.strip_prefix('\n'))
+                        .unwrap_or("");
+                    block.lexer = block.highlight(language, source, draft);
+                }
+                blocks.fence = Some(block);
                 blocks.table = None;
                 blocks.list = false;
                 if !emit_rows {
@@ -169,14 +231,22 @@ impl Flow<'_> {
         );
     }
 
-    fn code(&mut self, margin: &str, line: &str) {
-        self.paragraph(
-            &[
-                Run::new(margin, Style::default()),
-                Run::new("│ ", style(self.theme, EDGE)),
-            ],
-            [Run::new(line, code_style(self.theme))],
-        );
+    fn code(&mut self, margin: &str, line: &str, lexer: Option<&mut Lexer>) {
+        let theme = self.theme;
+        let prefix = [
+            Run::new(margin, Style::default()),
+            Run::new("│ ", style(theme, EDGE)),
+        ];
+        if let Some(lexer) = lexer {
+            self.paragraph(
+                &prefix,
+                lexer
+                    .line(line)
+                    .map(|(text, token)| Run::new(text, theme.code(token))),
+            );
+        } else {
+            self.paragraph(&prefix, [Run::new(line, code_style(theme))]);
+        }
     }
 
     fn prose(
@@ -203,7 +273,7 @@ impl Flow<'_> {
             .or_else(|| content.strip_prefix("    ").filter(|_| !*list));
         if let Some(indented) = indented {
             if emit_rows {
-                self.code(margin, indented);
+                self.code(margin, indented, None);
             }
             return;
         }

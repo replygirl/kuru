@@ -1,3 +1,5 @@
+mod syntax;
+
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use super::super::{
