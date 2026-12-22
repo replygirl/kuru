@@ -7,6 +7,15 @@ mod files;
 
 use kuru_delivery::repo;
 
+#[cfg(unix)]
+use kuru_delivery::command;
+#[cfg(unix)]
+#[path = "support/fixture_git.rs"]
+mod fixture_git;
+#[cfg(unix)]
+#[path = "support/launch_budget.rs"]
+mod launch_budget;
+
 /// The actual shared lint configuration, so fixtures start from what passes.
 const ROOT_CLIPPY: &str = include_str!("../../../clippy.toml");
 
@@ -466,11 +475,12 @@ fn per_platform_tool_options_require_their_complete_lock_entry() {
     );
 }
 
-const WORKFLOWS: [&str; 6] = [
+const WORKFLOWS: [&str; 7] = [
     "bundle-build.yml",
     "ci.yml",
     "native-tests.yml",
     "pr-title.yml",
+    "pull-request.yml",
     "quality.yml",
     "release.yml",
 ];
@@ -1370,4 +1380,65 @@ fn root_configuration_must_exist_ban_every_required_method_and_give_reasons() {
     );
     repo.write("clippy.toml", "avoid-breaking-exported-api = false\n");
     assert_eq!(repo.lint_errors().len(), 9);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletions() {
+    let repo = Repository::new();
+    let root = repo.0.path();
+    let git = fixture_git::FixtureGit::new();
+    git.git(root, &["init", "-q"]).await;
+    let tree = || async {
+        git.git(root, &["add", "-A"]).await;
+        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let plan = async |base: &str, head: &str| {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-checks.sh");
+        let mut cmd = command::rooted(root, "bash");
+        cmd.args([script, base, head])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
+        let result = command::bounded_output(&mut cmd, launch_budget::until_job_deadline(), 65536)
+            .await
+            .unwrap();
+        assert_eq!(result.status.success(), base != "missing", "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let original = repo.write("packages/kuru-core/src/lib.rs", "pub fn first() {}");
+    let base = tree().await;
+    repo.write("apps/kuru-docs/guide/renamed\ntests=bogus.md", "Guide");
+    repo.write("openspec/changes/archive/record/tasks.md", "Done");
+    let docs = tree().await;
+    let result = plan(&base, &docs).await;
+    assert!(
+        result.contains("docs:check") && result.ends_with("tests=\n"),
+        "{result}"
+    );
+    assert!(!result.contains("bogus"));
+    assert!(plan("missing", &docs).await.is_empty());
+
+    fs::remove_file(original).unwrap();
+    let deletion = tree().await;
+    let result = plan(&docs, &deletion).await;
+    assert!(
+        result.ends_with("tests=//packages/kuru-core:test\n"),
+        "{result}"
+    );
+    repo.write("apps/kuru-tui/src/new.rs", "pub fn first() {}");
+    let moved = tree().await;
+    let both = "tests=//apps/kuru-tui:test //packages/kuru-core:test\n";
+    let result = plan(&docs, &moved).await;
+    assert!(result.ends_with(both), "{result}");
+    repo.write("Cargo.lock", "shared");
+    let shared = tree().await;
+    assert!(plan(&moved, &shared).await.ends_with(both));
+    // Later changes in this checkout must never change the earlier plan.
+    assert_eq!(
+        plan(&docs, &docs).await,
+        "tools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
+    );
 }
