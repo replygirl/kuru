@@ -599,19 +599,19 @@ fn incident_exec_auto_install_workflow_is_rejected() {
     repo.replace(
         ".github/workflows/native-tests.yml",
         "        env:\n          GITHUB_TOKEN: ${{ github.token }}\n      # Provisioning, not hiding:",
-        "        env:\n          GITHUB_TOKEN: ${{ github.token }}\n          MISE_EXEC_AUTO_INSTALL: \"true\"\n      # Provisioning, not hiding:",
+        "        env:\n          GITHUB_TOKEN: ${{ github.token }}\n          MISE_EXEC_AUTO_INSTALL: \"true\"\n        name: Override selected tools\n      # Provisioning, not hiding:",
     );
     repo.replace(
         ".github/workflows/ci.yml",
-        "        run: printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles\\n' \"$RUNNER_TEMP\" >> \"$GITHUB_ENV\"\n      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0\n        with:\n          experimental: true\n          version: 2026.9.18\n          install_args: rust\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2\n        with:\n          cache-bin: false\n          shared-key: bundle-inputs",
-        "        run: echo 'MISE_EXEC_AUTO_INSTALL=true' >> \"$GITHUB_ENV\"\n      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0\n        with:\n          experimental: true\n          version: 2026.9.18\n          install_args: rust\n        env:\n          GITHUB_TOKEN: ${{ github.token }}\n      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2\n        with:\n          cache-bin: false\n          shared-key: bundle-inputs",
+        "      - name: Prepare each pinned upstream archive once",
+        "      - name: Override tools in script\n        run: echo 'MISE_EXEC_AUTO_INSTALL=true' >> \"$GITHUB_ENV\"\n      - name: Prepare each pinned upstream archive once",
     );
     assert_eq!(
         repo.workflow_errors(),
         [
-            ".github/workflows/ci.yml: job bundle-inputs step Select private bundle build inputs overrides MISE_EXEC_AUTO_INSTALL in its script; set it only in the workflow-level env",
+            ".github/workflows/ci.yml: job bundle-inputs step Override tools in script overrides MISE_EXEC_AUTO_INSTALL in its script; set it only in the workflow-level env",
             ".github/workflows/native-tests.yml: job shard overrides MISE_EXEC_AUTO_INSTALL; set it only in the workflow-level env",
-            ".github/workflows/native-tests.yml: job shard step jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c overrides MISE_EXEC_AUTO_INSTALL; set it only in the workflow-level env",
+            ".github/workflows/native-tests.yml: job shard step Override selected tools overrides MISE_EXEC_AUTO_INSTALL; set it only in the workflow-level env",
             ".github/workflows/quality.yml: uses mise, so its workflow-level env must set MISE_EXEC_AUTO_INSTALL: \"false\"",
         ]
     );
