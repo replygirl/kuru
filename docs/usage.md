@@ -404,6 +404,9 @@ output item's ID, kind, position and text length, never its text. It does not en
 `RUST_LOG`, capture prompts, tool arguments/results, credentials, or remote error
 text, and it does not change command stdout or TUI rendering. These files are
 operational diagnostics, not conversation history or semantic turn events.
+One background writer preserves record order and drains at command shutdown.
+If the disk falls behind, the queue retains the newest records that fit in
+256 KiB, the size of the ring.
 A turn's tool call refused before dispatch, because its name was not offered for
 that request and phase or because a `pre_tool` hook denied it, failed or returned
 an invalid rewrite, leaves one `kuru.tool` record. That record carries the

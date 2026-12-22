@@ -1149,9 +1149,98 @@ fn actual_lint_configuration_is_the_only_one_and_is_never_switched_off() {
     let errors: Vec<String> = repo::check(&root)
         .unwrap()
         .into_iter()
-        .filter(|error| error.contains("clippy") || error.contains("disallowed"))
+        .filter(|error| {
+            error.contains("clippy")
+                || error.contains("disallowed")
+                || error.contains("blocking call")
+        })
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn async_source_checks_cover_native_targets_and_keep_reviews_local() {
+    let repo = Repository::new();
+    repo.write(
+        "apps/kuru-tui/src/main.rs",
+        r#"
+        use std::{thread, fs::File as Local};
+        use kuru_platform::fs::Directory as Checked;
+        // blocking-review: a function-wide allowance is invalid
+        async fn work(path: &str) {
+            // blocking-review: checked on this statement only
+            disk::read(path); disk::write(path, "");
+            // blocking-review:
+            Local::open(path);
+            // blocking-review: cannot cover the body
+            if condition { root.revalidate()?; }
+            ensure!(matches!(disk::symlink_metadata(path), Ok(_)), "failed");
+            tokio::task::spawn_blocking(move || disk::read(path)).await;
+            tokio::task::spawn_blocking(move || async { disk::read_link(path)?; }).await;
+            std::thread::spawn(move || thread::sleep(delay));
+            std::thread::Builder::new().name(name).spawn(move || disk::write(path, bytes));
+            files.run_blocking(move || root.revalidate()).await?;
+            metadata_worker(cancel, move || directory.revalidate()).await?;
+            #[cfg(test)] { disk::write(path, ""); }
+            #[cfg(test)] ensure!(disk::read(path).is_ok(), "fixture");
+            tokio::fs::read(path).await;
+            { disk::read(path).await; use tokio::fs as disk; }
+            { moved(path, to)?; use std::fs::rename as moved; }
+            disk::remove_file(path)?;
+            let _ = crate::files::read_bytes(path, limit)?;
+            tokio::spawn(async move { owner.verify_directory(&directory)?; });
+        }
+        use std::fs as disk;
+        mod nested {
+            async fn check(path: &str) { local::read_to_string(path)?; }
+            use std::fs::{self as local};
+        }
+        #[cfg(windows)]
+        impl Host {
+            async fn open() { Checked::open(path, privacy, retention)?; }
+        }
+        fn start() {
+            let text = "async fn foo() { thread::sleep(stall) }";
+            let _ = disk::read(path);
+            let _ = async move { thread::sleep(stall); };
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        mod fixtures { async fn wait() { thread::sleep(stall); } }
+        #[tokio::test]
+        async fn fixture() { disk::write(path, ""); }
+    "#,
+    );
+    repo.write(
+        "apps/kuru-tui/src/ui/runtime_tests.rs",
+        "async fn wait() { thread::sleep(stall); }",
+    );
+    repo.write(
+        "apps/kuru-tui/tests/check.rs",
+        "async fn wait() { thread::sleep(stall); }",
+    );
+    let errors = repo.lint_errors();
+    for name in [
+        "std::fs::write",
+        "std::fs::rename",
+        "std::fs::read_to_string",
+        "std::fs::remove_file",
+        "std::fs::read_link",
+        "crate::files::read_bytes",
+        "verify_directory",
+        "std::fs::File::open",
+        "revalidate",
+        "std::fs::symlink_metadata",
+        "kuru_platform::fs::Directory::open",
+        "std::thread::sleep",
+    ] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&format!("blocking call {name} "))),
+            "{errors:?}"
+        );
+    }
+    assert_eq!(errors.len(), 12, "{errors:?}");
 }
 
 #[test]

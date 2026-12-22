@@ -750,7 +750,7 @@ impl Harness {
         cwd: &Path,
         resume: Option<&str>,
     ) -> Result<HarnessAdmission> {
-        let cwd = cwd.canonicalize()?;
+        let cwd = tokio::fs::canonicalize(cwd).await?;
         memory.ensure_project_scope(&project_scope(&cwd)?)?;
         let (memory, driver) = memory.bind_project_driver(&cwd).await?;
         let selection = async {
@@ -798,7 +798,7 @@ impl Harness {
         provider: Arc<dyn Provider>,
         resume: Option<&str>,
     ) -> Result<Self> {
-        let cwd = cwd.canonicalize()?;
+        let cwd = tokio::fs::canonicalize(cwd).await?;
         let tools = ToolHost::new(&cwd, &config)?;
         Self::with_tool_host(config, &cwd, memory, provider, resume, tools).await
     }
@@ -930,7 +930,7 @@ impl Harness {
         } = authority;
         let tools = Arc::new(tools);
         config.validate()?;
-        let cwd = cwd.canonicalize()?;
+        let cwd = tokio::fs::canonicalize(cwd).await?;
         ensure!(
             tools.root() == cwd,
             "injected tool host root does not match the canonical workspace"
@@ -1204,12 +1204,12 @@ impl Harness {
         result
     }
 
-    pub fn file_checkpoints(&self, limit: usize) -> Result<Vec<CheckpointSummary>> {
-        self.tools.list_file_checkpoints(limit)
+    pub async fn file_checkpoints(&self, limit: usize) -> Result<Vec<CheckpointSummary>> {
+        self.tools.list_file_checkpoints(limit).await
     }
 
-    pub fn file_checkpoint(&self, id: &str) -> Result<Option<CheckpointSummary>> {
-        self.tools.inspect_file_checkpoint(id)
+    pub async fn file_checkpoint(&self, id: &str) -> Result<Option<CheckpointSummary>> {
+        self.tools.inspect_file_checkpoint(id).await
     }
 
     pub fn file_checkpoint_diff(&self, id: &str) -> Result<CheckpointDiff> {
@@ -1220,8 +1220,10 @@ impl Harness {
         self.tools.file_checkpoint_diff_reader()
     }
 
-    pub fn prune_file_checkpoint(&self, id: &str, discard_uncertain: bool) -> Result<bool> {
-        self.tools.prune_file_checkpoint(id, discard_uncertain)
+    pub async fn prune_file_checkpoint(&self, id: &str, discard_uncertain: bool) -> Result<bool> {
+        self.tools
+            .prune_file_checkpoint(id, discard_uncertain)
+            .await
     }
 
     pub async fn undo_file_checkpoint(
@@ -4838,6 +4840,9 @@ impl Harness {
         // It cannot enqueue more Work; each FIFO acknowledgement follows all
         // already enqueued Work and its complete accounting settlement.
         aborted.cancellation.cancel();
+        // A dropped async join cannot cancel an accepted native file effect.
+        // Its worker retains the invocation lease through its checkpoint.
+        self.tools.drain_file_workers().await;
         tokio::time::timeout(
             ABORTED_TURN_DRAIN_TIMEOUT,
             join_all(self.actors.values().map(Actor::drain)),
@@ -4973,6 +4978,7 @@ impl Harness {
         self.await_hook_cleanup().await;
         match result {
             Err(error) => {
+                self.tools.drain_file_workers().await;
                 let settled = self.record_interruption(&key, journal).await?;
                 if self.active_turn.swap(false, Ordering::AcqRel) {
                     self.deferred_topology_refresh
@@ -5718,8 +5724,8 @@ impl Harness {
                         );
                         let started = std::time::Instant::now();
                         let effect = self.tool_batches.serial_effect(&speaker);
-                        let result = cancellation
-                            .wait(async {
+                        let result = async {
+                            let execution = async {
                                 Ok(self
                                     .tools
                                     .execute_for_actor_observed(
@@ -5739,9 +5745,30 @@ impl Harness {
                                         Some(&effect),
                                     )
                                     .await)
-                            })
-                            .instrument(span.clone())
-                            .await
+                            };
+                            tokio::pin!(execution);
+                            let outcome = cancellation.wait(&mut execution).await;
+                            // Permission prompts remain cancellable. Once a file
+                            // mutation has been issued we can still obtain its
+                            // actual outcome, including a committed checkpoint.
+                            if outcome.is_err()
+                                && effect.load(Ordering::Acquire)
+                                && matches!(
+                                    call.name.as_str(),
+                                    "file_write" | "file_edit" | "file_delete"
+                                )
+                            {
+                                execution.await
+                            } else {
+                                outcome
+                            }
+                        }
+                        .instrument(span.clone())
+                        .await;
+                        if result.is_err() {
+                            self.tools.drain_file_workers().await;
+                        }
+                        let result = result
                             .and_then(|outcome| {
                                 if let Some(instructions) = outcome.instructions {
                                     self.instructions = instructions;

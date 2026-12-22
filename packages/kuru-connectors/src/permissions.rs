@@ -418,6 +418,32 @@ pub struct PermissionService {
     binding: PermissionBinding,
     store: Arc<dyn PermissionGrantStore>,
     session: Mutex<BTreeSet<GrantScope>>,
+    pub(crate) workers: FileWorkers,
+}
+
+/// Shared by a host and its permission store. Each blocking operation owns a
+/// read permit until it returns, even if its async caller is dropped. Taking
+/// the exclusive permit during cleanup fences only previously issued work.
+#[derive(Clone, Default)]
+pub(crate) struct FileWorkers(Arc<tokio::sync::RwLock<()>>);
+
+impl FileWorkers {
+    pub(crate) async fn run_blocking<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let permit = self.0.clone().read_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation()
+        })
+        .await
+        .context("checked file worker stopped")?
+    }
+
+    pub(crate) async fn drain(&self) {
+        drop(self.0.write().await);
+    }
 }
 
 impl PermissionService {
@@ -436,6 +462,7 @@ impl PermissionService {
             binding,
             store,
             session: Mutex::new(BTreeSet::new()),
+            workers: FileWorkers::default(),
         })
     }
 
@@ -507,7 +534,7 @@ impl PermissionService {
             PermissionAction::Ask => {}
         }
 
-        if self.has_session_grant(&scope)? || self.has_persistent_grant(&scope)? {
+        if self.has_session_grant(&scope)? || self.has_persistent_grant(&scope).await? {
             return Ok(PermissionOutcome::Authorized);
         }
         let Some(approval) = approval else {
@@ -538,10 +565,12 @@ impl PermissionService {
                 if !display.rememberable {
                     return Ok(PermissionOutcome::PermissionRequired);
                 }
-                self.store.add(&PersistentGrant {
+                let grant = PersistentGrant {
                     binding: self.binding.clone(),
                     scope,
-                })?;
+                };
+                let store = self.store.clone();
+                self.workers.run_blocking(move || store.add(&grant)).await?;
                 Ok(outcome)
             }
             PermissionOutcome::Denied | PermissionOutcome::PermissionRequired => Ok(outcome),
@@ -565,7 +594,7 @@ impl PermissionService {
             .iter()
             .cloned()
             .collect();
-        let persistent = self.checked_persistent_grants()?;
+        let persistent = Self::checked_persistent_grants(&self.binding, self.store.as_ref())?;
         Ok(GrantInspection {
             session,
             persistent,
@@ -597,13 +626,22 @@ impl PermissionService {
             .contains(scope))
     }
 
-    fn has_persistent_grant(&self, scope: &GrantScope) -> Result<bool> {
-        Ok(self.checked_persistent_grants()?.contains(scope))
+    async fn has_persistent_grant(&self, scope: &GrantScope) -> Result<bool> {
+        let binding = self.binding.clone();
+        let store = self.store.clone();
+        let grants = self
+            .workers
+            .run_blocking(move || Self::checked_persistent_grants(&binding, store.as_ref()))
+            .await?;
+        Ok(grants.contains(scope))
     }
 
-    fn checked_persistent_grants(&self) -> Result<Vec<GrantScope>> {
-        self.binding.validate()?;
-        let grants = self.store.load(&self.binding)?;
+    fn checked_persistent_grants(
+        binding: &PermissionBinding,
+        store: &dyn PermissionGrantStore,
+    ) -> Result<Vec<GrantScope>> {
+        binding.validate()?;
+        let grants = store.load(binding)?;
         ensure!(
             grants.len() <= MAX_GRANTS,
             "permission grant storage exceeds its record limit"
@@ -611,7 +649,7 @@ impl PermissionService {
         for grant in &grants {
             grant.validate()?;
             ensure!(
-                grant.binding == self.binding,
+                grant.binding == *binding,
                 "permission grant storage returned a mismatched binding"
             );
         }

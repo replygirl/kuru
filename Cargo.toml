@@ -86,6 +86,9 @@ crc32fast = "=1.5.2"
 portable-pty = "=0.9.0"
 # Harness-only process census for the open-time report (kuru-delivery tooling).
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+# Rust syntax and statement locations for the delivery package's source checks.
+syn = { version = "=3.0.6", features = ["full", "visit"] }
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 kuru-core = { path = "packages/kuru-core" }
 kuru-connectors = { path = "packages/kuru-connectors" }
 kuru-runtime = { path = "packages/kuru-runtime" }

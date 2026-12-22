@@ -2217,9 +2217,11 @@ impl MemoryStore {
         private_dir(parent)?;
         let locks = parent.join("locks");
         private_dir(&locks)?;
+        // blocking-review: Pin the private lock directory before opening the project startup lock.
         let lock_directory =
             files::open_directory(&locks, Privacy::OwnerOnly, NameRetention::Pinned)?;
         let name = directory.file_name().context("project store has no name")?;
+        // blocking-review: Keep the lock name and directory identity together. Waiting for ownership yields.
         let lock = lock_directory.lock_file(name)?;
         let mut lock = Some(
             acquire_lock_reporting(
@@ -8544,6 +8546,7 @@ async fn recover_staging(
             .to_string_lossy()
     );
     let mut stages = Vec::new();
+    // blocking-review: Inventory interrupted stages under startup exclusion before admitting a writer.
     for entry in fs::read_dir(parent)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -8568,10 +8571,12 @@ async fn recover_staging(
     stages.sort();
     let mut recovered = None;
     for stage in stages {
+        // blocking-review: Check the ready marker under the exclusive recovery lock.
         let marker_exists = fs::symlink_metadata(stage.join("ready.json")).is_ok();
         let activation = marker_exists
             .then(|| read_activation(&stage, scope))
             .transpose()?;
+        // blocking-review: Check the stage identity marker before choosing the recovery path.
         let identity_exists = fs::symlink_metadata(stage.join("identity.json")).is_ok();
         // A stage copied from a store template is classified before any class
         // that starts an engine, and never starts one: an interrupted copy
@@ -8648,6 +8653,7 @@ async fn recover_staging(
             }
         } else {
             let mut recognized = true;
+            // blocking-review: Only an empty or lock-only interrupted stage can proceed without a server identity.
             for entry in fs::read_dir(&stage)? {
                 let entry = entry?;
                 recognized &= entry.file_name() == "lifecycle.lock" && entry.file_type()?.is_file();
@@ -8685,6 +8691,7 @@ async fn recover_staging(
             private_dir(&preserved)?;
             let destination =
                 preserved.join(stage.file_name().context("staging path has no name")?);
+            // blocking-review: Check the preservation destination just before the leased recovery move.
             ensure!(
                 fs::symlink_metadata(&destination).is_err(),
                 "interrupted import preservation path already exists"
@@ -8765,6 +8772,7 @@ async fn preserve_unready_stage(
     let interrupted = parent.join("interrupted");
     private_dir(&interrupted)?;
     let destination = interrupted.join(stage.file_name().context("staging path has no name")?);
+    // blocking-review: Refuse collisions just before moving the exact stopped stage.
     ensure!(
         fs::symlink_metadata(&destination).is_err(),
         "interrupted import preservation path already exists"

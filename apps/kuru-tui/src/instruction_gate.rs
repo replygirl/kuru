@@ -49,6 +49,25 @@ impl NestedInstructionGate {
             invocation_once,
         }
     }
+
+    async fn inspect_sources(
+        &self,
+        snapshot: &ConfigSnapshot,
+        source_paths: &[[u8; 32]],
+    ) -> Result<(ApprovalState, Option<ReviewGeneration>)> {
+        let data = self.data.clone();
+        let root = self.root.clone();
+        let base = self.base.clone();
+        let manifest = snapshot.manifest().clone();
+        let source_paths = source_paths.to_vec();
+        tokio::task::spawn_blocking(move || {
+            ApprovalStore::new(&data, &root)
+                .with_exclusion(base.directory_exclusion().map(Arc::as_ref))
+                .inspect_nested(base.manifest(), &manifest, &source_paths)
+        })
+        .await
+        .context("workspace approval inspection worker stopped")
+    }
 }
 
 struct ProposedActivation {
@@ -78,7 +97,10 @@ impl InstructionGate for NestedInstructionGate {
             .iter()
             .map(|directory| PathBuf::from(directory.as_str()))
             .collect::<Vec<_>>();
-        let (snapshot, changed) = current.with_nested_directories(&directories)?;
+        let (snapshot, changed) =
+            tokio::task::spawn_blocking(move || current.with_nested_directories(&directories))
+                .await
+                .context("nested instruction capture worker stopped")??;
         if !changed {
             return Ok(InstructionGateOutcome::Unchanged);
         }
@@ -87,10 +109,7 @@ impl InstructionGate for NestedInstructionGate {
             !source_paths.is_empty(),
             "nested instruction manifest lacks a source set"
         );
-        let store = ApprovalStore::new(&self.data, &self.root)
-            .with_exclusion(self.base.directory_exclusion().map(Arc::as_ref));
-        let (state, reviewed) =
-            store.inspect_nested(self.base.manifest(), snapshot.manifest(), &source_paths);
+        let (state, reviewed) = self.inspect_sources(&snapshot, &source_paths).await?;
         let answer = if state == ApprovalState::Matching {
             InstructionReviewAnswer::Once
         } else if let Some(approval) = approval {
@@ -150,21 +169,25 @@ impl SkillGate for NestedInstructionGate {
             let active = self.active.lock().await;
             (active.value.clone(), active.generation)
         };
-        let (snapshot, changed) = current.with_selected_skill(name, reference)?;
+        let name = name.to_owned();
+        let reference = reference.map(str::to_owned);
+        let digest = current.manifest().full_digest();
+        let (snapshot, changed) = tokio::task::spawn_blocking(move || {
+            current.with_selected_skill(&name, reference.as_deref())
+        })
+        .await
+        .context("skill capture worker stopped")??;
         if !changed {
             return Ok(InstructionGateOutcome::Unchanged);
         }
         let source_paths = snapshot.supplemental_prompt_source_paths();
-        let project_changed = snapshot.manifest().full_digest() != current.manifest().full_digest();
+        let project_changed = snapshot.manifest().full_digest() != digest;
         let (answer, reviewed) = if project_changed {
             ensure!(
                 !source_paths.is_empty(),
                 "selected project skill has no source set"
             );
-            let store = ApprovalStore::new(&self.data, &self.root)
-                .with_exclusion(self.base.directory_exclusion().map(Arc::as_ref));
-            let (state, reviewed) =
-                store.inspect_nested(self.base.manifest(), snapshot.manifest(), &source_paths);
+            let (state, reviewed) = self.inspect_sources(&snapshot, &source_paths).await?;
             let answer = if state == ApprovalState::Matching {
                 InstructionReviewAnswer::Once
             } else if let Some(approval) = approval {
@@ -224,6 +247,7 @@ impl InstructionActivation for ProposedActivation {
             active.generation == self.prior_generation,
             "project instructions changed while review was pending; retry the tool"
         );
+        // blocking-review: Publication holds the active generation lock through final identity checks and installation.
         self.root.revalidate()?;
         self.snapshot.revalidate_nested_directories()?;
         self.snapshot.revalidate_selected_skill_sources()?;

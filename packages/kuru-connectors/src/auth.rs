@@ -169,8 +169,15 @@ impl AuthManager {
         lease.write(&store::Record::new(Some(session))?)
     }
 
+    async fn read_record(&self) -> Result<Option<store::Record>> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || inner.store.read())
+            .await
+            .context("authentication read worker stopped")?
+    }
+
     pub async fn status(&self) -> Result<AuthStatus> {
-        let record = self.inner.store.read()?;
+        let record = self.read_record().await?;
         Ok(self.status_from(record.as_ref().and_then(|record| record.session.as_ref())))
     }
 
@@ -217,9 +224,8 @@ impl AuthManager {
             });
         }
         let session = self
-            .inner
-            .store
-            .read()?
+            .read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")?;
         let credentials = session.credentials();
@@ -233,9 +239,8 @@ impl AuthManager {
     }
 
     pub(crate) async fn credentials_snapshot(&self) -> Result<RequestCredentials> {
-        self.inner
-            .store
-            .read()?
+        self.read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")
             .map(|session| session.credentials())
@@ -247,9 +252,8 @@ impl AuthManager {
         budget: &OperationBudget,
     ) -> Result<RequestCredentials> {
         let record = self
-            .inner
-            .store
-            .read()?
+            .read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")?;
         let current = record.credentials();

@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::{
-    ActorToolOutcome, InstructionGateOutcome, MAX_SEARCH_MATCHES, PermissionInvocation,
+    ActorToolOutcome, FileTools, InstructionGateOutcome, MAX_SEARCH_MATCHES, PermissionInvocation,
     SearchCandidateAccess, SearchOmissions, ToolExecution, ToolFailure, ToolHost,
     ToolInvocationContext, ToolInvocationOrigin, bounded_search_pattern, instruction_directory,
     project_execution, project_failure, string,
@@ -303,7 +303,7 @@ impl ParallelReadTestGate {
             .clone()
     }
 
-    async fn enter(&self, name: &str, context: &ToolInvocationContext) {
+    pub(super) async fn enter(&self, name: &str, context: &ToolInvocationContext) {
         let entry = self.inner.entered.fetch_add(1, Ordering::AcqRel);
         assert!(
             entry < self.inner.expected,
@@ -386,8 +386,9 @@ impl ToolHost {
                 }
                 _ => unreachable!(),
             };
-            let Ok(candidates) =
-                self.search_candidates(&prepared.args, pattern.as_deref(), &mut prepared.omissions)
+            let Ok(candidates) = self
+                .discover_targets(&prepared.args, pattern.as_deref(), &mut prepared.omissions)
+                .await
             else {
                 return ParallelReadAdmission::Serial;
             };
@@ -414,15 +415,6 @@ impl ToolHost {
             {
                 return ParallelReadAdmission::Serial;
             }
-            let Ok(captured) = prepared
-                .candidates
-                .iter()
-                .map(|target| self.capture_file(target))
-                .collect::<Result<Vec<_>>>()
-            else {
-                return ParallelReadAdmission::Serial;
-            };
-            prepared.captured_candidates = captured;
         } else {
             let Ok((selector, target)) = self.permission_facts(name, &prepared.args).await else {
                 return ParallelReadAdmission::Serial;
@@ -449,21 +441,38 @@ impl ToolHost {
             {
                 return ParallelReadAdmission::Serial;
             }
-            prepared.captured_target = match (kind, prepared.target.as_ref()) {
-                (ReadKind::FileRead, Some(target)) => match self.capture_file(target) {
-                    Ok(file) => Some(CapturedTarget::File(file)),
-                    Err(_) => return ParallelReadAdmission::Serial,
-                },
-                (ReadKind::FileList, Some(target)) => match self.capture_directory(target) {
-                    Ok(directory) => Some(CapturedTarget::Directory(directory)),
-                    Err(_) => return ParallelReadAdmission::Serial,
-                },
-                _ => None,
-            };
         }
-        ParallelReadAdmission::Ready(Box::new(prepared))
+        if kind == ReadKind::WebFetch {
+            return ParallelReadAdmission::Ready(Box::new(prepared));
+        }
+        let captured = self
+            .files
+            .run_blocking(move |files| {
+                prepared.captured_candidates = prepared
+                    .candidates
+                    .iter()
+                    .map(|target| files.capture_file(target))
+                    .collect::<Result<Vec<_>>>()?;
+                prepared.captured_target = match (kind, prepared.target.as_ref()) {
+                    (ReadKind::FileRead, Some(target)) => {
+                        Some(CapturedTarget::File(files.capture_file(target)?))
+                    }
+                    (ReadKind::FileList, Some(target)) => {
+                        Some(CapturedTarget::Directory(files.capture_directory(target)?))
+                    }
+                    _ => None,
+                };
+                Ok(prepared)
+            })
+            .await;
+        match captured {
+            Ok(prepared) => ParallelReadAdmission::Ready(Box::new(prepared)),
+            Err(_) => ParallelReadAdmission::Serial,
+        }
     }
+}
 
+impl FileTools {
     fn capture_file(&self, target: &ProjectRelativeTarget) -> Result<CapturedFile> {
         self.root_guard.revalidate()?;
         let relative = Path::new(target.as_str());
@@ -525,7 +534,9 @@ impl ToolHost {
             _handles: handles,
         })
     }
+}
 
+impl ToolHost {
     async fn parallel_review(
         &self,
         targets: &[ProjectRelativeTarget],
@@ -571,13 +582,14 @@ impl PreparedRead {
     }
 
     async fn execute_checked(
-        self: Box<Self>,
+        mut self: Box<Self>,
         host: Arc<ToolHost>,
         cancellation: ParallelReadCancellation,
     ) -> std::result::Result<ToolExecution, ToolFailure> {
-        host.root_guard
-            .revalidate()
-            .map_err(|error| ToolFailure::built_in(error.into()))?;
+        host.files
+            .check_root()
+            .await
+            .map_err(ToolFailure::built_in)?;
         if cancellation.is_cancelled() {
             return Err(cancelled_read());
         }
@@ -589,14 +601,24 @@ impl PreparedRead {
             if self.candidates.len() != self.captured_candidates.len() {
                 return Err(changed_read_authority());
             }
+            let captured = std::mem::take(&mut self.captured_candidates);
+            self.captured_candidates = host
+                .files
+                .run_blocking(move |files| {
+                    for file in &captured {
+                        file.verify(&files.root_guard)?;
+                        anyhow::ensure!(
+                            files.validated_permission_target(file.target.as_str(), false)?
+                                == file.target,
+                            "prepared search target changed"
+                        );
+                    }
+                    Ok(captured)
+                })
+                .await
+                .map_err(|_| changed_read_authority())?;
             for (target, captured) in self.candidates.iter().zip(&self.captured_candidates) {
-                if captured.target != *target || captured.verify(&host.root_guard).is_err() {
-                    return Err(changed_read_authority());
-                }
-                let current = host
-                    .validated_permission_target(target.as_str(), false)
-                    .map_err(ToolFailure::built_in)?;
-                if current != *target {
+                if captured.target != *target {
                     return Err(changed_read_authority());
                 }
                 match host
@@ -636,16 +658,6 @@ impl PreparedRead {
                 .await
                 .map_err(|_| changed_read_authority())?;
             }
-            match &self.captured_target {
-                Some(CapturedTarget::File(captured))
-                    if Some(&captured.target) == self.target.as_ref()
-                        && captured.verify(&host.root_guard).is_ok() => {}
-                Some(CapturedTarget::Directory(captured))
-                    if Some(&captured.target) == self.target.as_ref()
-                        && captured.verify(&host.root_guard).is_ok() => {}
-                None if matches!(self.kind, ReadKind::WebFetch) => {}
-                _ => return Err(changed_read_authority()),
-            }
         }
 
         if self.kind == ReadKind::Glob {
@@ -676,7 +688,7 @@ impl PreparedRead {
                         None,
                         None,
                         false,
-                        ToolInvocationOrigin::Actor(&self.context),
+                        ToolInvocationOrigin::Actor(self.context),
                         None,
                         &mut instructions,
                         None,
@@ -688,74 +700,78 @@ impl PreparedRead {
         // Checked filesystem work contains synchronous directory and search
         // operations. Run it off the async executor, bounded by the caller's
         // wave limit, while retaining this task's JoinHandle through cleanup.
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            runtime.block_on(async move {
+        #[cfg(any(test, feature = "test-support"))]
+        let gate = host.parallel_read_test_gate.clone();
+        host.files
+            .run_blocking(move |files| {
+                match &self.captured_target {
+                    Some(CapturedTarget::File(captured))
+                        if Some(&captured.target) == self.target.as_ref()
+                            && captured.verify(&files.root_guard).is_ok() => {}
+                    Some(CapturedTarget::Directory(captured))
+                        if Some(&captured.target) == self.target.as_ref()
+                            && captured.verify(&files.root_guard).is_ok() => {}
+                    None if self.kind == ReadKind::Grep => {}
+                    _ => return Ok(Err(changed_read_authority())),
+                }
                 #[cfg(any(test, feature = "test-support"))]
-                if let Some(gate) = &host.parallel_read_test_gate {
-                    gate.enter(
-                        self.target
-                            .as_ref()
-                            .map_or_else(|| self.kind.name(), ProjectRelativeTarget::as_str),
-                        &self.context,
-                    )
-                    .await;
+                if let Some(gate) = gate {
+                    tokio::runtime::Handle::current().block_on(
+                        gate.enter(
+                            self.target
+                                .as_ref()
+                                .map_or_else(|| self.kind.name(), ProjectRelativeTarget::as_str),
+                            &self.context,
+                        ),
+                    );
                 }
-                if cancellation.is_cancelled() {
-                    return Err(cancelled_read());
-                }
-                if self.kind == ReadKind::Grep {
-                    let pattern = bounded_search_pattern(
-                        string(&self.args, "pattern").map_err(ToolFailure::built_in)?,
-                    )
-                    .map_err(ToolFailure::built_in)?;
-                    let matcher = RegexMatcher::new_line_matcher(&pattern)
-                        .context("grep pattern is not a valid line regular expression")
-                        .map_err(ToolFailure::built_in)?;
-                    return grep_captured_targets(
-                        &host.root_guard,
-                        &matcher,
-                        self.captured_candidates,
-                        self.omissions,
-                    )
-                    .map(ToolExecution::Json);
-                }
-                if self.kind == ReadKind::FileRead {
-                    let Some(CapturedTarget::File(captured)) = self.captured_target else {
-                        return Err(changed_read_authority());
-                    };
-                    return read_captured_file(&host.root_guard, &self.args, &captured).await;
-                }
-                let mut instructions = None;
-                let result = host
-                    .execute_inner(
-                        self.kind.name(),
-                        self.args,
-                        None,
-                        None,
-                        false,
-                        ToolInvocationOrigin::Actor(&self.context),
-                        self.target.as_ref(),
-                        &mut instructions,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await;
-                if let Some(CapturedTarget::Directory(captured)) = &self.captured_target
-                    && captured.verify(&host.root_guard).is_err()
-                {
-                    return Err(changed_read_authority());
-                }
-                result
+                Ok(self.execute_files(files, cancellation))
             })
-        })
-        .await
-        .map_err(|error| ToolFailure::built_in(error.into()))?
+            .await
+            .map_err(ToolFailure::built_in)?
+    }
+
+    fn execute_files(
+        self,
+        files: &FileTools,
+        cancellation: ParallelReadCancellation,
+    ) -> std::result::Result<ToolExecution, ToolFailure> {
+        if cancellation.is_cancelled() {
+            return Err(cancelled_read());
+        }
+        if self.kind == ReadKind::Grep {
+            let pattern = bounded_search_pattern(
+                string(&self.args, "pattern").map_err(ToolFailure::built_in)?,
+            )
+            .map_err(ToolFailure::built_in)?;
+            let matcher = RegexMatcher::new_line_matcher(&pattern)
+                .context("grep pattern is not a valid line regular expression")
+                .map_err(ToolFailure::built_in)?;
+            return grep_captured_targets(
+                &files.root_guard,
+                &matcher,
+                self.captured_candidates,
+                self.omissions,
+            )
+            .map(ToolExecution::Json);
+        }
+        match self.captured_target {
+            Some(CapturedTarget::File(captured)) => {
+                read_captured_file(&files.root_guard, &self.args, &captured)
+            }
+            Some(CapturedTarget::Directory(captured)) => {
+                let result = files.list(&self.args).map_err(ToolFailure::built_in);
+                captured
+                    .verify(&files.root_guard)
+                    .map_err(|_| changed_read_authority())?;
+                result
+            }
+            _ => Err(changed_read_authority()),
+        }
     }
 }
 
-async fn read_captured_file(
+fn read_captured_file(
     root: &Directory,
     args: &Value,
     captured: &CapturedFile,
@@ -778,9 +794,7 @@ async fn read_captured_file(
         )
     } else {
         ToolExecution::ProjectedText(
-            super::read_file_output(tokio::fs::File::from_std(file), extent)
-                .await
-                .map_err(ToolFailure::built_in)?,
+            super::read_file_output(file, extent).map_err(ToolFailure::built_in)?,
         )
     };
     captured

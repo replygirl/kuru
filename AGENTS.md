@@ -214,6 +214,9 @@ any installed release must remain possible and succeed; as a floor under that
 policy, previous-release update acceptance runs natively in CI on the
 native-test platforms; see
 [previous-release acceptance](docs/release.md#previous-release-update-acceptance).
+Keep blocking work off async threads and retain ownership through cancellation.
+Document an unavoidable synchronous check on its own statement as described in
+[blocking work on async paths](docs/development.md#blocking-work-on-async-paths).
 Keep these scheduling units explicit instead of invoking
 `check` from hooks or workflows. The optional local `mise run check` aggregate
 uses the same task dependencies. Coverage already runs the behavioral suite; do
