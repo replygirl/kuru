@@ -58,6 +58,9 @@ pub struct Framework {
     pub parts: Vec<Part>,
 }
 
+mod dream;
+pub use dream::screen_dream_addition;
+
 const PEER_INSTRUCTION: &str = "You are one equal, persistent peer in Kuru's computational framework. \
     Work competently on the user's actual request using available tools. You may address any peer \
     directly, propose protection, polarization, or alliance, and contribute to dreaming. Your role \
@@ -75,6 +78,15 @@ const DREAM_INSTRUCTION_ERROR: &str = "new part requires a short name and 1–81
 /// callers cannot turn an oversized persisted instruction into valid new input
 /// through normalization.
 pub fn canonical_peer_instruction(instruction: &str) -> Result<String> {
+    let tendency = authored_tendency(instruction)?;
+    Ok(wrap_tendency(tendency))
+}
+
+fn wrap_tendency(tendency: &str) -> String {
+    format!("{PEER_INSTRUCTION}{PEER_TENDENCY_PREFIX}{tendency}")
+}
+
+fn authored_tendency(instruction: &str) -> Result<&str> {
     ensure!(
         instruction.len() <= DREAM_INSTRUCTION_LIMIT,
         "{DREAM_INSTRUCTION_ERROR}"
@@ -85,7 +97,7 @@ pub fn canonical_peer_instruction(instruction: &str) -> Result<String> {
         tendency = remainder;
     }
     ensure!(!tendency.trim().is_empty(), "{DREAM_INSTRUCTION_ERROR}");
-    Ok(format!("{prefix}{tendency}"))
+    Ok(tendency)
 }
 
 impl Framework {
