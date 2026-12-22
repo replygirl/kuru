@@ -10,20 +10,25 @@ without an external executable or ambient filesystem authority.
 ### Requirement: Checked native search and paged reading
 
 Kuru SHALL provide native `grep` and `glob` project tools without requiring an
-externally installed executable. The tools SHALL use pinned upstream Rust
-search components and retain their applicable license notices. Traversal SHALL
-remain beneath the retained checked tool root, never follow links, bound files,
-bytes, paths, matches, and projected output, and apply recognized-secret
-projection before returning results. `grep` SHALL reject binary input rather
-than treating it as text. By default, `grep` and `glob` SHALL exclude hidden
-paths and paths ignored by the repository's ignore rules; each behavior SHALL
-be independently requestable.
+externally installed executable.
 
-`file_read` SHALL accept optional one-based logical UTF-8-text-line `offset`
-and positive `limit` values. A paged response SHALL preserve the existing text
-content field and add the selected line interval, total line count,
-`next_offset` when another line is available, and omitted-line count. Invalid
-ranges and binary input SHALL fail clearly without partial paging metadata.
+#### Scenario: Search and read through a checked location
+- **WHEN** a native file operation enumerates data or returns a page
+- **THEN** The tools SHALL use pinned upstream Rust
+  search components and retain their applicable license notices. Traversal SHALL
+  remain beneath the retained checked tool root, never follow links, bound files,
+  bytes, paths, matches, and projected output, and apply recognized-secret
+  projection before returning results.
+- **AND** `grep` SHALL reject binary input rather
+  than treating it as text. By default, `grep` and `glob` SHALL exclude hidden
+  paths and paths ignored by the repository's ignore rules; each behavior SHALL
+  be independently requestable.
+- **AND** `file_read` SHALL accept optional one-based logical UTF-8-text-line `offset`
+  and positive `limit` values. A paged response SHALL preserve the existing text
+  content field and add the selected line interval, total line count,
+  `next_offset` when another line is available, and omitted-line count.
+- **AND** Invalid
+  ranges and binary input SHALL fail clearly without partial paging metadata.
 
 #### Scenario: Search stays within a checked project root
 - **WHEN** grep or glob encounters a symbolic link, protected project path, or

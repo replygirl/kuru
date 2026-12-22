@@ -14,22 +14,28 @@ measured coverage and actual packaged-runtime acceptance alongside Unix support.
 
 Kuru SHALL support x64 Windows 10 version 1809 or newer and Arm64 Windows 11 or
 newer through native MSVC executables for `x86_64-pc-windows-msvc` and
-`aarch64-pc-windows-msvc`. Chat, framework selection, sessions, preferences,
-memory, dreams, undo, tools, authentication and connectors MUST retain their
-existing behavior on both targets without requiring WSL, a Unix shell, a
-compiler, an MSVC redistributable installation or a separately managed database.
-Shipping builds MUST link the appropriate static CRT for their target without
-changing host build-script/proc-macro settings. Fresh bootstrap installation
-MUST select the target from the host's native machine architecture, never from
-the architecture reported by an emulated shell's or parent process's
-environment, and MUST fail closed on any other machine. Update MUST keep the
-target of the installed executable, so an x64 executable running under
-emulation on Arm64 continues to update to x64; moving such an installation to
-Arm64 is outside this requirement. Recovery of an interrupted update MUST accept
-the recorded helper's own Windows target even when it differs from the native
-machine. A Windows target SHALL be documented as supported only after native
-memory, process cleanup, terminal, installation and update checks have passed
-on that architecture.
+`aarch64-pc-windows-msvc`.
+
+#### Scenario: Exercise the application on Windows
+- **WHEN** the Windows build runs on a supported native host
+- **THEN** Chat, framework selection, sessions, preferences,
+  memory, dreams, undo, tools, authentication and connectors MUST retain their
+  existing behavior on both targets without requiring WSL, a Unix shell, a
+  compiler, an MSVC redistributable installation or a separately managed database.
+- **AND** Shipping builds MUST link the appropriate static CRT for their target without
+  changing host build-script/proc-macro settings. Fresh bootstrap installation
+  MUST select the target from the host's native machine architecture, never from
+  the architecture reported by an emulated shell's or parent process's
+  environment, and MUST fail closed on any other machine.
+- **AND** Update MUST keep the
+  target of the installed executable, so an x64 executable running under
+  emulation on Arm64 continues to update to x64; moving such an installation to
+  Arm64 is outside this requirement. Recovery of an interrupted update MUST accept
+  the recorded helper's own Windows target even when it differs from the native
+  machine.
+- **AND** A Windows target SHALL be documented as supported only after native
+  memory, process cleanup, terminal, installation and update checks have passed
+  on that architecture.
 
 #### Scenario: Fresh native installation
 - **WHEN** a user launches the installed executable in an isolated Windows user environment on either supported architecture
@@ -87,12 +93,16 @@ releasing resources protected by that tree's lifetime.
 ### Requirement: Supervisor preserves database ownership
 
 The trusted memory supervisor SHALL use a bounded initial configuration phase
-and a private asynchronous lifetime channel. It MUST exit without starting Dolt
-when configuration is absent or the parent endpoint closes before startup.
-After startup it SHALL own Dolt's Job and retain the writer lease until accepted
-SQL operations are reconciled, shutdown completes, and the full database tree is
-quiescent. Parent loss MUST request cleanup rather than kill the supervisor
-before it can perform this sequence. A stale PID MUST NOT authorize termination.
+and a private asynchronous lifetime channel.
+
+#### Scenario: Maintain the private database service
+- **WHEN** a supervisor acquires, operates or releases a database directory
+- **THEN** It MUST exit without starting Dolt
+  when configuration is absent or the parent endpoint closes before startup. After startup it SHALL own Dolt's Job and retain the writer lease until accepted
+  SQL operations are reconciled, shutdown completes, and the full database tree is
+  quiescent.
+- **AND** Parent loss MUST request cleanup rather than kill the supervisor
+  before it can perform this sequence. A stale PID MUST NOT authorize termination.
 
 #### Scenario: Caller exits while database work is accepted
 - **WHEN** the caller disappears after an operation was accepted
@@ -138,16 +148,21 @@ pathname substitution. Unsupported filesystem guarantees MUST fail closed.
 
 Windows SHALL preserve lossless SQLite backup migration, complete isolated dream
 candidates, expected-base promotion, compensating undo, accepted-operation
-reconciliation and staged activation recovery. Publication MUST use validated
-same-volume durable operations under the stable lifecycle guard. It MUST NOT
-use cross-volume copy/delete or silently omit required durability steps.
-An error after a possible native move MUST be reconciled against held identity
-and recorded receipts before a retry or a claimed publication outcome. When a
-bundled-runtime activation move returns access denied and fresh checked
-observations prove that the source retains the held identity and the destination
-is absent, Windows activation SHALL retry for no more than two seconds while
-retaining the same private stage, source authority and cache lock. Any other
-error or observed state MUST fail immediately without retrying publication.
+reconciliation and staged activation recovery.
+
+#### Scenario: Mutate a Windows memory directory
+- **WHEN** the Windows backend creates, replaces or recovers stored data
+- **THEN** Publication MUST use validated
+  same-volume durable operations under the stable lifecycle guard. It MUST NOT
+  use cross-volume copy/delete or silently omit required durability steps. An error after a possible native move MUST be reconciled against held identity
+  and recorded receipts before a retry or a claimed publication outcome.
+- **AND** When a
+  bundled-runtime activation move returns access denied and fresh checked
+  observations prove that the source retains the held identity and the destination
+  is absent, Windows activation SHALL retry for no more than two seconds while
+  retaining the same private stage, source authority and cache lock.
+- **AND** Any other
+  error or observed state MUST fail immediately without retrying publication.
 
 #### Scenario: SQLite WAL migration through native paths
 - **WHEN** a legacy fixture with accepted WAL content is migrated from a path containing spaces and Unicode
@@ -192,12 +207,17 @@ the engine, search PATH for one, or substitute another database implementation.
 ### Requirement: Native paths and command semantics
 
 Windows configuration and data defaults SHALL use native user directories while
-preserving explicit overrides. Drive and UNC paths MUST remain paths. Ordinary
-connector and authentication commands MUST preserve argument boundaries and
-support documented native executable/shim resolution without implicit shell
-injection. Shell tools SHALL use the native shell deliberately under the same
-authority checks. File tools MUST enforce project confinement under Windows
-case, reparse, alternate-stream, device-name and path-alias semantics.
+preserving explicit overrides.
+
+#### Scenario: Launch a command on Windows
+- **WHEN** Kuru resolves native arguments, paths or shell behavior
+- **THEN** Drive and UNC paths MUST remain paths. Ordinary
+  connector and authentication commands MUST preserve argument boundaries and
+  support documented native executable/shim resolution without implicit shell
+  injection. Shell tools SHALL use the native shell deliberately under the same
+  authority checks.
+- **AND** File tools MUST enforce project confinement under Windows
+  case, reparse, alternate-stream, device-name and path-alias semantics.
 
 #### Scenario: Native command arguments and environment
 - **WHEN** a configured command receives empty arguments, quotes, spaces, Unicode, metacharacters and case-varied environment keys
@@ -223,15 +243,20 @@ buffer snapshots or Unix byte assumptions.
 
 CI SHALL require native Windows MSVC tests on every supported Windows
 architecture, currently x64 and Arm64, for platform, database, runtime, CLI,
-connector, terminal, installation and update behavior. A missing required
-prerequisite MUST fail rather than skip. A runner label that the native test
-partition table does not declare for the requested mode MUST fail every
-partition and merge of that call, and therefore the aggregate gate, rather than
-fall into a Unix or x64 branch. Platform-scoped Unix tests SHALL retain their coverage and
-have actual Windows counterparts for shared behavior. Native Windows coverage and
-its limits MUST be reported honestly per architecture alongside the unchanged
-workspace quality threshold, including any test artifact excluded by name on one
-architecture and the recorded reason.
+connector, terminal, installation and update behavior.
+
+#### Scenario: Verify a Windows build
+- **WHEN** CI evaluates support for a Windows target
+- **THEN** A missing required
+  prerequisite MUST fail rather than skip. A runner label that the native test
+  partition table does not declare for the requested mode MUST fail every
+  partition and merge of that call, and therefore the aggregate gate, rather than
+  fall into a Unix or x64 branch.
+- **AND** Platform-scoped Unix tests SHALL retain their coverage and
+  have actual Windows counterparts for shared behavior. Native Windows coverage and
+  its limits MUST be reported honestly per architecture alongside the unchanged
+  workspace quality threshold, including any test artifact excluded by name on one
+  architecture and the recorded reason.
 
 #### Scenario: Windows-specific regression
 - **WHEN** a native test, required prerequisite or Windows coverage check fails on the candidate commit on either Windows architecture
@@ -245,19 +270,25 @@ architecture and the recorded reason.
 
 Each release SHALL exercise its exact staged ZIP for every Windows target in the
 release catalog on a native runner of that architecture before public GitHub
-release promotion. The acceptance check MUST route the real mise GitHub backend
-through an isolated loopback fixture serving simulated release metadata and those
-exact candidate bytes, start with empty Kuru data and engine caches, run an
-offline demo conversation, resume the same session, inspect memory status and
-history, list sessions, and verify the extracted embedded engine and licenses
-against the checked-out authoritative asset manifest for that target. The
-staged check MUST also run the previous-release updater rule for that target:
-when a published stable release carries the target's archive, the greatest such
-release's own updater MUST install the staged candidate; when none does, the
-check MUST record "no predecessor for <target>" with the releases it inspected
-and pass. This staged check MUST NOT be claimed as an actual public download; the
-package-owned published verifier remains available as a separate
-post-publication diagnostic per target.
+release promotion.
+
+#### Scenario: Accept a staged Windows candidate
+- **WHEN** a release workflow exercises a Windows archive before promotion
+- **THEN** The acceptance check MUST route the real mise GitHub backend
+  through an isolated loopback fixture serving simulated release metadata and those
+  exact candidate bytes, start with empty Kuru data and engine caches, run an
+  offline demo conversation, resume the same session, inspect memory status and
+  history, list sessions, and verify the extracted embedded engine and licenses
+  against the checked-out authoritative asset manifest for that target.
+- **AND** The
+  staged check MUST also run the previous-release updater rule for that target:
+  when a published stable release carries the target's archive, the greatest such
+  release's own updater MUST install the staged candidate; when none does, the
+  check MUST record "no predecessor for <target>" with the releases it inspected
+  and pass.
+- **AND** This staged check MUST NOT be claimed as an actual public download; the
+  package-owned published verifier remains available as a separate
+  post-publication diagnostic per target.
 
 #### Scenario: Cold staged package persists and reopens
 - **WHEN** the ordinary mise installation path consumes the exact staged release ZIP for a Windows target with the demo provider and an empty offline engine cache
@@ -281,7 +312,12 @@ post-publication diagnostic per target.
 
 ### Requirement: Runtime activation recovery boundary
 
-Windows runtime-activation recovery SHALL honour its caller's cancellation at its existing await point, the retry-spacing wait taken while the bounded two-second recovery window is open; a cancelled activation MUST then tear its private stage down under the installation-stage ordering before the cache lock is released. A recoverable access-denied no-move that is observed after the recovery window has already elapsed MUST end recovery with the recovery-stopped context. This holds even when it is the first attempt, and even when the caller was cancelled as that result was observed, because no await point follows a terminal decision. The typed publication error and native code MUST be preserved, the stage MUST be preserved and named in the returned error, and the cache lock MUST be released only after the stage is kept. The window, its retry spacing and the set of recoverable errors are unchanged, and no await point is added whose only purpose is a caller's cancellation timing.
+Windows runtime-activation recovery SHALL honour its caller's cancellation at its existing await point, the retry-spacing wait taken while the bounded two-second recovery window is open; a cancelled activation MUST then tear its private stage down under the installation-stage ordering before the cache lock is released.
+
+#### Scenario: Reopen an interrupted activation
+- **WHEN** Kuru encounters evidence of a runtime activation attempt
+- **THEN** A recoverable access-denied no-move that is observed after the recovery window has already elapsed MUST end recovery with the recovery-stopped context. This holds even when it is the first attempt, and even when the caller was cancelled as that result was observed, because no await point follows a terminal decision.
+- **AND** The typed publication error and native code MUST be preserved, the stage MUST be preserved and named in the returned error, and the cache lock MUST be released only after the stage is kept. The window, its retry spacing and the set of recoverable errors are unchanged, and no await point is added whose only purpose is a caller's cancellation timing.
 
 #### Scenario: First checked result arrives after the window
 - **WHEN** the first activation attempt returns a proven no-move with access denied after the two-second window has elapsed

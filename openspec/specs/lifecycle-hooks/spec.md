@@ -7,9 +7,14 @@ Define bounded, ordered lifecycle hooks that observe or shape pending work under
 
 ### Requirement: Bounded typed lifecycle-hook protocol
 
-Kuru SHALL support ordered configured `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected` command hooks through one versioned, event-specific, single-request protocol. Each invocation MUST receive only bounded projected event data and stable opaque identifiers on stdin, and MUST return exactly one bounded response permitted for that event. Hook count, request bytes, stdout, stderr, duration, aggregate per-turn executions, and aggregate annotation bytes MUST have validated finite limits. Unknown fields or variants, invalid UTF-8, trailing values, output beyond the bound, and an event-incompatible result MUST fail closed without using partial output.
+Kuru SHALL support ordered configured `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected` command hooks through one versioned, event-specific, single-request protocol.
 
-An operation's aggregate time limit SHALL count active hook command wall time, including cleanup and reap; overlapping commands SHALL consume their shared active interval once, while provider inference and ordinary tool work SHALL consume none. Aggregate count, time, and annotation-byte exhaustion MUST prevent new pre-event dispatch or record a separate post-event failure without changing settled work. Effective limits MUST join the reviewed hook authority manifest.
+#### Scenario: Exchange events with a hook process
+- **WHEN** the runtime constructs a hook request or processes its reply
+- **THEN** Each invocation MUST receive only bounded projected event data and stable opaque identifiers on stdin, and MUST return exactly one bounded response permitted for that event. Hook count, request bytes, stdout, stderr, duration, aggregate per-turn executions, and aggregate annotation bytes MUST have validated finite limits.
+- **AND** Unknown fields or variants, invalid UTF-8, trailing values, output beyond the bound, and an event-incompatible result MUST fail closed without using partial output.
+- **AND** An operation's aggregate time limit SHALL count active hook command wall time, including cleanup and reap; overlapping commands SHALL consume their shared active interval once, while provider inference and ordinary tool work SHALL consume none.
+- **AND** Aggregate count, time, and annotation-byte exhaustion MUST prevent new pre-event dispatch or record a separate post-event failure without changing settled work. Effective limits MUST join the reviewed hook authority manifest.
 
 #### Scenario: Malformed pre-hook output
 
@@ -25,36 +30,40 @@ An operation's aggregate time limit SHALL count active hook command wall time, i
 
 `pre_turn` hooks SHALL allow, deny, or rewrite only the pending actor input.
 
-`pre_tool` hooks SHALL allow, deny, or rewrite only the proposed tool arguments:
-- A `pre_tool` rewrite MUST repeat the unchanged proposed tool name.
-- A rewrite that changes the tool name MUST fail closed before any later hook, permission evaluation or dispatch.
+#### Scenario: Validate the final proposed action
+- **WHEN** a pre-event hook returns a rewrite or decision
+- **THEN** `pre_tool` hooks SHALL allow, deny, or rewrite only the proposed tool arguments:
+  - A `pre_tool` rewrite MUST repeat the unchanged proposed tool name.
+  - A rewrite that changes the tool name MUST fail closed before any later hook, permission evaluation or dispatch.
+- **AND** Hooks for one event MUST run sequentially in effective configuration order, with each valid rewrite becoming the next hook's input.
 
-Hooks for one event MUST run sequentially in effective configuration order, with each valid rewrite becoming the next hook's input.
+#### Scenario: Admit a rewritten operation
+- **WHEN** Kuru evaluates a final operation after processing hook responses
+- **THEN** Before dispatch, Kuru MUST admit a call the runtime dispatches itself only when its exact final name is among the tools offered to that actor for that exact request and phase. This covers every cognitive call, every deliberation call and every dream call, whether hook-rewritten or model-proposed. Every other call MUST pass the ToolHost admission and permission evaluation of its exact final name and arguments. Kuru MUST then apply every ordinary check that applies to the exact final value:
+  - input shape
+  - budget
+  - schema
+  - tool-root
+  - permission
+  - workspace-authority
+  - mode-policy
+- **AND** A prior grant or evaluation MUST NOT authorize a changed operation.
 
-Before dispatch, Kuru MUST admit a call the runtime dispatches itself only when its exact final name is among the tools offered to that actor for that exact request and phase. This covers every cognitive call, every deliberation call and every dream call, whether hook-rewritten or model-proposed. Every other call MUST pass the ToolHost admission and permission evaluation of its exact final name and arguments. Kuru MUST then apply every ordinary check that applies to the exact final value:
-- input shape
-- budget
-- schema
-- tool-root
-- permission
-- workspace-authority
-- mode-policy
+#### Scenario: Preserve the original and rewritten inputs
+- **WHEN** a pre-turn hook changes a user message
+- **THEN** Original durable user and raw input MUST NOT be rewritten. The user-facing public transcript, session history and session export MUST keep the original input of a rewritten turn. A full memory export MAY carry the private provenance records and the rewritten input, but never the original.
+- **AND** A pre-turn rewrite MUST replace the original in every provider projection of that turn's input:
+  - the rewritten turn's own requests
+  - every later turn's projection of the public transcript, for every actor, including an actor that did not take part in the rewritten turn
+  - resumed sessions and forks that inherit the turn
+  - context compaction
+- **AND** The provider-facing view MUST be consistent with what the model received, and MUST NOT disclose that a hook rewrote the input. The projection MUST follow the turn's latest attempt: a retried attempt that is rewritten again replaces the retained rewrite, and a retried attempt that sends the original MUST make later projections use the original.
 
-A prior grant or evaluation MUST NOT authorize a changed operation.
-
-Original durable user and raw input MUST NOT be rewritten. The user-facing public transcript, session history and session export MUST keep the original input of a rewritten turn. A full memory export MAY carry the private provenance records and the rewritten input, but never the original.
-
-A pre-turn rewrite MUST replace the original in every provider projection of that turn's input:
-- the rewritten turn's own requests
-- every later turn's projection of the public transcript, for every actor, including an actor that did not take part in the rewritten turn
-- resumed sessions and forks that inherit the turn
-- context compaction
-
-The provider-facing view MUST be consistent with what the model received, and MUST NOT disclose that a hook rewrote the input. The projection MUST follow the turn's latest attempt: a retried attempt that is rewritten again replaces the retained rewrite, and a retried attempt that sends the original MUST make later projections use the original.
-
-Wherever the rewritten input is durably retained in an actor's private history, it MUST be accompanied by a hook-provenance record, so hook-authored text is never stored as indistinguishable user speech. Kuru MUST also retain durable turn-scoped rewrite provenance that carries the rewritten input without the original. It MUST retain that provenance, or clear it for an attempt that sends the original, before provider dispatch.
-
-Both provenance records MUST remain private: Kuru MUST omit them from every provider projection. Post-hook annotations are separate records and keep their own context eligibility.
+#### Scenario: Retain private provenance
+- **WHEN** an actor retains a rewritten input in private history
+- **THEN** Wherever the rewritten input is durably retained in an actor's private history, it MUST be accompanied by a hook-provenance record, so hook-authored text is never stored as indistinguishable user speech. Kuru MUST also retain durable turn-scoped rewrite provenance that carries the rewritten input without the original.
+- **AND** It MUST retain that provenance, or clear it for an attempt that sends the original, before provider dispatch.
+- **AND** Both provenance records MUST remain private: Kuru MUST omit them from every provider projection. Post-hook annotations are separate records and keep their own context eligibility.
 
 #### Scenario: Ordered tool rewrite narrows authority
 
@@ -98,7 +107,12 @@ Both provenance records MUST remain private: Kuru MUST omit them from every prov
 
 ### Requirement: Post-event hooks preserve settled work
 
-`post_tool` and `post_turn` hooks SHALL observe only bounded projections of immutable settled results. They MUST NOT rewrite, replace, suppress, relabel, retry, or roll back the result, answer, effect, usage, receipt, or durable record. A post hook MAY return a bounded annotation recorded separately with hook identity and outcome. A post-tool annotation MAY accompany the unchanged result to the receiving actor; a post-turn annotation MAY become eligible only for later actor context. Every annotation MUST pass the receiving actor's existing visibility and context-fit policy, and omission MUST be reported without implicit provider dispatch.
+`post_tool` and `post_turn` hooks SHALL observe only bounded projections of immutable settled results.
+
+#### Scenario: Handle the result of a post-event hook
+- **WHEN** a hook runs after the original operation has settled
+- **THEN** They MUST NOT rewrite, replace, suppress, relabel, retry, or roll back the result, answer, effect, usage, receipt, or durable record. A post hook MAY return a bounded annotation recorded separately with hook identity and outcome.
+- **AND** A post-tool annotation MAY accompany the unchanged result to the receiving actor; a post-turn annotation MAY become eligible only for later actor context. Every annotation MUST pass the receiving actor's existing visibility and context-fit policy, and omission MUST be reported without implicit provider dispatch.
 
 #### Scenario: Post-tool failure after mutation
 
@@ -127,17 +141,16 @@ Every hook process SHALL use Kuru's owned connector launch boundary, with:
 - bounded pipe draining
 - child and tree reaping on success, failure, timeout, cancellation, and caller loss
 
-Owned hook cleanup MUST signal before reap. It MUST complete, or be reported as unconfirmed, before:
-- the cancelled or completed turn or dream returns
-- tool-host shutdown returns, and therefore before the project writer lease can be released
-
-After the root process exits, reaping and draining stdout and stderr MUST share one post-exit cleanup bound and MUST stay within the remaining invocation deadline. A pipe still held after that bound MUST fail the hook closed without using partial output. Caller loss during the drain MUST stop it at the next poll, so the post-exit tail never exceeds the host's quiescence bound.
-
-Lifecycle-hook execution and response handling MUST NOT recursively trigger another lifecycle hook. When the internal hook-origin marker suppresses configured hooks, Kuru MUST report each suppressed configured hook as a typed `suppressed` outcome at its lifecycle boundary instead of silently skipping it.
-
-On Windows, hook launches MUST remove an inherited `PSModulePath` only when the command explicitly selects stock Windows PowerShell. They MUST NOT receive the ToolHost stock-shell module bootstrap.
-
-Documentation and diagnostics MUST describe hook commands as process authority and MUST NOT claim an OS sandbox.
+#### Scenario: Run a hook under Kuru's ownership
+- **WHEN** Kuru prepares to launch a lifecycle command
+- **THEN** Owned hook cleanup MUST signal before reap. It MUST complete, or be reported as unconfirmed, before:
+  - the cancelled or completed turn or dream returns
+  - tool-host shutdown returns, and therefore before the project writer lease can be released
+- **AND** After the root process exits, reaping and draining stdout and stderr MUST share one post-exit cleanup bound and MUST stay within the remaining invocation deadline. A pipe still held after that bound MUST fail the hook closed without using partial output.
+- **AND** Caller loss during the drain MUST stop it at the next poll, so the post-exit tail never exceeds the host's quiescence bound.
+- **AND** Lifecycle-hook execution and response handling MUST NOT recursively trigger another lifecycle hook. When the internal hook-origin marker suppresses configured hooks, Kuru MUST report each suppressed configured hook as a typed `suppressed` outcome at its lifecycle boundary instead of silently skipping it.
+- **AND** On Windows, hook launches MUST remove an inherited `PSModulePath` only when the command explicitly selects stock Windows PowerShell. They MUST NOT receive the ToolHost stock-shell module bootstrap.
+- **AND** Documentation and diagnostics MUST describe hook commands as process authority and MUST NOT claim an OS sandbox.
 
 #### Scenario: Cancellation during a pre hook
 

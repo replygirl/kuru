@@ -34,7 +34,11 @@ The typed memory interface SHALL return a row- and byte-bounded source snapshot 
 
 ### Requirement: Atomic conditional summary checkpoint
 
-The typed memory interface SHALL publish one strict `context_summary.v1` record and advance its cursor in one transaction keyed by actor namespace, session identity and source namespace. The mutation MUST bind the exact source view, captured revision, after-exclusive and through-inclusive range, summary namespace, settled turn and invocation identity; it MUST revalidate the complete source range under the same row and byte bounds as snapshot capture and reject stale, over-bound or conflicting input before any summary or cursor becomes visible.
+The typed memory interface SHALL publish one strict `context_summary.v1` record and advance its cursor in one transaction keyed by actor namespace, session identity and source namespace.
+
+#### Scenario: Commit a context checkpoint
+- **WHEN** an actor requests publication of a summary and source position
+- **THEN** The mutation MUST bind the exact source view, captured revision, after-exclusive and through-inclusive range, summary namespace, settled turn and invocation identity; it MUST revalidate the complete source range under the same row and byte bounds as snapshot capture and reject stale, over-bound or conflicting input before any summary or cursor becomes visible.
 
 #### Scenario: Exact snapshot settles summary and cursor
 - **WHEN** a caller submits a valid summary for an unchanged captured source snapshot whose prior cursor equals `after`
@@ -50,7 +54,13 @@ The typed memory interface SHALL publish one strict `context_summary.v1` record 
 
 ### Requirement: Bounded current-summary projection
 
-The typed memory interface SHALL read context summaries only through their current cursor-selected identity for each actor/session/source tuple. The caller MUST name an actor namespace, a policy-admitted summary namespace, optional exact session and source selectors, and a bounded row limit. The result MUST retain those selectors, identify the pinned live or candidate view and revision, include the durable summary identity and strict record provenance, stream no more than 1,024 current records or 32 MiB of serialized records, and MUST NOT project superseded historical summaries except through full-memory export or audit. Rolling compaction MUST select its exact session and source so a bounded cross-source page cannot turn omission into false absence.
+The typed memory interface SHALL read context summaries only through their current cursor-selected identity for each actor/session/source tuple.
+
+#### Scenario: Read an actor's active summary
+- **WHEN** the runtime asks memory for a current summary projection
+- **THEN** The caller MUST name an actor namespace, a policy-admitted summary namespace, optional exact session and source selectors, and a bounded row limit.
+- **AND** The result MUST retain those selectors, identify the pinned live or candidate view and revision, include the durable summary identity and strict record provenance, stream no more than 1,024 current records or 32 MiB of serialized records, and MUST NOT project superseded historical summaries except through full-memory export or audit.
+- **AND** Rolling compaction MUST select its exact session and source so a bounded cross-source page cannot turn omission into false absence.
 
 #### Scenario: Rolling summary replaces prompt-visible predecessor
 - **WHEN** a later checkpoint advances one actor/session/source cursor while retaining the earlier summary for history
@@ -74,7 +84,13 @@ The runtime SHALL construct raw private actor and relationship continuity only f
 
 ### Requirement: Coherent per-turn topology
 
-The runtime SHALL reload and validate one versioned topology snapshot after memory reconciliation and before each turn's actor admission. It SHALL retain that snapshot for the complete turn and SHALL NOT mix a topology committed during the turn into already admitted actor work. A small complete-inventory load MAY use one coherent versioned batch, accepting only the same full membership value and version captured by its header read. Otherwise membership, the current session and the complete report prefix SHALL use one immutable revision cut. Independent live pages or active-only reconstruction MUST NOT silently omit retained reports. Each admitted conversation turn MUST retain its checked session driver authority and existing session-private raw continuity while shared membership/reports and dreaming keep their established ownership and merge policies.
+The runtime SHALL reload and validate one versioned topology snapshot after memory reconciliation and before each turn's actor admission.
+
+#### Scenario: Capture membership for a turn
+- **WHEN** the runtime prepares a turn using persistent peer and relationship state
+- **THEN** It SHALL retain that snapshot for the complete turn and SHALL NOT mix a topology committed during the turn into already admitted actor work. A small complete-inventory load MAY use one coherent versioned batch, accepting only the same full membership value and version captured by its header read.
+- **AND** Otherwise membership, the current session and the complete report prefix SHALL use one immutable revision cut. Independent live pages or active-only reconstruction MUST NOT silently omit retained reports.
+- **AND** Each admitted conversation turn MUST retain its checked session driver authority and existing session-private raw continuity while shared membership/reports and dreaming keep their established ownership and merge policies.
 
 #### Scenario: Topology change appears on the next turn
 - **WHEN** another accepted memory operation changes stored membership or reports after one turn captures its graph
@@ -98,7 +114,14 @@ The managed memory owner SHALL admit at most one active dream lease per project.
 
 ### Requirement: Moved-base dream conflict remains explicit
 
-Dream publication SHALL bind the candidate's exact staged target and a proven effective live base. If live memory moves before promotion, the owner SHALL reconcile the clean open candidate with then-latest live by merging live into that private candidate, then advance live only by checked fast-forward to the exact reconciled target. Unrelated session, report, journal and history progress MUST survive. If candidate membership changed and the exact live membership token advanced from the common base, the owner MUST report an explicit membership conflict even when identical cells could merge; other overlapping row or constraint conflicts MUST also remain explicit. Conflict MUST preserve the candidate, staged report and live history, clean the private working set without advancing its head, and publish no candidate topology. Reconciliation MUST NOT force, resolve conflicts automatically, abandon, rerun inference or accept an arbitrary descendant target. Uncertain candidate writes, reconciliation and promotion MUST recover exact outcomes and fresh checked handles before further mutation or publication.
+Dream publication SHALL bind the candidate's exact staged target and a proven effective live base.
+
+#### Scenario: Detect a changed dream base
+- **WHEN** the live topology changes during work on a candidate
+- **THEN** If live memory moves before promotion, the owner SHALL reconcile the clean open candidate with then-latest live by merging live into that private candidate, then advance live only by checked fast-forward to the exact reconciled target. Unrelated session, report, journal and history progress MUST survive.
+- **AND** If candidate membership changed and the exact live membership token advanced from the common base, the owner MUST report an explicit membership conflict even when identical cells could merge; other overlapping row or constraint conflicts MUST also remain explicit.
+- **AND** Conflict MUST preserve the candidate, staged report and live history, clean the private working set without advancing its head, and publish no candidate topology. Reconciliation MUST NOT force, resolve conflicts automatically, abandon, rerun inference or accept an arbitrary descendant target.
+- **AND** Uncertain candidate writes, reconciliation and promotion MUST recover exact outcomes and fresh checked handles before further mutation or publication.
 
 #### Scenario: Live memory moves during dream inference
 - **WHEN** ordinary conversation commits after a dream captures its candidate and before exact promotion
@@ -119,14 +142,18 @@ Dream publication SHALL bind the candidate's exact staged target and a proven ef
 ### Requirement: Split topology publication ownership
 
 The runtime SHALL store shared membership separately from per-identity reports
-and session focus. Membership changes SHALL use the observed version or absence
-expectation; reports SHALL preserve last-report-per-identity semantics. Session,
-preference and turn checkpoints MUST retain their existing atomic publication
-without rewriting membership or legacy topology. Public Topology MUST retain
-all parts, relationships and reports, including archived and extra identities.
-Session focus SHALL default absent for old sessions and SHALL NOT receive
-ambiguous project focus. In-memory changes MUST publish only after exact durable
-evidence; superseded shared state SHALL reload rather than reapply an old graph.
+and session focus.
+
+#### Scenario: Publish topology state
+- **WHEN** a writer requests a change to the shared or session-specific topology
+- **THEN** Membership changes SHALL use the observed version or absence
+  expectation; reports SHALL preserve last-report-per-identity semantics. Session,
+  preference and turn checkpoints MUST retain their existing atomic publication
+  without rewriting membership or legacy topology.
+- **AND** Public Topology MUST retain
+  all parts, relationships and reports, including archived and extra identities. Session focus SHALL default absent for old sessions and SHALL NOT receive
+  ambiguous project focus. In-memory changes MUST publish only after exact durable
+  evidence; superseded shared state SHALL reload rather than reapply an old graph.
 
 #### Scenario: Independent report and session writes
 - **WHEN** one identity reports while another session or membership changes
@@ -142,7 +169,12 @@ evidence; superseded shared state SHALL reload rather than reapply an old graph.
 
 ### Requirement: Driver-bound private mutation and ownership-loss cancellation
 
-Session-bound raw appends, checkpoints, journals/session records and compaction summaries MUST validate their current driver proof under the owner's mutation guard before an effect or receipt. A stale, absent, wrong-session or old-generation claim MUST produce a definite no-effect refusal. Driver loss MUST cancel the existing shared operation token before further provider/tool dispatch, preserve accepted durable receipt/journal recovery, and drain locally owned actors/hooks/tools before releasing the session's native exclusion. Kuru MUST NOT infer rollback, nonexecution or remote completion for an external request already accepted before loss. Such effects retain existing pending/uncertain semantics and MUST NOT be automatically replayed after another driver is admitted.
+Session-bound raw appends, checkpoints, journals/session records and compaction summaries MUST validate their current driver proof under the owner's mutation guard before an effect or receipt.
+
+#### Scenario: Mutate on behalf of an actor
+- **WHEN** a session driver issues a private write or loses ownership during work
+- **THEN** A stale, absent, wrong-session or old-generation claim MUST produce a definite no-effect refusal. Driver loss MUST cancel the existing shared operation token before further provider/tool dispatch, preserve accepted durable receipt/journal recovery, and drain locally owned actors/hooks/tools before releasing the session's native exclusion.
+- **AND** Kuru MUST NOT infer rollback, nonexecution or remote completion for an external request already accepted before loss. Such effects retain existing pending/uncertain semantics and MUST NOT be automatically replayed after another driver is admitted.
 
 #### Scenario: Owner loss during provider or shell work
 - **WHEN** actual presence or owner-generation loss occurs while provider or owned shell work is admitted

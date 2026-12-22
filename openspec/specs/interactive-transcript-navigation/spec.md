@@ -7,7 +7,13 @@ Provide bounded selected-session public scrollback, stable reading anchors, lite
 
 ### Requirement: Bounded selected-session public scrollback
 
-The interactive transcript SHALL fetch bounded public pages through the selected-session adapter, retain exact source view/revision/cursor provenance and stable public message identities, and retain only a bounded adjacent-page window plus bounded current-operation/local display state. Rendering MUST produce viewport rows without representing the complete session by a u16 scroll offset or materializing all wrapped history. Omission notices SHALL distinguish stored public records from projected messages and disclose exact omitted public-record counts where the captured source provides them. Public readers MUST preserve cursor reachability, fork-prefix isolation and revision validation while allowing usable navigation and other-session writes. Sequential issued continuations at an unchanged selected cut SHALL reuse a completed chain proof so metadata work is one initial chain walk plus bounded page work, rather than a full chain walk per page. Any retained proof MUST be view/attachment-local, at most 2 KiB with four positions from two returned pages, retain no bodies or native read resource, and publish only after successful transaction and final response validation. Optimization bounds MUST NOT reject otherwise valid requests.
+The interactive transcript SHALL fetch bounded public pages through the selected-session adapter, retain exact source view/revision/cursor provenance and stable public message identities, and retain only a bounded adjacent-page window plus bounded current-operation/local display state.
+
+#### Scenario: Page through the selected conversation
+- **WHEN** the terminal reads saved public messages
+- **THEN** Rendering MUST produce viewport rows without representing the complete session by a u16 scroll offset or materializing all wrapped history. Omission notices SHALL distinguish stored public records from projected messages and disclose exact omitted public-record counts where the captured source provides them.
+- **AND** Public readers MUST preserve cursor reachability, fork-prefix isolation and revision validation while allowing usable navigation and other-session writes. Sequential issued continuations at an unchanged selected cut SHALL reuse a completed chain proof so metadata work is one initial chain walk plus bounded page work, rather than a full chain walk per page.
+- **AND** Any retained proof MUST be view/attachment-local, at most 2 KiB with four positions from two returned pages, retain no bodies or native read resource, and publish only after successful transaction and final response validation. Optimization bounds MUST NOT reject otherwise valid requests.
 
 #### Scenario: Reading beyond the initial page
 
@@ -36,7 +42,12 @@ The interactive transcript SHALL fetch bounded public pages through the selected
 
 ### Requirement: Stable reading anchor and distinct follow-tail
 
-Reading mode SHALL retain a stable public/local item identity and wrapped row within that item. Streaming replacement, new completion notices, variable-height tool cards and resize MUST preserve the selected item and clamp within it when its own layout shrinks. Follow-tail SHALL be a distinct state; new output MUST NOT move a reader who has left it. Transient tool cards SHALL attach through the exact admitted turn/session/view binding rather than projected display names or mutable vector indices.
+Reading mode SHALL retain a stable public/local item identity and wrapped row within that item.
+
+#### Scenario: Reposition a transcript viewport
+- **WHEN** the user navigates the conversation or new output arrives
+- **THEN** Streaming replacement, new completion notices, variable-height tool cards and resize MUST preserve the selected item and clamp within it when its own layout shrinks. Follow-tail SHALL be a distinct state; new output MUST NOT move a reader who has left it.
+- **AND** Transient tool cards SHALL attach through the exact admitted turn/session/view binding rather than projected display names or mutable vector indices.
 
 #### Scenario: Variable height while reading
 
@@ -45,7 +56,12 @@ Reading mode SHALL retain a stable public/local item identity and wrapped row wi
 
 ### Requirement: Literal incremental public transcript search
 
-Transcript search SHALL perform case-sensitive literal matching over the selected session's public message text one bounded page at a time. It SHALL show scanned progress and distinct found, completed, cancelled and stale/unavailable states. Query, session, view and operation epochs MUST prevent stale results from publishing. Search MUST NOT hold the Harness mutex for an entire scan, materialize the complete session, query private actor history or invent unavailable historical transient-card bodies. Cancel SHALL preserve the literal composer draft and prior reading anchor.
+Transcript search SHALL perform case-sensitive literal matching over the selected session's public message text one bounded page at a time.
+
+#### Scenario: Find text in public history
+- **WHEN** the user starts or advances a literal transcript search
+- **THEN** It SHALL show scanned progress and distinct found, completed, cancelled and stale/unavailable states. Query, session, view and operation epochs MUST prevent stale results from publishing. Search MUST NOT hold the Harness mutex for an entire scan, materialize the complete session, query private actor history or invent unavailable historical transient-card bodies.
+- **AND** Cancel SHALL preserve the literal composer draft and prior reading anchor.
 
 #### Scenario: Match outside the viewport
 
@@ -68,7 +84,12 @@ Mouse capture SHALL be enabled by default and restored by the existing terminal 
 
 ### Requirement: Safe owned terminal integration
 
-Session titles SHALL contain only a fixed application prefix and sanitized bounded session metadata. A title SHALL be changed only through a mechanism that supports restoring the actual previous title; unsupported mechanisms SHALL be skipped rather than reset to a guessed default. Successful nonreused turn completion while unfocused MAY emit one fixed content-free completion signal; errors, cancellation, commands, replay and stale completion MUST NOT emit it. Mouse, focus, paste, alternate-screen, raw-mode and any owned title state MUST be restored or restoration attempted on every exit path.
+Session titles SHALL contain only a fixed application prefix and sanitized bounded session metadata.
+
+#### Scenario: Synchronize native terminal state
+- **WHEN** Kuru uses an integration supported by the active terminal
+- **THEN** A title SHALL be changed only through a mechanism that supports restoring the actual previous title; unsupported mechanisms SHALL be skipped rather than reset to a guessed default. Successful nonreused turn completion while unfocused MAY emit one fixed content-free completion signal; errors, cancellation, commands, replay and stale completion MUST NOT emit it.
+- **AND** Mouse, focus, paste, alternate-screen, raw-mode and any owned title state MUST be restored or restoration attempted on every exit path.
 
 #### Scenario: Unsafe text and cleanup
 
@@ -82,7 +103,12 @@ Session titles SHALL contain only a fixed application prefix and sanitized bound
 
 ### Requirement: Local display items keep their position
 
-Each local transcript item (command output, local notices and errors) SHALL retain the identity of the last persisted-identity item displayed before it, or none when it preceded every record. Installing a newest, restored, older, newer or search page SHALL re-place each retained local immediately after that anchor when present, preserving relative order among locals with the same anchor; before all public records when it has none; and, when its anchor is absent, before the next later surviving item or else at the end. Local items bound to a now-persisted turn SHALL be replaced by the public record. Page eviction, newer-page insertion, cursor lookup and search MUST count only public items, so interleaved locals cannot change which public records are retained or matched. Local count and byte bounds and their omission accounting SHALL be unchanged.
+Each local transcript item (command output, local notices and errors) SHALL retain the identity of the last persisted-identity item displayed before it, or none when it preceded every record.
+
+#### Scenario: Retain local rows across page changes
+- **WHEN** a public transcript page enters or leaves the viewport
+- **THEN** Installing a newest, restored, older, newer or search page SHALL re-place each retained local immediately after that anchor when present, preserving relative order among locals with the same anchor; before all public records when it has none; and, when its anchor is absent, before the next later surviving item or else at the end.
+- **AND** Local items bound to a now-persisted turn SHALL be replaced by the public record. Page eviction, newer-page insertion, cursor lookup and search MUST count only public items, so interleaved locals cannot change which public records are retained or matched. Local count and byte bounds and their omission accounting SHALL be unchanged.
 
 #### Scenario: Help output after a completed turn
 - **WHEN** a user runs `/help` and then submits and completes a turn

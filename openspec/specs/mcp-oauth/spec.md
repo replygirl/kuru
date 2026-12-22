@@ -7,7 +7,12 @@ Define bounded OAuth authorization for HTTP MCP aliases, including discovery, cl
 
 ### Requirement: HTTP MCP authorization follows discovered OAuth authority
 
-For an OAuth-enabled HTTP MCP alias, Kuru SHALL discover Protected Resource Metadata from a valid `WWW-Authenticate` challenge or the ordered RFC 9728 well-known locations, select an advertised authorization server, and obtain OAuth or OpenID authorization-server metadata through the current stable MCP 2026-07-28 discovery order. Kuru MUST validate bounded HTTPS metadata and endpoint URLs, require an exact issuer match, keep discovery requests free of MCP bearer and static-header credentials, and refuse metadata redirects or documents that escape the validated authority rules. These authorization requirements apply compatibly to Kuru's existing negotiated MCP transport and do not assert full 2026-07-28 wire-protocol support. STDIO aliases MUST NOT use this flow.
+For an OAuth-enabled HTTP MCP alias, Kuru SHALL discover Protected Resource Metadata from a valid `WWW-Authenticate` challenge or the ordered RFC 9728 well-known locations, select an advertised authorization server, and obtain OAuth or OpenID authorization-server metadata through the current stable MCP 2026-07-28 discovery order.
+
+#### Scenario: Discover the authorization server
+- **WHEN** an HTTP MCP endpoint requests OAuth authorization
+- **THEN** Kuru MUST validate bounded HTTPS metadata and endpoint URLs, require an exact issuer match, keep discovery requests free of MCP bearer and static-header credentials, and refuse metadata redirects or documents that escape the validated authority rules.
+- **AND** These authorization requirements apply compatibly to Kuru's existing negotiated MCP transport and do not assert full 2026-07-28 wire-protocol support. STDIO aliases MUST NOT use this flow.
 
 #### Scenario: Protected server supplies a valid challenge
 - **WHEN** an OAuth-enabled HTTP alias returns 401 with a bounded valid `resource_metadata` challenge and its protected-resource and authorization-server documents agree
@@ -19,7 +24,11 @@ For an OAuth-enabled HTTP MCP alias, Kuru SHALL discover Protected Resource Meta
 
 ### Requirement: Client registration uses supported mechanisms in stable order
 
-Kuru SHALL prefer configured preregistered client information for an alias, otherwise use a configured HTTPS Client ID Metadata Document only when the authorization server advertises `client_id_metadata_document_supported`, and otherwise use deprecated compatibility Dynamic Client Registration only when the server advertises a registration endpoint. DCR requests MUST declare `application_type` as `native`. Kuru MUST bind registered client information to the exact alias, canonical resource and issuer, store returned client secrets only through the native secret store, and MUST NOT invent a universal client identifier or submit registration to an unadvertised endpoint.
+Kuru SHALL prefer configured preregistered client information for an alias, otherwise use a configured HTTPS Client ID Metadata Document only when the authorization server advertises `client_id_metadata_document_supported`, and otherwise use deprecated compatibility Dynamic Client Registration only when the server advertises a registration endpoint.
+
+#### Scenario: Choose an OAuth client
+- **WHEN** Kuru needs a client identity for an MCP authorization server
+- **THEN** DCR requests MUST declare `application_type` as `native`. Kuru MUST bind registered client information to the exact alias, canonical resource and issuer, store returned client secrets only through the native secret store, and MUST NOT invent a universal client identifier or submit registration to an unadvertised endpoint.
 
 #### Scenario: Advertised registration choices overlap
 - **WHEN** an alias has valid preregistered client information and its issuer also advertises CIMD and DCR
@@ -31,7 +40,11 @@ Kuru SHALL prefer configured preregistered client information for an alias, othe
 
 ### Requirement: Interactive authorization binds state code and resource
 
-Kuru SHALL implement authorization-code login with cryptographically random single-use state and PKCE S256, require advertised S256 support, bind an owned loopback listener before presenting its exact redirect URI, validate the callback method, host, path, state, RFC 9207 issuer response and unique code, and include the same canonical RFC 8707 `resource` in authorization and token requests. Before code redemption or acting on an authorization error, advertised issuer-response support MUST require a present exact issuer, an unadvertised but present issuer MUST still match exactly, and only an unadvertised absent issuer MAY proceed. Authorization endpoints and redirect URIs MUST satisfy the stable MCP transport security rules.
+Kuru SHALL implement authorization-code login with cryptographically random single-use state and PKCE S256, require advertised S256 support, bind an owned loopback listener before presenting its exact redirect URI, validate the callback method, host, path, state, RFC 9207 issuer response and unique code, and include the same canonical RFC 8707 `resource` in authorization and token requests.
+
+#### Scenario: Complete an interactive authorization attempt
+- **WHEN** the browser flow returns control to Kuru
+- **THEN** Before code redemption or acting on an authorization error, advertised issuer-response support MUST require a present exact issuer, an unadvertised but present issuer MUST still match exactly, and only an unadvertised absent issuer MAY proceed. Authorization endpoints and redirect URIs MUST satisfy the stable MCP transport security rules.
 
 #### Scenario: Browser login succeeds
 - **WHEN** the user completes a valid authorization response for the owned callback, exact state, issuer, alias and resource
@@ -43,7 +56,12 @@ Kuru SHALL implement authorization-code login with cryptographically random sing
 
 ### Requirement: Initial and step-up scopes preserve authoritative least privilege
 
-For initial authorization, Kuru SHALL treat the initial `WWW-Authenticate` `scope` set as authoritative when present, otherwise use protected-resource `scopes_supported`, and otherwise omit `scope`. A nonempty configured scope list SHALL be a restrictive allowlist: it MUST NOT add to or override an authoritative challenge, MUST constrain metadata fallback by intersection, and MUST refuse a required challenge scope outside the configured ceiling. The default empty list SHALL add no configuration ceiling. A step-up request SHALL use the bounded union of previously granted scopes and the new authoritative challenge, subject to that same configured ceiling when configured.
+For initial authorization, Kuru SHALL treat the initial `WWW-Authenticate` `scope` set as authoritative when present, otherwise use protected-resource `scopes_supported`, and otherwise omit `scope`.
+
+#### Scenario: Choose access scopes
+- **WHEN** the client prepares an initial or incremental authorization request
+- **THEN** A nonempty configured scope list SHALL be a restrictive allowlist: it MUST NOT add to or override an authoritative challenge, MUST constrain metadata fallback by intersection, and MUST refuse a required challenge scope outside the configured ceiling. The default empty list SHALL add no configuration ceiling.
+- **AND** A step-up request SHALL use the bounded union of previously granted scopes and the new authoritative challenge, subject to that same configured ceiling when configured.
 
 #### Scenario: Challenge and metadata scopes differ
 - **WHEN** the initial challenge supplies a bounded scope set that differs from protected-resource `scopes_supported`
@@ -55,7 +73,12 @@ For initial authorization, Kuru SHALL treat the initial `WWW-Authenticate` `scop
 
 ### Requirement: Headless and device login report reachable behavior
 
-Kuru SHALL support RFC 8628 device authorization only when the authorization-server metadata advertises a valid device authorization endpoint and the device-code grant. It SHALL display the verification URI and user code, honor the server's bounded expiry and polling interval including `slow_down`, and stop on denial, expiry or cancellation. A no-browser authorization-code flow SHALL state that its loopback callback must be reachable on the host running Kuru and MUST NOT describe a printed loopback URL as remotely reachable; when device flow is advertised the user can explicitly select it.
+Kuru SHALL support RFC 8628 device authorization only when the authorization-server metadata advertises a valid device authorization endpoint and the device-code grant.
+
+#### Scenario: Use a login flow outside a desktop browser
+- **WHEN** a person requests an MCP login in a headless or device flow
+- **THEN** It SHALL display the verification URI and user code, honor the server's bounded expiry and polling interval including `slow_down`, and stop on denial, expiry or cancellation.
+- **AND** A no-browser authorization-code flow SHALL state that its loopback callback must be reachable on the host running Kuru and MUST NOT describe a printed loopback URL as remotely reachable; when device flow is advertised the user can explicitly select it.
 
 #### Scenario: Advertised device flow succeeds
 - **WHEN** a headless user selects device login and the issuer advertises RFC 8628 support
@@ -67,7 +90,12 @@ Kuru SHALL support RFC 8628 device authorization only when the authorization-ser
 
 ### Requirement: Tokens refresh and step up without crossing aliases
 
-Kuru SHALL attach a bearer token only to the exact HTTP MCP alias, canonical resource, issuer and client binding that produced it and SHALL include it on every request in that alias's current HTTP session. Kuru SHALL refresh before expiry or after one pre-body invalid-token response when a refresh grant is available, preserve rotated refresh material through safe settlement, and handle an authoritative insufficient-scope challenge through one bounded interactive step-up. It MUST NOT move tokens, scopes or authorization headers between aliases or resources, replay an accepted or ambiguously dispatched MCP call, or blindly repeat an uncertain rotating refresh request.
+Kuru SHALL attach a bearer token only to the exact HTTP MCP alias, canonical resource, issuer and client binding that produced it and SHALL include it on every request in that alias's current HTTP session.
+
+#### Scenario: Recover an authenticated request
+- **WHEN** an authorized MCP connection needs renewed or additional access
+- **THEN** Kuru SHALL refresh before expiry or after one pre-body invalid-token response when a refresh grant is available, preserve rotated refresh material through safe settlement, and handle an authoritative insufficient-scope challenge through one bounded interactive step-up.
+- **AND** It MUST NOT move tokens, scopes or authorization headers between aliases or resources, replay an accepted or ambiguously dispatched MCP call, or blindly repeat an uncertain rotating refresh request.
 
 #### Scenario: Expired token refreshes
 - **WHEN** one alias has an expired access token and a valid refresh token bound to its unchanged issuer/resource/client context
@@ -83,7 +111,11 @@ Kuru SHALL attach a bearer token only to the exact HTTP MCP alias, canonical res
 
 ### Requirement: Logout deletes locally and reports remote revocation exactly
 
-Kuru SHALL serialize logout with refresh/login publication for the selected alias, attempt RFC 7009 remote revocation only when the bound authorization metadata advertises a valid revocation endpoint, and always remove the selected Kuru-owned local MCP credential after the bounded remote attempt settles. Status and logout output MUST distinguish remote success, refusal/failure, unavailable native storage, no advertised endpoint and absence of a local credential without displaying secret material.
+Kuru SHALL serialize logout with refresh/login publication for the selected alias, attempt RFC 7009 remote revocation only when the bound authorization metadata advertises a valid revocation endpoint, and always remove the selected Kuru-owned local MCP credential after the bounded remote attempt settles.
+
+#### Scenario: Report the effect of signing out
+- **WHEN** a person signs out of an MCP alias
+- **THEN** Status and logout output MUST distinguish remote success, refusal/failure, unavailable native storage, no advertised endpoint and absence of a local credential without displaying secret material.
 
 #### Scenario: Advertised revocation succeeds
 - **WHEN** a selected alias has a stored refreshable credential and its bound issuer advertises a revocation endpoint that accepts the request

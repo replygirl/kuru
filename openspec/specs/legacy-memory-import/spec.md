@@ -7,7 +7,12 @@ Inspect retained SQLite project memory and explicitly import one validated sourc
 
 ### Requirement: Bounded legacy project inventory
 
-Kuru SHALL expose a provider-free, bounded, read-only inventory of project scopes in a validated legacy SQLite source without opening or provisioning each Dolt project. The inventory MUST report the exact opaque source scope and whether the matching canonical project is already imported, suppressed by explicit purge, or unresolved. It MUST distinguish invalid, interrupted, over-bound, and ambiguous source evidence from absence. It MUST preserve source database and committed WAL content, existing project stores, and retained snapshot receipts, and MUST NOT assign a source scope to an unrelated current path. Inventory limits and source changes MUST produce a typed refusal without a partial result or project mutation.
+Kuru SHALL expose a provider-free, bounded, read-only inventory of project scopes in a validated legacy SQLite source without opening or provisioning each Dolt project.
+
+#### Scenario: Discover an older project store
+- **WHEN** Kuru inspects a possible source of legacy project data
+- **THEN** The inventory MUST report the exact opaque source scope and whether the matching canonical project is already imported, suppressed by explicit purge, or unresolved. It MUST distinguish invalid, interrupted, over-bound, and ambiguous source evidence from absence.
+- **AND** It MUST preserve source database and committed WAL content, existing project stores, and retained snapshot receipts, and MUST NOT assign a source scope to an unrelated current path. Inventory limits and source changes MUST produce a typed refusal without a partial result or project mutation.
 
 #### Scenario: Multiple scopes and committed WAL
 - **WHEN** a legacy source contains several project scopes and committed WAL rows
@@ -23,9 +28,15 @@ Kuru SHALL expose a provider-free, bounded, read-only inventory of project scope
 
 ### Requirement: Explicit source-selected legacy import
 
-`kuru memory import` SHALL select exactly one canonical destination project. It MAY default to the exact matching source scope; importing a different scope MUST require an explicit source selection from inventory and MUST record the source-to-target mapping in the durable activation receipt. Import MUST transform only the leading project scope of validated message namespaces and state keys, preserving order, content, and admitted state JSON exactly. For moved-project imports, an unrecognized state-key family, identity-bearing payload, transformed-key collision, row extending the source scope without its separator, or unproved source scope MUST refuse before activation. Same-scope import MUST retain existing compatibility. Automatic first-open import MUST continue skipping rows outside the exact canonical scope.
+`kuru memory import` SHALL select exactly one canonical destination project.
 
-Import MUST use the existing checked snapshot and schema activation path, retain the original source and a consistent committed snapshot, refuse active destinations and explicit purge suppression, and return only bounded result metadata (source scope, target scope, counts and activated revision), not private rows. A definite no-effect refusal MUST carry a typed refusal kind and MUST leave no new snapshot or candidate in `memory/legacy`.
+#### Scenario: Import from the chosen source
+- **WHEN** the user explicitly selects a legacy project for import
+- **THEN** It MAY default to the exact matching source scope; importing a different scope MUST require an explicit source selection from inventory and MUST record the source-to-target mapping in the durable activation receipt.
+- **AND** Import MUST transform only the leading project scope of validated message namespaces and state keys, preserving order, content, and admitted state JSON exactly.
+- **AND** For moved-project imports, an unrecognized state-key family, identity-bearing payload, transformed-key collision, row extending the source scope without its separator, or unproved source scope MUST refuse before activation. Same-scope import MUST retain existing compatibility. Automatic first-open import MUST continue skipping rows outside the exact canonical scope.
+- **AND** Import MUST use the existing checked snapshot and schema activation path, retain the original source and a consistent committed snapshot, refuse active destinations and explicit purge suppression, and return only bounded result metadata (source scope, target scope, counts and activated revision), not private rows.
+- **AND** A definite no-effect refusal MUST carry a typed refusal kind and MUST leave no new snapshot or candidate in `memory/legacy`.
 
 #### Scenario: Exact-scope import succeeds
 - **WHEN** the selected source scope equals the canonical destination, the source is valid, and the destination is absent
@@ -45,7 +56,12 @@ Import MUST use the existing checked snapshot and schema activation path, retain
 
 ### Requirement: Import admission excludes active and draining drivers
 
-Explicit import MUST acquire the existing native session-maintenance barrier and checked owner maintenance permit before creating staging data, and MUST recheck destination admission after ownership is acquired. If an admitted session or draining driver prevents maintenance, import MUST return a typed no-effect refusal before staging or source snapshot publication. Definite native lock contention MUST be distinguished from other operating-system errors without parsing error text. The maintenance permit and any acquired owner resources MUST remain alive through source/database close and owned service cleanup/reap even when the requesting future is cancelled; uncertain cleanup MUST remain represented as uncertainty and MUST NOT be converted into a success or destructive retry.
+Explicit import MUST acquire the existing native session-maintenance barrier and checked owner maintenance permit before creating staging data, and MUST recheck destination admission after ownership is acquired.
+
+#### Scenario: Check ownership before import
+- **WHEN** an importer requests exclusive access to the target project
+- **THEN** If an admitted session or draining driver prevents maintenance, import MUST return a typed no-effect refusal before staging or source snapshot publication. Definite native lock contention MUST be distinguished from other operating-system errors without parsing error text.
+- **AND** The maintenance permit and any acquired owner resources MUST remain alive through source/database close and owned service cleanup/reap even when the requesting future is cancelled; uncertain cleanup MUST remain represented as uncertainty and MUST NOT be converted into a success or destructive retry.
 
 #### Scenario: Admitted or draining driver blocks import
 - **WHEN** another session is admitted or draining for the selected destination

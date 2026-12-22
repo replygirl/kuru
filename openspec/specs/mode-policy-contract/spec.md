@@ -7,7 +7,12 @@ Define the four existing modes as validated, independently callable role, peerin
 
 ### Requirement: Six separable pure mode policies
 
-The core SHALL expose independently callable roles, peering, flow, facing, visibility and memory policy operations in one validated profile for each of the four existing serialized modes. The operations SHALL accept bounded typed inputs and return decisions or plans; they MUST NOT hold provider, tool-host, memory-store or mutable runtime authority. The runtime SHALL retain execution, budgets, permission, private-memory isolation, cancellation and publication authority. P3 SHALL NOT replace the current runtime loops; P8 and P9 will consume all six policy axes.
+The core SHALL expose independently callable roles, peering, flow, facing, visibility and memory policy operations in one validated profile for each of the four existing serialized modes.
+
+#### Scenario: Evaluate the selected mode
+- **WHEN** a runtime decision depends on one of the mode policies
+- **THEN** The operations SHALL accept bounded typed inputs and return decisions or plans; they MUST NOT hold provider, tool-host, memory-store or mutable runtime authority. The runtime SHALL retain execution, budgets, permission, private-memory isolation, cancellation and publication authority.
+- **AND** P3 SHALL NOT replace the current runtime loops; P8 and P9 will consume all six policy axes.
 
 #### Scenario: Four built-in profiles
 
@@ -39,12 +44,16 @@ The built-in policies SHALL express current all-active-or-targeted
 deliberation, direct active-peer routing, one-hop consultation, active-part
 relationship membership, target/focus/activation/continuity/authored/stable
 facing order, actor-private notes/history, bounded public transcript, exact
-namespace layout and candidate-only dreaming plan. P8 SHALL consume Roles,
-Peering, Flow and Facing at their existing runtime effect boundaries; P9 SHALL
-consume Visibility and Memory there. Runtime validation SHALL retain current
-input, required receipts and continuation material, equal peers, budgets,
-permission, cancellation, persistence-before-publication and candidate-only
-dream authority.
+namespace layout and candidate-only dreaming plan.
+
+#### Scenario: Represent an existing framework choice
+- **WHEN** a built-in framework supplies its mode decisions
+- **THEN** P8 SHALL consume Roles,
+  Peering, Flow and Facing at their existing runtime effect boundaries; P9 SHALL
+  consume Visibility and Memory there. Runtime validation SHALL retain current
+  input, required receipts and continuation material, equal peers, budgets,
+  permission, cancellation, persistence-before-publication and candidate-only
+  dream authority.
 
 #### Scenario: Caller target and relationship focus
 
@@ -86,12 +95,16 @@ The repository SHALL retain deterministic baseline fixtures for all four modes b
 
 The Peering relationship operation SHALL receive an explicit proposal origin:
 either a direct User/API origin or a Peer origin carrying its checked live
-identity and relationship-member context. The User/API path SHALL retain the
-current direct relationship behavior without inventing a peer sender. A Peer
-origin SHALL remain subject to current-participation validation: its proposer
-is a proposed member, or every existing relationship member is proposed.
-Canonical relationship identity, distinct active membership, and the two-to-
-four member bounds remain runtime-validated.
+identity and relationship-member context.
+
+#### Scenario: Identify who proposed a relationship
+- **WHEN** the runtime receives a proposal to change a relationship
+- **THEN** The User/API path SHALL retain the
+  current direct relationship behavior without inventing a peer sender. A Peer
+  origin SHALL remain subject to current-participation validation: its proposer
+  is a proposed member, or every existing relationship member is proposed.
+- **AND** Canonical relationship identity, distinct active membership, and the two-to-
+  four member bounds remain runtime-validated.
 
 #### Scenario: Direct user relationship proposal
 
@@ -111,12 +124,17 @@ four member bounds remain runtime-validated.
 
 Visibility-source validation SHALL require `ExplicitInput` exactly once in an
 actor request plan and SHALL continue to reject another identity's private
-history or notes. Consolidation-plan validation SHALL accept a unique ordered
-subset of the actual live active parts, require nonempty prompt and descriptive
-phase text, and bound each participant to at most two proposals. It SHALL run
-against the actual topology on every dream; it MUST NOT infer validity from a
-profile's seed list. Built-in plans SHALL retain their exact participants,
-prompt, phase and two-proposal ceiling.
+history or notes.
+
+#### Scenario: Validate material for consolidation
+- **WHEN** a mode supplies input or a consolidation decision
+- **THEN** Consolidation-plan validation SHALL accept a unique ordered
+  subset of the actual live active parts, require nonempty prompt and descriptive
+  phase text, and bound each participant to at most two proposals. It SHALL run
+  against the actual topology on every dream; it MUST NOT infer validity from a
+  profile's seed list.
+- **AND** Built-in plans SHALL retain their exact participants,
+  prompt, phase and two-proposal ceiling.
 
 #### Scenario: Alternate live subset
 

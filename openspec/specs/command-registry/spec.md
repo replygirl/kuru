@@ -7,7 +7,12 @@ Define the working interactive slash-command catalog, editor completion, and loc
 
 ### Requirement: Working built-in commands have one registry
 
-The interactive TUI SHALL define every public built-in slash command through one typed registry that supplies its canonical name, usage/help entry, completion eligibility, and dispatch identity. Help, completion, and dispatch MUST agree on the registered names. A command whose backend is not implemented MUST NOT be advertised or completed as working; unknown slash names MUST receive an actionable error without becoming a provider turn. Private review and cancellation tokens MAY remain internal to their active modal flow and MUST NOT appear as public completions.
+The interactive TUI SHALL define every public built-in slash command through one typed registry that supplies its canonical name, usage/help entry, completion eligibility, and dispatch identity.
+
+#### Scenario: Resolve a command name
+- **WHEN** the interface lists, completes or dispatches a built-in command
+- **THEN** Help, completion, and dispatch MUST agree on the registered names. A command whose backend is not implemented MUST NOT be advertised or completed as working; unknown slash names MUST receive an actionable error without becoming a provider turn.
+- **AND** Private review and cancellation tokens MAY remain internal to their active modal flow and MUST NOT appear as public completions.
 
 #### Scenario: Registered command is discoverable and executable
 - **WHEN** a user requests help, completes a registered command prefix, and submits that command
@@ -31,7 +36,11 @@ The TUI SHALL complete registered slash names only while the cursor is in the le
 
 ### Requirement: View-only clear and current-session status
 
-`/clear` SHALL clear only the current TUI's visible conversation projection and its row metadata; it MUST retain stored messages, project memory, session identity, usage, and the next-turn context. `/status` SHALL report the current session identifier and already available project/runtime selection and usage facts without starting a provider request, opening a new memory store, or claiming an estimate is a bill or quota. Both commands SHALL use the registry and leave the user able to continue the same session.
+`/clear` SHALL clear only the current TUI's visible conversation projection and its row metadata; it MUST retain stored messages, project memory, session identity, usage, and the next-turn context.
+
+#### Scenario: Inspect or clear the active view
+- **WHEN** a person invokes the clear or status command
+- **THEN** `/status` SHALL report the current session identifier and already available project/runtime selection and usage facts without starting a provider request, opening a new memory store, or claiming an estimate is a bill or quota. Both commands SHALL use the registry and leave the user able to continue the same session.
 
 #### Scenario: Clear then continue
 - **WHEN** a session with stored turns runs `/clear` and sends another message
@@ -71,7 +80,12 @@ The shared TUI command registry SHALL register `/tools` only with its working MC
 
 ### Requirement: MCP authorization commands share one working registry
 
-Kuru SHALL expose per-alias MCP login, status and logout through one typed command family used by CLI parsing and the TUI command registry. Help, leading-token completion, argument validation and dispatch MUST agree; these operations MUST run without a provider request or tool execution permission and MUST require the same reviewed configured-alias authority before contacting its resource or authorization server. Login MUST offer browser, no-browser and advertised device behavior truthfully; status and logout MUST remain bounded and redact all credential material.
+Kuru SHALL expose per-alias MCP login, status and logout through one typed command family used by CLI parsing and the TUI command registry.
+
+#### Scenario: Resolve an MCP authorization action
+- **WHEN** the person selects an MCP login, logout or status action
+- **THEN** Help, leading-token completion, argument validation and dispatch MUST agree; these operations MUST run without a provider request or tool execution permission and MUST require the same reviewed configured-alias authority before contacting its resource or authorization server.
+- **AND** Login MUST offer browser, no-browser and advertised device behavior truthfully; status and logout MUST remain bounded and redact all credential material.
 
 #### Scenario: Login command parity
 - **WHEN** a user discovers, completes and runs MCP login for a configured HTTP alias in the CLI or TUI
@@ -107,7 +121,14 @@ When the P11 backend is present, the TUI SHALL define `/new`, `/sessions`, `/res
 
 ### Requirement: TUI configuration inspection is a working read-only command
 
-The interactive command registry SHALL expose `/config` with no arguments in help, leading-token completion, parsing, and local dispatch. The command SHALL display the invocation's captured effective configuration with final-leaf provenance, applying the already-loaded saved project preferences without rereading configuration files or repeating workspace review. It SHALL show current live mode, model, and effort selections separately from the captured configuration and label them as current session state. Saved preference provenance SHALL identify `saved project preferences` only when that preference actually wins. The display SHALL redact secret-bearing configuration values, including MCP environment values, static MCP header values, URL user information, and sensitive URL query values, while retaining configured environment-reference names without resolving them. Bounded output SHALL visibly report omitted or truncated entries. `/config` SHALL be local and read-only: it MUST NOT issue a provider request, change configuration or project preferences, invoke a new authority review, open an additional memory store, or perform a memory mutation.
+The interactive command registry SHALL expose `/config` with no arguments in help, leading-token completion, parsing, and local dispatch.
+
+#### Scenario: Inspect the current configuration in chat
+- **WHEN** the person invokes the configuration command in the terminal
+- **THEN** The command SHALL display the invocation's captured effective configuration with final-leaf provenance, applying the already-loaded saved project preferences without rereading configuration files or repeating workspace review.
+- **AND** It SHALL show current live mode, model, and effort selections separately from the captured configuration and label them as current session state. Saved preference provenance SHALL identify `saved project preferences` only when that preference actually wins.
+- **AND** The display SHALL redact secret-bearing configuration values, including MCP environment values, static MCP header values, URL user information, and sensitive URL query values, while retaining configured environment-reference names without resolving them. Bounded output SHALL visibly report omitted or truncated entries.
+- **AND** `/config` SHALL be local and read-only: it MUST NOT issue a provider request, change configuration or project preferences, invoke a new authority review, open an additional memory store, or perform a memory mutation.
 
 #### Scenario: Discover and inspect captured configuration
 - **WHEN** a user requests help, completes `/con`, and submits `/config` in an idle TUI

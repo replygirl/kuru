@@ -10,16 +10,21 @@ Make mode roles, peering, flow and facing govern actual runtime decisions while 
 The runtime SHALL consume the validated Roles, Peering, Flow, and Facing
 components of the selected built-in profile for fresh topology seeds, required
 role coverage, deliberation recipients, direct peer and relationship admission,
-one-hop consultation, shared contributions, and speaker selection. It SHALL
-validate every policy result against live topology, actual pending inputs,
-nonself active edges, canonical relationships, and eligible speaker rules
-before the corresponding event publication, mail enqueue, provider request, or
-state change. When the caller supplies a valid explicit target, the initial
-recipient set SHALL be exactly that target and Facing SHALL preserve its
-precedence; a policy result that redirects it SHALL be rejected.
-The runtime SHALL retain provider and tool execution, P6 permission evaluation,
-P7 accounting, budgets, cancellation, exact retry, persistence-before-
-publication, and equal-peer authority.
+one-hop consultation, shared contributions, and speaker selection.
+
+#### Scenario: Dispatch a built-in mode
+- **WHEN** the runtime consults the active profile for a decision
+- **THEN** It SHALL
+  validate every policy result against live topology, actual pending inputs,
+  nonself active edges, canonical relationships, and eligible speaker rules
+  before the corresponding event publication, mail enqueue, provider request, or
+  state change.
+- **AND** When the caller supplies a valid explicit target, the initial
+  recipient set SHALL be exactly that target and Facing SHALL preserve its
+  precedence; a policy result that redirects it SHALL be rejected.
+- **AND** The runtime SHALL retain provider and tool execution, P6 permission evaluation,
+  P7 accounting, budgets, cancellation, exact retry, persistence-before-
+  publication, and equal-peer authority.
 
 #### Scenario: Four built-in golden dispatches
 
@@ -54,14 +59,19 @@ publication, and equal-peer authority.
 
 The runtime SHALL permit an internal test-only validated profile injection for
 an existing mode without adding a shipping mode, configuration, UI control, or
-general policy executor. An alternate Roles policy SHALL affect fresh seed and
-required-role validation; an alternate Flow policy SHALL affect initial
-selection only among eligible active identities and later selection only from
-actual pending input; and an alternate
-Facing policy SHALL affect the eligible speaking actor, reason, and resulting
-provider request. A policy MUST NOT invent a recipient outside those validated
-sets, fan out consultation,
-appoint a supervisor, grant tool authority, or bypass runtime validation.
+general policy executor.
+
+#### Scenario: Apply a policy at its owning boundary
+- **WHEN** the runtime evaluates a mode-specific dispatch rule
+- **THEN** An alternate Roles policy SHALL affect fresh seed and
+  required-role validation; an alternate Flow policy SHALL affect initial
+  selection only among eligible active identities and later selection only from
+  actual pending input; and an alternate
+  Facing policy SHALL affect the eligible speaking actor, reason, and resulting
+  provider request.
+- **AND** A policy MUST NOT invent a recipient outside those validated
+  sets, fan out consultation,
+  appoint a supervisor, grant tool authority, or bypass runtime validation.
 
 #### Scenario: Alternate facing selection
 

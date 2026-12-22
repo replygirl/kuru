@@ -15,7 +15,12 @@ The interactive composer SHALL move, insert, and delete at extended grapheme-clu
 
 ### Requirement: Bounded selected-session prompt recall
 
-The TUI SHALL provide navigation and Ctrl-R search over prompts dispatched from the currently selected session during the current application lifetime. History SHALL be in memory only, bounded per session and across sessions by entry count and bytes, and MUST NOT read or mutate durable transcripts, private peer histories, or memory storage. The session captured when a prompt is dispatched SHALL own its history entry even if the selected view changes before the response settles. Entering, browsing, or cancelling recall/search SHALL preserve the unsent draft and cursor until the user explicitly accepts a recalled prompt; eviction SHALL be visible and MUST NOT alter the active draft.
+The TUI SHALL provide navigation and Ctrl-R search over prompts dispatched from the currently selected session during the current application lifetime.
+
+#### Scenario: Recall a submitted prompt
+- **WHEN** a person browses or searches the selected session's prompt history
+- **THEN** History SHALL be in memory only, bounded per session and across sessions by entry count and bytes, and MUST NOT read or mutate durable transcripts, private peer histories, or memory storage. The session captured when a prompt is dispatched SHALL own its history entry even if the selected view changes before the response settles.
+- **AND** Entering, browsing, or cancelling recall/search SHALL preserve the unsent draft and cursor until the user explicitly accepts a recalled prompt; eviction SHALL be visible and MUST NOT alter the active draft.
 
 #### Scenario: Cancel reverse search with an unsent draft
 - **WHEN** a user starts Ctrl-R with an unsent draft, browses matches, and cancels
@@ -27,7 +32,13 @@ The TUI SHALL provide navigation and Ctrl-R search over prompts dispatched from 
 
 ### Requirement: Literal-preserving paste chips
 
-The composer SHALL retain accepted paste bytes and line endings in its canonical draft and MAY render a large paste span as a compact chip with byte and line cues. Chip ranges SHALL retain the exact pasted UTF-8 byte span even when its boundary combines with neighboring text into a grapheme. Cursor motion SHALL remain on complete grapheme boundaries; chip controls SHALL remain reachable from an adjacent cursor position without widening the stored or removed span. Users SHALL be able to expand or compact a chip and explicitly remove its exact pasted span; surrounding text MUST remain unchanged. An edit intersecting a collapsed chip SHALL reveal its literal text before changing it. A paste that would make the draft exceed 128 KiB SHALL be rejected atomically with a visible notice. Submission MUST pass canonical draft text, including Unicode and line endings, rather than the chip projection.
+The composer SHALL retain accepted paste bytes and line endings in its canonical draft and MAY render a large paste span as a compact chip with byte and line cues.
+
+#### Scenario: Present a pasted block in the editor
+- **WHEN** the terminal receives a bracketed paste
+- **THEN** Chip ranges SHALL retain the exact pasted UTF-8 byte span even when its boundary combines with neighboring text into a grapheme. Cursor motion SHALL remain on complete grapheme boundaries; chip controls SHALL remain reachable from an adjacent cursor position without widening the stored or removed span.
+- **AND** Users SHALL be able to expand or compact a chip and explicitly remove its exact pasted span; surrounding text MUST remain unchanged. An edit intersecting a collapsed chip SHALL reveal its literal text before changing it. A paste that would make the draft exceed 128 KiB SHALL be rejected atomically with a visible notice.
+- **AND** Submission MUST pass canonical draft text, including Unicode and line endings, rather than the chip projection.
 
 #### Scenario: Expand and remove a large paste
 - **WHEN** a draft contains text around a collapsed multiline paste and the user expands, edits, or removes that paste
@@ -47,7 +58,12 @@ The composer SHALL retain accepted paste bytes and line endings in its canonical
 
 ### Requirement: Clamped composer viewport and modal draft ownership
 
-The composer SHALL keep the cursor visible within the input viewport after editing, paste, and terminal resize, including practical narrow and wide terminal sizes. Transcript and composer scroll positions SHALL be clamped to current content and viewport bounds after content or size changes. Model and session pickers, instruction review, permission approval, interruption, and session rename SHALL preserve the unsent draft, cursor, and paste spans. Approval controls SHALL retain input priority: choices 1–4 and supported Alt aliases act only while the approval prompt owns input; unavailable choices MUST NOT grant authority or edit the draft, and dismissed modal keys SHALL return to ordinary composer behavior.
+The composer SHALL keep the cursor visible within the input viewport after editing, paste, and terminal resize, including practical narrow and wide terminal sizes.
+
+#### Scenario: Place the cursor while a draft is active
+- **WHEN** the composer handles editing, a modal transition or a resize
+- **THEN** Transcript and composer scroll positions SHALL be clamped to current content and viewport bounds after content or size changes. Model and session pickers, instruction review, permission approval, interruption, and session rename SHALL preserve the unsent draft, cursor, and paste spans.
+- **AND** Approval controls SHALL retain input priority: choices 1–4 and supported Alt aliases act only while the approval prompt owns input; unavailable choices MUST NOT grant authority or edit the draft, and dismissed modal keys SHALL return to ordinary composer behavior.
 
 #### Scenario: Resize a multiline draft with an overlay
 - **WHEN** a user edits a long multiline draft, resizes between narrow and wide PTY dimensions, and opens and dismisses a picker or approval prompt

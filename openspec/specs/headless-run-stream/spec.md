@@ -7,7 +7,11 @@ Provide bounded one-shot Run input and versioned public streaming output while p
 
 ### Requirement: Effect-free bounded one-shot input
 
-Explicit `kuru run` SHALL accept optional argv and redirected UTF-8 stdin once, validate the aggregate 1–131072-byte nonblank prompt before any workspace/configuration/provider/tool/memory authority activates, preserve argv bytes for an empty pipe and compose nonempty argv plus pipe with a documented literal-data label. TTY stdin MUST NOT be read. Bare Kuru MUST retain its interactive terminal requirement. Invalid UTF-8, over-bound or empty input MUST reject before authority; cancellation while waiting for stdin MUST exit 130 only at that effect-free boundary.
+Explicit `kuru run` SHALL accept optional argv and redirected UTF-8 stdin once, validate the aggregate 1–131072-byte nonblank prompt before any workspace/configuration/provider/tool/memory authority activates, preserve argv bytes for an empty pipe and compose nonempty argv plus pipe with a documented literal-data label.
+
+#### Scenario: Read the prompt for a one-shot run
+- **WHEN** the user supplies command-line or standard input to a single run
+- **THEN** TTY stdin MUST NOT be read. Bare Kuru MUST retain its interactive terminal requirement. Invalid UTF-8, over-bound or empty input MUST reject before authority; cancellation while waiting for stdin MUST exit 130 only at that effect-free boundary.
 
 #### Scenario: Argument and pipe precedence
 - **WHEN** explicit Run receives argv, pipe-only input, argv plus nonempty pipe, an empty pipe or terminal stdin
@@ -19,7 +23,13 @@ Explicit `kuru run` SHALL accept optional argv and redirected UTF-8 stdin once, 
 
 ### Requirement: Versioned allowlisted public stream
 
-Run SHALL offer mutually exclusive `--output-format stream-json` and existing final `--json`. Stream JSONL v1 MUST use checked monotonic record sequence and fixed started/status/snapshot/gap/terminal kinds, a safe exact turn correlation and bounded redacted/control-safe public fields. Facing progress MUST be labeled a replaceable snapshot with exact turn/request-round and actual snapshot sequence/truncation; unknown watch loss MUST remain distinct from exact broadcast omissions. It MUST NOT serialize raw Event/detail, summaries, histories, tool arguments/results, cognitive/peer bodies, credentials or private actor output. Replay MUST NOT invent missing live identity/order. Existing final JSON MUST preserve TurnOutput shape; debug, compaction, hook and error output MUST remain on stderr.
+Run SHALL offer mutually exclusive `--output-format stream-json` and existing final `--json`.
+
+#### Scenario: Emit public progress records
+- **WHEN** a caller requests machine-readable streaming output
+- **THEN** Stream JSONL v1 MUST use checked monotonic record sequence and fixed started/status/snapshot/gap/terminal kinds, a safe exact turn correlation and bounded redacted/control-safe public fields.
+- **AND** Facing progress MUST be labeled a replaceable snapshot with exact turn/request-round and actual snapshot sequence/truncation; unknown watch loss MUST remain distinct from exact broadcast omissions. It MUST NOT serialize raw Event/detail, summaries, histories, tool arguments/results, cognitive/peer bodies, credentials or private actor output.
+- **AND** Replay MUST NOT invent missing live identity/order. Existing final JSON MUST preserve TurnOutput shape; debug, compaction, hook and error output MUST remain on stderr.
 
 #### Scenario: Partial progress, lag and round changes
 - **WHEN** public activity or facing text advances faster than a consumer, or changes request round
@@ -31,7 +41,12 @@ Run SHALL offer mutually exclusive `--output-format stream-json` and existing fi
 
 ### Requirement: Output-independent owned settlement
 
-Stdout writing MUST NOT prevent polling the controlled turn or cancellation. One bounded stdout-only writer MAY remain blocked until process termination but MUST hold no runtime authority, and interruption MUST await the same admitted operation plus existing harness, memory, diagnostic and lease cleanup before exit. Broken stdout SHALL exit 141; SIGINT SHALL exit 130 without rewriting an already completed journal. Success SHALL await acknowledged output. No-effect rejection SHALL exit 2, exact overall typed denial 3 and other unresolved/cleanup failure 1; nonfatal denied tools MAY complete successfully with exit 0. Exactly one terminal SHALL be attempted only when writable, and documentation MUST describe absent/partial terminal on broken or held output without promising replay.
+Stdout writing MUST NOT prevent polling the controlled turn or cancellation.
+
+#### Scenario: Coordinate output with cleanup
+- **WHEN** a headless invocation is writing output or settling owned work
+- **THEN** One bounded stdout-only writer MAY remain blocked until process termination but MUST hold no runtime authority, and interruption MUST await the same admitted operation plus existing harness, memory, diagnostic and lease cleanup before exit. Broken stdout SHALL exit 141; SIGINT SHALL exit 130 without rewriting an already completed journal.
+- **AND** Success SHALL await acknowledged output. No-effect rejection SHALL exit 2, exact overall typed denial 3 and other unresolved/cleanup failure 1; nonfatal denied tools MAY complete successfully with exit 0. Exactly one terminal SHALL be attempted only when writable, and documentation MUST describe absent/partial terminal on broken or held output without promising replay.
 
 #### Scenario: Held reader and SIGINT
 - **WHEN** an admitted effect or completed answer is followed by a stdout reader that stops draining and SIGINT

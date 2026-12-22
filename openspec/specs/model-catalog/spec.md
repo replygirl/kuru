@@ -94,7 +94,11 @@ them into a false flat price.
 
 ### Requirement: Sourced tokenizer eligibility
 
-Kuru SHALL select a local tokenizer only for a catalog-supported route and model whose encoding mapping has recorded primary-source provenance and an exact dependency/asset version. A documented provider family mapping MAY justify the encoding for a real catalog-supported family member but SHALL NOT establish model availability, price, context limit or an encoding for an arbitrary matching string. Unknown IDs, custom Responses bases and models without supported mapping SHALL remain usable with a visibly labelled fallback estimate.
+Kuru SHALL select a local tokenizer only for a catalog-supported route and model whose encoding mapping has recorded primary-source provenance and an exact dependency/asset version.
+
+#### Scenario: Select the token counter
+- **WHEN** a provider request needs a tokenizer for its context estimate
+- **THEN** A documented provider family mapping MAY justify the encoding for a real catalog-supported family member but SHALL NOT establish model availability, price, context limit or an encoding for an arbitrary matching string. Unknown IDs, custom Responses bases and models without supported mapping SHALL remain usable with a visibly labelled fallback estimate.
 
 #### Scenario: Supported GPT-5 family model
 - **WHEN** a real catalog-supported GPT-5.6 model is selected on a matching native route and the pinned upstream GPT-5 family mapping is validated
@@ -120,7 +124,12 @@ Kuru SHALL include sourced exact-ID records for `gpt-6.1-sol` and `gpt-6-luna` o
 
 ### Requirement: Fresh discovery after login and on open
 
-Kuru SHALL enumerate its fixed native ChatGPT subscription catalog after either successful browser or device login, without activating workspace-selected provider or memory authority or using a Responses API key. Listing SHALL NOT send inference requests. Failed listing SHALL preserve successful authentication and show safe retry guidance without provider response bodies. Ordinary startup and explicit model listing SHALL continue fetching the selected provider's current catalog, preserving newly advertised IDs and effort strings without requiring a Kuru update. Explicit model IDs SHALL remain exact selections; Kuru SHALL NOT introduce family shorthand aliases as part of this change.
+Kuru SHALL enumerate its fixed native ChatGPT subscription catalog after either successful browser or device login, without activating workspace-selected provider or memory authority or using a Responses API key.
+
+#### Scenario: Discover available models
+- **WHEN** Kuru opens a provider or finishes signing in
+- **THEN** Listing SHALL NOT send inference requests. Failed listing SHALL preserve successful authentication and show safe retry guidance without provider response bodies. Ordinary startup and explicit model listing SHALL continue fetching the selected provider's current catalog, preserving newly advertised IDs and effort strings without requiring a Kuru update.
+- **AND** Explicit model IDs SHALL remain exact selections; Kuru SHALL NOT introduce family shorthand aliases as part of this change.
 
 #### Scenario: Successful login reveals available models
 

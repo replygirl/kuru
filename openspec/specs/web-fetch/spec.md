@@ -7,7 +7,12 @@ Define Kuru's permission-gated public HTTP(S) fetch capability, including connec
 
 ### Requirement: Connection-validated public HTTP(S) fetch
 
-The application SHALL expose a permission-gated `web_fetch` operation only for absolute HTTP(S) URLs with no embedded credentials. It MUST validate each destination at actual connection time and each redirect target before use, rejecting loopback, private, link-local, multicast, unspecified, and IPv4-mapped IPv6 addresses. A DNS answer observed during URL parsing or preflight SHALL NOT authorize a later resolver result or connection. Redirects MUST remain HTTP(S), be revalidated independently, and stop at a fixed bounded hop count. Internal-network access is unavailable unless an explicit future permission-bound policy specifies it.
+The application SHALL expose a permission-gated `web_fetch` operation only for absolute HTTP(S) URLs with no embedded credentials.
+
+#### Scenario: Connect to an HTTP destination
+- **WHEN** the fetch tool resolves a target or follows a redirect
+- **THEN** It MUST validate each destination at actual connection time and each redirect target before use, rejecting loopback, private, link-local, multicast, unspecified, and IPv4-mapped IPv6 addresses. A DNS answer observed during URL parsing or preflight SHALL NOT authorize a later resolver result or connection.
+- **AND** Redirects MUST remain HTTP(S), be revalidated independently, and stop at a fixed bounded hop count. Internal-network access is unavailable unless an explicit future permission-bound policy specifies it.
 
 #### Scenario: Redirect changes address class
 - **WHEN** a public HTTPS origin redirects to a loopback, private, link-local, multicast, unspecified, or IPv4-mapped IPv6 destination
@@ -23,7 +28,12 @@ The application SHALL expose a permission-gated `web_fetch` operation only for a
 
 ### Requirement: Bounded untrusted web content
 
-`web_fetch` SHALL bound total operation time, redirect count, compressed response bytes, decompressed response bytes, and returned model-facing content with fixed documented limits. It MUST stream and cancel slow or hostile responses, return truthful truncation or omission metadata, and preserve the existing redaction rules for errors and retained results. Fetched bytes and rendered text are untrusted tool data: they MUST NOT add instructions, permissions, tool roots, provider routes, or workspace authority. The fetch client MUST NOT forward provider, MCP, or unrelated configured credentials across origins.
+`web_fetch` SHALL bound total operation time, redirect count, compressed response bytes, decompressed response bytes, and returned model-facing content with fixed documented limits.
+
+#### Scenario: Present a web response
+- **WHEN** the fetch tool receives content from a remote origin
+- **THEN** It MUST stream and cancel slow or hostile responses, return truthful truncation or omission metadata, and preserve the existing redaction rules for errors and retained results. Fetched bytes and rendered text are untrusted tool data: they MUST NOT add instructions, permissions, tool roots, provider routes, or workspace authority.
+- **AND** The fetch client MUST NOT forward provider, MCP, or unrelated configured credentials across origins.
 
 #### Scenario: Hostile compressed response
 - **WHEN** a response expands beyond the decompressed-byte limit or crosses the compressed-input limit

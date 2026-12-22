@@ -9,7 +9,11 @@ confusing session history with shared project memory.
 
 ### Requirement: Durable session catalog and reversible lifecycle
 
-The memory store SHALL maintain a versioned catalog for every canonical-project session with stable identity, mode, label, creation and update order, lifecycle state and exact fork provenance. Rename, removal and restoration MUST be receipt-bearing checked mutations. Removal MUST exclude a session from ordinary listing, continue, picker and resume without deleting or rewriting its public transcript, private actor memory, summaries, notes, usage or version history; restoration MUST make the same retained session resumable again.
+The memory store SHALL maintain a versioned catalog for every canonical-project session with stable identity, mode, label, creation and update order, lifecycle state and exact fork provenance.
+
+#### Scenario: Operate on the session catalog
+- **WHEN** a caller lists, creates or changes the lifecycle of a stored session
+- **THEN** Rename, removal and restoration MUST be receipt-bearing checked mutations. Removal MUST exclude a session from ordinary listing, continue, picker and resume without deleting or rewriting its public transcript, private actor memory, summaries, notes, usage or version history; restoration MUST make the same retained session resumable again.
 
 #### Scenario: Remove and restore a session
 - **WHEN** a caller removes a stored session and later restores its exact retained identity
@@ -21,11 +25,22 @@ The memory store SHALL maintain a versioned catalog for every canonical-project 
 
 ### Requirement: Settled-turn public transcript identity
 
-Each new public turn SHALL carry a bounded session-scoped turn identity, an ordered typed user entry, one pending/completed/interrupted settlement state and, when settled, the exact stable speaker identity and typed public terminal entries. The pending admission and user entry MUST become durable together. Completion or a terminal interruption after possible dispatch MUST settle the turn and advance the session's public head atomically. A safe pre-dispatch interruption MUST retain its one visible durable marker on the pending turn so the same logical turn can complete without another user entry; it MUST remain distinct from a settled answer or fork boundary. A settled turn and its predecessor MUST thereafter be immutable.
+Each new public turn SHALL carry a bounded session-scoped turn identity, an ordered typed user entry, one pending/completed/interrupted settlement state and, when settled, the exact stable speaker identity and typed public terminal entries.
 
-Fresh admission SHALL bind its journal to the exact one-based raw transcript user-row position: the store MUST check the caller's captured namespace row count under the same transaction that writes the pending public turn, raw user entry and journal, refusing a changed count without effect. Safe retries SHALL retain that anchor through interruption markers and intervening turns. Historical journals without a recoverable anchor remain readable, but a consumer MUST NOT guess a raw user row for a changed-input projection.
+#### Scenario: Identify a message in a settled turn
+- **WHEN** Kuru writes or reads a public transcript record
+- **THEN** The pending admission and user entry MUST become durable together. Completion or a terminal interruption after possible dispatch MUST settle the turn and advance the session's public head atomically.
+- **AND** A safe pre-dispatch interruption MUST retain its one visible durable marker on the pending turn so the same logical turn can complete without another user entry; it MUST remain distinct from a settled answer or fork boundary. A settled turn and its predecessor MUST thereafter be immutable.
 
-If a distinct later turn supersedes that retryable pending turn, the store MUST settle the marked turn as interrupted before admitting the later user entry. A later exact retry of the older ID MUST use one typed assistant-only continuation node that references the original same-session interrupted node, appends no user/raw row, and attaches to the then-current settled head. The continuation identity and every pending/settled transition MUST remain receipt-bound so reply loss or exact retry cannot duplicate dispatch or transcript content. The original journal/external turn ID MUST remain the retry identity, while the continuation admission uses its own domain-separated stable node identity. Fork selection MUST use the exact stable node ID rather than an external turn ID that can name both the original and continuation. A pending continuation MAY update its predecessor when reactivated after another superseding turn; once settled, its reference, predecessor and content MUST be immutable. This specialized continuation remains part of the same plain predecessor chain and MUST NOT introduce private-history lineage or a general attempt graph.
+#### Scenario: Bind a turn to the raw transcript
+- **WHEN** the store admits a new turn or supersedes a previously admitted one
+- **THEN** Fresh admission SHALL bind its journal to the exact one-based raw transcript user-row position: the store MUST check the caller's captured namespace row count under the same transaction that writes the pending public turn, raw user entry and journal, refusing a changed count without effect.
+- **AND** Safe retries SHALL retain that anchor through interruption markers and intervening turns. Historical journals without a recoverable anchor remain readable, but a consumer MUST NOT guess a raw user row for a changed-input projection.
+- **AND** If a distinct later turn supersedes that retryable pending turn, the store MUST settle the marked turn as interrupted before admitting the later user entry.
+- **AND** A later exact retry of the older ID MUST use one typed assistant-only continuation node that references the original same-session interrupted node, appends no user/raw row, and attaches to the then-current settled head.
+- **AND** The continuation identity and every pending/settled transition MUST remain receipt-bound so reply loss or exact retry cannot duplicate dispatch or transcript content. The original journal/external turn ID MUST remain the retry identity, while the continuation admission uses its own domain-separated stable node identity.
+- **AND** Fork selection MUST use the exact stable node ID rather than an external turn ID that can name both the original and continuation. A pending continuation MAY update its predecessor when reactivated after another superseding turn; once settled, its reference, predecessor and content MUST be immutable.
+- **AND** This specialized continuation remains part of the same plain predecessor chain and MUST NOT introduce private-history lineage or a general attempt graph.
 
 #### Scenario: Completed and terminally interrupted turns settle once
 - **WHEN** a turn durably completes or an interruption after possible dispatch becomes terminal
@@ -49,9 +64,15 @@ If a distinct later turn supersedes that retryable pending turn, the store MUST 
 
 ### Requirement: Honest legacy transcript migration
 
-The v7 migration SHALL retain every legacy transcript and session byte and MUST leave v6 context-summary, cursor and private-reasoning provenance unchanged. It MAY associate a row with a session and ordering only from validated durable namespace, catalog or record evidence, and the immutable prefix descriptor MUST retain the exact original session identity with its namespace, source revision and sequence range. A fork MUST copy that descriptor exactly and validate projected rows against the retained original identity rather than the child identity. Missing historical speaker or turn identity MUST be labeled `unknown` rather than inferred from content or current topology. Proven legacy session rows MUST remain visible on resume and session export; unassignable rows MUST remain reachable through existing full-memory inspection and export and MUST NOT enter every new session.
+The v7 migration SHALL retain every legacy transcript and session byte and MUST leave v6 context-summary, cursor and private-reasoning provenance unchanged.
 
-A validated pre-v7 safe journal whose proven session transcript is represented only by an immutable legacy-prefix descriptor MUST remain retryable. Its resume checkpoint MUST bind the exact catalog generation, unchanged legacy-prefix descriptor, session-scoped journal key and expected pre-resume journal value in the same transaction. The store SHALL admit one domain-separated assistant-only legacy continuation with no fabricated primary-node reference or user row. It MUST refuse unrelated, changed or unattributed journal state without effect, and its eventual terminal entry SHALL follow the proven legacy prefix while the original bytes and unknown historical turn boundaries remain unchanged.
+#### Scenario: Recover history from an earlier layout
+- **WHEN** a store contains public conversation records from a legacy version
+- **THEN** It MAY associate a row with a session and ordering only from validated durable namespace, catalog or record evidence, and the immutable prefix descriptor MUST retain the exact original session identity with its namespace, source revision and sequence range.
+- **AND** A fork MUST copy that descriptor exactly and validate projected rows against the retained original identity rather than the child identity. Missing historical speaker or turn identity MUST be labeled `unknown` rather than inferred from content or current topology.
+- **AND** Proven legacy session rows MUST remain visible on resume and session export; unassignable rows MUST remain reachable through existing full-memory inspection and export and MUST NOT enter every new session.
+- **AND** A validated pre-v7 safe journal whose proven session transcript is represented only by an immutable legacy-prefix descriptor MUST remain retryable. Its resume checkpoint MUST bind the exact catalog generation, unchanged legacy-prefix descriptor, session-scoped journal key and expected pre-resume journal value in the same transaction.
+- **AND** The store SHALL admit one domain-separated assistant-only legacy continuation with no fabricated primary-node reference or user row. It MUST refuse unrelated, changed or unattributed journal state without effect, and its eventual terminal entry SHALL follow the proven legacy prefix while the original bytes and unknown historical turn boundaries remain unchanged.
 
 #### Scenario: Legacy speaker is unknown
 - **WHEN** a saved session has ordered transcript rows but no durable historical speaker evidence
@@ -67,7 +88,12 @@ A validated pre-v7 safe journal whose proven session transcript is represented o
 
 ### Requirement: Stable public-prefix fork
 
-Fork SHALL create a new session whose initial public transcript is the immutable prefix ending at one exact completed or terminally interrupted source turn. Publication MUST validate that the selected turn is settled and reachable from the source session, recheck the source lifecycle generation, copy the source catalog's exact immutable legacy-prefix descriptor when present, record parent session and turn provenance, preserve the parent, and atomically publish the child catalog entry. The child MUST share current project notes, policy-admitted summaries and topology while copying no raw private actor or relationship history; every fork result and later resume MUST disclose that project memory was not rewound.
+Fork SHALL create a new session whose initial public transcript is the immutable prefix ending at one exact completed or terminally interrupted source turn.
+
+#### Scenario: Branch from a public boundary
+- **WHEN** a caller forks a conversation at a selected point
+- **THEN** Publication MUST validate that the selected turn is settled and reachable from the source session, recheck the source lifecycle generation, copy the source catalog's exact immutable legacy-prefix descriptor when present, record parent session and turn provenance, preserve the parent, and atomically publish the child catalog entry.
+- **AND** The child MUST share current project notes, policy-admitted summaries and topology while copying no raw private actor or relationship history; every fork result and later resume MUST disclose that project memory was not rewound.
 
 #### Scenario: Parent and fork diverge after a settled answer
 - **WHEN** a session is forked through a completed turn and both parent and child later receive turns
@@ -87,7 +113,11 @@ Fork SHALL create a new session whose initial public transcript is the immutable
 
 ### Requirement: Bounded pinned transcript projection
 
-The typed local and managed memory interface SHALL expose row- and byte-bounded session catalog and public transcript pages with exact session, view, captured revision, ordering and opaque continuation identity. A page MUST preserve typed blocks and speaker/turn settlement metadata and MUST NOT include raw private histories, private reasoning summaries, context summaries, notes, candidates or another session. Page continuation MUST remain on the captured revision or fail explicitly rather than mix revisions.
+The typed local and managed memory interface SHALL expose row- and byte-bounded session catalog and public transcript pages with exact session, view, captured revision, ordering and opaque continuation identity.
+
+#### Scenario: Read a stable transcript page
+- **WHEN** a caller requests a range of messages from one conversation
+- **THEN** A page MUST preserve typed blocks and speaker/turn settlement metadata and MUST NOT include raw private histories, private reasoning summaries, context summaries, notes, candidates or another session. Page continuation MUST remain on the captured revision or fail explicitly rather than mix revisions.
 
 #### Scenario: Long transcript pages on one revision
 - **WHEN** a session contains more rows or bytes than one managed response permits
@@ -99,7 +129,11 @@ The typed local and managed memory interface SHALL expose row- and byte-bounded 
 
 ### Requirement: One-session Markdown and JSONL export
 
-Session export SHALL stream one selected session's complete captured public transcript in chronological order as Markdown or strict JSONL, with manifest provenance, session and fork identity, turn settlement, stable speaker identity and canonical typed content. Assistant-only continuation records MUST retain their original-turn reference without fabricating or repeating a user entry. Export MUST remain separate from full-memory export, use bounded memory and checked output publication, and MUST NOT silently omit an active pending or legacy entry; such entries SHALL be represented with their honest status and unknown fields.
+Session export SHALL stream one selected session's complete captured public transcript in chronological order as Markdown or strict JSONL, with manifest provenance, session and fork identity, turn settlement, stable speaker identity and canonical typed content.
+
+#### Scenario: Export one public conversation
+- **WHEN** the user requests a Markdown or JSONL export
+- **THEN** Assistant-only continuation records MUST retain their original-turn reference without fabricating or repeating a user entry. Export MUST remain separate from full-memory export, use bounded memory and checked output publication, and MUST NOT silently omit an active pending or legacy entry; such entries SHALL be represented with their honest status and unknown fields.
 
 #### Scenario: Export a long forked session
 - **WHEN** a caller exports a fork whose transcript exceeds one page and contains text, tool and interruption content
@@ -111,7 +145,12 @@ Session export SHALL stream one selected session's complete captured public tran
 
 ### Requirement: Deterministic resume and continue
 
-Exact resume SHALL accept only a stored nonremoved session in the canonical project and MUST acquire its checked driver claim before actor/provider/tool work. `--continue` SHALL select the most recently updated nonremoved session by durable catalog order, with a stable identity tie-break, and SHALL fail clearly when none exists. A busy selected session MUST produce an actionable refusal rather than silently select another session. Every ordinary new process invocation without an explicit selector MUST create a fresh session. Every new process invocation, including resume, continue and a forked session, MUST start a new permission-grant session and MUST NOT inherit session-only grants. Distinct sessions MAY be driven concurrently; a second surface for the same driven session MUST be refused.
+Exact resume SHALL accept only a stored nonremoved session in the canonical project and MUST acquire its checked driver claim before actor/provider/tool work.
+
+#### Scenario: Select the session for the next invocation
+- **WHEN** a person asks Kuru to resume or continue prior work
+- **THEN** `--continue` SHALL select the most recently updated nonremoved session by durable catalog order, with a stable identity tie-break, and SHALL fail clearly when none exists. A busy selected session MUST produce an actionable refusal rather than silently select another session. Every ordinary new process invocation without an explicit selector MUST create a fresh session.
+- **AND** Every new process invocation, including resume, continue and a forked session, MUST start a new permission-grant session and MUST NOT inherit session-only grants. Distinct sessions MAY be driven concurrently; a second surface for the same driven session MUST be refused.
 
 #### Scenario: Continue chooses the durable latest session
 - **WHEN** multiple stored sessions exist, including a newer removed session
@@ -127,7 +166,12 @@ Exact resume SHALL accept only a stored nonremoved session in the canonical proj
 
 ### Requirement: Consistent CLI and TUI session management
 
-CLI session commands and the TUI picker SHALL use the same typed catalog, live-presence and mutation results for list, rename, remove, restore, fork, resume, continue and export. The picker MUST distinguish ordinary and removed sessions, expose settled fork boundaries, distinguish known live presence from unknown presence, and provide actionable driven, changed, pending, missing, removed and uncertain diagnostics without making a provider request. Existing CLI listing array shape MUST remain compatible while safe per-row presence metadata is added. Cancelling the picker's inline rename editor before submission MUST restore the composer input saved when that editor opened.
+CLI session commands and the TUI picker SHALL use the same typed catalog, live-presence and mutation results for list, rename, remove, restore, fork, resume, continue and export.
+
+#### Scenario: Manage a conversation from either interface
+- **WHEN** a user invokes a session management action in the CLI or terminal
+- **THEN** The picker MUST distinguish ordinary and removed sessions, expose settled fork boundaries, distinguish known live presence from unknown presence, and provide actionable driven, changed, pending, missing, removed and uncertain diagnostics without making a provider request.
+- **AND** Existing CLI listing array shape MUST remain compatible while safe per-row presence metadata is added. Cancelling the picker's inline rename editor before submission MUST restore the composer input saved when that editor opened.
 
 #### Scenario: Picker and CLI observe the same lifecycle
 - **WHEN** a session is renamed, removed, restored or forked through either surface and the other surface reopens the project
@@ -143,9 +187,15 @@ CLI session commands and the TUI picker SHALL use the same typed catalog, live-p
 
 ### Requirement: Atomic checked selection and claimed lifecycle exclusion
 
-Session selection SHALL prepare and validate its target without changing the selected session, grant context or admitted actor snapshot. The owner's final catalog check and claim switch MUST occur atomically under its existing write guard, checking the exact old claim and captured target catalog. A typed refusal MUST preserve usable old selection and ownership. Uncertain or accepted-but-unpublished selection MUST fence driver work and remain explicitly pending until exact recovery or checked restoration; it MUST NOT masquerade as unchanged usable selection. New/fork failure MAY retain an honest durable unselected catalog row, but local selection MUST publish only after required persistence and ownership are proved. Native old-session exclusion MUST remain held while target preparation or checked restoration is unresolved.
+Session selection SHALL prepare and validate its target without changing the selected session, grant context or admitted actor snapshot.
 
-Catalog lifecycle mutations MUST consult driver ownership under that same owner guard in addition to their existing generation/receipt checks. Rename and fork MUST refuse a different active driver; removal MUST refuse any driven session. Frontend current-session checks alone MUST NOT enforce this rule. A driver's own allowed rename/fork MUST retain existing checked lifecycle and private-history semantics.
+#### Scenario: Change the selected session
+- **WHEN** a client selects a session or seeks to change one under a driver claim
+- **THEN** The owner's final catalog check and claim switch MUST occur atomically under its existing write guard, checking the exact old claim and captured target catalog. A typed refusal MUST preserve usable old selection and ownership.
+- **AND** Uncertain or accepted-but-unpublished selection MUST fence driver work and remain explicitly pending until exact recovery or checked restoration; it MUST NOT masquerade as unchanged usable selection. New/fork failure MAY retain an honest durable unselected catalog row, but local selection MUST publish only after required persistence and ownership are proved.
+- **AND** Native old-session exclusion MUST remain held while target preparation or checked restoration is unresolved.
+- **AND** Catalog lifecycle mutations MUST consult driver ownership under that same owner guard in addition to their existing generation/receipt checks. Rename and fork MUST refuse a different active driver; removal MUST refuse any driven session. Frontend current-session checks alone MUST NOT enforce this rule.
+- **AND** A driver's own allowed rename/fork MUST retain existing checked lifecycle and private-history semantics.
 
 #### Scenario: Catalog changes while selection is staged
 - **WHEN** a target generation, lifecycle or retained catalog tuple changes after it was prepared

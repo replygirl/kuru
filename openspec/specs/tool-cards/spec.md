@@ -7,7 +7,11 @@ Present admitted tool calls as bounded interactive cards with safe external outp
 
 ### Requirement: Cards represent final admitted tool calls
 
-The interactive TUI SHALL render distinct tool cards from final admitted call identity after pre-tool rewrites, with stable admission order and truthful pending, completed, denied, failed, cancelled or unavailable outcomes. A provider's provisional or terminally omitted call SHALL NOT create an admitted card or dispatch. Card identity SHALL include the initiating session, turn, actor, invocation and call; selected-speaker changes and reverse settlement SHALL NOT change ownership. Card presentation SHALL NOT repeat the final assistant answer.
+The interactive TUI SHALL render distinct tool cards from final admitted call identity after pre-tool rewrites, with stable admission order and truthful pending, completed, denied, failed, cancelled or unavailable outcomes.
+
+#### Scenario: Create a tool card
+- **WHEN** the runtime admits a tool operation for presentation
+- **THEN** A provider's provisional or terminally omitted call SHALL NOT create an admitted card or dispatch. Card identity SHALL include the initiating session, turn, actor, invocation and call; selected-speaker changes and reverse settlement SHALL NOT change ownership. Card presentation SHALL NOT repeat the final assistant answer.
 
 #### Scenario: Same-name calls settle in reverse order
 - **WHEN** two admitted calls share a tool name and the later call settles first
@@ -19,7 +23,13 @@ The interactive TUI SHALL render distinct tool cards from final admitted call id
 
 ### Requirement: Private bounded details and honest replay
 
-Tool cards SHALL offer independently collapsible bounded external-tool output through a private presentation projection. Cognitive and peer operations, including `peer_send`, `relate`, `state_report`, `remember` and `a2a_send`, SHALL expose only identity and outcome metadata, never their argument or result bodies. Presentation SHALL preserve existing result projection/redaction and public three-key event, journal and TurnOutput contracts. Retained detail count, aggregate bytes, partial previews and queued updates SHALL have fixed bounds with visible omissions; no hidden card collection SHALL grow across a long session. Historical or exact replay SHALL not redispatch effects or imply unavailable transient bodies, receipt identity or admission order are known. Repeated or late updates SHALL not undo a settled state or duplicate an answer.
+Tool cards SHALL offer independently collapsible bounded external-tool output through a private presentation projection.
+
+#### Scenario: Inspect a tool card
+- **WHEN** the terminal displays current or replayed details for an invocation
+- **THEN** Cognitive and peer operations, including `peer_send`, `relate`, `state_report`, `remember` and `a2a_send`, SHALL expose only identity and outcome metadata, never their argument or result bodies. Presentation SHALL preserve existing result projection/redaction and public three-key event, journal and TurnOutput contracts.
+- **AND** Retained detail count, aggregate bytes, partial previews and queued updates SHALL have fixed bounds with visible omissions; no hidden card collection SHALL grow across a long session. Historical or exact replay SHALL not redispatch effects or imply unavailable transient bodies, receipt identity or admission order are known.
+- **AND** Repeated or late updates SHALL not undo a settled state or duplicate an answer.
 
 #### Scenario: Historical metadata has no saved body
 - **WHEN** a recorded outcome is replayed without current-session detail

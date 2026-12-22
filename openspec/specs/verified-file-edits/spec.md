@@ -22,7 +22,12 @@ Kuru SHALL offer a native `file_edit` tool for bounded regular files below the c
 
 ### Requirement: Private bounded mutation checkpoints
 
-Every admitted Kuru-managed `file_write`, `file_edit` and `file_delete` SHALL reserve capacity and durably record a project-bound recovery receipt with bounded before/after snapshots before attempting target mutation. The receipt MUST bind the canonical project, target, operation/turn/call identity and expected source/post state; it MUST reside in the owner-private data directory and MUST NOT become readable through native tools, including when the workspace contains the data directory. Individual snapshots and total retained checkpoint storage SHALL have documented fixed bounds. Capacity exhaustion MUST refuse the promised mutation before it changes the target. No checkpoint SHALL expire or be pruned automatically.
+Every admitted Kuru-managed `file_write`, `file_edit` and `file_delete` SHALL reserve capacity and durably record a project-bound recovery receipt with bounded before/after snapshots before attempting target mutation.
+
+#### Scenario: Capture a file mutation
+- **WHEN** a checked file operation is about to change a target
+- **THEN** The receipt MUST bind the canonical project, target, operation/turn/call identity and expected source/post state; it MUST reside in the owner-private data directory and MUST NOT become readable through native tools, including when the workspace contains the data directory. Individual snapshots and total retained checkpoint storage SHALL have documented fixed bounds.
+- **AND** Capacity exhaustion MUST refuse the promised mutation before it changes the target. No checkpoint SHALL expire or be pruned automatically.
 
 #### Scenario: Capacity is full
 - **WHEN** the next write would exceed an individual or project checkpoint bound
@@ -46,7 +51,14 @@ Every admitted Kuru-managed `file_write`, `file_edit` and `file_delete` SHALL re
 
 ### Requirement: Exact-effect reconciliation and selected undo
 
-Kuru SHALL reconcile an interrupted file mutation by its retained receipt and checked target state before any exact retry. It MUST NOT blindly replay a file effect, infer that an absent target alone proves an uncertain delete, or infer that matching bytes or a serialized file identity after restart prove a prepared create or replacement was published by Kuru. An unresolved receipt MUST NOT authorize undo. A durably applied receipt SHALL remain eligible for selected undo after restart: the undo handler SHALL reopen the current target through checked handles, pass normal project and file permission/protected-path checks, require the current target to match the recorded post-edit state, and restore only that selected Kuru edit. The original process's publication handle is not required for this separately checked undo. A current target with different checked identity or bytes MUST produce a conflict without being overwritten. Undo SHALL retain its own durable result so interruption and exact retry do not reverse it twice. File undo is distinct from dream undo and conversation rewind; shell and MCP effects remain outside this guarantee.
+Kuru SHALL reconcile an interrupted file mutation by its retained receipt and checked target state before any exact retry.
+
+#### Scenario: Match a checkpoint to the current file
+- **WHEN** Kuru reconciles a file operation or evaluates a request to undo it
+- **THEN** It MUST NOT blindly replay a file effect, infer that an absent target alone proves an uncertain delete, or infer that matching bytes or a serialized file identity after restart prove a prepared create or replacement was published by Kuru. An unresolved receipt MUST NOT authorize undo.
+- **AND** A durably applied receipt SHALL remain eligible for selected undo after restart: the undo handler SHALL reopen the current target through checked handles, pass normal project and file permission/protected-path checks, require the current target to match the recorded post-edit state, and restore only that selected Kuru edit.
+- **AND** The original process's publication handle is not required for this separately checked undo. A current target with different checked identity or bytes MUST produce a conflict without being overwritten. Undo SHALL retain its own durable result so interruption and exact retry do not reverse it twice.
+- **AND** File undo is distinct from dream undo and conversation rewind; shell and MCP effects remain outside this guarantee.
 
 #### Scenario: Exact retry after an accepted write loses its reply
 - **WHEN** a retried operation finds its durably applied original receipt and exact post-publication target
@@ -66,7 +78,12 @@ Kuru SHALL reconcile an interrupted file mutation by its retained receipt and ch
 
 ### Requirement: Explicit checkpoint inspection and pruning
 
-Kuru SHALL provide bounded inspection of project checkpoint IDs, target paths, operation identity and settled/uncertain status without exposing snapshot bodies by default. Ordinary pruning SHALL remove only selected settled records after their private identity and absence of an in-flight operation are checked. A separate explicit discard of one inactive uncertain receipt MAY forfeit its recovery evidence; the user-visible result MUST say that undo for that receipt is no longer available. Pruning SHALL NOT remove an active operation or silently erase uncertainty.
+Kuru SHALL provide bounded inspection of project checkpoint IDs, target paths, operation identity and settled/uncertain status without exposing snapshot bodies by default.
+
+#### Scenario: Manage retained checkpoints
+- **WHEN** the user requests inspection or removal of checkpoint evidence
+- **THEN** Ordinary pruning SHALL remove only selected settled records after their private identity and absence of an in-flight operation are checked. A separate explicit discard of one inactive uncertain receipt MAY forfeit its recovery evidence; the user-visible result MUST say that undo for that receipt is no longer available.
+- **AND** Pruning SHALL NOT remove an active operation or silently erase uncertainty.
 
 #### Scenario: Explicit uncertain discard
 - **WHEN** an inactive uncertain receipt cannot be conclusively reconciled and the user explicitly requests its discard
@@ -78,7 +95,12 @@ Kuru SHALL provide bounded inspection of project checkpoint IDs, target paths, o
 
 ### Requirement: Read-only checked receipt diff projection
 
-A managed file card SHALL associate its exact admitted checkpoint operation identity with a read-only connector-owned diff projection of the retained, checked before/after receipt snapshots. Only proven applied UTF-8 text snapshots SHALL yield content diffs. Diff input, line/work and output limits SHALL be fixed; projection SHALL redact the complete supported input before truncating or selecting changed lines. Uncertain, binary, oversized, corrupt, missing and explicitly pruned receipts SHALL yield truthful unavailable/refused states. The projection SHALL neither reread current workspace contents nor retain a second full snapshot copy, change a receipt or bypass private project/root validation.
+A managed file card SHALL associate its exact admitted checkpoint operation identity with a read-only connector-owned diff projection of the retained, checked before/after receipt snapshots.
+
+#### Scenario: Read a recorded file difference
+- **WHEN** a consumer requests the change associated with a checked receipt
+- **THEN** Only proven applied UTF-8 text snapshots SHALL yield content diffs. Diff input, line/work and output limits SHALL be fixed; projection SHALL redact the complete supported input before truncating or selecting changed lines. Uncertain, binary, oversized, corrupt, missing and explicitly pruned receipts SHALL yield truthful unavailable/refused states.
+- **AND** The projection SHALL neither reread current workspace contents nor retain a second full snapshot copy, change a receipt or bypass private project/root validation.
 
 #### Scenario: Workspace changed after the managed edit
 - **WHEN** unrelated workspace bytes change before a card is expanded

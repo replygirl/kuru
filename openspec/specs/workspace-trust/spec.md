@@ -12,20 +12,26 @@ storage and side-effect-free inspection without claiming process sandboxing.
 
 Kuru SHALL parse user, automatic ancestor, explicit configuration and caller
 overrides once into an immutable, side-effect-free snapshot rooted at the exact
-canonical `-C` directory. The snapshot MUST retain field-level final-writer
-provenance for security-relevant scalar and map leaves, capture every CLI
-override including `allow_write`, `allow_shell`, and `no_dream`, and capture the
-ordered identity and exact bytes of every automatically discovered instruction
-source, including the project-root `AGENTS.md`. It MUST derive a canonical,
-versioned authority manifest only from effective automatic-ancestor
-configuration and automatic instruction sources. Parsing and manifest
-derivation MUST NOT open memory, read credentials or configured environment
-variables, start a process, connect to a configured endpoint, or inject
-instructions into a provider prompt. No post-snapshot mutation may add or alter
-authority configuration or instructions; ordinary model auto-resolution and
-runtime preference application MAY occur after the final snapshot without
-rereading configuration or instruction files. Saved preferences MAY affect only
-mode, model and effort after preflight; they MUST NOT expand the manifest.
+canonical `-C` directory.
+
+#### Scenario: Resolve the invocation snapshot
+- **WHEN** Kuru collects workspace configuration and invocation overrides
+- **THEN** The snapshot MUST retain field-level final-writer
+  provenance for security-relevant scalar and map leaves, capture every CLI
+  override including `allow_write`, `allow_shell`, and `no_dream`, and capture the
+  ordered identity and exact bytes of every automatically discovered instruction
+  source, including the project-root `AGENTS.md`.
+- **AND** It MUST derive a canonical,
+  versioned authority manifest only from effective automatic-ancestor
+  configuration and automatic instruction sources. Parsing and manifest
+  derivation MUST NOT open memory, read credentials or configured environment
+  variables, start a process, connect to a configured endpoint, or inject
+  instructions into a provider prompt.
+- **AND** No post-snapshot mutation may add or alter
+  authority configuration or instructions; ordinary model auto-resolution and
+  runtime preference application MAY occur after the final snapshot without
+  rereading configuration or instruction files. Saved preferences MAY affect only
+  mode, model and effort after preflight; they MUST NOT expand the manifest.
 
 #### Scenario: Overridden ancestor authority leaf
 - **WHEN** an explicit caller value overrides one authority-bearing leaf while an
@@ -56,23 +62,31 @@ mode, model and effort after preflight; they MUST NOT expand the manifest.
 
 Kuru SHALL bind persistent workspace approval to the normalized canonical root
 path, current native directory identity, complete manifest schema and digest,
-and sorted claim digests. The complete manifest digest MUST also bind every
-contributing automatic configuration or instruction source's full path identity
-through an unambiguous private encoding or digest, never its truncated display
-label. Authority-neutral configuration edits at the same source path MUST NOT
-invalidate approval. Adding, removing, reordering, changing or replacing an
-automatic instruction source MUST invalidate approval. Only an explicit `trust
-approve` action or the full-manifest persistent TUI choice MAY create or update
-persistent approval; the stored claim digests are audit data and MUST NOT act as
-partial grants. A matching complete approval MAY satisfy a command's applicable
-claim subset, but any authority addition, removal or value change MUST
-invalidate the entire stored approval. Approval state MUST be checked, private,
-bounded, strict-schema and atomically updated in the private data directory
-separate from Dolt. Native file tools and automatic workspace configuration and
-prompt capture MUST exclude the private data directory. Approval state MUST NOT
-retain raw configuration values, instruction contents or redacted display strings. Approvals MUST NOT inherit to parent or child roots. Invalid, unsafe,
-replaced, oversized, linked or uncertain approval state MUST fail closed before
-authority activation.
+and sorted claim digests.
+
+#### Scenario: Read or change a workspace grant
+- **WHEN** the trust service checks or records a decision for a project directory
+- **THEN** The complete manifest digest MUST also bind every
+  contributing automatic configuration or instruction source's full path identity
+  through an unambiguous private encoding or digest, never its truncated display
+  label. Authority-neutral configuration edits at the same source path MUST NOT
+  invalidate approval.
+- **AND** Adding, removing, reordering, changing or replacing an
+  automatic instruction source MUST invalidate approval. Only an explicit `trust
+  approve` action or the full-manifest persistent TUI choice MAY create or update
+  persistent approval; the stored claim digests are audit data and MUST NOT act as
+  partial grants.
+- **AND** A matching complete approval MAY satisfy a command's applicable
+  claim subset, but any authority addition, removal or value change MUST
+  invalidate the entire stored approval. Approval state MUST be checked, private,
+  bounded, strict-schema and atomically updated in the private data directory
+  separate from Dolt.
+- **AND** Native file tools and automatic workspace configuration and
+  prompt capture MUST exclude the private data directory. Approval state MUST NOT
+  retain raw configuration values, instruction contents or redacted display strings. Approvals MUST NOT inherit to parent or child roots.
+- **AND** Invalid, unsafe,
+  replaced, oversized, linked or uncertain approval state MUST fail closed before
+  authority activation.
 
 #### Scenario: Changed authority or root identity
 - **WHEN** an authority claim changes, the normalized root changes, or the root
@@ -106,21 +120,27 @@ authority activation.
 Before activation, Kuru SHALL resolve the applicable subset of the workspace
 authority manifest against a matching complete approval or an explicit
 one-invocation grant; a noninteractive command MUST fail promptly rather than
-wait for input. `--trust-workspace-once` SHALL authorize only the invoking
-command's applicable subset and MUST NOT write, broaden or persist approval.
-`trust status` SHALL inspect any existing checked record and an absent-record
-`trust revoke` SHALL be a no-op; neither may create trust state, directory, lock
-or record. Only explicit persistent approval may create state. `config` SHALL
-inspect without activation, MemoryStore opening, memory migration, provisioning
-or a writer lease and SHALL truthfully omit saved project preferences when no
-safe already-live attach-only API exists. `login` and `logout` SHALL use only
-their fixed ChatGPT route, `auth` SHALL gate any Responses environment check,
-memory and `undo-dream` commands SHALL gate configured memory paths without
-constructing a provider or reading provider credentials, and full runtime
-commands SHALL gate every applicable instruction, memory, provider, write,
-shell, MCP and external-agent claim. Catalog and direct-tool commands SHALL gate
-their applicable configuration claims without consuming instruction authority
-when they do not construct prompts.
+wait for input.
+
+#### Scenario: Evaluate workspace authority for a command
+- **WHEN** a command is about to use automatically discovered configuration
+- **THEN** `--trust-workspace-once` SHALL authorize only the invoking
+  command's applicable subset and MUST NOT write, broaden or persist approval. `trust status` SHALL inspect any existing checked record and an absent-record
+  `trust revoke` SHALL be a no-op; neither may create trust state, directory, lock
+  or record. Only explicit persistent approval may create state.
+- **AND** `config` SHALL
+  inspect without activation, MemoryStore opening, memory migration, provisioning
+  or a writer lease and SHALL truthfully omit saved project preferences when no
+  safe already-live attach-only API exists.
+- **AND** `login` and `logout` SHALL use only
+  their fixed ChatGPT route, `auth` SHALL gate any Responses environment check,
+  memory and `undo-dream` commands SHALL gate configured memory paths without
+  constructing a provider or reading provider credentials, and full runtime
+  commands SHALL gate every applicable instruction, memory, provider, write,
+  shell, MCP and external-agent claim.
+- **AND** Catalog and direct-tool commands SHALL gate
+  their applicable configuration claims without consuming instruction authority
+  when they do not construct prompts.
 
 #### Scenario: Unapproved automatic instruction
 - **WHEN** an automatic instruction source exists and a user invokes `run`
@@ -163,17 +183,23 @@ when they do not construct prompts.
 ### Requirement: Redacted reviewable trust flow
 
 Kuru SHALL provide `trust status`, `trust approve`, `trust revoke`, and
-`--trust-workspace-once`. Status and approval output MUST show the normalized
-root, contributing automatic configuration and instruction sources and bounded
-escaped claims without printing instruction contents, MCP arguments or
-environment values, credential values, unescaped controls or URL queries. The
-instruction claim MUST preserve and expose source order safely. The interactive
-TUI SHALL resolve trust before entering the alternate screen and offer one-time
-continuation, full-manifest persistent approval or cancellation. Revocation
-SHALL only remove authority and require no confirmation. All configuration and
-preflight diagnostics MUST use bounded escaped source labels, coarse
-read/parse/type/validation categories, and only parser-provided positions; they
-MUST NOT render raw error chains, parser excerpts, values or terminal controls.
+`--trust-workspace-once`.
+
+#### Scenario: Request a workspace decision
+- **WHEN** Kuru needs to present authority for review
+- **THEN** Status and approval output MUST show the normalized
+  root, contributing automatic configuration and instruction sources and bounded
+  escaped claims without printing instruction contents, MCP arguments or
+  environment values, credential values, unescaped controls or URL queries. The
+  instruction claim MUST preserve and expose source order safely.
+- **AND** The interactive
+  TUI SHALL resolve trust before entering the alternate screen and offer one-time
+  continuation, full-manifest persistent approval or cancellation. Revocation
+  SHALL only remove authority and require no confirmation.
+- **AND** All configuration and
+  preflight diagnostics MUST use bounded escaped source labels, coarse
+  read/parse/type/validation categories, and only parser-provided positions; they
+  MUST NOT render raw error chains, parser excerpts, values or terminal controls.
 
 #### Scenario: Safe ordered instruction review
 - **WHEN** trust status or approval reviews multiple automatic instruction sources
@@ -194,16 +220,20 @@ MUST NOT render raw error chains, parser excerpts, values or terminal controls.
 ### Requirement: Retained-root launch revalidation
 
 Kuru SHALL retain and revalidate the canonical workspace directory after parsing
-and before approval or activation. The TUI SHALL pass that retained capability
-through `Harness` and `ToolHost` to configured shell and stdio-MCP launches;
-those paths MUST use and revalidate the original guard and MUST NOT replace it
-with an independently reopened workspace guard after approval. Capability-root
-opens remain permitted when bracketed by original-guard revalidation. It SHALL
-revalidate that retained directory
-immediately before shell and stdio MCP launches that use the workspace pathname
-as their child working directory, and fail closed on an observed replacement.
-Kuru SHALL NOT claim this check atomically binds a Unix child cwd to the held
-directory or provides an OS sandbox.
+and before approval or activation.
+
+#### Scenario: Launch from a reviewed directory
+- **WHEN** a configured process is about to use the retained workspace root
+- **THEN** The TUI SHALL pass that retained capability
+  through `Harness` and `ToolHost` to configured shell and stdio-MCP launches;
+  those paths MUST use and revalidate the original guard and MUST NOT replace it
+  with an independently reopened workspace guard after approval. Capability-root
+  opens remain permitted when bracketed by original-guard revalidation.
+- **AND** It SHALL
+  revalidate that retained directory
+  immediately before shell and stdio MCP launches that use the workspace pathname
+  as their child working directory, and fail closed on an observed replacement. Kuru SHALL NOT claim this check atomically binds a Unix child cwd to the held
+  directory or provides an OS sandbox.
 
 #### Scenario: Workspace replacement before spawn
 - **WHEN** the workspace pathname is replaced after preflight and before a
@@ -212,7 +242,11 @@ directory or provides an OS sandbox.
 
 ### Requirement: Reviewed automatic permission authority
 
-Every effective permission rule supplied by automatic ancestor configuration SHALL be included with final-leaf provenance in the immutable exact-root authority manifest before its affected tool or protocol authority activates. Approval of that workspace manifest SHALL authorize use of the reviewed configuration, but SHALL NOT itself create a tool grant or override a matching permission deny. Invocation-only trust SHALL remain scoped to that command's applicable claims, and changing the reviewed manifest SHALL invalidate always grants bound to the former authority context.
+Every effective permission rule supplied by automatic ancestor configuration SHALL be included with final-leaf provenance in the immutable exact-root authority manifest before its affected tool or protocol authority activates.
+
+#### Scenario: Apply permission rules from a workspace
+- **WHEN** an automatically loaded configuration can grant or deny a tool action
+- **THEN** Approval of that workspace manifest SHALL authorize use of the reviewed configuration, but SHALL NOT itself create a tool grant or override a matching permission deny. Invocation-only trust SHALL remain scoped to that command's applicable claims, and changing the reviewed manifest SHALL invalidate always grants bound to the former authority context.
 
 #### Scenario: Repo rule cannot activate before review
 - **WHEN** an automatic ancestor adds an allow or ask rule affecting a tool invocation without matching workspace trust
@@ -224,7 +258,12 @@ Every effective permission rule supplied by automatic ancestor configuration SHA
 
 ### Requirement: Distinct project-local and managed provenance
 
-Kuru SHALL discover `.kuru/config.local.toml` only at the exact canonical workspace root. The file SHALL be bounded and checked as a regular file, and when the root is inside a Git worktree Kuru SHALL reject the local file if it is tracked or if its untracked status cannot be established. A valid local file SHALL be explicit user-local authority outside the automatic repository trust manifest. Managed configuration SHALL be loaded only from an explicitly provisioned external absolute path outside the workspace. The immutable snapshot SHALL retain final-leaf provenance across these layers, and a local or CLI value MUST NOT reclassify a remaining repository-origin leaf or instruction as user authority.
+Kuru SHALL discover `.kuru/config.local.toml` only at the exact canonical workspace root.
+
+#### Scenario: Determine the source of a setting
+- **WHEN** configuration resolution encounters project-local or managed policy input
+- **THEN** The file SHALL be bounded and checked as a regular file, and when the root is inside a Git worktree Kuru SHALL reject the local file if it is tracked or if its untracked status cannot be established. A valid local file SHALL be explicit user-local authority outside the automatic repository trust manifest.
+- **AND** Managed configuration SHALL be loaded only from an explicitly provisioned external absolute path outside the workspace. The immutable snapshot SHALL retain final-leaf provenance across these layers, and a local or CLI value MUST NOT reclassify a remaining repository-origin leaf or instruction as user authority.
 
 #### Scenario: Tracked local file
 - **WHEN** a repository tracks `.kuru/config.local.toml`
@@ -240,7 +279,12 @@ Kuru SHALL discover `.kuru/config.local.toml` only at the exact canonical worksp
 
 ### Requirement: Imported instruction authority is captured before review
 
-Kuru SHALL derive the applicable project-instruction claim from the rendered encounter order of all active `AGENTS.md`, `CLAUDE.md` and imported sources, binding each full path digest, checked containing-directory and file identity, and exact captured bytes. An omitted over-cap source SHALL NOT activate prompt authority; a subsequently fitting or changed source SHALL produce a newly reviewed manifest. Kuru SHALL inject only the captured projection after the complete applicable workspace manifest passes the existing exact-root once or persistent approval preflight. It MUST NOT reopen an instruction source after that review to build the same invocation's prompt.
+Kuru SHALL derive the applicable project-instruction claim from the rendered encounter order of all active `AGENTS.md`, `CLAUDE.md` and imported sources, binding each full path digest, checked containing-directory and file identity, and exact captured bytes.
+
+#### Scenario: Capture the repository instructions
+- **WHEN** automatic instruction discovery reaches an instruction file or Markdown import
+- **THEN** An omitted over-cap source SHALL NOT activate prompt authority; a subsequently fitting or changed source SHALL produce a newly reviewed manifest. Kuru SHALL inject only the captured projection after the complete applicable workspace manifest passes the existing exact-root once or persistent approval preflight.
+- **AND** It MUST NOT reopen an instruction source after that review to build the same invocation's prompt.
 
 #### Scenario: Imported bytes change after approval
 - **WHEN** an imported source changes after approval but before dispatch in the current invocation
@@ -252,7 +296,14 @@ Kuru SHALL derive the applicable project-instruction claim from the rendered enc
 
 ### Requirement: Review newly encountered instruction authority before continuation
 
-Kuru SHALL derive a new complete, exact-root authority manifest from the existing immutable configuration snapshot and the exact checked nested instruction bytes captured for an authorized target. A matching stored approval for that complete manifest or a fresh applicable one-invocation grant SHALL be required before new bytes activate. During an interactive turn, Kuru SHALL offer the existing in-process once, persistent full-manifest, and deny choices before continuing; refusal or a closed review surface SHALL leave the new bytes inactive and prevent the pending target's effect or result exposure. A headless turn without a matching approval or explicit applicable one-invocation grant SHALL return a bounded trust-required result with a concrete review remedy and no unreviewed instruction injection. Tool permission approval and workspace trust SHALL remain separate decisions. A persistent nested approval SHALL preserve root-only startup approval, bind the exact active nested source set and complete extended manifest, and be removed by ordinary `trust revoke` without scanning unrelated project paths at startup.
+Kuru SHALL derive a new complete, exact-root authority manifest from the existing immutable configuration snapshot and the exact checked nested instruction bytes captured for an authorized target.
+
+#### Scenario: Review a newly reached source
+- **WHEN** an actor reaches an authorized path with additional instruction authority
+- **THEN** A matching stored approval for that complete manifest or a fresh applicable one-invocation grant SHALL be required before new bytes activate.
+- **AND** During an interactive turn, Kuru SHALL offer the existing in-process once, persistent full-manifest, and deny choices before continuing; refusal or a closed review surface SHALL leave the new bytes inactive and prevent the pending target's effect or result exposure.
+- **AND** A headless turn without a matching approval or explicit applicable one-invocation grant SHALL return a bounded trust-required result with a concrete review remedy and no unreviewed instruction injection. Tool permission approval and workspace trust SHALL remain separate decisions.
+- **AND** A persistent nested approval SHALL preserve root-only startup approval, bind the exact active nested source set and complete extended manifest, and be removed by ordinary `trust revoke` without scanning unrelated project paths at startup.
 
 #### Scenario: Interactive new nested claim
 - **WHEN** an authorized actor read first reaches a nested source absent from the currently approved manifest
@@ -280,7 +331,12 @@ Kuru SHALL derive a new complete, exact-root authority manifest from the existin
 
 ### Requirement: Progressive project prompt sources retain complete trust binding
 
-Automatic project skill metadata and effective custom-command bytes SHALL contribute typed source-bound claims to the initial exact-root manifest. Selected project skill body/reference bytes SHALL contribute typed claims only to a complete supplemental manifest, without changing the approved base. The existing once/persist/deny flow and private v2 root record SHALL govern each new effective supplemental source set, and persistent publication MUST compare the exact pre-review generation under the root lock. Revocation or base reapproval during review MUST invalidate a pending publication. User-config entries remain caller authority and MUST NOT bless unrelated repository instructions, hooks, MCPs or tools.
+Automatic project skill metadata and effective custom-command bytes SHALL contribute typed source-bound claims to the initial exact-root manifest.
+
+#### Scenario: Discover or select project prompts
+- **WHEN** a project supplies skill metadata, custom commands or selected skill content
+- **THEN** Selected project skill body/reference bytes SHALL contribute typed claims only to a complete supplemental manifest, without changing the approved base. The existing once/persist/deny flow and private v2 root record SHALL govern each new effective supplemental source set, and persistent publication MUST compare the exact pre-review generation under the root lock.
+- **AND** Revocation or base reapproval during review MUST invalidate a pending publication. User-config entries remain caller authority and MUST NOT bless unrelated repository instructions, hooks, MCPs or tools.
 
 #### Scenario: Later skill body cannot borrow metadata approval
 - **WHEN** a project skill's metadata is approved at startup but its body is selected later
@@ -292,7 +348,12 @@ Automatic project skill metadata and effective custom-command bytes SHALL contri
 
 ### Requirement: Hook authority joins exact-root review
 
-Every effective lifecycle-hook command, argument, event, order, and execution bound supplied by automatic repository configuration SHALL be captured with final-leaf provenance in the immutable exact-root workspace authority manifest. Hook processes MUST NOT start and hook payloads MUST NOT be disclosed until applicable workspace approval or a command-scoped one-invocation grant succeeds. Local and managed hook configuration SHALL retain their existing provenance and constraint semantics; no hook result MAY widen the reviewed manifest, tool roots, permission rules, provider route, or mode policy. A changed retained workspace or changed effective hook authority MUST fail before the next hook launch.
+Every effective lifecycle-hook command, argument, event, order, and execution bound supplied by automatic repository configuration SHALL be captured with final-leaf provenance in the immutable exact-root workspace authority manifest.
+
+#### Scenario: Review commands that can run as hooks
+- **WHEN** the project supplies or changes a lifecycle hook
+- **THEN** Hook processes MUST NOT start and hook payloads MUST NOT be disclosed until applicable workspace approval or a command-scoped one-invocation grant succeeds. Local and managed hook configuration SHALL retain their existing provenance and constraint semantics; no hook result MAY widen the reviewed manifest, tool roots, permission rules, provider route, or mode policy.
+- **AND** A changed retained workspace or changed effective hook authority MUST fail before the next hook launch.
 
 #### Scenario: Changed repository hook command
 
