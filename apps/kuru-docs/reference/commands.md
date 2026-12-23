@@ -472,6 +472,14 @@ increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 | `gap`      | Exact broadcast omissions, observed coalescing and separately unknown watch loss                       |
 | `terminal` | Outcome/settlement and completed answer metadata, truncation and exact-retry reuse when available      |
 
+A `selecting` status carries `detail.selection`. A completed terminal record
+repeats the last selection, even if statuses were coalesced or the result
+was reused. The object contains a public `speaker` UUID, `dynamic`, `rule`
+and, when applicable, a `fallback` cause of `unavailable` or
+`required-draft-failed`. Private keys map to stable UUIDs. Labels are at
+most 48 ASCII bytes. Old turns without this evidence return `null`.
+Reasons, activation scores and notes stay out of the stream.
+
 Worker crashes, stalls, replacements and exhausted counts appear on stderr.
 A live `actor-lifecycle` status includes the actor ID, action, reason,
 replacements used and limit. Completed `--json` results retain these events

@@ -5592,6 +5592,7 @@ impl Harness {
                             actor: id.clone(),
                             detail: format!("{error:#}"),
                         });
+                        self.activation.failed_drafts.insert(id.clone());
                         if target.as_ref() == Some(&id)
                             && error.is::<crate::actor::ActorUnavailable>()
                         {
@@ -5600,6 +5601,7 @@ impl Harness {
                         continue;
                     }
                 };
+                self.activation.failed_drafts.remove(&id);
                 actions.charge(&completion);
                 // A successful function-call-only response is still a viable
                 // participant. It must get a chance to speak after deliberation.
@@ -5644,10 +5646,6 @@ impl Harness {
         let candidates = if direct {
             initial.into_iter().collect()
         } else {
-            ensure!(
-                !drafts.is_empty(),
-                "all peers failed to produce a contribution; inspect provider/model configuration and event errors"
-            );
             drafts.keys().cloned().collect()
         };
         let choice = self.choose_speaker(target.as_deref(), &candidates)?;

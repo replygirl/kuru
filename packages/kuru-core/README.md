@@ -24,6 +24,35 @@ sender are separate decisions. Human inspection and the storage-level read-only
 account retain broader access. The grant conveys no tool or shell permission.
 See [architecture](../../docs/architecture.md) for the enforcement boundaries.
 
+## Who can speak
+
+Use the stable roster ID or the exact declared role in a voice reference.
+Eligibility restricts speakers independently of the rule used to pick one.
+A designation and its optional fallback must both have eligible holders and
+cannot identify the same part. Multiple holders follow the authored order,
+then ID. A retired or unavailable voice and a requested draft that failed
+require the declared fallback. With none, the turn fails and identifies the
+missing voice. Direct admission can skip the draft entirely. The
+`facing.fallback` statement only controls ties without a usable signal.
+
+A continuity margin between zero and one allows the previous completed
+speaker to continue when its positive current score falls within that
+distance of the lead. The reference peer rule uses the current maximum and
+the previous speaker to resolve ties. Direction follows `facing.precedence`.
+A designation changes neither the available sources nor the tool policy.
+Set visibility and contribution rules separately.
+
+A Rust `FacingPolicy` receives the applicable target and focus, live identities,
+eligible candidates, current scores, last completed speaker and authored
+order. Return a `FacingDecision` with a speaker, a private reason and a static
+public rule. Give the policy a stable public ID. Both public labels start
+with a lowercase ASCII letter and use up to 48 lowercase letters, digits
+and hyphens. The runtime checks the decision against liveness, direction,
+admission and current signals before a hook can observe or stop it.
+A stopped hook has a live observation only. A dispatched choice records the
+labels and fallback cause in the existing selection event. See
+[architecture](../../docs/architecture.md) for persistence and replay.
+
 `DeclaredMemory` also accepts an optional `ConsolidationPlan` and ordered
 `development::DevelopmentTrack` steps. These are closed data declarations.
 The runtime checks static plans before candidate creation, then checks the
@@ -82,6 +111,14 @@ effect in the table below. A required value refuses none.
 | `roles.required` | Roles that must stay covered, initially all seed roles | Required |
 | `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
+| `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
+| `work.workspace` | `every_part` by default, or `none` | No workspace tools |
+| `work.handoffs` | `parts` by default, or `none`. Worker declarations require an available worker pool | No handoffs |
+| `work.results` | `requester` by default, or `speaker` | Required |
+| `work.speaker_inputs` | `own_or_members` by default, `none`, or `all_contributions` when the flow allows sharing | Omit contributions |
+| `work.background_results`, `work.background_takeover` | `initiator_only` by default, or `active_peers` | Initiator only |
+| `facing.eligible` | `all` by default, or `{"only":[{"id":"…"},{"role":"…"}]}` from this roster | Required |
+| `facing.dynamic` | `peers` by default, `{"continuity":{"margin":0.1}}`, or `{"designated":{"speaker":{"role":"…"},"fallback":{"id":"…"}}}` | Peer choice |
 | `facing.source` | `report` by default or `{"report_or_draft": 0.25}` with an authored level in the unit interval | Required |
 | `facing.history` | Optional prior weight strictly between zero and one and a positive number of completed turns, for example `{"weight": 0.3, "turns": 3}` | No carryover, also the default |
 | `facing.precedence` | `target_then_focus` by default, `focus_then_target` or `activation_then_target_then_focus` | Required |

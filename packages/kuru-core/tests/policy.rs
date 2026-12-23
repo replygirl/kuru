@@ -169,6 +169,7 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
             choose(None, None, None),
             FacingDecision {
                 speaker: ids[0].clone(),
+                public_rule: "mode-authored-order",
                 reason: "mode-authored-order"
             }
         );
@@ -390,6 +391,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
         choose(None, None, Some(&authored[0]), &drafts, &activation),
         FacingDecision {
             speaker: authored[1].clone(),
+            public_rule: "maximum-activation",
             reason: "maximum-activation"
         }
     );
@@ -422,6 +424,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
         dream,
         FacingDecision {
             speaker: "dream-a".into(),
+            public_rule: "stable-id-order",
             reason: "stable-id-order"
         }
     );
@@ -466,6 +469,7 @@ impl FacingPolicy for OtherFacing {
     fn choose(&self, input: FacingInput<'_>) -> anyhow::Result<FacingDecision> {
         Ok(FacingDecision {
             speaker: input.candidates.iter().next_back().unwrap().clone(),
+            public_rule: "test-alternative",
             reason: "test-alternative",
         })
     }
@@ -629,6 +633,7 @@ fn components_can_be_replaced_independently_and_invalid_results_refuse() {
         validate_facing(
             &FacingDecision {
                 speaker: "inactive".into(),
+                public_rule: "test",
                 reason: "test"
             },
             &live

@@ -27,6 +27,7 @@ fn scores(output: &crate::TurnOutput) -> Vec<(&str, &str, Option<f64>)> {
                 actor,
                 reason,
                 activation,
+                ..
             } => Some((actor.as_str(), reason.as_str(), *activation)),
             _ => None,
         })

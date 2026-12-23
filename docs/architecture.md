@@ -168,11 +168,24 @@ If a profile enables carryover, only a current signal can draw on the last raw
 value from a completed turn in the same session and mode. Its weight decreases
 linearly with completed turns. A fork starts without this history.
 
-Each choice emits one `speaker-selection` event. For a measured selection,
-the wire `detail` string encodes a JSON object with `reason` and the numeric
-`activation`. An unmeasured choice retains the plain reason. Neither form
-contains the report note. The settled turn and session identify the final
-speaker.
+Eligibility and selection are separate. Peer choice ranks the eligible pool.
+Continuity may keep a previous completed speaker within a declared margin
+of the fresh lead, provided its current score is positive. A designated
+voice can be named by roster ID or role. An unavailable voice or a failed
+required draft must use its declared fallback or fail the turn. A voice
+that the flow never asked to draft can still speak. It receives only its
+authorized sources and contributions, under the ordinary tool rules. A
+custom policy passes the same checks. See the
+[facing contract](../packages/kuru-core/README.md#who-can-speak).
+
+Each dispatch emits one `speaker-selection` event after the selection hook.
+A stop produces the live hook observation alone. Interrupted turns have
+no completed trace to replay. The wire keys stay `kind`, `actor`, `detail`.
+The detail string encodes a private reason, nullable numeric activation
+and `evidence` with the public dynamic, rule and optional fallback cause.
+It excludes report notes. Older plain reasons and measured choices replay
+with the dynamic unrecorded. Completed turns retain these events, and the
+session remembers only the final completed speaker for future selection.
 
 `DeclaredMemory` can specify the participant order, prompt, descriptive phase
 and proposal ceiling. Static validation comes before candidate creation. The
@@ -199,7 +212,7 @@ same grant checks. Undo compensates the latest dream that changed stages or
 membership, restoring both in one revision and leaving summaries, notes and
 later conversations in place. The reference profiles declare no tracks.
 
-Speaker selection preserves stronger runtime evidence before consulting a
+Built-in speaker selection preserves stronger runtime evidence before consulting a
 framework's authored order. An explicit caller target wins first, followed by an
 existing active runtime focus. Otherwise the greatest activation narrows the
 eligible candidates; if the previous completed speaker remains in an equal

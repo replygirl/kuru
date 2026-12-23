@@ -215,6 +215,52 @@ impl Reader<'_> {
         default
     }
 
+    fn work_policy(&mut self) -> crate::WorkPolicy {
+        let defaults = crate::WorkPolicy::default();
+        let work = crate::WorkPolicy {
+            order: self.choice("work.order", "deliberate_then_speak", defaults.order, None),
+            workspace: self.choice(
+                "work.workspace",
+                "all_parts",
+                defaults.workspace,
+                Some(crate::WorkspaceTools::None),
+            ),
+            handoffs: self.choice(
+                "work.handoffs",
+                "parts",
+                defaults.handoffs,
+                Some(crate::Handoffs::None),
+            ),
+            results: self.choice("work.results", "requester", defaults.results, None),
+            speaker_inputs: self.choice(
+                "work.speaker_inputs",
+                "own_or_members",
+                defaults.speaker_inputs,
+                Some(crate::SpeakerInputs::None),
+            ),
+            background_results: self.choice(
+                "work.background_results",
+                "initiator_only",
+                defaults.background_results,
+                Some(crate::BackgroundAccess::InitiatorOnly),
+            ),
+            background_takeover: self.choice(
+                "work.background_takeover",
+                "initiator_only",
+                defaults.background_takeover,
+                Some(crate::BackgroundAccess::InitiatorOnly),
+            ),
+        };
+        if let Err(error) = work.validate() {
+            self.errors.push(Refusal::new(
+                "work.handoffs",
+                "runtime.available_workers",
+                &error.to_string(),
+            ));
+        }
+        work
+    }
+
     fn scoped_memory(&mut self, seeds: &[Part]) -> DeclaredMemory {
         let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
         let consolidation: Option<ConsolidationPlan> =
@@ -323,6 +369,9 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "memory.proposals" => rule == "runtime.proposal_limit",
         "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
         "memory.development" => rule == "runtime.development",
+        "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
+        "work.handoffs" => rule == "runtime.available_workers",
+        "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" => rule == "runtime.consolidation",
         "peering.direct" | "flow.contributions" => rule == "runtime.equal_peers",
         "visibility.history" | "visibility.notes" | "visibility.transcript" => {
@@ -471,6 +520,41 @@ impl ModeDeclaration {
                 ));
             }
         }
+        let work = reader.work_policy();
+        if !contributions && work.speaker_inputs == crate::SpeakerInputs::AllContributions {
+            reader.errors.push(Refusal::new(
+                "work.speaker_inputs",
+                "flow.contributions",
+                "cannot share all contributions when the flow withholds them",
+            ));
+        }
+        let eligible = reader.choice(
+            "facing.eligible",
+            "all_active",
+            facing::SpeakerEligibility::All,
+            None,
+        );
+        let dynamic = reader.choice(
+            "facing.dynamic",
+            "peer_choice",
+            facing::FacingDynamic::Peers,
+            Some(facing::FacingDynamic::Peers),
+        );
+        for (key, result) in [
+            ("facing.eligible", eligible.validate(&seeds)),
+            (
+                "facing.dynamic",
+                facing::validate_policy(&dynamic, &seeds, &eligible),
+            ),
+        ] {
+            if let Err(error) = result {
+                reader.errors.push(Refusal::new(
+                    key,
+                    "runtime.speaker_eligibility",
+                    &error.to_string(),
+                ));
+            }
+        }
         let memory = reader.scoped_memory(&seeds);
         let withhold: Vec<VisibilityRule> = reader.choice(
             "visibility.withhold",
@@ -522,8 +606,9 @@ impl ModeDeclaration {
             }),
             peering: Arc::new(ReferencePeering { direct }),
             flow: Arc::new(ReferenceFlow { contributions }),
-            facing: Arc::new(ReferenceFacing),
-            work: crate::WorkPolicy::default(),
+            facing: Arc::new(dynamic),
+            eligible,
+            work,
             activation,
             visibility: Arc::new(visibility),
             memory: Arc::new(memory),

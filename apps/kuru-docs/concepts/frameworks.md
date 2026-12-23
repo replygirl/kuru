@@ -69,6 +69,19 @@ decides and the event records `stable-id-order`.
 Authored order is a deterministic fallback for one turn. It does not make the
 selected part a supervisor or grant it authority over its peers.
 
+## How a mode chooses a voice
+
+The four profiles use peer choice. A mode can also favor continuity when
+the previous speaker still scores close to the current leader, or designate
+an eligible identity or role. If the designated voice is unavailable or
+fails a required draft, the mode must supply a fallback or the turn fails.
+A flow may deliberately skip drafting. None of these choices gives a speaker
+control of other parts, access to their private histories or extra tools.
+
+The activity view identifies the dynamic, the rule and any fallback for
+each speaking dispatch. A stopped dispatch appears only as a live hook
+observation. A completed turn keeps the original choices on replay.
+
 ## IFS {#ifs}
 
 ```sh

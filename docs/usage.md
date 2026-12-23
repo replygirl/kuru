@@ -141,6 +141,12 @@ session still has its stored history. `/status` reports the current local view,
 including a `Memory:` line with the project's escaped memory directory; it does
 not ask the provider for an update.
 
+Speaker activity identifies the selection dynamic, rule, any fallback
+and the measured activation when available. A completed turn's JSON
+trace preserves the choice. A headless public stream reports just the
+public identifiers in `detail.selection` on selecting and completion.
+See the [stream record format](../apps/kuru-docs/reference/commands.md).
+
 The first time Kuru opens a project's memory, the status line above the composer
 shows `Memory ready · kept until removed · /status · "DIRECTORY"`. It stays until
 your first key or paste, is not part of the conversation, and is shown once per
