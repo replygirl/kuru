@@ -30,6 +30,8 @@ older limited result whose cause was not stored is labeled as an unspecified
 legacy limit. Activity reports describe routing and phases without exposing
 private peer messages; they do not determine the final reply.
 
+If you switch windows, a bell and a “Kuru is ready” popup can tell you when an answer is ready or Kuru needs your permission. This depends on your terminal forwarding focus changes. [Choose a quieter setting](/reference/configuration#terminal-notifications-and-titles) to keep just the bell or silence both.
+
 ## Read formatted conversations
 
 Your messages, the provisional draft and completed answers show Markdown headings, quotes, nested lists, task boxes, horizontal rules and pipe tables. Wide cells wrap. In a narrow pane each row becomes a list of fields labelled by their headers. Long headers can appear once in a numbered legend. Bold, italics, strikethrough and inline code work inside lists, quotes and tables. Indented and fenced code stays literal.

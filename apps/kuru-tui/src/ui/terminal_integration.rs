@@ -1,6 +1,7 @@
 //! Terminal side effects. Metadata is independent of prompts, answers and
 //! actor activity. Only an explicit copy action may send message text.
 
+use kuru_core::UiNotifications;
 use std::io::{self, Write};
 
 const CLIPBOARD_LIMIT: usize = 64 * 1024;
@@ -49,46 +50,160 @@ pub(super) fn send_clipboard(output: &mut impl Write, text: &str) -> Result<(), 
         })
 }
 
+/// The session owns the previous title. Unsupported terminals are untouched.
 #[derive(Default)]
-pub(super) struct SavedTitle {
-    saved: bool,
+pub(super) enum SavedTitle {
+    #[default]
+    Unsupported,
+    #[cfg(any(unix, test))]
+    Stack,
+    #[cfg(windows)]
+    Native(kuru_platform::windows::console::ConsoleTitle),
 }
 
 impl SavedTitle {
-    pub(super) fn save(&mut self, output: &mut impl Write, supported: bool) -> io::Result<()> {
-        if supported {
-            output.write_all(b"\x1b[22;2t")?;
-            // Complete escape accepted by the writer: a failed flush must still
-            // leave restoration owned. A partial escape never changes a title.
-            self.saved = true;
-            output.flush()?;
+    pub(super) fn save(&mut self, _output: &mut impl Write) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let term = std::env::var("TERM").ok();
+            let direct = ["TMUX", "STY", "ZELLIJ"]
+                .iter()
+                .all(|key| std::env::var_os(key).is_none());
+            if direct && title_stack_supported(term.as_deref()) {
+                self.push(_output)?;
+            }
+        }
+        #[cfg(windows)]
+        if let Ok(title) = kuru_platform::windows::console::ConsoleTitle::capture() {
+            *self = Self::Native(title);
         }
         Ok(())
     }
 
-    pub(super) fn supported(&self) -> bool {
-        self.saved
+    #[cfg(any(unix, test))]
+    fn push(&mut self, output: &mut impl Write) -> io::Result<()> {
+        output.write_all(b"\x1b[22;2t")?;
+        // A failed flush must still leave restoration owned.
+        *self = Self::Stack;
+        output.flush()
     }
 
-    pub(super) fn restore(&mut self, output: &mut impl Write) -> io::Result<()> {
-        if self.saved {
-            output.write_all(b"\x1b[23;2t")?;
-            // Do not pop a second title if another guard restoration fails.
-            self.saved = false;
-            output.flush()?;
+    fn present(
+        &self,
+        _output: &mut impl Write,
+        session: &str,
+        last: &mut String,
+    ) -> io::Result<bool> {
+        if matches!(self, Self::Unsupported) {
+            return Ok(false);
         }
-        Ok(())
+        let suffix = session
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(32);
+        let title = "Kuru | ".chars().chain(suffix);
+        if last.chars().eq(title.clone()) {
+            return Ok(false);
+        }
+        let title: String = title.collect();
+        match self {
+            Self::Unsupported => return Ok(false),
+            #[cfg(any(unix, test))]
+            Self::Stack => write!(_output, "\x1b]2;{title}\x1b\\")?,
+            #[cfg(windows)]
+            Self::Native(guard) => guard.set(&title)?,
+        }
+        *last = title;
+        Ok(true)
+    }
+
+    pub(super) fn restore(&mut self, _output: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Unsupported => Ok(()),
+            #[cfg(any(unix, test))]
+            Self::Stack => {
+                _output.write_all(b"\x1b[23;2t")?;
+                // Another failed cleanup must not pop a second title.
+                *self = Self::Unsupported;
+                _output.flush()
+            }
+            #[cfg(windows)]
+            Self::Native(guard) => {
+                guard.restore()?;
+                *self = Self::Unsupported;
+                Ok(())
+            }
+        }
     }
 }
 
-pub(super) fn title_stack_supported(term: Option<&str>) -> bool {
-    cfg!(unix) && matches!(term, Some("xterm" | "xterm-256color"))
+#[cfg(any(unix, test))]
+fn title_stack_supported(term: Option<&str>) -> bool {
+    matches!(
+        term,
+        Some(
+            "xterm"
+                | "xterm-256color"
+                | "xterm-kitty"
+                | "xterm-ghostty"
+                | "alacritty"
+                | "alacritty-direct"
+        )
+    )
+}
+
+const BELL: &[u8] = b"\x07";
+// ST terminates the desktop request. The single BEL is a separate signal.
+// No payload is derived from configuration, the session or conversation.
+const DESKTOP: &[u8] = b"\x1b]9;Kuru is ready\x1b\\\x07";
+const TMUX_DESKTOP: &[u8] = b"\x1bPtmux;\x1b\x1b]9;Kuru is ready\x1b\x1b\\\x1b\\\x07";
+
+fn notification(
+    preference: UiNotifications,
+    term: Option<&str>,
+    program: Option<&str>,
+    has: impl Fn(&str) -> bool,
+) -> &'static [u8] {
+    match preference {
+        UiNotifications::Off => return b"",
+        UiNotifications::Bell => return BELL,
+        UiNotifications::Desktop => {}
+    }
+    // A native Windows console does not guarantee forwarding OSC 9,
+    // even when an outer emulator advertises support.
+    if cfg!(windows) || has("STY") || has("ZELLIJ") {
+        return BELL;
+    }
+    let known = matches!(program, Some("iTerm.app" | "WezTerm" | "ghostty" | "kitty"));
+    if has("TMUX") {
+        // tmux sets TERM_PROGRAM itself. A retained host hint can still
+        // identify the outer terminal, subject to allow-passthrough.
+        if matches!(
+            term,
+            Some("tmux" | "tmux-256color" | "screen" | "screen-256color")
+        ) && (known
+            || [
+                "ITERM_SESSION_ID",
+                "WEZTERM_PANE",
+                "KITTY_WINDOW_ID",
+                "GHOSTTY_RESOURCES_DIR",
+            ]
+            .into_iter()
+            .any(has))
+        {
+            return TMUX_DESKTOP;
+        }
+    } else if matches!(term, Some("xterm-kitty" | "xterm-ghostty" | "wezterm"))
+        || (known && matches!(term, Some("xterm" | "xterm-256color" | "xterm-direct")))
+    {
+        return DESKTOP;
+    }
+    BELL
 }
 
 #[derive(Default)]
 pub(super) struct Signals<'a> {
-    pub(super) titles: bool,
-    pub(super) completion: bool,
+    notification: &'static [u8],
     title: String,
     pub(super) color_depth: super::theme::Depth,
     pub(super) hyperlinks: bool,
@@ -98,34 +213,30 @@ pub(super) struct Signals<'a> {
 }
 
 impl<'a> Signals<'a> {
-    pub(super) fn new(titles: bool, completion: bool) -> Self {
-        Self {
-            titles,
-            completion,
-            ..Self::default()
-        }
-    }
-
     /// Called only after checking that both input and output are terminals.
-    pub(super) fn with_terminal_capabilities(
-        mut self,
+    pub(super) fn interactive(
         session: &'a mut super::TerminalSession,
-        depth: super::theme::Depth,
+        color_depth: super::theme::Depth,
+        preference: UiNotifications,
         private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     ) -> Self {
-        self.session = Some(session);
-        self.private_data = private_data;
-        self.color_depth = depth;
-        self.clipboard = !matches!(std::env::var("TERM").as_deref(), Ok("linux" | "dumb"));
-        self.hyperlinks = supports_hyperlinks(
-            std::env::var("TERM").ok().as_deref(),
-            std::env::var("TERM_PROGRAM").ok().as_deref(),
-            std::env::var_os("WT_SESSION").is_some(),
-            ["TMUX", "STY", "ZELLIJ"]
-                .iter()
-                .any(|key| std::env::var_os(key).is_some()),
-        );
-        self
+        let term = std::env::var("TERM").ok();
+        let program = std::env::var("TERM_PROGRAM").ok();
+        let has = |key: &str| std::env::var_os(key).is_some_and(|s| !s.is_empty());
+        Self {
+            session: Some(session),
+            private_data,
+            notification: notification(preference, term.as_deref(), program.as_deref(), has),
+            color_depth,
+            clipboard: !matches!(term.as_deref(), Some("linux" | "dumb")),
+            hyperlinks: supports_hyperlinks(
+                term.as_deref(),
+                program.as_deref(),
+                has("WT_SESSION"),
+                ["TMUX", "STY", "ZELLIJ"].into_iter().any(has),
+            ),
+            ..Self::default()
+        }
     }
 
     pub(super) fn suspend(&mut self) -> anyhow::Result<()> {
@@ -149,29 +260,20 @@ impl<'a> Signals<'a> {
         &mut self,
         output: &mut impl Write,
         session: &str,
-        completion: bool,
+        notify: bool,
     ) -> io::Result<()> {
-        if !self.titles && !self.completion {
-            return Ok(());
+        let mut changed = false;
+        if let Some(guard) = &self.session {
+            changed = guard.title.present(output, session, &mut self.title)?;
         }
-        if self.titles {
-            let suffix: String = session
-                .chars()
-                .filter(|character| {
-                    character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-                })
-                .take(32)
-                .collect();
-            let title = format!("Kuru | {suffix}");
-            if self.title != title {
-                write!(output, "\x1b]2;{title}\x1b\\")?;
-                self.title = title;
-            }
+        if notify && !self.notification.is_empty() {
+            output.write_all(self.notification)?;
+            changed = true;
         }
-        if self.completion && completion {
-            output.write_all(b"\x07")?;
+        if changed {
+            output.flush()?;
         }
-        output.flush()
+        Ok(())
     }
 }
 
@@ -282,32 +384,108 @@ mod tests {
     }
 
     #[test]
+    fn notifications_are_fixed_and_require_a_recognized_route() {
+        use UiNotifications::{Bell, Desktop, Off};
+
+        let choose = |term, program, vars: &[&str]| {
+            notification(Desktop, Some(term), program, |key| vars.contains(&key))
+        };
+        for program in ["iTerm.app", "WezTerm", "ghostty", "kitty"] {
+            let host = Some(program);
+            assert_eq!(
+                choose("xterm-256color", host, &[]),
+                if cfg!(unix) { DESKTOP } else { BELL }
+            );
+            for bad in ["dumb", "linux", "unknown", "tmux", "screen-256color"] {
+                assert_eq!(choose(bad, host, &[]), BELL);
+            }
+            for other in ["TMUX", "STY", "ZELLIJ"] {
+                assert_eq!(choose("xterm-256color", host, &[other]), BELL);
+            }
+        }
+        for term in ["xterm-kitty", "xterm-ghostty", "wezterm"] {
+            assert_eq!(
+                choose(term, None, &[]),
+                if cfg!(unix) { DESKTOP } else { BELL }
+            );
+            assert_eq!(notification(Bell, Some(term), None, |_| false), BELL);
+            assert!(notification(Off, Some(term), None, |_| false).is_empty());
+        }
+        for term in ["tmux", "screen-256color"] {
+            let mux = if cfg!(unix) { TMUX_DESKTOP } else { BELL };
+            assert_eq!(choose(term, Some("WezTerm"), &["TMUX"]), mux);
+            assert_eq!(
+                choose(term, Some("tmux"), &["TMUX", "KITTY_WINDOW_ID"]),
+                mux
+            );
+            assert_eq!(choose(term, None, &["TMUX"]), BELL);
+            assert_eq!(choose(term, Some("WezTerm"), &["TMUX", "STY"]), BELL);
+        }
+        assert_eq!(choose("xterm-256color", None, &[]), BELL);
+        assert_eq!(notification(Desktop, None, Some("kitty"), |_| false), BELL);
+
+        for (request, expected) in [
+            (BELL, "\x07"),
+            (DESKTOP, "\x1b]9;Kuru is ready\x1b\\\x07"),
+            (
+                TMUX_DESKTOP,
+                "\x1bPtmux;\x1b\x1b]9;Kuru is ready\x1b\x1b\\\x1b\\\x07",
+            ),
+            (&[][..], ""),
+        ] {
+            let mut signals = Signals {
+                notification: request,
+                ..Default::default()
+            };
+            let mut bytes = vec![];
+            for pending in [false, true, false] {
+                signals
+                    .present(&mut bytes, "PRIVATE-SESSION", pending)
+                    .unwrap();
+            }
+            assert_eq!(bytes, expected.as_bytes());
+        }
+    }
+
+    #[test]
     fn terminal_metadata_pairs_title_stack_and_never_contains_content_or_escape_suffixes() {
         let mut bytes = Vec::new();
         let mut saved = SavedTitle::default();
-        saved.save(&mut bytes, true).unwrap();
-        let mut signals = Signals::new(true, true);
-        signals
-            .present(&mut bytes, "session\u{1b}]2;foreign\u{7}秘密", false)
-            .unwrap();
-        signals
-            .present(&mut bytes, "session\u{1b}]2;foreign\u{7}秘密", true)
-            .unwrap();
+        saved.push(&mut bytes).unwrap();
+        let mut last = String::new();
+        let name = "session\u{1b}]2;foreign\u{7}秘密";
+        assert!(saved.present(&mut bytes, name, &mut last).unwrap());
+        assert!(!saved.present(&mut bytes, name, &mut last).unwrap());
         saved.restore(&mut bytes).unwrap();
         saved.restore(&mut bytes).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(
             text,
-            "\u{1b}[22;2t\u{1b}]2;Kuru | session2foreign\u{1b}\\\u{7}\u{1b}[23;2t"
+            "\u{1b}[22;2t\u{1b}]2;Kuru | session2foreign\u{1b}\\\u{1b}[23;2t"
         );
-        assert!(!saved.supported());
         let mut unsupported = Vec::new();
-        saved.save(&mut unsupported, false).unwrap();
+        assert!(
+            !saved
+                .present(&mut unsupported, "private answer", &mut last)
+                .unwrap()
+        );
         Signals::default()
             .present(&mut unsupported, "private answer", true)
             .unwrap();
         saved.restore(&mut unsupported).unwrap();
         assert!(unsupported.is_empty());
-        assert!(!title_stack_supported(Some("unknown-terminal")));
+        for term in [
+            "xterm",
+            "xterm-256color",
+            "xterm-kitty",
+            "xterm-ghostty",
+            "alacritty",
+            "alacritty-direct",
+        ] {
+            assert!(title_stack_supported(Some(term)));
+        }
+        for term in ["unknown-terminal", "tmux", "screen", "dumb", "linux"] {
+            assert!(!title_stack_supported(Some(term)));
+        }
     }
 }

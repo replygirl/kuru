@@ -379,7 +379,7 @@ pub struct View {
     /// Escaped managed memory directory reported by `/status`.
     memory_directory: Option<String>,
     completion_locked: bool,
-    completion_signal_pending: bool,
+    notification_pending: bool,
     targets: pointer::Targets,
     mouse_released: bool,
     transcript_navigation: transcript::Navigation,
@@ -491,7 +491,7 @@ impl View {
             memory_notice: None,
             memory_directory: None,
             completion_locked: false,
-            completion_signal_pending: false,
+            notification_pending: false,
             targets: pointer::Targets::default(),
             mouse_released: false,
             transcript_navigation: transcript::Navigation::default(),
@@ -1041,6 +1041,7 @@ impl View {
             }
             TerminalEvent::FocusGained => {
                 self.focused = true;
+                self.notification_pending = false;
                 None
             }
             TerminalEvent::FocusLost => {
@@ -2246,10 +2247,7 @@ impl TerminalSession {
             event::EnableFocusChange,
             event::EnableMouseCapture
         )?;
-        self.title.save(
-            output,
-            terminal_integration::title_stack_supported(std::env::var("TERM").ok().as_deref()),
-        )?;
+        self.title.save(output)?;
         Ok(())
     }
 
@@ -2339,6 +2337,12 @@ pub(crate) async fn run_with_notice_commands_and_config(
     );
     let mut guard = TerminalSession::enter(&mut io::stdout())?;
     let color_depth = ColorDepth::from_environment();
+    let signals = terminal_integration::Signals::interactive(
+        &mut guard,
+        color_depth,
+        harness.config.ui.notifications,
+        private_data,
+    );
     let mut terminal = Terminal::new(CrosstermBackend::new(ansi16::Writer::new(
         io::stdout(),
         color_depth == ColorDepth::Ansi16,
@@ -2351,8 +2355,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
         notice,
         registry,
         config_projection,
-        terminal_integration::Signals::new(guard.title.supported(), true)
-            .with_terminal_capabilities(&mut guard, color_depth, private_data),
+        signals,
         exit_sender,
     )
     .await;
@@ -2850,7 +2853,7 @@ async fn apply_completion(
     if completed_generation != generation {
         return Ok(CompletionState::Stale);
     }
-    view.completion_signal_pending =
+    view.notification_pending =
         !view.focused && matches!(&message, Ok(DispatchOutcome::Turn(result)) if !result.reused);
 
     let activity = drain_activity(events, view, ACTIVITY_DRAIN_CAP);
@@ -3218,7 +3221,7 @@ where
                 terminal_signals.present(
                     &mut io::stdout(),
                     &view.session,
-                    std::mem::take(&mut view.completion_signal_pending),
+                    std::mem::take(&mut view.notification_pending),
                 )?;
                 let mut targets = std::mem::take(&mut view.targets);
                 terminal
@@ -3271,7 +3274,8 @@ where
 
             let wake = match wake {
                 LoopWake::Approval(Some(request)) => {
-                    if view.busy && pending_approval.is_none() {
+                    if view.busy && pending_approval.is_none() && !request.reply.is_closed() {
+                        view.notification_pending = !view.focused;
                         view.dismiss_theme_preview();
                         view.permission_prompt = Some(PermissionPrompt {
                             display: request.display.clone(),
@@ -3288,7 +3292,8 @@ where
                     continue;
                 }
                 LoopWake::Instruction(Some(request)) => {
-                    if view.busy && pending_instruction.is_none() {
+                    if view.busy && pending_instruction.is_none() && !request.reply.is_closed() {
+                        view.notification_pending = !view.focused;
                         view.dismiss_theme_preview();
                         view.instruction_prompt = Some(InstructionPrompt {
                             display: request.display.clone(),
@@ -3459,7 +3464,7 @@ where
                             terminal_signals.present(
                                 &mut io::stdout(),
                                 &view.session,
-                                std::mem::take(&mut view.completion_signal_pending),
+                                std::mem::take(&mut view.notification_pending),
                             )?;
                             terminal.draw(|frame| draw(frame, &view))?;
                             return Ok(());
@@ -3608,7 +3613,9 @@ where
                         .await?,
                     );
                     // A cancellation can race a successful completion. The
-                    // user's stop still applies to every waiting entry.
+                    // user's stop still applies to every waiting entry and
+                    // the terminal should stay quiet.
+                    view.notification_pending = false;
                     view.withdraw_queue();
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {

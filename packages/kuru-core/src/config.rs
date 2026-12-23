@@ -56,8 +56,8 @@ const fn default_hook_annotation_bytes() -> usize {
     256 * 1024
 }
 
-mod themes;
-pub use themes::{ThemeCatalog, UiConfig, UiThemeName};
+mod ui;
+pub use ui::{ThemeCatalog, UiConfig, UiNotifications, UiThemeName};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

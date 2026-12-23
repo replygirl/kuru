@@ -21,6 +21,20 @@ Ink surfaces, mint, blue, lilac, amber and rose distinguish identities and activ
 Color always accompanies readable labels. The ornamental alphabet is ordinary
 ASCII; node and control symbols use standard terminal glyphs without an icon font.
 
+## When you switch windows
+
+A terminal that reports focus loss gets one bell when a new turn finishes
+or asks for permission or workspace instruction review. On Unix, recognized
+kitty, Ghostty, iTerm2 and WezTerm sessions can also request a desktop popup
+reading “Kuru is ready”. A tmux session needs focus reports and a forwarding
+path to the outer terminal. Without focus reports the session stays quiet.
+
+Set `ui.notifications` to `desktop` (default), `bell` or `off`.
+The window title stays independent of that choice. Kuru shows a sanitized
+session ID where a direct Unix title stack or native Windows console can
+restore the previous title. See [terminal notifications and titles](configuration.md#terminal-notifications-and-titles)
+for supported terminals and forwarding details.
+
 ## Framework portraits
 
 | Framework | Geometry | Meaningful content |

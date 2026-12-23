@@ -1497,6 +1497,7 @@ fn terminal_fixture_process() -> Result<()> {
             let report = std::path::PathBuf::from(std::env::var("KURU_TERMINAL_ERROR_REPORT")?);
             let mut session = kuru::ui::TerminalSession::enter(&mut std::io::stdout())?;
             session.set_mouse_capture(&mut std::io::stdout(), false)?;
+            std::io::stdout().write_all(b"\x1b]2;temporary fixture\x1b\\")?;
             // The parent waits for this completed frame before sending the
             // key below. The fixture owns one real EventStream until that
             // input is observed, then drops it before restoration.
@@ -1799,6 +1800,10 @@ fn error_unwind_fixture(report: &std::path::Path) -> Result<Terminal> {
             "--nocapture",
             "--test-threads=1",
         ])
+        .env("TERM", "xterm-kitty")
+        .env_remove("TMUX")
+        .env_remove("STY")
+        .env_remove("ZELLIJ")
         .env("KURU_TERMINAL_FIXTURE", "error-unwind")
         .env("KURU_TERMINAL_ERROR_REPORT", report);
     Terminal::spawn(command, 35, 120)
@@ -2051,6 +2056,12 @@ fn real_pty_error_unwind_restores_terminal_and_reports_the_original_error() -> R
         "{report}"
     );
     assert!(report.contains("restore: Ok(())"), "{report}");
+    let output = String::from_utf8_lossy(&terminal.output);
+    let (before, after) = output
+        .split_once("\x1b]2;temporary fixture\x1b\\")
+        .context("fixture title")?;
+    assert_eq!(before.matches("\x1b[22;2t").count(), 1);
+    assert_eq!(after.matches("\x1b[23;2t").count(), 1);
     ensure!(terminal.frame().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
     terminal.assert_restored()
 }
@@ -6604,9 +6615,14 @@ async fn real_pty_nested_instruction_review_is_separate_and_precedes_write() -> 
                 .arg(&config)
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
+            command
+                .env("TERM", "xterm-ghostty")
+                .env_remove("TMUX")
+                .env_remove("STY")
+                .env_remove("ZELLIJ");
             let mut terminal = Terminal::spawn(command, 35, 120)?;
-            terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
-            terminal.send(b"Nested instruction turn\r")?;
+            terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
+            terminal.send(b"\x1b[ONested instruction turn\r")?;
             terminal.wait_composer_frame(
                 &[
                     "Workspace instruction review",
@@ -6617,8 +6633,23 @@ async fn real_pty_nested_instruction_review_is_separate_and_precedes_write() -> 
                 READY_TIMEOUT,
             )?;
             ensure!(!marker.exists(), "nested write ran before workspace review");
+            let request = "\x1b]9;Kuru is ready\x1b\\\x07";
+            assert_eq!(
+                String::from_utf8_lossy(&terminal.output)
+                    .matches(request)
+                    .count(),
+                1
+            );
+            terminal.send(b"\x1b[I")?;
             terminal.send(answer)?;
-            terminal.wait_text(&["NESTED_FINAL"], &["Workspace instruction review"])?;
+            terminal.wait_composer_frame(&["NESTED_FINAL", "↵ send"], READY_TIMEOUT)?;
+            ensure!(!terminal.screen().contains("Workspace instruction review"));
+            assert_eq!(
+                String::from_utf8_lossy(&terminal.output)
+                    .matches(request)
+                    .count(),
+                1
+            );
             ensure!(
                 !marker.exists(),
                 "pre-discovery write must replan or be denied"

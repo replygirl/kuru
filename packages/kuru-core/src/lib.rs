@@ -23,7 +23,7 @@ pub use config::{
     HookEvent, InvocationOverrides, LifecycleHooks, ManifestDigest, McpConfig, McpOAuthConfig,
     MemoryConfig, ModelPreference, ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay,
     SafeManifest, SafeSource, SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig,
-    UiThemeName, UpdateConfig, load_instructions,
+    UiNotifications, UiThemeName, UpdateConfig, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,

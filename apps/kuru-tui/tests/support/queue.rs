@@ -61,6 +61,13 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
 }
 
 async fn launch(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
+    launch_with_hints(sandbox, &[]).await
+}
+
+async fn launch_with_hints(
+    sandbox: &Sandbox,
+    hints: &[(&str, &str)],
+) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
     let (tx, rx) = mpsc::channel(8);
     let router = Router::new()
         .route(
@@ -95,8 +102,21 @@ async fn launch(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>,
     #[cfg(unix)]
     let terminal = {
         let mut command = sandbox.command("responses");
+        for key in [
+            "TERM_PROGRAM",
+            "TMUX",
+            "STY",
+            "ZELLIJ",
+            "KITTY_WINDOW_ID",
+            "ITERM_SESSION_ID",
+            "WEZTERM_PANE",
+            "GHOSTTY_RESOURCES_DIR",
+        ] {
+            command.env_remove(key);
+        }
         command
             .args(args)
+            .envs(hints.iter().copied())
             .env("KURU_QUEUE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 34, 100)?;
@@ -105,14 +125,10 @@ async fn launch(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>,
     };
     #[cfg(windows)]
     let terminal = {
-        let mut terminal = sandbox.start(
-            "native-queue",
-            "app",
-            &args,
-            true,
-            "responses",
-            &[("KURU_QUEUE_KEY", "fixture")],
-        )?;
+        let mut overrides = vec![("KURU_QUEUE_KEY", "fixture")];
+        overrides.extend_from_slice(hints);
+        let mut terminal =
+            sandbox.start("native-queue", "app", &args, true, "responses", &overrides)?;
         terminal.frame_text(&["↵ send"], sandbox.startup)?;
         terminal
     };
@@ -194,6 +210,8 @@ fn finish(terminal: &mut Terminal) -> Result<()> {
 
 #[path = "mentions.rs"]
 mod mentions;
+#[path = "notifications.rs"]
+mod notifications;
 #[path = "palette.rs"]
 mod palette;
 #[path = "themes.rs"]
