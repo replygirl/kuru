@@ -803,8 +803,16 @@ impl View {
                 self.part_activity.insert(actor.clone(), "idle".into());
                 ("idle".into(), actor, detail)
             }
-            Event::SpeakerSelection { actor, reason } => {
-                ("speaker-selection".into(), actor, reason)
+            Event::SpeakerSelection {
+                actor,
+                reason,
+                activation,
+            } => {
+                let detail = match activation {
+                    Some(level) => format!("{reason} · activation {level:.2}"),
+                    None => reason,
+                };
+                ("speaker-selection".into(), actor, detail)
             }
             Event::Speaker {
                 actor,

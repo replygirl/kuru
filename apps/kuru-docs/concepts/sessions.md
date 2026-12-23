@@ -95,12 +95,12 @@ retired, its session clears the focus when it next loads current membership;
 another session's focus is unchanged. Archived parts and their reports remain
 available for inspection.
 
-When Kuru chooses a speaker automatically, it selects an eligible peer with the
-highest reported activation. Equal activations keep the session's previously
-completed speaker when that peer is still tied; otherwise the first stable
-identity wins. A caller target and active focus still take precedence. The
-completed speaker is saved with the session, and the event trace records the
-fixed reason for each selection.
+When Kuru chooses a speaker automatically, it compares reports made during
+this turn. Stored reports remain available for inspection. They never decide a
+later turn on their own. The built-ins use the previous completed speaker to
+break a tie at the highest current score and use [framework order](./frameworks.md#who-speaks)
+when no peer reports. An explicit target and active focus still take precedence.
+The trace shows the reason for each selection and the score when one exists.
 
 You can resume from a script too:
 

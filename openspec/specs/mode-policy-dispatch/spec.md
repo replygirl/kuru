@@ -15,8 +15,9 @@ validate every policy result against live topology, actual pending inputs,
 nonself active edges, canonical relationships, and eligible speaker rules
 before the corresponding event publication, mail enqueue, provider request, or
 state change. When the caller supplies a valid explicit target, the initial
-recipient set SHALL be exactly that target and Facing SHALL preserve its
-precedence; a policy result that redirects it SHALL be rejected.
+recipient set SHALL be exactly that target. The mode SHALL declare how that
+target and a live focus constrain subsequent speaker selection. Every choice
+MUST respect that declaration, the live roster and the eligible drafts.
 The runtime SHALL retain provider and tool execution, P6 permission evaluation,
 P7 accounting, budgets, cancellation, exact retry, persistence-before-
 publication, and equal-peer authority.
@@ -27,8 +28,8 @@ publication, and equal-peer authority.
   cold ties, peer delivery, relationships, and one-hop consultation in each of
   the four built-in modes
 - **THEN** normalized requests, recipients, contributions, speaker/reason,
-  limits, event sequence, and durable outcome match the pre-extraction golden
-  baseline, apart from approved earlier phase representations.
+  activation evidence, limits, event sequence and durable outcome match the
+  reviewed current-turn baseline for that mode.
 
 #### Scenario: Rejected peer policy edge
 
@@ -45,10 +46,15 @@ publication, and equal-peer authority.
 
 #### Scenario: A policy redirects an explicit target
 
-- **WHEN** a policy selects a different initial recipient or speaker for a
-  valid explicit target
+- **WHEN** a policy selects a different initial recipient for a valid
+  explicit target or violates its own declared speaker precedence
 - **THEN** the runtime refuses that selection before sending the targeted
   input to an unrelated actor.
+
+#### Scenario: A mode favors activation over focus
+
+- **WHEN** an automatic-first mode receives valid current evidence from a different eligible draft
+- **THEN** the runtime admits its declared choice and still validates the live actor before dispatch.
 
 ### Requirement: Mode dispatch policy seams are effective and bounded
 

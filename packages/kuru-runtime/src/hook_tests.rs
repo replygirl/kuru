@@ -307,7 +307,7 @@ fn timeout_hook() -> HookCommand {
     hook
 }
 
-fn retry_hook(first: &str, later: &str) -> HookCommand {
+pub(super) fn retry_hook(first: &str, later: &str) -> HookCommand {
     fake_hook(
         &format!(
             "cat >/dev/null; if test -e attempted; then printf '%s' '{later}'; else : > attempted; printf '%s' '{first}'; fi"

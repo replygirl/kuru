@@ -4,6 +4,7 @@
 //! They do not describe clinical treatment or establish machine consciousness.
 
 mod accounting;
+mod activation;
 mod config;
 mod context;
 mod framework;
@@ -16,6 +17,10 @@ mod types;
 pub use accounting::{
     InvocationOutcome, InvocationStart, InvocationUsage, MoneyEstimate, SessionUsage,
     UnappliedPriceTerm, UsageCompleteness, UsageObservation, UsagePhase,
+};
+pub use activation::{
+    ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, PriorActivation,
+    SilentChoice, SpeakerPassing,
 };
 pub use config::{
     AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ClaimDigest, Config,

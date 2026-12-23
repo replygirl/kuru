@@ -87,19 +87,28 @@ published profile, including after mode changes and reconciliation. The four
 existing modes retain their behavior and namespace layout; the policy boundary
 adds no mode or user control.
 
-Speaker selection preserves stronger runtime evidence before consulting a
-framework's authored order. An explicit caller target wins first, followed by an
-existing active runtime focus. Otherwise the greatest activation narrows the
-eligible candidates; if the previous completed speaker remains in an equal
-maximum, that continuity wins. Only a remaining tie consults the built-in order.
-The first eligible authored identity is Self for IFS, Connection for polyvagal,
-Desire for Freudian and Continuity for Jungian, with missing or ineligible
-identities skipped in favor of the next authored member. The selection event
-records `mode-authored-order`. If none of the tied eligible candidates belongs to
-the built-in authored list, including a dream-only tie, stable ID order decides
-and the event records `stable-id-order`. These are deterministic tie-break
-reasons for the current turn; they grant no identity authority or supervisory
-role over its peers.
+The runtime collects accepted activation reports during the current turn.
+A built-in profile honors an explicit target first and a live focus second.
+Otherwise the highest current activation among eligible contributors decides.
+A reported zero counts as evidence. A missing report contributes no score.
+Ties at the maximum favor the previous completed speaker when still tied.
+Remaining ties and turns without reports follow authored order, then stable ID
+order for unlisted peers. The first authored identities are Self for IFS,
+Connection for polyvagal, Desire for Freudian and Continuity for Jungian.
+
+A profile can also assign weight to a draft, change the priority of focus and
+target, or let a new report move the voice before the next speaking request.
+A handoff repeats the selection hook and builds fresh private inputs for the
+next actor under the same turn budget. Built-ins keep one speaker per turn.
+If a profile enables carryover, only a current signal can draw on the last raw
+value from a completed turn in the same session and mode. Its weight decreases
+linearly with completed turns. A fork starts without this history.
+
+Each choice emits one `speaker-selection` event. For a measured selection,
+the wire `detail` string encodes a JSON object with `reason` and the numeric
+`activation`. An unmeasured choice retains the plain reason. Neither form
+contains the report note. The settled turn and session identify the final
+speaker.
 
 ## Peer and relationship state
 

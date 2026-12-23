@@ -36,6 +36,7 @@ use crate::{
 type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
 mod a2a_lifetime;
+mod activation;
 mod batch_outcomes;
 mod metrics;
 mod tool_results;

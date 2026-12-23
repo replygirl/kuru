@@ -156,6 +156,7 @@ pub struct ModeProfile {
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
+    pub activation: crate::ActivationPolicy,
     pub visibility: Arc<dyn VisibilityPolicy>,
     pub memory: Arc<dyn MemoryPolicy>,
 }
@@ -168,6 +169,7 @@ impl ModeProfile {
             peering: Arc::new(ReferencePeering),
             flow: Arc::new(ReferenceFlow),
             facing: Arc::new(ReferenceFacing),
+            activation: crate::ActivationPolicy::default(),
             visibility: Arc::new(ReferenceVisibility),
             memory: Arc::new(ReferenceMemory),
         };
@@ -178,6 +180,7 @@ impl ModeProfile {
     }
 
     pub fn validate(&self, max_parts: usize) -> Result<()> {
+        self.activation.validate()?;
         let seeds = self.roles.seeds();
         ensure!(
             !seeds.is_empty() && seeds.len() <= max_parts,
@@ -529,24 +532,17 @@ impl FacingPolicy for ReferenceFacing {
         let maximum = input
             .drafts
             .iter()
-            .map(|id| input.activation.get(id).copied().unwrap_or(0.0))
-            .max_by(f64::total_cmp)
-            .ok_or_else(|| anyhow::anyhow!("no successful deliberating peers"))?;
+            .filter_map(|id| input.activation.get(id).copied())
+            .max_by(f64::total_cmp);
         let tied = input
             .drafts
             .iter()
-            .filter(|id| {
-                input
-                    .activation
-                    .get(*id)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .total_cmp(&maximum)
-                    .is_eq()
-            })
+            .filter(|id| input.activation.get(*id).copied() == maximum)
             .collect::<Vec<_>>();
-        if tied.len() > 1 {
+        ensure!(!tied.is_empty(), "no successful deliberating peers");
+        if tied.len() > 1 || maximum.is_none() {
             if let Some(previous) = input.previous_completed
+                && maximum.is_some()
                 && tied.iter().any(|id| id.as_str() == previous)
             {
                 return Ok(FacingDecision {
@@ -563,7 +559,7 @@ impl FacingPolicy for ReferenceFacing {
         }
         Ok(FacingDecision {
             speaker: (*tied[0]).clone(),
-            reason: if tied.len() > 1 {
+            reason: if tied.len() > 1 || maximum.is_none() {
                 "stable-id-order"
             } else {
                 "maximum-activation"

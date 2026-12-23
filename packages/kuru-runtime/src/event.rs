@@ -301,6 +301,7 @@ pub enum Event {
     SpeakerSelection {
         actor: String,
         reason: String,
+        activation: Option<f64>,
     },
     Speaker {
         actor: String,
@@ -486,10 +487,21 @@ impl Event {
                 actor,
                 detail: project_detail(detail),
             },
-            Self::SpeakerSelection { reason, .. } => Self::SpeakerSelection {
-                actor,
-                reason: project_detail(reason),
-            },
+            Self::SpeakerSelection {
+                reason, activation, ..
+            } => {
+                if activation.is_some_and(|level| !(0.0..=1.0).contains(&level)) {
+                    return Self::Withheld {
+                        kind: "speaker-selection".into(),
+                        actor,
+                    };
+                }
+                Self::SpeakerSelection {
+                    actor,
+                    reason: project_detail(reason),
+                    activation,
+                }
+            }
             Self::Speaker { identity_kind, .. } => Self::Speaker {
                 actor,
                 identity_kind: project_detail(identity_kind),
@@ -590,6 +602,7 @@ impl Event {
             "speaker-selection" => Self::SpeakerSelection {
                 actor,
                 reason: detail,
+                activation: None,
             },
             "speaker" => Self::Speaker {
                 actor,
@@ -634,6 +647,23 @@ impl Event {
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
             "input-added" => Self::InputAdded { actor, detail },
+            "speaker-selection" if detail.trim_start().starts_with('{') => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Selection {
+                    reason: String,
+                    activation: f64,
+                }
+                serde_json::from_str::<Selection>(&detail)
+                    .ok()
+                    .filter(|value| !value.reason.trim().is_empty())
+                    .map(|value| Self::SpeakerSelection {
+                        actor: actor.clone(),
+                        reason: value.reason,
+                        activation: Some(value.activation),
+                    })
+                    .unwrap_or_else(|| Self::Withheld { kind, actor })
+            }
             "actor-lifecycle" => serde_json::from_str::<ActorNotice>(&detail)
                 .map(|notice| Self::ActorLifecycle {
                     actor: actor.clone(),
@@ -699,7 +729,16 @@ impl Serialize for Event {
         WireEvent {
             kind: self.kind().into(),
             actor: self.actor().into(),
-            detail: self.detail(),
+            // The human-readable detail accessor stays a reason. Structured
+            // selection evidence travels inside the existing three-key wire record.
+            detail: match self {
+                Self::SpeakerSelection {
+                    reason,
+                    activation: Some(level),
+                    ..
+                } => wire_json(&json!({"reason":reason, "activation":level})),
+                _ => self.detail(),
+            },
         }
         .serialize(serializer)
     }
@@ -865,10 +904,44 @@ mod tests {
     }
 
     #[test]
+    fn speaker_evidence_preserves_a_real_zero_and_reads_legacy_choices() {
+        let selection = |detail| json!({"kind":"speaker-selection","actor":"part","detail":detail});
+        let old = selection("caller-target".to_owned());
+        assert!(matches!(
+            serde_json::from_value::<Event>(old).unwrap(),
+            Event::SpeakerSelection {
+                activation: None,
+                ..
+            }
+        ));
+        let record = selection(json!({"reason":"maximum-activation","activation":0.0}).to_string());
+        let event: Event = serde_json::from_value(record.clone()).unwrap();
+        assert!(matches!(
+            event,
+            Event::SpeakerSelection {
+                activation: Some(0.0),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&event).unwrap(), record);
+        for bad in [
+            json!({"reason":"winner","activation":2}),
+            json!({"reason":"winner","activation":0.3,"note":"private"}),
+            json!({"activation":0.1}),
+        ] {
+            assert!(matches!(
+                serde_json::from_value::<Event>(selection(bad.to_string())).unwrap(),
+                Event::Withheld { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn wire_adapter_stays_a_three_key_object() {
         let event = Event::SpeakerSelection {
             actor: "part".into(),
             reason: "caller-target".into(),
+            activation: None,
         }
         .projected();
         let wire = serde_json::to_value(event).unwrap();
