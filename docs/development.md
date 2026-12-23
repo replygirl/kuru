@@ -133,11 +133,13 @@ for matching double-quoted strings from the expanded declaration,
 including deleted labels and neighboring entries that can change search
 results. It compares whole, unescaped strings of at least five bytes
 containing a space or slash. Constructed strings can escape this check.
-For a literal match result such as `=> "busy"` in an edited function,
-the selector also accepts whole status fields of four or more bytes. For
-example, a test expecting `"busy · project"` can observe a change to the
-row layout. Punctuation surrounded by spaces separates fields. Shared
-labels can match more than one test.
+For a literal match result such as `=> "busy"` or an inline choice like
+`if n == 1 { "item" } else { "items" }` in an edited function, the selector
+also recognizes whole status fields of four or more bytes. A test can
+expect `"busy · project"` or `"12 items"`. Punctuation surrounded by spaces
+separates fields. Inline alternatives only match after a decimal count.
+Direct calls to same-file helpers with these counts also qualify, even when
+other files reuse a helper name. Multiline choices and prose can escape detection.
 
 For JSON-RPC fixtures the selector compares quoted identifiers in added
 and removed Rust lines with literal `"method": "items/read"` fields in
