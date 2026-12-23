@@ -1776,10 +1776,15 @@ esac
                     std::env::var("PATH").unwrap()
                 ),
             );
-        let result =
-            command::bounded_output(&mut command, launch_budget::until_job_deadline(), 65536)
-                .await
-                .unwrap();
+        // The fixture invokes the process driver at many await points. Keep
+        // its bounded capture buffers off the default test thread stack.
+        let result = Box::pin(command::bounded_output(
+            &mut command,
+            launch_budget::until_job_deadline(),
+            65536,
+        ))
+        .await
+        .unwrap();
         assert_eq!(result.status.code(), Some(expected), "{result:?}");
         String::from_utf8(result.stdout)
             .unwrap()
@@ -2018,6 +2023,45 @@ fn edited_case() { check(5); }
     assert_eq!(
         select_for(&before, &after, task, "ok", 0).await,
         [format!("run {task} -- -- render")]
+    );
+
+    // A direct use in one test can mask an omitted callback in an unchanged
+    // test. Follow both local and qualified function paths, even through helpers.
+    let callbacks = r##"pub fn decode(value: usize) -> Option<usize> { Some(value + 1) }
+fn run_batch() { values.iter().filter_map(decode); }
+#[test]
+fn direct_case() { decode(0); }
+#[test]
+fn batch_case() {
+    let script = r#"if ($run) {
+    work
+} else {
+    wait
+}"#;
+    run_batch();
+}
+#[test]
+fn unrelated_case() { let decode = 2; check(decode); }
+"##;
+    let upstream = r#"fn consume() { value.and_then(kuru_core::decode); }
+#[tokio::test]
+async fn inferred() { consume(); }
+#[test]
+fn local() { check(1); }
+"#;
+    repo.write(source, callbacks);
+    repo.write(consumer, upstream);
+    let before = tree().await;
+    repo.write(source, &callbacks.replace("value + 1", "value + 2"));
+    repo.write(consumer, &upstream.replace("check(1)", "check(2)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- batch_case direct_case")]
+    );
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- inferred local")]
     );
 
     // Some tests inspect the source tree as data. A fixture path alone
