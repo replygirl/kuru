@@ -18,7 +18,9 @@ env:
   KURU_MBX: "0"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: "0"
+  # Both debug settings participate in rust-cache's restore prefix.
+  # Match quality.yml and native-tests.yml before the read-only lookup.
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
   plan:

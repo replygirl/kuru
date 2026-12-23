@@ -68,6 +68,12 @@ scheduling only. The runner still computes the actual filters and fallbacks.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
 The required `ci-gate` checks the plan and every worker on every host.
 
+PR jobs read Cargo caches from the Linux lint job and the native installation
+jobs on macOS and Windows. Keep both Cargo debug settings in sync across these
+workflows. The cache key includes them even when only one profile is built.
+A PR never saves to those caches. Each runner prepares its own private Dolt
+bundle directory.
+
 For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
 filters to the ordinary package task. The selector identifies edited
 `#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
