@@ -122,15 +122,18 @@ call reaching the runtime carries a name, a call ID and complete arguments: one
 whose name or call ID was never announced, or whose arguments never settled as
 valid JSON, fails the turn instead of dispatching.
 
-Kuru sets no total time limit on a progressing model stream or inbound A2A
-turn. A Responses request has up to 600 seconds to start, including any retries
-and credential rotation. That deadline ends on successful response headers.
-Model catalog requests keep a separate 60-second deadline.
+Kuru sets no total time limit on a progressing model stream, catalog read,
+subscription canary or inbound A2A turn. Each Responses send waits up to
+600 seconds for headers. Catalog sends allow 60 seconds for headers and
+60 seconds between nonempty body chunks. Both routes keep size limits.
 
 The Responses reader fails after 300 seconds without a wire chunk. The runtime
 also fails a turn or context compaction model call after 300 seconds without a
 provider event, excluding time it spends handling the event, such as recording
-usage. Each event restarts that window. Kuru follows the default SSE idle
+usage. Before stream acceptance, response headers and nonempty diagnostic
+fragments show progress. An explicit scheduled retry moves the start of
+the next silence window to its wake time. During streaming, each forwarded
+event restarts the window. Kuru follows the default SSE idle
 timeout documented for OpenAI's own Responses client. The streaming protocol
 provides no guarantee about the interval between events.
 
@@ -147,18 +150,18 @@ summaries, including when a relationship is the speaker. Private deliberation,
 consultations, dreams, tool fragments and raw or encrypted reasoning do not
 appear there. Visible summaries are transient and are not newly saved for replay.
 
-Within the startup or catalog deadline, Kuru may retry an explicitly rejected provider
+Kuru may retry an explicitly rejected provider
 response only for HTTP 429, 500, or 503, with at most three provider sends and
 two delays. One operation makes at most four application HTTP sends in total,
 including at most one subscription credential rotation. Fallback delays use
 equal jitter in the ranges 250–500 milliseconds and then 500–1000 milliseconds. One
-`Retry-After` delta-seconds or canonical IMF-fixdate value may raise the delay,
-but never past 30 seconds for one delay, 60 seconds in aggregate, or the
-operation deadline. A valid value that does not fit those bounds prevents a
-retry instead of being clamped. API quota and billing responses remain terminal.
+`Retry-After` delta-seconds or canonical IMF-fixdate value can raise that
+delay. Kuru honors the minimum and remains cancellable. If the clock cannot
+represent the retry and following silence window, Kuru stops. API quota and
+billing responses remain terminal.
 
-For provider failures, Kuru reads at most 8 KiB of a failed HTTP body for up to
-two seconds, within the existing catalog or startup budget. Known API
+For provider failures, Kuru reads at most 8 KiB of a failed HTTP body and
+stops after two seconds without new bytes. Known API
 statuses and supported provider codes can produce a fixed diagnostic such as a
 model-access, quota, rate-limit, or service failure; unknown response details
 fall back to a fixed status or stream failure. After a response or stream is

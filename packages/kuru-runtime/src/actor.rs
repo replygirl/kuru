@@ -45,11 +45,9 @@ pub(crate) const MODEL_CALL: &str = "model call";
 /// Failure-message subject of a context compaction's model call.
 pub(crate) const COMPACTION_CALL: &str = "context compaction model call";
 
-/// Longest a model call may go without a provider event. It is the
-/// connector's stream silence budget, not a second number: on real wire
-/// silence both expire together, since the connector re-arms its read once a
-/// chunk's events are forwarded. This window restarts only on forwarded
-/// events, and it also bounds providers that have no stream idle bound.
+/// Longest a model call may go without progress. Before an accepted stream
+/// this excludes the connector's scheduled wait after an explicit rejection.
+/// During streaming only a forwarded event renews the actor's window.
 const NO_PROGRESS_WINDOW: Duration = STREAM_IDLE_TIMEOUT;
 
 /// None while a fallible observer owns the event. A provider waiting for
@@ -106,6 +104,16 @@ struct ProgressWindow<'a> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn request_progress(&mut self, retry_wait: Duration) {
+        let now = tokio::time::Instant::now();
+        let resume = now
+            .checked_add(retry_wait)
+            .filter(|wake| wake.checked_add(NO_PROGRESS_WINDOW).is_some())
+            .unwrap_or(now);
+        self.last_progress.set(Some(resume));
+        self.observer.request_progress(retry_wait);
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,

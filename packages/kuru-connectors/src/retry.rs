@@ -10,14 +10,11 @@ const MAX_APPLICATION_SENDS: u8 = 4;
 const MAX_PROVIDER_SENDS: u8 = 3;
 const MAX_REFRESH_SENDS: u8 = 2;
 const MAX_DELAYS: u8 = 2;
-const MAX_DELAY: Duration = Duration::from_secs(30);
-const MAX_TOTAL_DELAY: Duration = Duration::from_secs(60);
 const MAX_RETRY_AFTER_BYTES: usize = 128;
 
 #[derive(Clone)]
 pub(crate) struct OperationBudget {
     shared: Arc<Mutex<State>>,
-    deadline: Instant,
 }
 
 struct State {
@@ -25,7 +22,6 @@ struct State {
     provider_sends: u8,
     refresh_sends: u8,
     delays: u8,
-    total_delay: Duration,
     rotation_used: bool,
     random: Option<u64>,
 }
@@ -42,10 +38,7 @@ pub(crate) enum RetryDecision {
 }
 
 impl OperationBudget {
-    pub(crate) fn new(timeout: Duration) -> Self {
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .unwrap_or_else(Instant::now);
+    pub(crate) fn new() -> Self {
         let mut bytes = [0_u8; 8];
         let random = getrandom::fill(&mut bytes)
             .ok()
@@ -56,11 +49,9 @@ impl OperationBudget {
                 provider_sends: 0,
                 refresh_sends: 0,
                 delays: 0,
-                total_delay: Duration::ZERO,
                 rotation_used: false,
                 random,
             })),
-            deadline,
         }
     }
 
@@ -70,8 +61,7 @@ impl OperationBudget {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         ensure!(
-            Instant::now() < self.deadline
-                && state.application_sends < MAX_APPLICATION_SENDS
+            state.application_sends < MAX_APPLICATION_SENDS
                 && state.provider_sends < MAX_PROVIDER_SENDS,
             "provider retry budget exhausted after {} provider attempts",
             state.provider_sends
@@ -95,17 +85,19 @@ impl OperationBudget {
             .unwrap_or_else(|error| error.into_inner());
         let remaining = MAX_APPLICATION_SENDS.saturating_sub(state.application_sends);
         ensure!(
-            Instant::now() < self.deadline && !state.rotation_used && remaining >= 2,
+            !state.rotation_used && remaining >= 2,
             "provider retry budget exhausted after {} provider attempts",
             state.provider_sends
         );
         state.rotation_used = true;
-        let auth_deadline = Instant::now()
+        // A rotating credential POST needs a still-valid dispatch grant.
+        // A provider's earlier pacing cannot spend or extend that grant.
+        let deadline = Instant::now()
             .checked_add(auth_timeout)
-            .unwrap_or(self.deadline);
+            .ok_or_else(|| anyhow::anyhow!("refresh allowance exceeds clock range"))?;
         Ok(RefreshAllowance {
             budget: self.clone(),
-            deadline: self.deadline.min(auth_deadline),
+            deadline,
         })
     }
 
@@ -136,25 +128,22 @@ impl OperationBudget {
             Some(RetryAfter::Invalid) | None => Duration::ZERO,
         };
         let delay = jitter.max(minimum);
-        let Some(total) = state.total_delay.checked_add(delay) else {
-            return RetryDecision::Exhausted;
-        };
-        if delay > MAX_DELAY
-            || total > MAX_TOTAL_DELAY
-            || Instant::now()
-                .checked_add(delay)
-                .is_none_or(|then| then >= self.deadline)
+        // Both the retry and the following actor silence window need a
+        // representable wake time. Never shorten the server's minimum.
+        if tokio::time::Instant::now()
+            .checked_add(delay)
+            .and_then(|then| then.checked_add(crate::STREAM_IDLE_TIMEOUT))
+            .is_none()
         {
             return RetryDecision::Exhausted;
         }
         state.delays += 1;
-        state.total_delay = total;
         RetryDecision::Delay(delay)
     }
 
     #[cfg(test)]
-    fn with_seed(timeout: Duration, seed: Option<u64>) -> Self {
-        let budget = Self::new(timeout);
+    fn with_seed(seed: Option<u64>) -> Self {
+        let budget = Self::new();
         budget
             .shared
             .lock()
@@ -330,13 +319,13 @@ mod tests {
     #[test]
     fn retry_delay_rejects_unfit_minimums_and_uses_bounded_fallback() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let budget = OperationBudget::with_seed(Duration::from_secs(10), Some(11));
+        let budget = OperationBudget::with_seed(Some(11));
         assert!(matches!(
             budget.retry_delay(Some(&HeaderValue::from_static("31")), now),
-            RetryDecision::Exhausted
+            RetryDecision::Delay(delay) if delay == Duration::from_secs(31)
         ));
 
-        let budget = OperationBudget::with_seed(Duration::from_secs(10), Some(11));
+        let budget = OperationBudget::with_seed(Some(11));
         assert!(matches!(
             budget.retry_delay(
                 Some(&HeaderValue::from_static("999999999999999999999999")),
@@ -345,7 +334,7 @@ mod tests {
             RetryDecision::Exhausted
         ));
 
-        let budget = OperationBudget::with_seed(Duration::from_secs(10), Some(11));
+        let budget = OperationBudget::with_seed(Some(11));
         assert!(matches!(
             budget.retry_delay(Some(&HeaderValue::from_static("invalid")), now),
             RetryDecision::Delay(value)
@@ -361,31 +350,30 @@ mod tests {
             RetryDecision::Exhausted
         ));
 
-        let budget = OperationBudget::with_seed(Duration::from_millis(100), Some(11));
+        let budget = OperationBudget::with_seed(Some(11));
         assert!(matches!(
-            budget.retry_delay(None, now),
+            budget.retry_delay(Some(&HeaderValue::from_static("18446744073709551615")), now),
             RetryDecision::Exhausted
         ));
     }
 
     #[test]
-    fn retry_after_uses_two_exact_thirty_second_delays_then_exhausts() {
+    fn retry_after_uses_two_exact_long_delays_then_exhausts() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let budget = OperationBudget::with_seed(Duration::from_secs(300), Some(11));
-        let retry_after = HeaderValue::from_static("30");
+        let budget = OperationBudget::with_seed(Some(11));
+        let retry_after = HeaderValue::from_static("700");
 
         let first = match budget.retry_delay(Some(&retry_after), now) {
             RetryDecision::Delay(delay) => delay,
-            RetryDecision::Exhausted => panic!("first 30-second minimum must fit"),
+            RetryDecision::Exhausted => panic!("first minimum must fit"),
         };
         let second = match budget.retry_delay(Some(&retry_after), now) {
             RetryDecision::Delay(delay) => delay,
-            RetryDecision::Exhausted => panic!("second 30-second minimum must fit"),
+            RetryDecision::Exhausted => panic!("second minimum must fit"),
         };
 
-        assert_eq!(first, Duration::from_secs(30));
-        assert_eq!(second, Duration::from_secs(30));
-        assert_eq!(first + second, Duration::from_secs(60));
+        assert_eq!(first, Duration::from_secs(700));
+        assert_eq!(second, Duration::from_secs(700));
         assert!(matches!(
             budget.retry_delay(Some(&retry_after), now),
             RetryDecision::Exhausted

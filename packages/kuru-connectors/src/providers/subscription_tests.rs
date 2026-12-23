@@ -1868,3 +1868,186 @@ async fn missing_content_type_still_rejects_malformed_and_truncated_streams() {
         assert!(!input.contains("partial-call"));
     }
 }
+
+// Wait for consumption, not a successful kernel write, before advancing the
+// simulated network idle clock. Parallel tests have independent receivers.
+tokio::task_local! {
+    static FRAGMENTS: mpsc::UnboundedSender<usize>;
+}
+
+pub(super) fn observed_fragment(size: usize) {
+    let _ = FRAGMENTS.try_with(|observer| observer.send(size));
+}
+
+async fn shift_time(gap: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(gap).await;
+    tokio::time::resume();
+}
+
+async fn response_socket(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    tokio::time::timeout(crate::IO_TIMEOUT, async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_request(&mut socket).await;
+        socket
+    })
+    .await
+    .expect("missing complete HTTP request")
+}
+
+async fn slow_json(
+    listener: &tokio::net::TcpListener,
+    mut observed: mpsc::UnboundedReceiver<usize>,
+    status: &str,
+    body: &str,
+    idle: Duration,
+    stall: bool,
+) {
+    use tokio::io::AsyncWriteExt;
+    let mut socket = response_socket(listener).await;
+    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+    let mut written = 0;
+    for part in body.as_bytes().chunks(body.len().div_ceil(4)) {
+        socket
+            .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+            .await
+            .unwrap();
+        socket.write_all(part).await.unwrap();
+        socket.write_all(b"\r\n").await.unwrap();
+        written += part.len();
+        tokio::time::timeout(crate::IO_TIMEOUT, async {
+            while observed.recv().await.expect("response dropped") < written {}
+        })
+        .await
+        .expect("no body read");
+        if stall {
+            shift_time(idle + Duration::from_secs(1)).await;
+            assert_closed(&mut socket).await;
+            return;
+        }
+        shift_time(idle * 3 / 4).await;
+    }
+    socket.write_all(b"0\r\n\r\n").await.unwrap();
+}
+
+async fn answer_ok(listener: &tokio::net::TcpListener) {
+    use tokio::io::AsyncWriteExt;
+    let mut socket = response_socket(listener).await;
+    let body = message("OK").body;
+    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn canary_allows_a_catalog_advancing_past_the_former_total_but_reports_a_stall() {
+    for stall in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (_, manager, _directory) = subscription_at(&url).await;
+        let (ticks, observed) = mpsc::unbounded_channel();
+        let server = async {
+            slow_json(
+                &listener,
+                observed,
+                "200 OK",
+                r#"{"models":[{"slug":"gpt-5.6-sol"}]}"#,
+                crate::IO_TIMEOUT,
+                stall,
+            )
+            .await;
+            if !stall {
+                answer_ok(&listener).await;
+            }
+        };
+        let started = tokio::time::Instant::now();
+        let (report, ()) = tokio::join!(
+            FRAGMENTS.scope(
+                ticks,
+                canary::with_manager(manager, "gpt-5.6-sol", Some(&url))
+            ),
+            server
+        );
+        if stall {
+            assert_eq!(report.state, crate::CanaryState::Unverified);
+            assert_eq!(report.observed, [crate::CanaryStage::Credentials]);
+        } else {
+            assert_eq!(report.state, crate::CanaryState::Verified, "{report:?}");
+            assert!(started.elapsed() > Duration::from_secs(90));
+        }
+    }
+}
+
+#[tokio::test]
+async fn progressing_quota_diagnostic_remains_terminal_and_private() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let provider = ResponsesProvider::new(&url, "").unwrap();
+    let (ticks, observed) = mpsc::unbounded_channel();
+    let server = async move {
+        slow_json(
+            &listener,
+            observed,
+            "429 Too Many Requests",
+            r#"{"error":{"code":"insufficient_quota","message":"private-sentinel"}}"#,
+            diagnostics::DIAGNOSTIC_TIMEOUT,
+            false,
+        )
+        .await;
+        // A replay would now get a transport failure, never another 429.
+        drop(listener);
+    };
+    let (result, ()) = tokio::join!(FRAGMENTS.scope(ticks, provider.complete(request())), server);
+    let failure = format!("{:#}", result.unwrap_err());
+    assert!(failure.contains("quota or billing"), "{failure}");
+    assert!(!failure.contains("private-sentinel"));
+}
+
+struct DelaySink(mpsc::UnboundedSender<Duration>);
+
+impl ProviderSink for DelaySink {
+    fn request_progress(&mut self, wait: Duration) {
+        if !wait.is_zero() {
+            self.0.send(wait).unwrap();
+        }
+    }
+
+    fn emit<'a>(
+        &'a mut self,
+        _: ProviderEvent,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn explicit_retry_after_can_outlast_stream_idle_and_is_observable_before_sleep() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let provider = ResponsesProvider::new(&url, "").unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut sink = DelaySink(tx);
+    let server = async {
+        let mut socket = response_socket(&listener).await;
+        socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 700\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        drop(socket);
+        let wait = tokio::time::timeout(crate::IO_TIMEOUT, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(wait, Duration::from_secs(700));
+        // Poll the connection once with virtual time still a second short.
+        // No real scheduling delay can move the timer past that boundary.
+        tokio::time::pause();
+        tokio::time::advance(wait - Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        answer_ok(&listener).await;
+    };
+    let (completion, ()) = tokio::join!(
+        collect_completion(&provider, request(), Some(&mut sink)),
+        server
+    );
+    assert_eq!(completion.unwrap().text_projection(), "OK");
+}

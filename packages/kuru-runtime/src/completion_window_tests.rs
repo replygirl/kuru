@@ -183,6 +183,80 @@ async fn accounting_wait_does_not_consume_provider_silence_or_mask_an_accounting
     .await
 }
 
+struct DeferredRetry {
+    replayed: std::sync::atomic::AtomicBool,
+    answer: bool,
+}
+
+#[async_trait]
+impl Provider for DeferredRetry {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+
+    async fn stream(&self, _: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        let wait = STREAM_IDLE_TIMEOUT * 3;
+        sink.request_progress(wait);
+        tokio::time::sleep(wait).await;
+        self.replayed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.answer {
+            sink.emit(completed()).await
+        } else {
+            std::future::pending().await
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_pacing_excludes_only_the_scheduled_delay_and_cancellation_stops_replay() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    kuru_memory::test_support::closing(async {
+        for call in CALLS {
+            let mut provider = DeferredRetry {
+                replayed: AtomicBool::new(false),
+                answer: true,
+            };
+            let mut observer = Recording::default();
+            let cancellation = crate::CancellationToken::new();
+            let run = cancellation.wait(bounded_completion(
+                &provider,
+                request(),
+                &mut observer,
+                call,
+            ));
+            let cancel = async {
+                tokio::time::sleep(STREAM_IDLE_TIMEOUT * 2).await;
+                cancellation.cancel();
+            };
+            let (stopped, ()) = tokio::join!(run, cancel);
+            assert!(crate::turn_was_cancelled(&stopped.unwrap_err()));
+            assert!(observer.0.is_empty());
+            assert!(!provider.replayed.load(Ordering::SeqCst));
+
+            let start = Instant::now();
+            let completion = bounded_completion(&provider, request(), &mut observer, call)
+                .await
+                .unwrap();
+            assert_eq!(completion.text_projection(), "answer");
+            assert!(provider.replayed.load(Ordering::SeqCst));
+            assert_eq!(start.elapsed(), STREAM_IDLE_TIMEOUT * 3);
+            assert_eq!(observer.0, [completed()]);
+
+            provider.answer = false;
+            let start = Instant::now();
+            let failure = bounded_completion(&provider, request(), &mut observer, call)
+                .await
+                .unwrap_err();
+            assert!(failure.is::<ProviderSilence>());
+            assert_eq!(start.elapsed(), STREAM_IDLE_TIMEOUT * 4);
+            assert_eq!(observer.0, [completed()]);
+        }
+    })
+    .await
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stream_delivering_deltas_past_the_previous_flat_bound_completes() {
     kuru_memory::test_support::closing(async {

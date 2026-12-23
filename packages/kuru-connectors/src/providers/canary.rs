@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use anyhow::Result;
 use kuru_core::{CompletionRequest, ContentBlock, Message};
@@ -7,8 +7,6 @@ use serde::Serialize;
 use crate::{AuthManager, CompatibilityCode, ConnectorIncompatibility, incompatibility};
 
 use super::{Provider, ResponsesProvider};
-
-const CANARY_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -152,7 +150,7 @@ pub(super) async fn with_manager(
     test_endpoint: Option<&str>,
 ) -> CanaryReport {
     let mut observed = Vec::new();
-    let result = tokio::time::timeout(CANARY_TIMEOUT, async {
+    let result = async {
         let initial = manager
             .credentials_snapshot()
             .await
@@ -207,18 +205,17 @@ pub(super) async fn with_manager(
             return Err(Failure::Unverified("empty_completion"));
         }
         Ok::<(), Failure>(())
-    })
+    }
     .await;
 
     let (state, reason, incompatible) = match result {
-        Ok(Ok(())) => (CanaryState::Verified, None, None),
-        Ok(Err(Failure::Incompatible(code))) => (
+        Ok(()) => (CanaryState::Verified, None, None),
+        Err(Failure::Incompatible(code)) => (
             CanaryState::Incompatible,
             Some("completed_incompatibility"),
             Some(code),
         ),
-        Ok(Err(Failure::Unverified(reason))) => (CanaryState::Unverified, Some(reason), None),
-        Err(_) => (CanaryState::Unverified, Some("deadline_exceeded"), None),
+        Err(Failure::Unverified(reason)) => (CanaryState::Unverified, Some(reason), None),
     };
     report(state, reason, incompatible, observed)
 }

@@ -224,7 +224,7 @@ impl AuthManager {
             .context("ChatGPT is not authenticated; run kuru login")?;
         let credentials = session.credentials();
         if session.refresh_pending || session.expires_at <= now()?.saturating_add(REFRESH_SKEW) {
-            let budget = OperationBudget::new(self.inner.http_timeout);
+            let budget = OperationBudget::new();
             let allowance = budget.begin_rotation(self.inner.http_timeout)?;
             self.refresh_with_allowance(&credentials, allowance).await
         } else {
@@ -279,7 +279,7 @@ impl AuthManager {
         &self,
         observed: &RequestCredentials,
     ) -> Result<RequestCredentials> {
-        let budget = OperationBudget::new(self.inner.http_timeout);
+        let budget = OperationBudget::new();
         let allowance = budget.begin_rotation(self.inner.http_timeout)?;
         self.refresh_with_allowance(observed, allowance).await
     }

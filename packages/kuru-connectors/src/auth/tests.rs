@@ -713,7 +713,7 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
         record.revision = random(32).unwrap();
         lease.write(&record).unwrap();
     }
-    let budget = OperationBudget::new(Duration::from_secs(5));
+    let budget = OperationBudget::new();
     let current = fixture
         .manager
         .resolve_for_operation(&observed, &budget)
@@ -724,7 +724,7 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
     assert_eq!(fixture.count(), 0);
     assert!(budget.begin_rotation(Duration::from_secs(5)).is_err());
 
-    let next_budget = OperationBudget::new(Duration::from_secs(5));
+    let next_budget = OperationBudget::new();
     let next_start = fixture.manager.credentials_snapshot().await.unwrap();
     assert_eq!(
         fixture
@@ -1077,7 +1077,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
     fixture.seed().await;
     let original = fixture.bytes();
     let observed = fixture.manager.credentials_snapshot().await.unwrap();
-    let budget = OperationBudget::new(Duration::from_secs(5));
+    let budget = OperationBudget::new();
     let expired = budget.begin_rotation(Duration::ZERO).unwrap();
     assert!(
         fixture
@@ -1103,7 +1103,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
         .unwrap();
     let before = manager.inner.store.read().unwrap().unwrap();
     let observed = manager.credentials_snapshot().await.unwrap();
-    let budget = OperationBudget::new(Duration::from_secs(15));
+    let budget = OperationBudget::new();
     let allowance = budget.begin_rotation(Duration::from_secs(10)).unwrap();
     let mut refresh = {
         let manager = manager.clone();
