@@ -12,6 +12,9 @@ The runtime schedules those calls and enforces limits on rounds, tools, and conc
 | Part memory         | A part's private history          | That part                                    |
 | Relationship memory | The history of a particular group | That relationship and its authorized members |
 
+If Kuru cannot open a store, [look up the memory symptom](../guide/troubleshooting#project-memory)
+before changing any files.
+
 Joining a relationship does not merge the members' private memories. One part's private history is not silently concatenated into another part's prompt.
 
 You can inspect identities with `/parts` and their stored conversation history
