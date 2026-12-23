@@ -292,6 +292,7 @@ mod tests {
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         {
@@ -355,6 +356,7 @@ mod tests {
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         let turns = (0..ROWS)

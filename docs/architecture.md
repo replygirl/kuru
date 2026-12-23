@@ -41,30 +41,55 @@ Stable IDs identify parts. Switching a mode selects a different topology;
 provider/model/effort are independent configuration choices. Adding a framework
 belongs in `kuru-core`, keeping provider code unchanged.
 
-Core defines each built-in mode as a validated reference profile with six
-separable, pure decision components: roles (seeds and coverage), peering
-(eligible edges and relationships), flow (recipients and contribution envelopes),
-facing (speaker choice), visibility (admitted context sources), and memory
-(namespace keys and dream consolidation plan). These components return decisions;
-the runtime still checks live identities and isolation, enforces budgets and tool
-permissions, owns candidate memory, and performs every provider or tool call.
-The engine consumes roles, peering, flow and facing at their execution boundaries:
-roles supply fresh members and required-role checks; peering admits direct
-messages and relationship proposals; flow selects pending recipients,
-consultations and shared drafts; facing chooses the speaking identity. The
-runtime validates those decisions against live identities, actual pending input
-and the caller's target before acting. Selecting a peer grants no extra tool
-authority. A mode change publishes its profile together with the configuration,
+A mode starts as a [declaration of independent statements](../packages/kuru-core/README.md#mode-statements).
+Resolution records the source of each omitted choice and checks all supplied
+choices together before activation. The runtime exposes the complete account
+for inspection. Only known default and departure names enter a `mode-policy`
+event. Sources, disputes and explanations never enter provider requests.
+Explicitly stated built-ins with no departures have no notice.
+
+Core defines a validated reference profile for each built-in mode. Roles
+supply seeds and coverage rules. Peering admits direct messages and
+relationships. Flow selects recipients for deliberation and consultation.
+Facing chooses the speaking identity. Visibility admits context sources.
+Memory selects namespaces and plans consolidation. Work and activation are
+independent declarations in the profile.
+
+The runtime validates these decisions against live identities, actual pending
+input and the caller's target before acting. It owns candidate memory, enforces
+permissions and budgets, and performs every provider and tool call. A mode
+change publishes its profile together with the configuration,
 session and selected topology after the mode checkpoint settles and an absent
 destination membership is initialized. A refused checkpoint leaves membership
 and the selected live mode unchanged.
 
-Visibility selects an actor's optional context before any of those sources are
-read and gates peer delivery alongside peering. The selected sources feed the
-same request-fit estimate used before inference. Current input, required tool
-receipts and native continuation remain mandatory; omitting older context does
-not delete it. Relationship actors use their own private namespace and explicitly
-shared contributions.
+For each request the runtime asks the validated profile for an opaque
+`NamespaceGrant`. The engine and the receiving actor check the project, session,
+memory view, identity, namespace, phase and completed-turn count. The actor gets
+an `ActorMemory` bound to those coordinates. Its methods derive private history,
+notes, same-actor summaries and tool checkpoints from the grant. Relationship
+actors have their own private memory. A shared store has a separate namespace
+and explicit readers and writers. Only writers see it as a `remember` destination.
+
+Visibility rules can withdraw access for an interval of completed turns.
+Withheld input stays out of the read, the request and its fit estimate. Automatic
+and manual compaction both require authority over the actor's own history.
+Current input, required receipts and native continuation remain mandatory.
+Withdrawal affects future access and preserves the original rows and information
+already received. It cannot scrub facts a peer includes in authorized prose.
+
+Peer knowledge filters the roster, relationship members and name, ID and role
+lookups before matching. A hidden peer gets the same refusal as an unknown name.
+Delivery decisions separately govern mail, consultation replies and shared
+drafts. The recipient can receive an unattributed message while Kuru retains the
+actual sender. Human-only visibility events record the actor, source kind and
+rule. No event is injected into the conversation.
+
+These capabilities govern actor requests inside the runtime. The trusted memory
+service still validates its normal calls. People can inspect private histories
+and notes, and the storage-level read-only account can still read across
+namespaces. Actors receive no database credentials. Tool, filesystem and
+shell permissions remain independent.
 
 The request builder puts common Kuru rules and reviewed project instructions
 before the speaking actor's identity, phase and changing public transcript.
@@ -83,11 +108,111 @@ cache-hit claim.
 Memory selects checked identity namespaces, transcript and state keys, and each
 dream's consolidation plan. The runtime validates those paths against the actual
 project and identity before use. Actor tasks follow the namespace of the
-published profile, including after mode changes and reconciliation. The four
-existing modes retain their behavior and namespace layout; the policy boundary
-adds no mode or user control.
+published profile, including after mode changes and reconciliation.
 
-Speaker selection preserves stronger runtime evidence before consulting a
+## How work moves
+
+Built-ins deliberate, select a speaker and answer. A profile can also choose
+directly among eligible recipients without generating drafts. Every built-in
+part can propose permitted workspace and MCP operations during deliberation,
+while working for a peer or while speaking. A profile may turn workspace
+participation off for everyone. The declaration cannot name an exclusive
+tool holder or a supervisor. Configured outbound `a2a_send` remains a separate
+speaking-phase operation.
+
+The runtime captures the tool catalog once per turn. It settles proposals
+from a parallel round in stable actor and call order. Calls share permission
+checks, hooks, instruction review, cancellation and the turn's tool count.
+Independent reads may run together. Mutations run serially. A new path-specific
+instruction invalidates outstanding proposals from the earlier view across
+the entire round. Each affected part can replan with the new instructions.
+
+`peer_send` delivers a message during deliberation or requests one advisory
+response while acting. `peer_work` asks an active part to perform an explicit
+task. That part can act and ask another part for work. Each transfer and tool
+call consumes a slot from the same turn allowance. The runtime suspends
+continuations as data, releases provider permits and finishes each job's
+nested tasks in call order before resuming it. Even a cycle can make progress
+at concurrency one.
+
+Built-ins return results to the requester. A profile can instead deliver them
+to the selected speaker. A change of speaker leaves requester-only mail in
+the requester's private history. Built-ins give the speaker its own draft or
+a relationship its members' contributions. A profile may omit drafts or
+include all authorized contributions after notifying contributors. Every
+transfer identifies the sender. A `peer-work` event and the completed journal
+retain sender, recipient and movement. Tasks, results and advisory replies
+also carry the shared action number. These records omit the bodies.
+
+Workers outside the pool are unavailable. Profile validation refuses
+`work.handoffs` declarations requesting workers alone or weighted alongside
+peers. Background result and takeover choices default to the initiator and
+confer no process authority.
+
+## Speaker selection
+
+The runtime collects accepted activation reports during the current turn.
+A built-in profile honors an explicit target first and a live focus second.
+Otherwise the highest current activation among eligible contributors decides.
+A reported zero counts as evidence. A missing report contributes no score.
+Ties at the maximum favor the previous completed speaker when still tied.
+Remaining ties and turns without reports follow authored order, then stable ID
+order for unlisted peers. The first authored identities are Self for IFS,
+Connection for polyvagal, Desire for Freudian and Continuity for Jungian.
+
+A profile can also assign weight to a draft, change the priority of focus and
+target, or let a new report move the voice before the next speaking request.
+A handoff repeats the selection hook and builds fresh private inputs for the
+next actor under the same turn budget. Built-ins keep one speaker per turn.
+If a profile enables carryover, only a current signal can draw on the last raw
+value from a completed turn in the same session and mode. Its weight decreases
+linearly with completed turns. A fork starts without this history.
+
+Eligibility and selection are separate. Peer choice ranks the eligible pool.
+Continuity may keep a previous completed speaker within a declared margin
+of the fresh lead, provided its current score is positive. A designated
+voice can be named by roster ID or role. An unavailable voice or a failed
+required draft must use its declared fallback or fail the turn. A voice
+that the flow never asked to draft can still speak. It receives only its
+authorized sources and contributions, under the ordinary tool rules. A
+custom policy passes the same checks. See the
+[facing contract](../packages/kuru-core/README.md#who-can-speak).
+
+Each dispatch emits one `speaker-selection` event after the selection hook.
+A stop produces the live hook observation alone. Interrupted turns have
+no completed trace to replay. The wire keys stay `kind`, `actor`, `detail`.
+The detail string encodes a private reason, nullable numeric activation
+and `evidence` with the public dynamic, rule and optional fallback cause.
+It excludes report notes. Older plain reasons and measured choices replay
+with the dynamic unrecorded. Completed turns retain these events, and the
+session remembers only the final completed speaker for future selection.
+
+`DeclaredMemory` can specify the participant order, prompt, descriptive phase
+and proposal ceiling. Static validation comes before candidate creation. The
+runtime then checks the effective plan against the active parts on that
+candidate before any inference or write. A phase description cannot change the
+typed Dream phase or its accounting, tools and permissions.
+
+Development tracks are optional. A track for the mode, a theme, a part or a
+relationship can advance one step per dream. Each step tests a completed-turn
+threshold, elapsed seconds since the preceding recorded dream, or a declared
+finding from one part in this session. Each profile allows up to 255 steps in
+total so finding checks fit one bounded state batch. Only one track can select
+a different plan. The selected step's plan applies while that stage is current.
+
+Only named authors see `record_finding` and only their declared codes are
+accepted. The runtime checks project, mode, session, author and code before
+passing a finding to the evaluator. It records the observations on the
+candidate. A finding made during a dream can affect the next dream. Rules
+receive no history, state report prose or store handles.
+
+Promotion publishes stages alongside the rest of the candidate. Visibility
+can consider the stored stages when choosing context sources, subject to the
+same grant checks. Undo compensates the latest dream that changed stages or
+membership, restoring both in one revision and leaving summaries, notes and
+later conversations in place. The reference profiles declare no tracks.
+
+Built-in speaker selection preserves stronger runtime evidence before consulting a
 framework's authored order. An explicit caller target wins first, followed by an
 existing active runtime focus. Otherwise the greatest activation narrows the
 eligible candidates; if the previous completed speaker remains in an equal
@@ -134,8 +259,27 @@ Protection, polarization and alliance relationships contain two to four
 unique active members. Canonical relationship IDs are independent of member
 ordering. A relationship can become the speaking identity and retain its own
 history after it stops speaking. Nonmembers have no implicit access to that
-history. Being a member of a relationship does not merge the members' private
-memories.
+history. A relationship receives verified contributions from its members.
+Each draft must match its recorded sender and text before the normal
+visibility and anonymity rules apply. The request never combines the private
+histories or notes of the members.
+
+The peering policy declares an instruction, membership range and presentation
+per kind. A session can assign sides by proposal order and limit delivery in
+either direction. Address rules can narrow member traffic, traffic to or from
+outside parts, exchanges between outside parts and contact with the relationship
+actor. A consultation needs both request and reply routes. A refused sender
+receives a tool result. Neither side acquires authority over another part.
+
+A new proposal or explicit focus takes effect at its usual checkpoint.
+A framework can also engage or end an existing edge on a literal cue in the
+effective prompt or a fresh report by a member. An explicit part focus takes
+priority over these triggers. An end condition wins over a start for the same
+edge in one evaluation. Simultaneous starts select the lowest canonical ID.
+A match can supply a score to the existing facing decision. A newly selected
+relationship replaces the previous focus. The session saves those automatic
+changes and counts down the lifetime on completed turns. See the
+[policy contract](../packages/kuru-core/README.md) for the declaration.
 
 Dolt persists namespaces in versioned transactions. Project identity derives from a
 canonical path hash. Workspace file tools and automatic configuration and prompt discovery exclude

@@ -22,6 +22,8 @@ use serde_json::json;
 
 use crate::{Harness, RequestContext};
 
+mod grants;
+
 fn config() -> Config {
     Config {
         mode: Mode::Ifs,
@@ -857,6 +859,29 @@ async fn own_history_admits_only_typed_same_actor_cross_session_summaries() {
             current_cursor,
             "foreign continuity advanced the current session cursor"
         );
+
+        harness.profile.visibility = Arc::new(kuru_core::visibility::VisibilityRules {
+            withhold: vec![kuru_core::visibility::VisibilityRule {
+                id: "this-session".into(),
+                actor: Some(actor.clone()),
+                source: kuru_core::visibility::Source::CrossSessionSummaries {},
+                from_turn: 0,
+                until_turn: None,
+            }],
+        });
+        harness
+            .ask(
+                &actor,
+                vec![Message::text("user", "local only")],
+                "speak and act: local continuity",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let local = provider.requests.lock().unwrap().pop().unwrap().request;
+        let local = serde_json::to_string(&local.messages).unwrap();
+        assert!(local.contains("CURRENT_SESSION_SUMMARY_ONCE"));
+        assert!(!local.contains("ALLOWED_SHARED_SUMMARY"));
 
         let mut denied = SelectedVisibility::new(harness.profile.visibility.clone());
         denied.omit_history = true;

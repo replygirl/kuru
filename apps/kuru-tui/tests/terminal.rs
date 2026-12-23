@@ -2502,6 +2502,178 @@ fn real_pty_metrics_show_settled_totals_and_keep_the_composer_available() -> Res
 }
 
 #[test]
+fn separate_worktree_store_notice_reaches_the_first_terminal_frame_once() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let main = sandbox.project.canonicalize()?;
+    let topic = kuru_memory::test_support::linked_checkout(&main)?
+        .workspace()
+        .to_owned();
+    let link = topic.join(".git");
+    let contents = std::fs::read(&link)?;
+    std::fs::remove_file(&link)?;
+    sandbox.project = topic;
+    let earlier = sandbox
+        .command("demo")
+        .args(["run", "PRIVATE_OLDER_SESSION"])
+        .output()?;
+    ensure!(
+        earlier.status.success(),
+        "{}",
+        String::from_utf8_lossy(&earlier.stderr)
+    );
+    std::fs::write(&link, contents)?;
+    let mut terminal = Terminal::spawn(sandbox.command("demo"), 30, 120)?;
+    terminal.wait_composer_frame(
+        &["Earlier memory for", "--separate-store", "↵ send"],
+        sandbox.startup_timeout,
+    )?;
+    ensure!(!terminal.screen().contains("PRIVATE_OLDER_SESSION"));
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()?;
+    let again = sandbox.command("demo").args(["run", "shared"]).output()?;
+    let stderr = std::str::from_utf8(&again.stderr)?;
+    ensure!(
+        again.status.success() && !stderr.contains("Earlier memory for"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cross_worktree_resume_rechecks_the_destination_and_keeps_the_source_until_ready() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let main = sandbox.project.canonicalize()?;
+    let topic = kuru_memory::test_support::linked_checkout(&main)?
+        .workspace()
+        .to_owned();
+    let link = topic.join(".git");
+    let valid = std::fs::read(&link)?;
+    std::fs::write(topic.join("AGENTS.md"), "CHECKOUT_INSTRUCTIONS")?;
+    sandbox.project = topic.clone();
+    let seed = sandbox
+        .command("demo")
+        .args(["--trust-workspace-once", "run", "topic seed", "--json"])
+        .output()?;
+    ensure!(
+        seed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let seed: Value = serde_json::from_slice(&seed.stdout)?;
+    let id = seed["session"].as_str().context("missing topic session")?;
+    let resume = format!("/resume {id}");
+    // Leaving the alternate screen also exposes prior prompts. Only the
+    // completed prompt on the wire can acknowledge this review.
+    let review = |terminal: &mut Terminal| {
+        terminal.wait("new workspace trust prompt", READY_TIMEOUT, |terminal| {
+            Ok(terminal.output.ends_with(b"Choice [3]: ")
+                && terminal.screen().contains("Continue once"))
+        })
+    };
+    sandbox.project = main.clone();
+    let mut command = sandbox.command("demo");
+    command
+        .args(["--allow-shell", "--trust-workspace-once"])
+        .env("KURU_REDUCED_MOTION", "1");
+    let mut terminal = Terminal::spawn(command, 35, 140)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    terminal.command("first checkout turn", None)?;
+    terminal.wait_composer_frame(&["first checkout turn", "[demo]", "↵ send"], READY_TIMEOUT)?;
+
+    terminal.submit(&resume)?;
+    review(&mut terminal)?;
+    terminal.send(b"3\r")?;
+    terminal.wait_composer_frame(
+        &["workspace trust was not granted", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+
+    terminal.submit(&resume)?;
+    review(&mut terminal)?;
+    std::fs::write(&link, "gitdir: missing\n")?;
+    terminal.send(b"1\r")?;
+    terminal.wait_composer_frame(&["worktree link changed", "↵ send"], READY_TIMEOUT)?;
+    std::fs::write(&link, valid)?;
+
+    terminal.submit(&resume)?;
+    review(&mut terminal)?;
+    // Another driver advances the selected session while review is open.
+    sandbox.project = topic.clone();
+    let changed = sandbox
+        .command("demo")
+        .args(["--trust-workspace-once", "--resume", id, "run", "new head"])
+        .output()?;
+    ensure!(
+        changed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    terminal.send(b"1\r")?;
+    terminal.wait_composer_frame(&["selected session changed", "↵ send"], READY_TIMEOUT)?;
+    terminal.submit("!printf source > checkout-marker")?;
+    terminal.wait_composer_frame(&["User shell command · exit 0", "↵ send"], READY_TIMEOUT)?;
+    ensure!(std::fs::read_to_string(main.join("checkout-marker"))? == "source");
+    ensure!(!topic.join("checkout-marker").exists());
+
+    terminal.command("/sessions", Some("Sessions"))?;
+    terminal.send(id.as_bytes())?;
+    terminal.wait_text(&[id, "Esc back"], &["live · project"])?;
+    terminal.send(b"\r")?;
+    review(&mut terminal)?;
+    terminal.send(b"1\r")?;
+    terminal.wait_composer_frame(&["Tools use", "topic", "↵ send"], READY_TIMEOUT)?;
+    // All switch attempts belong to one invocation. The topic's two
+    // existing turns were made by other processes and do not count.
+    terminal.command("second checkout turn", None)?;
+    terminal.wait_composer_frame(&["second checkout turn", "[demo]", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("/metrics json", None)?;
+    terminal.wait_composer_frame(
+        &[r#""name": "turn""#, r#""count": 2,"#, "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.submit("!printf target > checkout-marker")?;
+    terminal.wait_composer_frame(&["User shell command · exit 0", "↵ send"], READY_TIMEOUT)?;
+    ensure!(std::fs::read_to_string(topic.join("checkout-marker"))? == "target");
+    ensure!(std::fs::read_to_string(main.join("checkout-marker"))? == "source");
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
+}
+
+#[test]
+fn real_pty_worktrees_list_live_sessions_and_use_distinct_shell_roots() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let main = sandbox.project.canonicalize()?;
+    let linked = kuru_memory::test_support::linked_checkout(&main)?;
+    let launch = |sandbox: &Sandbox| {
+        let mut command = sandbox.command("demo");
+        command.arg("--allow-shell").env("KURU_REDUCED_MOTION", "1");
+        Terminal::spawn(command, 35, 120)
+    };
+    let mut first = launch(&sandbox)?;
+    first.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    sandbox.project = linked.workspace().to_owned();
+    let mut second = launch(&sandbox)?;
+    second.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    for (terminal, name) in [(&mut first, "main"), (&mut second, "topic")] {
+        terminal.submit(&format!("!printf {name} > checkout-marker"))?;
+        terminal.wait_composer_frame(&["User shell command · exit 0", "↵ send"], READY_TIMEOUT)?;
+    }
+    ensure!(std::fs::read_to_string(main.join("checkout-marker"))? == "main");
+    ensure!(std::fs::read_to_string(sandbox.project.join("checkout-marker"))? == "topic");
+    second.command("/sessions", Some("Sessions"))?;
+    second.wait_text(&["live · project", "live · topic", "Esc back"], &[])?;
+    second.close_picker(b"\x1b")?;
+    for terminal in [&mut second, &mut first] {
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn real_pty_cost_inspection_survives_120_80_and_40_columns() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let mut terminal = Terminal::spawn(sandbox.command("demo"), 35, 120)?;
@@ -5912,12 +6084,26 @@ async fn permission_complete(
     let speaking = request["instructions"]
         .as_str()
         .is_some_and(|text| text.contains("Phase: speak and act"));
+    permission_response(state, request, speaking)
+}
+
+async fn deliberate_permission(
+    State(state): State<PermissionProvider>,
+    Json(request): Json<Value>,
+) -> Response {
+    let acts = request["instructions"].as_str().is_some_and(|text| {
+        text.contains("Phase: deliberate") && text.contains("You are Reality (role ego,")
+    });
+    permission_response(state, request, acts)
+}
+
+fn permission_response(state: PermissionProvider, request: Value, acts: bool) -> Response {
     let continued = request["input"].as_array().is_some_and(|items| {
         items
             .iter()
             .any(|item| item["type"] == "function_call_output")
     });
-    let output = if !speaking || continued {
+    let output = if !acts || continued {
         json!([{"type":"message","content":[{"type":"output_text","text":"PERMISSION_FINAL"}]}])
     } else {
         json!([{"type":"function_call","call_id":"permission-fixture", "name":state.tool,
@@ -6169,12 +6355,17 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
         ] {
             let sandbox = Sandbox::warmed().await?;
             let marker = sandbox.project.join("literal[1].txt");
+            let handler = if remembered {
+                post(permission_complete)
+            } else {
+                post(deliberate_permission)
+            };
             let app = Router::new()
                 .route(
                     "/v1/models",
                     get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
                 )
-                .route("/v1/responses", post(permission_complete))
+                .route("/v1/responses", handler)
                 .with_state(PermissionProvider {
                     tool: "file_write".into(),
                     arguments: json!({"path":"literal[1].txt","content":"approved"}).to_string(),
@@ -6217,6 +6408,14 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
                 Ok(!screen.contains("Permission request") && screen.contains("↵ send"))
             })?;
             ensure_eq_marker(&marker, granted)?;
+            if !remembered {
+                let card = if granted {
+                    "Reality · Complete"
+                } else {
+                    "Reality · Denied"
+                };
+                terminal.wait_composer_frame(&[card, "PERMISSION_FINAL"], READY_TIMEOUT)?;
+            }
             terminal.send(b"/permissions\r")?;
             if remembered {
                 terminal.wait_text(&["Selected exact scope", "literal[1].txt"], &[])?;

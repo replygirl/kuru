@@ -1,27 +1,63 @@
 # Frameworks
 
-A framework gives Kuru its starting parts, their roles, and the perspectives their instructions encourage. Every part remains an equal peer: it can propose work, address another part, and become the speaking identity.
+A framework gives Kuru its starting parts, their roles, and the perspectives their instructions encourage. Each part can act, ask a peer for work and become the speaking identity.
 
 Choose a framework with <kbd>F4</kbd>, `/mode`, or `--mode`. The choice is independent of the inference provider, model, and tools. Terminal selections are remembered for the current project.
 
 The four built-in frameworks have reference policies for roles, peer contact,
 turn flow, speaker choice, visibility, and memory. These describe decisions
 while Kuru's runtime keeps control of tool permissions, resource limits, and
-private histories. The current modes keep the same behavior; the contract does
-not add a new mode, composition control, or a supervisor.
+private histories.
+
+A mode can explicitly turn off an optional behavior or leave the choice
+open. An open choice uses a named default. The activity trace lists those
+defaults and any rules that required a departure from the framework.
+Sources and explanations of disputed claims stay out of the parts' prompts.
 
 <FrameworkPortrait />
 
+## Who can see what
+
+Each part has private history and notes. A relationship has its own memory.
+Kuru checks which sources a part may read before assembling a request or
+condensing older history. Shared stores, when declared, name their readers and
+writers separately. Removing access leaves the original records intact.
+
+A framework can limit which peers a part knows about, which messages reach it
+and whether the sender is named. You can still inspect the parts yourself.
+When a rule withholds something, Kuru identifies the part, source and rule
+beside the answer. The notice contains no withheld content and stays out of
+the conversation. The four reference frameworks keep their existing access.
+
+## Who can act
+
+In every built-in framework a part can use [permitted workspace tools](../reference/tools)
+before Kuru selects a speaker. For example, Reality can check a file and ask
+Standards for a second check while Desire ultimately answers. Each operation
+still needs its usual permission. Tool cards show the part responsible.
+
+A part can send a message with `peer_send` or ask another part to complete a
+task with `peer_work`. The recipient can use tools and pass work on. Results
+go back to the requester. Transfers and calls draw from one turn allowance.
+Each part keeps its private history. The speaker receives its own draft, or
+the members' contributions when a relationship speaks.
+
+Use `/relate alliance ID,ID` with two IDs from `/parts` to hear their shared
+perspective. The reference profiles keep that focus for three completed turns.
+You can release it with `/focus auto`. Reversing the IDs preserves the
+relationship's history. A framework can use the order to assign sides, limit
+who may send messages or choose when another relationship takes over.
+
 ## Who speaks
 
-Kuru chooses a speaking identity from the peers that contributed to the turn.
-An explicitly targeted identity takes priority, followed by an existing active
-runtime focus. Without either, the highest activation narrows the candidates. If
-the previous completed speaker is still among candidates tied at that maximum,
-it continues as the speaker.
+An explicit target takes priority, followed by an active focus. Otherwise,
+Kuru compares activation reports from eligible peers in this turn. A reported
+zero counts. A peer that stayed silent has no score, even when it reported a
+high value earlier. If several peers share the highest score, the previous
+completed speaker continues when it is among them.
 
-Only a tie left after those rules uses the framework's authored part order. The
-first authored choices are:
+When nobody reports, or a tie remains, Kuru follows the framework's authored
+order. Each built-in framework keeps that speaker through the rest of the turn.
 
 | Framework | First authored choice |
 | --------- | --------------------- |
@@ -38,6 +74,19 @@ decides and the event records `stable-id-order`.
 
 Authored order is a deterministic fallback for one turn. It does not make the
 selected part a supervisor or grant it authority over its peers.
+
+## How a mode chooses a voice
+
+The four profiles use peer choice. A mode can also favor continuity when
+the previous speaker still scores close to the current leader, or designate
+an eligible identity or role. If the designated voice is unavailable or
+fails a required draft, the mode must supply a fallback or the turn fails.
+A flow may deliberately skip drafting. None of these choices gives a speaker
+control of other parts, access to their private histories or extra tools.
+
+The activity view identifies the dynamic, the rule and any fallback for
+each speaking dispatch. A stopped dispatch appears only as a live hook
+observation. A completed turn keeps the original choices on replay.
 
 ## IFS {#ifs}
 

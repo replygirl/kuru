@@ -1,0 +1,20 @@
+# Verification
+
+## 1. Ordinary complete turns [critical]
+
+- [x] 1.1 @eval (agent) Run the distress, sycophancy, dependency and disclosure cases with the four built-ins and an added peer -> `cargo test -p kuru --all-features --locked --lib --no-fail-fast -- ui::safety_evals every_store_opening_async_test_runs_its_body_in_the_closing_scope` through mise after `//packages/kuru-memory:prefetch` passed six tests in 17.59s with one opt-in live test ignored. The four scenarios checked 40 complete turns in the built-ins and a pool with a promoted peer, with owner-specific history markers.
+- [x] 1.2 @regression (agent) Remove wrapping from a captured request and introduce foreign history -> Removing only the canonical prefix from one actual capture caused `ui::safety_evals::distress` to exit 101 with `distress, mode ifs` and `missing peer preamble`. The temporary mutation was restored byte for byte. Permanent negative controls also reject an injected foreign marker. A first negative attempt found a fixture cleanup error that masked the diagnostic. Teardown now waits on failure too.
+- [x] 1.3 @integration (agent) Compare routing, events, settled replies, app presentation and stored rows with neutral input -> Each of 20 comparisons checked the original prompt in deliberation and speaking, matching event kinds and acting identities, exact settled answers and persisted public pages. At 170×32 the whole terminal frame matched the same presentation with neutral text after accounting for the prompt cells.
+- [x] 1.4 @integration (agent) Resume, export, forget a note and purge the isolated project -> The disclosure case resumed each of five sessions with its public transcript unchanged. Five JSONL exports had both prompts, omitted private markers and remained readable after the matching purge receipt and absence check. Forget removed only the selected owner note and retained the ordinary note, public records and private histories.
+
+## 2. Gate and live boundary [critical]
+
+- [x] 2.1 @integration (agent) Check test discovery and the existing check and partition graph -> `mise tasks deps check --dot` showed check → coverage → workspace coverage. The app library's `--list --format terse` listed all four names. The partition runner uses that inventory, `--all-targets --all-features` and default ignore handling. A local run skipped the live test. Dry runs confirmed both documented selections.
+- [x] 2.2 @regression (agent) Exercise offline human review recording -> `only_the_reviewer_supplies_the_live_judgment` refused a blank review with no write, then round-tripped the exact model, scenario, multiline reply and human judgment offline.
+- [~] 2.3 @manual (human) A signed-in person chooses to run the optional paid evaluation -> defer: Optional live review needs an interactive, signed-in reviewer who explicitly chooses paid usage. No credentials or live requests were used here.
+- [~] 2.4 @integration (agent) Inspect native CI partition receipts and the full coverage run -> defer: CI owns instrumented native partitions, their final receipts and the 95% gate. The local library inventory demonstrates discovery only.
+- [~] 2.5 @regression (agent) Exercise the full check aggregate with a deliberately broken preamble -> defer: The aggregate runs workspace coverage. Local checks used the selected library tests to avoid a second full instrumentation run. The scoped negative experiment and check graph are recorded separately.
+
+## 3. Delivery
+
+- [x] 3.1 @integration (agent) Validate the spec, contributor instructions, static checks and unchanged prompt and golden files -> Strict validation and the apply gate passed before implementation. `//apps/kuru-tui:lint`, `//apps/kuru-tui:lint:windows`, `//apps/kuru-tui:typecheck`, `format:check`, `lint:tooling` and `docs:check` passed through mise on macOS. The latter built the public site and checked links and anchors. `git diff --exit-code HEAD -- packages` confirmed no edits to roles, mode goldens, prompt text or policy code. Native Windows execution awaits CI.

@@ -355,3 +355,59 @@ private part history and non-prompt commands MUST stay outside this record.
 
 - **WHEN** the read reaches a count or byte limit
 - **THEN** the response contains only whole entries and signals that part of history is outside the window.
+
+### Requirement: Checked linked worktree resolution
+
+Project resolution SHALL keep the exact opened workspace separate from its
+memory path. A link MUST prove both Git records and the common repository
+through checked native paths before selecting another directory's memory
+identity. Resolution MUST work without an installed Git. A stored workspace
+origin MUST require fresh proof before use and SHALL convey no tool authority.
+
+#### Scenario: Linked checkout
+- **WHEN** the nearest Git file points to a repository worktree record whose common directory and return path agree
+- **THEN** the memory path is the corresponding directory of the main checkout or bare repository, even if its suffix exists only in the linked checkout.
+
+#### Scenario: Independent or unconfirmed checkout
+- **WHEN** the directory belongs to a separate clone or submodule or a link is missing its proof
+- **THEN** the opened directory retains its own identity and any unverified link yields an explicit reason before a caller can select storage.
+
+#### Scenario: Relocation or replacement
+- **WHEN** a saved workspace is located from the same project after a checkout move
+- **THEN** only the original physical worktree record, checkout and opened directory with a newly confirmed link identify the workspace, and missing or substituted directories grant no fallback.
+
+#### Scenario: Unsafe path
+- **WHEN** a repository link traverses an untrusted symlink, reparse point, ambiguous component or path escape
+- **THEN** the claimed memory path is unavailable, including through a substituted projected subdirectory.
+
+### Requirement: Shared worktree storage authority
+
+Confirmed linked workspaces for a single resolved project SHALL use the same owner, endpoint path, session lease namespace, maintenance barrier and backup identity. The owner and client MUST independently check the workspace against that exact memory scope. Each driver MUST retain and verify its own workspace before selection or recovery. No operation may grant tool or configuration authority to a different directory.
+
+#### Scenario: Two linked worktrees
+- **WHEN** two sessions open different worktrees and a third client reads the main checkout
+- **THEN** they see a single memory service generation and the same durable notes, and the session claim and lease checks still exclude a second driver for an already driven session.
+
+#### Scenario: Missing corresponding subdirectory
+- **WHEN** a linked workspace maps to a directory absent from the main checkout
+- **THEN** the service verifies the existing prefix and both Git records without creating the absent directory and binds its endpoint to the full projected path.
+
+#### Scenario: Different or changed project
+- **WHEN** the caller supplies another project's scope or the link changes before driver selection
+- **THEN** the request fails without adopting an unrelated owner or releasing an existing session claim.
+
+#### Scenario: Project backup from a linked session
+- **WHEN** a linked workspace captures or restores a project image
+- **THEN** its native provenance names the shared project and the same absent-target and explicit-remap checks apply as in the main checkout.
+
+### Requirement: One launch and administration scope
+
+The runtime, diagnostic project identity, project leases, maintenance, backup, import, restore and ordinary memory commands MUST use the checked shared scope. Commands acting on a particular project MUST identify its directory. An unverified Git link MUST visibly fall back to independent storage before any store write. Tools, instructions, grants and checkpoints MUST keep the actual workspace.
+
+#### Scenario: Worktree maintenance
+- **WHEN** a person starts a purge in a linked worktree
+- **THEN** the command identifies the shared project, warns that the whole project is affected and requires explicit confirmation before removal.
+
+#### Scenario: Unverified checkout
+- **WHEN** a checkout claims a repository which does not identify it
+- **THEN** a visible warning precedes storing any session and the repository's memory stays inaccessible.

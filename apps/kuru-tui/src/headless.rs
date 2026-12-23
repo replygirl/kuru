@@ -279,6 +279,35 @@ fn public_text(input: &str, limit: usize) -> (String, bool) {
     (text, truncated)
 }
 
+/// A completed retry can have no live statuses. Both projections read
+/// the same event and never consult the current mode or private reason.
+fn public_selection(event: &Event) -> Option<Value> {
+    let Event::SpeakerSelection {
+        actor,
+        evidence: Some(evidence),
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if !evidence.valid() || actor.is_empty() {
+        return None;
+    }
+    // Modes may use private, human-readable keys instead of the shipped UUIDs.
+    let speaker = uuid::Uuid::parse_str(actor).unwrap_or_else(|_| {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("kuru.headless-speaker.v1\0{actor}").as_bytes(),
+        )
+    });
+    let mut choice =
+        json!({"speaker": speaker, "dynamic": evidence.dynamic, "rule": evidence.rule});
+    if let Some(cause) = evidence.fallback {
+        choice["fallback"] = json!(cause);
+    }
+    Some(choice)
+}
+
 struct PublicRecord {
     kind: &'static str,
     detail: Value,
@@ -362,7 +391,9 @@ impl Encoder {
             }
             Event::Active { .. } => json!({"phase":"active"}),
             Event::Idle { .. } => json!({"phase":"idle"}),
-            Event::SpeakerSelection { .. } => json!({"phase":"selecting"}),
+            Event::SpeakerSelection { .. } => {
+                json!({"phase":"selecting","selection":public_selection(&event)})
+            }
             Event::ToolStarted { call_id, name, .. } => json!({"tool":"started",
                 "call_id": public_text(&call_id, 256).0, "name":public_text(&name, 256).0}),
             Event::ToolSettled { observation, .. } => json!({"tool":"settled",
@@ -698,6 +729,7 @@ impl Delivery {
                     "answer":answer,"truncated":truncated,"input_tokens":result.output.input_tokens,
                     "output_tokens":result.output.output_tokens,"limited":result.output.limited,
                     "limit_reasons":result.output.limit_reasons,"response_outcome":result.output.response_outcome,
+                    "selection":result.output.events.iter().rev().find(|event| matches!(event, Event::SpeakerSelection { .. })).and_then(public_selection),
                     "reused":result.reused})
             }
             Err(error) => {
@@ -878,11 +910,61 @@ mod tests {
     }
 
     #[test]
+    fn public_selection_whitelists_labels_and_never_exposes_private_actor_keys() {
+        let selection = |evidence| Event::SpeakerSelection {
+            actor: "PRIVATE_ACTOR".into(),
+            activation: Some(0.879),
+            reason: "PRIVATE_REASON".into(),
+            evidence,
+        };
+        let labels = kuru_core::SelectionEvidence {
+            dynamic: "designated".into(),
+            rule: "declared-fallback".into(),
+            fallback: Some(kuru_core::FallbackCause::RequiredDraftFailed),
+        };
+        let event = selection(Some(labels.clone()));
+        let mut encoder = Encoder::new("exact");
+        encoder.event(event.clone());
+        let status = encoder.next().unwrap();
+        assert_eq!(status.detail["phase"], "selecting");
+        let choice = &status.detail["selection"];
+        assert_eq!(Some(choice.clone()), public_selection(&event));
+        let speaker = uuid::Uuid::parse_str(choice["speaker"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            choice,
+            &json!({"speaker":speaker,"dynamic":"designated","rule":"declared-fallback","fallback":"required-draft-failed"})
+        );
+        assert!(!status.detail.to_string().contains("PRIVATE_"));
+        assert!(public_selection(&selection(None)).is_none());
+        assert!(
+            public_selection(&selection(Some(kuru_core::SelectionEvidence {
+                rule: "a".repeat(49),
+                ..labels
+            })))
+            .is_none()
+        );
+        encoder.event(event);
+        encoder.event(Event::Idle {
+            actor: "private".into(),
+            detail: "private".into(),
+        });
+        assert_eq!(encoder.next().unwrap().detail["observed_coalesced"], 1);
+        assert_eq!(encoder.next().unwrap().detail, json!({"phase":"idle"}));
+    }
+
+    #[test]
     fn headless_allowlist_withholds_private_payloads_and_preserves_round_identity() {
         let mut encoder = Encoder::new("exact");
         encoder.event(Event::Peer {
             actor: "PRIVATE_ACTOR".into(),
             envelope: json!({"body":"PRIVATE_PEER"}),
+        });
+        encoder.event(Event::PeerWork {
+            actor: "PRIVATE_ACTOR".into(),
+            route: kuru_runtime::WorkRoute {
+                recipient: "PRIVATE_RECIPIENT".into(),
+                movement: kuru_runtime::WorkMovement::Task(1),
+            },
         });
         encoder.event(Event::State {
             actor: "PRIVATE_ACTOR".into(),

@@ -15,13 +15,15 @@ pub(super) const HISTORY_AFTER_COUNT: &str = "SELECT COUNT(*) FROM messages \
 pub(super) const HISTORY_AFTER: &str = "SELECT sequence, role, content_format, content FROM messages \
     WHERE namespace = ? AND session_id = ? AND sequence > ? ORDER BY namespace DESC, session_id DESC, sequence DESC LIMIT ?";
 
-pub(super) const SESSION: &str = "SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog \
+// These reads and export need the whole row from the exact validated schema.
+// Historical v7–10 views do not have the v11 workspace_origin column.
+pub(super) const SESSION: &str = "SELECT session_catalog.* FROM session_catalog \
     WHERE session_id = ?";
 
 pub(super) const HISTORY_FORWARD: &str = "SELECT sequence, role, content_format, content FROM messages \
     WHERE namespace = ? AND session_id = ? AND sequence > ? ORDER BY namespace, session_id, sequence LIMIT ?";
 
-pub(super) const LOCK_SESSION: &str = "SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog \
+pub(super) const LOCK_SESSION: &str = "SELECT session_catalog.* FROM session_catalog \
     WHERE session_id = ? FOR UPDATE";
 
 // The three index heads preserve the old maximum of both order columns.
@@ -48,7 +50,7 @@ pub(super) const INVALID_STATE: &str = "SELECT lifecycle_state FROM session_cata
 pub(super) const PAGE_FLOOR: &str = "SELECT updated_order FROM session_catalog \
     WHERE lifecycle_state = ? AND updated_order < ? \
     ORDER BY lifecycle_state DESC, updated_order DESC LIMIT 1 OFFSET ?";
-pub(super) const PAGE: &str = "SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog \
+pub(super) const PAGE: &str = "SELECT session_catalog.* FROM session_catalog \
     WHERE lifecycle_state IN (?,?) AND updated_order >= ? \
     AND (updated_order < ? OR (updated_order = ? AND session_id > ?)) \
     ORDER BY updated_order DESC, session_id LIMIT ?";

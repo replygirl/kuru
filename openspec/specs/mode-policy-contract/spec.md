@@ -7,7 +7,7 @@ Define the four existing modes as validated, independently callable role, peerin
 
 ### Requirement: Six separable pure mode policies
 
-The core SHALL expose independently callable roles, peering, flow, facing, visibility and memory policy operations in one validated profile for each of the four existing serialized modes. The operations SHALL accept bounded typed inputs and return decisions or plans; they MUST NOT hold provider, tool-host, memory-store or mutable runtime authority. The runtime SHALL retain execution, budgets, permission, private-memory isolation, cancellation and publication authority. P3 SHALL NOT replace the current runtime loops; P8 and P9 will consume all six policy axes.
+Core SHALL expose independently callable roles, peering, flow, facing, visibility and memory policies for each built-in mode. Work and activation choices are bounded data. Policy operations accept typed inputs and return decisions or plans. They MUST NOT acquire provider, tool-host, memory-store or mutable runtime authority. The runtime retains execution, budgets, permission, private-memory isolation, cancellation and publication authority.
 
 #### Scenario: Four built-in profiles
 
@@ -35,16 +35,7 @@ Built-in role policies SHALL reproduce the existing seed names, roles, stable ID
 
 ### Requirement: Current mode decisions remain expressible
 
-The built-in policies SHALL express current all-active-or-targeted
-deliberation, direct active-peer routing, one-hop consultation, active-part
-relationship membership, target/focus/activation/continuity/authored/stable
-facing order, actor-private notes/history, bounded public transcript, exact
-namespace layout and candidate-only dreaming plan. P8 SHALL consume Roles,
-Peering, Flow and Facing at their existing runtime effect boundaries; P9 SHALL
-consume Visibility and Memory there. Runtime validation SHALL retain current
-input, required receipts and continuation material, equal peers, budgets,
-permission, cancellation, persistence-before-publication and candidate-only
-dream authority.
+Built-ins SHALL support active or targeted deliberation, peer messages and work, explicit contributions, active-member relationships, current-turn selection, private history and notes, bounded public context, existing namespaces and candidate-only dreams. Runtime validation SHALL preserve required input and receipts, equal authority, shared limits, permissions, cancellation and persistence before publication. Mode precedence governs target and focus after initial routing.
 
 #### Scenario: Caller target and relationship focus
 
@@ -131,3 +122,112 @@ prompt, phase and two-proposal ceiling.
   proposal ceiling
 - **THEN** validation rejects it before the runtime reads context or starts a
   dream request.
+
+### Requirement: Independently declared mode statements
+
+Built-in and authored mode policies SHALL resolve from one serializable declaration with named statements on the roles, peering, flow, facing, visibility and memory axes. Each statement SHALL independently distinguish a value, explicit none and omission. Every omitted choice MUST name its applied default in inspection. An explicit none SHALL have defined behavior or be refused. Resolution SHALL preserve every applicable runtime invariant.
+
+#### Scenario: Three distinct standings
+
+- **WHEN** a declaration supplies one value, explicitly declines a second option and leaves a third unstated
+- **THEN** inspection preserves those standings and names the third option's default before and after serialization.
+
+#### Scenario: Preflight across policy axes
+
+- **WHEN** independent statements on several axes violate supported choices or runtime rules
+- **THEN** one preflight reports all refused statement paths with stable rule names and their origins before activation, session creation or inference.
+
+### Requirement: Human account of disputed choices
+
+Inspection SHALL retain a statement's sources, grounds for contest and declared departure from a framework due to a named rule. A disputed choice SHALL be individually replaceable subject to the same preflight. Claims SHALL NOT enter prompts or influence policy evaluation. An active mode SHALL identify defaults and departures in its event trace without exposing account text.
+
+#### Scenario: Replace one claim
+
+- **WHEN** an author replaces a disputed statement
+- **THEN** every unrelated statement and account remains unchanged and an invalid replacement cannot activate.
+
+#### Scenario: Activate a profile with a default and a departure
+
+- **WHEN** the runtime executes under that profile
+- **THEN** the event stream identifies the default and departure and no actor receives claim text.
+
+### Requirement: Scoped memory in mode declarations
+
+The reader SHALL support the same shared stores, visibility rules, consolidation plans and development tracks as a validated profile. It MUST reject inconsistent explicit proposal limits and identify independently invalid statements before activation.
+
+#### Scenario: A time-limited restriction
+
+- **WHEN** a serialized declaration withholds a shared store from its reader for a completed-turn interval
+- **THEN** the reader loses access for that interval, the request omits the contents and access returns afterward without deleting the store.
+
+#### Scenario: Multiple invalid choices
+
+- **WHEN** invalid store recipients, visibility subjects, consolidation limits and development conditions are declared together
+- **THEN** preflight identifies all affected statement paths and releases no profile.
+
+### Requirement: Declarative equal-peer work
+
+Each flow SHALL expose independent, closed, serializable choices for order, symmetric workspace tool participation, handoff destinations and relative use, result routing, speaker contributions and background command result and takeover access. Defaults SHALL permit every built-in part to act under runtime permissions and use peers only. Validation MUST reject standing tool privilege, supervision and unavailable worker destinations by statement before activation.
+
+#### Scenario: Peer work by default
+- **WHEN** a built-in mode uses the default declarations
+- **THEN** every active participant has the same opportunity to use permitted workspace tools, can ask an eligible peer for work and receives no worker authority.
+
+#### Scenario: Explicit worker preference
+- **WHEN** a mode describes workers only or mixes workers and peers with declared weights
+- **THEN** round-trip serialization preserves the choice and validation identifies the unavailable worker statement before any provider or worker request.
+
+#### Scenario: Invalid privilege or routing
+- **WHEN** a declaration attempts a standing exclusive tool role, invalid weights, supervisory authority or an unknown field
+- **THEN** loading or validation fails and no profile with that authority becomes active.
+
+#### Scenario: Future background work
+- **WHEN** a profile declares which other peers may receive background results and which may take over a command
+- **THEN** these independent choices retain their values through serialization without activating a command service.
+
+### Requirement: Eligible speaking identities and facing dynamics
+
+A profile SHALL declare eligibility independently of its facing dynamic. Peer ranking, continuity, designated identity or role and a mode-supplied policy MUST share runtime admission and existing work and visibility checks. Continuity MUST require evidence from the current turn. Roles and fallback references SHALL resolve against the roster before activation. A speaking selection MUST NOT grant extra permissions or authority.
+
+#### Scenario: A previous speaker remains relevant
+
+- **WHEN** a resumed session has a previous speaker within the declared continuity margin of the current maximum
+- **THEN** that identity can continue, a stronger signal outside the margin can replace it and an interrupted turn cannot publish a new previous speaker.
+
+#### Scenario: Designated speaker availability
+
+- **WHEN** a flow requests no draft from a live designated speaker
+- **THEN** the speaker may speak through its authorized sources without fallback.
+
+#### Scenario: A required draft fails or a speaker retires
+
+- **WHEN** a designated speaker is no longer live or fails a contribution the flow requested
+- **THEN** an eligible declared replacement may speak with a reported fallback, and otherwise the turn names the unavailable speaker and refuses before a speaking request.
+
+### Requirement: Single selection evidence
+
+Every dispatched speaker choice SHALL emit exactly one speaker-selection event containing the dynamic, fired rule, any fallback and available activation. Completed outputs and journal replay MUST preserve those choices. Hook stops SHALL remain live hook observations without a dispatched selection or interrupted turn trace.
+
+#### Scenario: A stopped selection
+
+- **WHEN** a hook stops an eligible choice
+- **THEN** the hook event identifies the speaker and no selection or speaking request follows.
+
+#### Scenario: Independent work choices
+
+- **WHEN** a serialized declaration selects a direct order and a restricted work policy
+- **THEN** the same work limits apply during selection and speaking and invalid work statements are refused before activation.
+
+### Requirement: Mode-specific relationship decisions
+
+Each admitted relationship kind SHALL have a validated membership rule, bounded instruction, contribution presentation, member sides, address constraints and lifecycle. The runtime MUST refuse invalid declarations, substituted proposals and invalid attributions before dispatch. Only actual visible contributions may enter the relationship request, preserving attribution when identities are visible and preserving anonymity otherwise.
+
+#### Scenario: Presentation and isolation
+
+- **WHEN** the mode selects a kind with a distinct instruction and member presentation
+- **THEN** the real request uses that instruction and presentation, and includes neither unrelated contributions nor any member's private history or notes.
+
+#### Scenario: Invalid edge
+
+- **WHEN** a mode supplies an invalid instruction, membership, direction or contribution
+- **THEN** the invalid decision cannot authorize a request or a new relationship.

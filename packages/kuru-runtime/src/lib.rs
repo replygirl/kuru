@@ -2,6 +2,7 @@
 mod actor;
 mod bus;
 mod context_compaction;
+mod development;
 mod dream;
 mod engine;
 mod event;
@@ -19,12 +20,12 @@ pub use engine::{
     CancellationToken, ControlledTurnOutput, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
     INTERRUPTION_TEXT, InputOutcome, InputTicket, NotesView, ResponseOutcome, Session,
-    SessionSummary, Topology, TurnInbox, TurnInputMismatch, TurnOutput, UserShellEvidence,
-    forget_note, project_scope, read_notes, turn_was_cancelled,
+    SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
+    UserShellEvidence, WorkspaceStatus, forget_note, project_scope, read_notes, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, StateReport,
-    ToolObservation, ToolOutcome, TurnLimitReason,
+    ToolObservation, ToolOutcome, TurnLimitReason, WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
@@ -92,6 +93,9 @@ mod mode_memory_tests;
 
 #[cfg(test)]
 mod mode_consolidation_tests;
+
+#[cfg(test)]
+mod development_tests;
 
 #[cfg(test)]
 mod progress_tests;

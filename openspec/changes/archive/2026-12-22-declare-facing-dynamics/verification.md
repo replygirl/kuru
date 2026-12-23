@@ -1,0 +1,15 @@
+# Verification
+
+## 1. Admission and dispatch [critical]
+
+- [x] 1.1 @integration (agent) resolve serialized work and facing choices, bad role, fallback and eligibility combinations -> The core suite passed 131 tests. A serialized profile retained its role, fallback, eligibility and independent work decisions. Unknown IDs, invalid roles and margins, overlapping or excluded fallbacks, contradictory sharing and invalid custom labels were refused.
+- [x] 1.2 @eval (agent) run peer, continuity, designated and custom profiles through live private memory and a scripted provider -> The live fixtures in tests::facing and mode_policy_tests observed peer, continuity, designated and alternate choices in the speaking requests, live events, completed results and exact journal retries. Replays added no provider requests.
+- [x] 1.3 @regression (agent) resume across a failed turn and vary current scores -> After cancellation, shutdown and reopening the same session, 0.65 remained within 0.10 of 0.70. With 0.40 against 0.95 the other peer spoke. The existing speaking failure and session history checks passed.
+- [x] 1.4 @integration (agent) remove the designated identity, fail its requested draft, and omit its request -> Accepted add and retire proposals removed a designated holder. An independent provider failed a requested draft. Both cases spoke through the declared replacement with distinct causes or named the voice and made no speaking request. Direct admission spoke without a draft or fallback.
+- [x] 1.5 @regression (agent) inspect withheld sources, unauthorized calls, redirects and a stopped hook -> The direct voice received current input and its own allowed history. It received neither withheld notes nor the other history. The denied file write had no effect. Direction and inactive choices were checked. Native and portable hook tests saw the stopped actor with no selection, speaking request or completed speaker.
+
+## 2. Output [critical]
+
+- [x] 2.1 @integration (agent) serialize legacy and new events, coalesce statuses and project a terminal record -> The reader accepted plain and measured older choices, withheld malformed labels and preserved the three event keys. The stream fixture projected a stable UUID for a private key and preserved the coalescing gap without private payloads.
+- [x] 2.2 @e2e (agent) capture an actual headless JSONL run and exact replay against a loopback provider -> The binary CLI fixture captured the measured selection via JSON and the final public JSONL object on a fresh turn and a resumed exact retry. The UUID, dynamic and rule survived without a score or note. The retry made no additional completion.
+- [x] 2.3 @equivalence (agent) run approved built-in baselines, affected runtime and terminal suites, lint and docs -> The 59 affected runtime tests passed including the four unchanged goldens, plus both failed-choice and exact-journal checks. After fitting the 29-cell column, 28 TUI checks passed including the 120×35 sidebar assertion, loopback CLI and three actual PTYs. Host and Windows-target Clippy, formatting, docs and managed checks passed. Native Windows execution awaits PR CI.
