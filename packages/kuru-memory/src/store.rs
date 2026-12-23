@@ -4373,7 +4373,7 @@ impl MemoryStore {
             .context(CandidateFailureStage::SchemaValidation)?
             .map_err(|_| CandidateRefRejected(CandidateRefRefusal::SchemaUnverified))
             .context(CandidateFailureStage::SchemaValidation)?;
-        tokio::time::timeout(QUERY_TIMEOUT, pool.close())
+        pool.close_observed(QUERY_TIMEOUT)
             .await
             .map_err(|_| CandidateRefRejected(CandidateRefRefusal::SchemaUnverified))
             .context(CandidateFailureStage::PoolRetirement)?;

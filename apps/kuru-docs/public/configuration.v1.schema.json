@@ -55,7 +55,6 @@
       "$ref": "#/$defs/hooks",
       "default": {
         "max_invocations": 256,
-        "max_total_ms": 120000,
         "max_annotation_bytes": 262144,
         "pre_turn": [],
         "post_turn": [],
@@ -183,7 +182,7 @@
       "additionalProperties": false,
       "properties": {
         "max_invocations": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 256 },
-        "max_total_ms": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 120000 },
+        "max_total_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
         "max_annotation_bytes": {
           "type": "integer",
           "minimum": 1,
@@ -231,8 +230,7 @@
         "timeout_ms": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 120000,
-          "default": 5000
+          "maximum": 120000
         },
         "max_output_bytes": {
           "type": "integer",

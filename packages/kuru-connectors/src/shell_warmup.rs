@@ -151,12 +151,12 @@ async fn hook_attempt() -> anyhow::Result<()> {
         ]
         .map(String::from)
         .to_vec(),
-        timeout_ms: WARM_UP_HOOK_TIMEOUT_MS,
+        timeout_ms: Some(WARM_UP_HOOK_TIMEOUT_MS),
         max_output_bytes: 1024,
         matcher: None,
     };
     let hooks = LifecycleHooks {
-        max_total_ms: WARM_UP_HOOK_TIMEOUT_MS,
+        max_total_ms: Some(WARM_UP_HOOK_TIMEOUT_MS),
         pre_turn: vec![hook],
         ..LifecycleHooks::default()
     };

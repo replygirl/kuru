@@ -227,7 +227,7 @@ fn hook(script: &str) -> HookCommand {
     HookCommand {
         command: "/bin/sh".into(),
         args: vec!["-c".into(), script.into()],
-        timeout_ms: 2_000,
+        timeout_ms: Some(2_000),
         max_output_bytes: 1024,
         matcher: None,
     }

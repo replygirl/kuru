@@ -118,7 +118,7 @@ async fn newly_activated_instructions_settle_stale_parallel_calls_without_effect
                 "-c".into(),
                 "cat >/dev/null; printf x >> pre-tool-hook-ran; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"name\":\"file_write\",\"arguments\":{\"path\":\"src/first.txt\",\"content\":\"hook-rewritten\"}}}'".into(),
             ],
-            timeout_ms: 5_000,
+            timeout_ms: Some(5_000),
             max_output_bytes: 64 * 1024,
             matcher: None,
         });

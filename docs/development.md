@@ -717,7 +717,7 @@ and written only on evidence this process observed itself:
   connection the owner closed unanswered, or an accepted retirement), it
   stops asking and waits for the
   owner lock's release, an event (`await_owner_release`), under one backstop:
-  the owner's own close budget, `server::close_budget()` (the first pool
+  the lock observer's allowance, `server::close_budget()` (the first pool
   drain, the Windows lifetime close, the supervisor reap allowance and the
   post-reap drain, 32 s), counted from that first reading, which bounds the
   close's age from below. The lock wait cannot be cancelled, so it runs on its
@@ -1792,7 +1792,7 @@ completes. Only an infrastructure failure, such as a process that has not
 retired after 62 s (polled every 100 ms), stops the series early with a
 non-zero exit (a stopped series is not gated), and that process is never
 killed. The measurement reserves a silence interval for a stalled starter or
-one in-flight memory statement (30 s either way), then one owned server close
+one in-flight memory statement (30 s either way), then one lock observation
 (32 s). A departed starter closes its pipe, allowing an empty owner to retire
 immediately. The command backstop combines the first-project fresh-open
 allowance (310 s with three engine starts) and one memory reply interval
@@ -2356,6 +2356,14 @@ checkout's window. Rejections remain terminal.
 - **Branch pool creation** renews at the first authenticated checkout,
   return and each checked identity query. A stalled step fails creation
   without publishing the pool or retrying.
+- **Shutdown** closes admission to every pool first. Each pool's wait
+  renews on a decrease in its own remaining connections. Only the SQLx
+  close future completes a drain. The exact engine owner can retry a
+  stalled drain after reap. Branch retirement still requires proof of
+  session absence on Dolt. The supervisor tracks the retained child and
+  Windows Job through shutdown, then awaits each final log pipe while
+  that pipe drains. Log activity cannot prolong the child's grace
+  period. Only complete diagnostics can justify a port-collision retry.
 - **Read transactions** renew after acquisition and `BEGIN`. Each
   query, final commit or rollback, and session return has a silence
   check.
@@ -2575,6 +2583,17 @@ a receipt. Connection-bound driver selection and reattachment are volatile
 resource transitions proved by exact handler completion and current claim
 identity; they do not invent durable registration receipts. Add the variant's sample and
 classification row to `service/rpc/contract_tests.rs`.
+
+The dedicated backup exchange uses the same authenticated progress frames.
+Its SQL, native and metadata workers retain the original request counter.
+Only a quiet copy needs a bounded metadata walk. A higher file count or
+byte total under the retained image or restore data directory can renew
+the four-hour silence check. The client leaves one ordinary response
+interval for the final observation and frame. Preparation must finish any
+pending frame before the last peer check and exclusive publication.
+An unconfirmed native SQL copy stays unpublished. Query cancellation uses
+the original retained connection ID and requires an actual terminal response
+and the exact command's return to idle before reporting settlement.
 
 `service/rpc/protocol-surface.txt` pins the wire surface to `PROTOCOL_MAJOR`
 and `PROTOCOL_MINOR` in `service.rs`. It records one sampled shape per variant

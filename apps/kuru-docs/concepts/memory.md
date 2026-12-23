@@ -310,6 +310,10 @@ independent native restore. Images retain revision history, candidates, sessions
 private memory and usage, so keep them private. They exclude credentials, trust
 grants, live claims, service endpoints and runtime caches.
 
+Large backups can run longer than four hours while work advances. If a
+connection drops and the destination exists, use `kuru memory verify PATH`
+to check whether the backup was published successfully.
+
 `kuru --data-dir NEW_DIRECTORY memory restore PATH` requires an absent target.
 Restoring from another canonical workspace also requires `--remap-project`.
 The target receives fresh ownership while retaining its checked history namespace.

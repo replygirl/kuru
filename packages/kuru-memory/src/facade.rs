@@ -1784,6 +1784,8 @@ impl MemoryStore {
                     unreachable!();
                 };
                 loop {
+                    // One lock-contention observation at a time. Only a
+                    // lease on the retained directory releases admission.
                     if let Ok(lease) = crate::server::Server::quiescence_at(
                         &quiescence_store,
                         lifecycle_root.as_deref(),

@@ -42,8 +42,18 @@ pub(crate) fn advanced() {
     let _ = REQUEST.try_with(|progress| progress.advance());
 }
 
-/// Only the observational settlement wait listens. Accepted writes and
-/// guarded recovery must still run to completion after a reply failure.
+/// Explicitly carry the request counter onto a dedicated backup thread.
+/// Its current-thread reactor and private readers share only this counter.
+pub(crate) fn on_worker<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let request = REQUEST.try_with(Arc::clone).ok();
+    move || match request {
+        Some(request) => REQUEST.sync_scope(request, work),
+        None => work(),
+    }
+}
+
+/// Settlement observers and unpublished backups listen. Accepted writes
+/// and guarded recovery still run to completion after a reply failure.
 pub(super) async fn reply_failed() {
     match REQUEST.try_with(Arc::clone) {
         Ok(progress) => progress.reply_failed.notified().await,
@@ -106,9 +116,9 @@ pub(super) fn reporting(call: &ServiceCall) -> Reporting {
         | ServiceCall::CandidateReconciliationOutcome { .. }
         | ServiceCall::CandidateTransitionOutcome { .. }
         | ServiceCall::SelectedAbandonOutcome { .. }
-        | ServiceCall::LedgerOutcome { .. } => Reporting::WatchPeer,
-        ServiceCall::Backup { .. }
-        | ServiceCall::LiveSessionDrivers
+        | ServiceCall::LedgerOutcome { .. }
+        | ServiceCall::Backup { .. } => Reporting::WatchPeer,
+        ServiceCall::LiveSessionDrivers
         | ServiceCall::RetireIfIdle
         | ServiceCall::TryAcquireDreamLease
         | ServiceCall::CloseStateReadCut { .. } => Reporting::None,
@@ -177,6 +187,48 @@ pub(super) async fn serve<S: AsyncWrite + Unpin, T>(
         .await
 }
 
+/// Serve progress only for unpublished preparation. A blocked final progress
+/// frame must settle before the caller can make an exclusive publication.
+pub(super) async fn prepare_backup<S: AsyncRead + AsyncWrite + Unpin, T>(
+    client: &mut S,
+    generation: &str,
+    id: Uuid,
+    cancellation: &crate::BackupCancellation,
+    preparing: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    async fn departure(reader: &mut (impl AsyncRead + Unpin)) -> OutcomeClientLeft {
+        match reader.read(&mut [0u8; 1]).await {
+            Ok(0) | Err(_) => OutcomeClientLeft::Gone,
+            Ok(_) => OutcomeClientLeft::ProtocolViolation,
+        }
+    }
+
+    let (mut reader, mut writer) = tokio::io::split(client);
+    let prepared = serve(&mut writer, generation, id, None, async {
+        tokio::pin!(preparing);
+        let reason = tokio::select! {
+            biased;
+            () = reply_failed() => OutcomeClientLeft::Gone,
+            reason = departure(&mut reader) => reason,
+            result = &mut preparing => return result,
+        };
+        cancellation.cancel();
+        // Keep polling the same accepted work through its retained cleanup.
+        let _settled = preparing.await;
+        Err(reason.into())
+    })
+    .await?;
+    // No asynchronous step separates this last ready check from publication.
+    tokio::select! {
+        biased;
+        reason = departure(&mut reader) => {
+            cancellation.cancel();
+            Err(reason.into())
+        }
+        () = std::future::ready(()) => Ok(prepared),
+    }
+}
+
 pub(super) async fn read_reply<S: AsyncRead + Unpin>(
     stream: &mut S,
     request: &ServiceRequest,
@@ -218,6 +270,137 @@ mod tests {
                 limit: 1,
             },
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn backup_progress_outlives_the_old_reply_limit_and_still_needs_a_result() -> Result<()> {
+        let request = ServiceRequest::new(
+            "current",
+            ServiceCall::Backup {
+                target: "fixture".into(),
+            },
+        );
+        let (mut client, mut owner) = tokio::io::duplex(2048);
+        let started = Instant::now();
+        let cancellation = crate::BackupCancellation::default();
+        let publish = async {
+            prepare_backup(&mut owner, "current", request.id, &cancellation, async {
+                for _ in 0..3 {
+                    tokio::time::sleep(crate::backup::BACKUP_IDLE / 2).await;
+                    advanced();
+                }
+                Ok(())
+            })
+            .await?;
+            ensure!(!cancellation.is_cancelled());
+            let reply = ServiceReply {
+                id: request.id,
+                generation: "current".into(),
+                response: ServiceResponse::Success(Box::new(ServiceValue::Backup(
+                    crate::BackupResult {
+                        dataset_root: "a".repeat(32),
+                        schema_version: 7,
+                        refs: 3,
+                    },
+                ))),
+            };
+            write_frame(&mut owner, &reply, OPERATION_FRAME_LIMIT, OPERATION_TIMEOUT).await
+        };
+        let ((), reply) = tokio::try_join!(publish, read_reply(&mut client, &request))?;
+        ensure!(started.elapsed() > ReplyBudget::Backup.deadline());
+        ensure!(
+            matches!(resolve_response(reply)?, ServiceValue::Backup(result) if result.refs == 3)
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_backup_progress_withdraws_publication_and_waits_for_cleanup() -> Result<()> {
+        // Keep the peer's write half open while refusing all output.
+        let (_client, mut owner) = tokio::io::duplex(1);
+        let cancellation = crate::BackupCancellation::default();
+        let mut settled = false;
+        let result = prepare_backup(
+            &mut owner,
+            "current",
+            Uuid::new_v4(),
+            &cancellation,
+            async {
+                advanced();
+                cancellation.cancelled().await;
+                tokio::time::sleep(SAMPLE).await;
+                settled = true;
+                Ok(())
+            },
+        );
+        let result = tokio::time::timeout(OPERATION_TIMEOUT * 2, result).await?;
+        ensure!(result.unwrap_err().is::<OutcomeClientLeft>() && settled);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prepared_backup_cannot_publish_behind_a_partial_progress_frame() -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let (mut client, mut owner) = tokio::io::duplex(1);
+        let cancellation = crate::BackupCancellation::default();
+        let prepare = prepare_backup(
+            &mut owner,
+            "current",
+            Uuid::new_v4(),
+            &cancellation,
+            async {
+                advanced();
+                tokio::time::sleep(SAMPLE * 2).await;
+                Ok(())
+            },
+        );
+        let peer = async {
+            tokio::time::sleep(SAMPLE * 3).await;
+            // The operation has finished but its progress frame has not.
+            client.write_all(&[1]).await?;
+            read_frame::<_, ServiceReply>(&mut client, OPERATION_FRAME_LIMIT, OPERATION_TIMEOUT)
+                .await
+        };
+        let (result, frame) = tokio::join!(prepare, peer);
+        ensure!(matches!(
+            frame?.response,
+            ServiceResponse::OperationProgress(1)
+        ));
+        ensure!(matches!(
+            result.unwrap_err().downcast_ref::<OutcomeClientLeft>(),
+            Some(OutcomeClientLeft::ProtocolViolation)
+        ));
+        ensure!(cancellation.is_cancelled());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_owned_backup_workers_report_to_the_request() -> Result<()> {
+        let request = Arc::new(RequestProgress::default());
+        REQUEST
+            .scope(request.clone(), async {
+                let owned = on_worker(|| -> Result<()> {
+                    advanced();
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    runtime.block_on(async {
+                        crate::pool::advanced();
+                        tokio::spawn(async { advanced() }).await
+                    })?;
+                    Ok(())
+                });
+                std::thread::spawn(owned)
+                    .join()
+                    .expect("private worker panicked")?;
+                std::thread::spawn(advanced)
+                    .join()
+                    .expect("unrelated thread panicked");
+                Ok::<_, anyhow::Error>(())
+            })
+            .await?;
+        ensure!(request.count() == 3);
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]

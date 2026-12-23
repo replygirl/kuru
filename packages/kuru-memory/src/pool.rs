@@ -42,7 +42,7 @@ use sqlx::{
     pool::{PoolConnection, PoolOptions},
 };
 use sqlx_core::transaction::TransactionManager;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, error::Elapsed, sleep_until, timeout_at};
 
 use crate::server::ConnectionObservation;
 
@@ -349,6 +349,35 @@ impl fmt::Debug for MemoryPool {
     }
 }
 
+/// SQLx wakes the close future at completion. While it stays pending,
+/// sample only this closed pool. Progress on one branch must never extend
+/// a stalled sibling, even when their caller shares an outer SQL scope.
+async fn observe_drain(
+    closing: impl Future<Output = ()>,
+    remaining: impl Fn() -> u32,
+    silence: Duration,
+) -> Result<(), Elapsed> {
+    tokio::pin!(closing);
+    let mut fewest = remaining();
+    let mut deadline = Instant::now() + silence;
+    let sample = (silence / 4).max(Duration::from_millis(1));
+    loop {
+        let result = timeout_at(deadline.min(Instant::now() + sample), &mut closing).await;
+        if result.is_ok() {
+            advanced();
+            return result;
+        }
+        let count = remaining();
+        if count < fewest {
+            fewest = count;
+            deadline = Instant::now() + silence;
+            advanced();
+        } else if Instant::now() >= deadline {
+            return result;
+        }
+    }
+}
+
 impl MemoryPool {
     pub(crate) fn new(pool: MySqlPool, branch: &str, observation: ConnectionObservation) -> Self {
         Self {
@@ -404,6 +433,15 @@ impl MemoryPool {
     /// close future before awaiting any, so no sibling pool keeps admitting.
     pub fn close(&self) -> impl std::future::Future<Output = ()> + '_ {
         self.pool.close()
+    }
+
+    /// Calling `close` here, before returning the future, fences admission
+    /// even when a group of pools is waiting to be drained together.
+    pub(crate) fn close_observed(
+        &self,
+        silence: Duration,
+    ) -> impl Future<Output = Result<(), Elapsed>> + '_ {
+        observe_drain(self.close(), || self.size(), silence)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -1348,6 +1386,66 @@ mod tests {
         assert!(scoped.waiting.window <= budget);
         assert!(scoped.remaining <= scoped.waiting.window);
         ensure_secret_free(&scoped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_pool_renews_only_on_its_own_decreasing_count() -> Result<()> {
+        let gap = crate::store::QUERY_TIMEOUT;
+        let began = Instant::now();
+        let remaining = std::cell::Cell::new(4_u32);
+        let closing = async {
+            for next in [3, 2, 1, 0] {
+                tokio::time::sleep(gap / 2).await;
+                remaining.set(next);
+            }
+            tokio::time::sleep(gap / 2).await;
+        };
+        let active = observe_drain(closing, || remaining.get(), gap);
+        let stalled = async {
+            // Even zero remaining connections cannot replace the terminal
+            // close future, and sibling progress earns this wait nothing.
+            let result = observe_drain(std::future::pending(), || 0, gap).await;
+            assert!(result.is_err());
+            assert!(began.elapsed() < gap + gap / 2);
+        };
+        let (finished, ()) = within(gap, async { tokio::join!(active, stalled) }).await?;
+        finished?;
+        assert!(began.elapsed() >= gap * 2 + gap / 2);
+
+        let began = Instant::now();
+        let sample = std::cell::Cell::new(1_u32);
+        let fluctuating = || {
+            let count = sample.get();
+            sample.set(3 - count);
+            count
+        };
+        assert!(
+            tokio::time::timeout(
+                gap * 2,
+                observe_drain(std::future::pending(), fluctuating, gap)
+            )
+            .await?
+            .is_err()
+        );
+        assert!(began.elapsed() < gap + gap / 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn constructing_a_group_drain_stops_admission_before_polling() -> Result<()> {
+        let pools = ["main", "candidate"].map(|branch| {
+            let pool = sqlx::mysql::MySqlPoolOptions::new()
+                .connect_lazy_with(sqlx::mysql::MySqlConnectOptions::new());
+            MemoryPool::fixture(pool, branch)
+        });
+        let drains = pools
+            .each_ref()
+            .map(|pool| pool.close_observed(crate::store::QUERY_TIMEOUT));
+        assert!(pools.iter().all(MemoryPool::is_closed));
+        for drain in drains {
+            drain.await?;
+        }
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
