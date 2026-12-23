@@ -57,6 +57,7 @@ enum Condition {
     NotInitialized,
     ActivationInvalid,
     LiveOwnerChecked,
+    NewerMemorySchema,
     ColdHealthUnchecked,
     InspectionUnavailable,
     PayloadConsistent,
@@ -76,6 +77,7 @@ enum Action {
     ConsultTroubleshooting,
     RetryInspection,
     ReinstallKuru,
+    UpgradeKuru,
     CheckInvocation,
 }
 
@@ -85,6 +87,8 @@ struct Finding {
     state: State,
     condition: Condition,
     action: Action,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    versions: Option<kuru_memory::NewerMemorySchema>,
 }
 
 impl Finding {
@@ -94,6 +98,7 @@ impl Finding {
             state,
             condition,
             action,
+            versions: None,
         }
     }
 }
@@ -127,6 +132,14 @@ impl Report {
         } else {
             println!("Kuru doctor (schema {})", self.schema_version);
             for check in &self.checks {
+                if let Some(versions) = check.versions {
+                    println!(
+                        "{}: {} — {versions}",
+                        human_id(check.id),
+                        human_state(check.state)
+                    );
+                    continue;
+                }
                 println!(
                     "{}: {} — {}. {}",
                     human_id(check.id),
@@ -192,6 +205,7 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::NotInitialized => "project memory has not been activated",
         Condition::ActivationInvalid => "project activation metadata is invalid",
         Condition::LiveOwnerChecked => "an existing memory owner answered a read-only check",
+        Condition::NewerMemorySchema => "project memory needs a newer Kuru",
         Condition::ColdHealthUnchecked => {
             "project metadata is valid; cold database health was not checked"
         }
@@ -221,6 +235,7 @@ fn human_action(value: Action) -> &'static str {
             "Retry the local check after resolving the reported access issue."
         }
         Action::ReinstallKuru => "Reinstall Kuru from a verified release.",
+        Action::UpgradeKuru => "Open this memory with a newer Kuru.",
         Action::CheckInvocation => {
             "Check `-C`, `--data-dir`, and the local data-directory environment."
         }
@@ -691,11 +706,22 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Condition::ColdHealthUnchecked,
             Action::OpenProjectNormally,
         ),
-        Err(_) => Finding::new(
-            id,
-            State::Unverified,
-            Condition::InspectionUnavailable,
-            Action::RetryInspection,
-        ),
+        Err(error) => match error.downcast_ref::<kuru_memory::NewerMemorySchema>() {
+            Some(&versions) => Finding {
+                versions: Some(versions),
+                ..Finding::new(
+                    id,
+                    State::Problem,
+                    Condition::NewerMemorySchema,
+                    Action::UpgradeKuru,
+                )
+            },
+            None => Finding::new(
+                id,
+                State::Unverified,
+                Condition::InspectionUnavailable,
+                Action::RetryInspection,
+            ),
+        },
     }
 }

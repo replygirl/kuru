@@ -867,8 +867,18 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
                 .any(|row| row["id"] == source && row["label"] == "NATIVE-LABEL")
         );
 
-        submit(&mut terminal, &format!("/session-boundaries {source}"))?;
-        terminal.text(&["Settled boundaries"], READY)?;
+        submit(&mut terminal, "/resume")?;
+        terminal.text(&["Sessions", "NATIVE-LABEL"], READY)?;
+        terminal.committed_key(KeyCode::Char('f'), KeyModifiers::CONTROL)?;
+        terminal.text(&["Settled boundaries", "NATIVE-SESSION-ORIGIN"], READY)?;
+        terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
+        terminal.frame_text(&["Fork name"], READY)?;
+        terminal.committed_text("Native fork")?;
+        terminal.composer("Native fork")?;
+        ensure!(
+            terminal.screen().contains("Fork name"),
+            "fork editor closed before submission"
+        );
         terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
         terminal.frame_text(
             &[
@@ -889,6 +899,7 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             })
             .context("native fork is missing from CLI catalog")?;
         ensure!(child["fork_provenance"]["source_node_id"] == source_node);
+        ensure!(child["label"] == "Native fork");
         let child_id = child["id"]
             .as_str()
             .context("native child ID missing")?
@@ -930,8 +941,15 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
         terminal.text(&["Sessions", "NATIVE-LABEL"], READY)?;
         terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
         terminal.frame_text(&["enter send"], READY)?;
-        submit(&mut terminal, &format!("/resume {source}"))?;
-        terminal.frame_text(&["NATIVE-SESSION-ORIGIN", "enter send"], READY)?;
+        submit(&mut terminal, "/resume")?;
+        terminal.text(&["Sessions", "Native fork"], READY)?;
+        terminal.committed_text("NATIVE-LABEL")?;
+        terminal.text(&["Sessions", "/ NATIVE-LABEL"], READY)?;
+        terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
+        terminal.frame_text(
+            &["NATIVE-SESSION-ORIGIN", "Resumed session", "enter send"],
+            READY,
+        )?;
         submit(&mut terminal, "/status")?;
         terminal.frame_text(&[&format!("Session: {source}"), "enter send"], READY)?;
         submit(&mut terminal, "/export native-session-export.md")?;

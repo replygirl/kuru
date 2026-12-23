@@ -22,6 +22,46 @@ use crate::server::Server;
 pub(super) const CURRENT_VERSION: i32 = 10;
 pub(super) const STATE_VERSION: i32 = 9;
 pub(super) const USAGE_CURRENT_VERSION: i32 = 4;
+
+/// Project and ledger versions evolve independently, even in one store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySchema {
+    Project,
+    Usage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct NewerMemorySchema {
+    pub schema: MemorySchema,
+    pub found: i32,
+    pub supported: i32,
+}
+
+impl std::fmt::Display for NewerMemorySchema {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let subject = match self.schema {
+            MemorySchema::Project => "project memory",
+            MemorySchema::Usage => "usage ledger",
+        };
+        write!(
+            f,
+            "newer_memory_schema: {subject} schema version {} exceeds this build's limit. This Kuru supports up to {}. Nothing changed. Open it with a newer Kuru.",
+            self.found, self.supported
+        )
+    }
+}
+
+impl std::error::Error for NewerMemorySchema {}
+
+pub(crate) fn check_project_version(found: i32) -> Result<()> {
+    REGISTRY.check_version(found)
+}
+
+pub(super) async fn check_usage_version(pool: &MemoryPool) -> Result<()> {
+    USAGE_REGISTRY.check_version(version(pool).await?)
+}
+
 /// The main schema step that introduces publication records: every main step
 /// at or above it records its own publication inside its attempt commit.
 const PUBLICATION_VERSION: i32 = 8;
@@ -556,11 +596,13 @@ const DEFINITIONS: &[Definition] = &[V2, V3, V4, V5, V6, V7, V8, V9, V10];
 
 #[derive(Clone, Copy)]
 struct Registry {
+    schema: MemorySchema,
     current: i32,
     definitions: &'static [Definition],
 }
 
 const REGISTRY: Registry = Registry {
+    schema: MemorySchema::Project,
     current: CURRENT_VERSION,
     definitions: DEFINITIONS,
 };
@@ -568,6 +610,7 @@ const REGISTRY: Registry = Registry {
 // The permanent usage branch owns accounting state and operation receipts,
 // not conversation history. Main-only message provenance must not migrate it.
 const USAGE_REGISTRY: Registry = Registry {
+    schema: MemorySchema::Usage,
     current: USAGE_CURRENT_VERSION,
     definitions: &[V2, V3, V4],
 };
@@ -578,6 +621,19 @@ fn definition(to: i32) -> Result<&'static Definition> {
 }
 
 impl Registry {
+    fn check_version(self, found: i32) -> Result<()> {
+        if found > self.current {
+            return Err(NewerMemorySchema {
+                schema: self.schema,
+                found,
+                supported: self.current,
+            }
+            .into());
+        }
+        ensure!(found >= 1, "invalid Dolt memory schema version {found}");
+        Ok(())
+    }
+
     fn definition(self, to: i32) -> Result<&'static Definition> {
         self.validate()?;
         self.definitions
@@ -850,10 +906,7 @@ async fn validate_schema_on(
     connection: &mut MySqlConnection,
     found: i32,
 ) -> Result<()> {
-    ensure!(
-        (1..=registry.current).contains(&found),
-        "unsupported Dolt memory schema version {found}"
-    );
+    registry.check_version(found)?;
     validate_schema_v1(connection).await?;
     if found == 1 {
         let receipt_tables: i64 = bounded_query(
@@ -1667,6 +1720,7 @@ pub(super) async fn upgrade(server: &Server, main: &MemoryPool) -> Result<()> {
 #[cfg(test)]
 pub(super) async fn upgrade_main_to_v3_fixture(server: &Server, main: &MemoryPool) -> Result<()> {
     const RELEASED_V3: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 3,
         definitions: &[V2, V3],
     };
@@ -1749,10 +1803,6 @@ async fn upgrade_in(
         if found == registry.current {
             return Ok(());
         }
-        ensure!(
-            found < registry.current,
-            "unsupported Dolt memory schema version {found}"
-        );
         let definition = registry.definition(found + 1)?;
         let base = revision(main).await?;
         clean(main).await?;
@@ -3107,10 +3157,12 @@ mod tests {
         V11,
     ];
     pub(super) const TEST_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 11,
         definitions: TEST_DEFINITIONS,
     };
     pub(super) const RELEASED_V9_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 9,
         definitions: &[
             V2,
@@ -3124,6 +3176,7 @@ mod tests {
         ],
     };
     pub(super) const RELEASED_V8_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 8,
         definitions: &[
             V2,
@@ -3136,27 +3189,32 @@ mod tests {
         ],
     };
     pub(super) const RELEASED_V7_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 7,
         definitions: &[V2, super::V3, super::V4, super::V5, super::V6, super::V7],
     };
     const RELEASED_V3_DEFINITIONS: &[Definition] = &[V2, super::V3];
     const RELEASED_V3_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 3,
         definitions: RELEASED_V3_DEFINITIONS,
     };
     const RELEASED_V5_DEFINITIONS: &[Definition] = &[V2, super::V3, super::V4, super::V5];
     const RELEASED_V5_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 5,
         definitions: RELEASED_V5_DEFINITIONS,
     };
     const RELEASED_V6_DEFINITIONS: &[Definition] =
         &[V2, super::V3, super::V4, super::V5, super::V6];
     const RELEASED_V6_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 6,
         definitions: RELEASED_V6_DEFINITIONS,
     };
 
     const RELEASED_V4_REGISTRY: Registry = Registry {
+        schema: crate::MemorySchema::Project,
         current: 4,
         definitions: &[V2, super::V3, super::V4],
     };
@@ -3183,9 +3241,13 @@ mod tests {
         let error = validate_active_with(RELEASED_V3_REGISTRY, &main)
             .await
             .expect_err("a v3 binary must reject v4 memory before opening it for writes");
-        assert!(
-            format!("{error:#}").contains("unsupported Dolt memory schema version 4"),
-            "unexpected older-registry refusal: {error:#}"
+        assert_eq!(
+            error.downcast_ref::<crate::NewerMemorySchema>(),
+            Some(&crate::NewerMemorySchema {
+                schema: crate::MemorySchema::Project,
+                found: 4,
+                supported: 3,
+            })
         );
         assert_eq!(durable_snapshot(&main).await?, before);
         main.close().await;
@@ -3201,11 +3263,13 @@ mod tests {
         let error = validate_active_with(RELEASED_V8_REGISTRY, &store.pool)
             .await
             .expect_err("a v8 binary must reject current memory before opening it for writes");
-        assert!(
-            format!("{error:#}").contains(&format!(
-                "unsupported Dolt memory schema version {CURRENT_VERSION}"
-            )),
-            "unexpected older-registry refusal: {error:#}"
+        assert_eq!(
+            error.downcast_ref::<crate::NewerMemorySchema>(),
+            Some(&crate::NewerMemorySchema {
+                schema: crate::MemorySchema::Project,
+                found: CURRENT_VERSION,
+                supported: 8,
+            })
         );
         assert_eq!(durable_snapshot(&store.pool).await?, before);
         store.close().await?;
@@ -3362,7 +3426,7 @@ mod tests {
         let refusal = validate_active_with(RELEASED_V9_REGISTRY, &main)
             .await
             .unwrap_err();
-        assert!(format!("{refusal:#}").contains("unsupported Dolt memory schema version 10"));
+        assert!(format!("{refusal:#}").contains("project memory schema version 10"));
         assert_eq!(durable_snapshot(&main).await?, before);
         let historical_pool = server.pool("historical_schema9").await?;
         assert_eq!(validate_historical(&historical_pool).await?, 9);
@@ -3972,6 +4036,7 @@ mod tests {
 
         assert!(
             Registry {
+                schema: crate::MemorySchema::Project,
                 current: 3,
                 definitions: &[GAP],
             }
@@ -3980,6 +4045,7 @@ mod tests {
         );
         assert!(
             Registry {
+                schema: crate::MemorySchema::Project,
                 current: 3,
                 definitions: &[V2, DUPLICATE_ID],
             }
@@ -3988,6 +4054,7 @@ mod tests {
         );
         assert!(
             Registry {
+                schema: crate::MemorySchema::Project,
                 current: 2,
                 definitions: &[BAD_STATUS],
             }
@@ -4109,7 +4176,7 @@ mod tests {
                     "receipt chain is incomplete or has extra entries"
                 }
                 Corruption::ChangedReceipt => "receipt definition differs",
-                Corruption::FutureSchema => "unsupported Dolt memory schema version 99",
+                Corruption::FutureSchema => "project memory schema version 99",
             };
             assert!(
                 format!("{error:#}").contains(expected),
@@ -5670,7 +5737,7 @@ mod tests {
             .await
             .expect_err("a v7 validator must refuse this populated v10 store");
         assert!(
-            format!("{error:#}").contains("unsupported Dolt memory schema version 10"),
+            format!("{error:#}").contains("project memory schema version 10"),
             "unexpected v7-validator refusal: {error:#}"
         );
         assert_eq!(durable_snapshot(&store.pool).await?, before_refusal);
