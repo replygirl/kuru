@@ -8,6 +8,7 @@ mod migration;
 mod open_timeline;
 pub mod pool;
 mod progress;
+pub mod project;
 pub mod provision;
 pub mod server;
 pub mod service;

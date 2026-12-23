@@ -16,6 +16,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use kuru_platform::fs::{Directory, NameRetention, Privacy, Publication, PublicationPhase};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
@@ -1499,14 +1500,7 @@ pub(crate) fn canonical_project_scope(project: &Path) -> Result<String> {
         project.is_absolute() && std::fs::canonicalize(project)? == project && project.is_dir(),
         "memory service project path must be a canonical directory"
     );
-    let digest = Sha256::digest(project.as_os_str().as_encoded_bytes());
-    Ok(format!(
-        "project/{}",
-        digest
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    ))
+    Ok(crate::project::scope(project))
 }
 
 /// [`attach_or_start_observed`] with nobody observing.
