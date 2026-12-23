@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# With a package, return its affected tests. Without one, trace library
+# changes through workspace callers and return pairs of package and test.
+set -euo pipefail
+export LC_ALL=C
+base=${1:?expected base}
+head=${2:?expected head}
+project=${3:-}
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+
+source_files() {
+    local status=0
+    git grep -h --no-color --no-textconv -e '' "$head" -- "$1/*.rs" > "$2" || status=$?
+    if ((status > 1)); then exit "$status"; fi
+}
+
+parser=$(dirname "$0")/pr-impact.awk
+diff_files() {
+    git diff --no-ext-diff --no-textconv --no-color --no-renames -W -U4 \
+        "$base" "$head" -- "$1" > "$2"
+}
+if [[ -n $project ]]; then
+    diff_files "$project/*.rs" "$scratch/diff"
+    if [[ ! -s $scratch/diff ]]; then exit 0; fi
+    source_files "$project" "$scratch/source"
+    awk -f "$parser" "$scratch/diff" "$scratch/source"
+    exit
+fi
+
+# Only a library source edit can reach a consumer. Group inputs by
+# validated manifest paths from the proposed tree, keeping arbitrary
+# tracked file names out of the parser and workflow outputs.
+status=0
+git diff --quiet --no-ext-diff "$base" "$head" -- 'packages/*/src/*.rs' || status=$?
+if ((status != 1)); then exit "$status"; fi
+git ls-tree --name-only -r "$head" -- apps packages > "$scratch/tree"
+inputs=()
+while IFS= read -r manifest; do
+    [[ $manifest =~ ^(apps|packages)/[a-z0-9-]+/Cargo[.]toml$ ]] || continue
+    owner=${manifest%/Cargo.toml}
+    dir=$scratch/$owner
+    mkdir -p "$dir"
+    git show "$head:$manifest" > "$dir/manifest"
+    source_files "$owner" "$dir/source"
+    inputs+=("$dir/manifest" "$dir/source")
+    if [[ $owner == packages/* ]]; then
+        diff_files "$owner/src/*.rs" "$dir/diff"
+        inputs+=("$dir/diff")
+    fi
+done < "$scratch/tree"
+if ((${#inputs[@]})); then
+    awk -v workspace=1 -f "$parser" "${inputs[@]}"
+fi
