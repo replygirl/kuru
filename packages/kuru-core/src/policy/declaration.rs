@@ -215,6 +215,57 @@ impl Reader<'_> {
         default
     }
 
+    fn scoped_memory(&mut self, seeds: &[Part]) -> DeclaredMemory {
+        let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
+        let consolidation: Option<ConsolidationPlan> =
+            self.choice("memory.consolidation", "own_history", None, Some(None));
+        let development: Vec<development::DevelopmentTrack> =
+            self.choice("memory.development", "no_tracks", vec![], Some(vec![]));
+        let roster = seeds.iter().map(|part| part.id.clone()).collect();
+        let ceiling = consolidation
+            .as_ref()
+            .map_or(MAX_PROPOSALS, |plan| plan.max_proposals_per_part);
+        let proposals = self.choice("memory.proposals", "bounded_proposals", ceiling, Some(0));
+        if let Some(plan) = &consolidation
+            && let Err(error) = validate_consolidation_plan(plan, &roster)
+        {
+            self.errors.push(Refusal::new(
+                "memory.consolidation",
+                "runtime.consolidation",
+                &error.to_string(),
+            ));
+        }
+        if proposals > MAX_PROPOSALS || consolidation.is_some() && proposals != ceiling {
+            self.errors.push(Refusal::new("memory.proposals", "runtime.proposal_limit",
+                "the proposal limit must match the selected plan and remain within the runtime ceiling"));
+        }
+        if let Err(error) = development::validate(&development, &roster) {
+            self.errors.push(Refusal::new(
+                "memory.development",
+                "runtime.development",
+                &error.to_string(),
+            ));
+        } else if self.declaration.statements.contains_key("memory.proposals")
+            && development
+                .iter()
+                .flat_map(|track| &track.steps)
+                .filter_map(|step| step.plan.as_ref())
+                .any(|plan| plan.max_proposals_per_part > proposals)
+        {
+            self.errors.push(Refusal::new(
+                "memory.development",
+                "runtime.development",
+                "a stage plan exceeds the declared proposal limit",
+            ));
+        }
+        DeclaredMemory {
+            stores,
+            consolidation,
+            development,
+            proposal_limit: Some(proposals),
+        }
+    }
+
     fn check_claims(&mut self) {
         for key in self.declaration.statements.keys() {
             if !self.known.contains(key.as_str()) {
@@ -270,6 +321,9 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "roles.order" => rule == "runtime.order",
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
+        "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
+        "memory.development" => rule == "runtime.development",
+        "memory.consolidation" => rule == "runtime.consolidation",
         "peering.direct" | "flow.contributions" => rule == "runtime.equal_peers",
         "visibility.history" | "visibility.notes" | "visibility.transcript" => {
             rule == "runtime.isolation"
@@ -417,7 +471,35 @@ impl ModeDeclaration {
                 ));
             }
         }
+        let memory = reader.scoped_memory(&seeds);
+        let withhold: Vec<VisibilityRule> = reader.choice(
+            "visibility.withhold",
+            "no_withdrawals",
+            vec![],
+            Some(vec![]),
+        );
+        let actors = seeds.iter().map(|part| part.id.as_str()).collect();
+        let names = visibility::store_names(&memory.stores, &actors).unwrap_or_else(|error| {
+            reader.errors.push(Refusal::new(
+                "memory.stores",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+            memory
+                .stores
+                .iter()
+                .map(|store| store.name.as_str())
+                .collect()
+        });
+        if let Err(error) = visibility::validate_rules(&withhold, &names, &actors) {
+            reader.errors.push(Refusal::new(
+                "visibility.withhold",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+        }
         let visibility = ReferenceVisibility {
+            withhold,
             history: reader.choice("visibility.history", "own_history", true, Some(false)),
             notes: reader.choice("visibility.notes", "own_notes", true, Some(false)),
             transcript: reader.choice(
@@ -427,14 +509,6 @@ impl ModeDeclaration {
                 Some(false),
             ),
         };
-        let proposals = reader.choice("memory.proposals", "bounded_proposals", 2_usize, Some(0));
-        if proposals > MAX_PROPOSALS {
-            reader.errors.push(Refusal::new(
-                "memory.proposals",
-                "runtime.proposal_limit",
-                "mode consolidation plan exceeds proposal ceiling",
-            ));
-        }
         reader.check_claims();
         if !reader.errors.is_empty() {
             return Err(Refusals(reader.errors));
@@ -451,7 +525,7 @@ impl ModeDeclaration {
             facing: Arc::new(ReferenceFacing),
             activation,
             visibility: Arc::new(visibility),
-            memory: Arc::new(ReferenceMemory { proposals }),
+            memory: Arc::new(memory),
             inspection: Arc::new(ModeInspection {
                 declaration: self.clone(),
                 defaults: reader.defaults,

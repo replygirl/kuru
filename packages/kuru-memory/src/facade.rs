@@ -20,6 +20,7 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use uuid::Uuid;
 
 use crate::service::rpc::{CandidateTransitionKind, LedgerOperation, ViewOperation};
+mod actor;
 mod driver;
 use crate::{
     ExportProvenance, HistoryWindow, MemoryOpenProgress, MemoryOpenStage, MemoryStatus,
@@ -28,6 +29,7 @@ use crate::{
     service::{self, AttachmentFactory, ServiceAttachment, ServiceCall, ServiceValue},
     store,
 };
+pub use actor::{ActorMemory, addition_rewrite_key, pre_turn_rewrite_key};
 pub use driver::{DriverPresence, SessionDriver};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

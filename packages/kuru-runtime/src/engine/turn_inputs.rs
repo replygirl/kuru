@@ -271,7 +271,7 @@ impl Harness {
         for id in &recipients {
             // The same visibility check as ordinary requests requires
             // ExplicitInput and forbids another identity's private sources.
-            validate_context_sources(id, &self.profile.visibility.context_sources(id, phase))?;
+            self.actor_memory(&self.memory, id, phase).await?;
         }
         let mut checked = Vec::new();
         for (id, original) in waiting {

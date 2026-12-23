@@ -817,6 +817,15 @@ impl View {
                 self.part_activity.insert(actor.clone(), "idle".into());
                 ("idle".into(), actor, detail)
             }
+            Event::Visibility {
+                actor,
+                source,
+                rule,
+            } => (
+                "visibility".into(),
+                actor,
+                format!("withheld {source} by {rule}"),
+            ),
             Event::SpeakerSelection {
                 actor,
                 reason,
@@ -1025,19 +1034,39 @@ impl View {
         self.completion_metadata
             .retain(|id, _| self.transcript.items.iter().any(|item| &item.id == id));
         if let Some(id) = id {
-            self.completion_metadata.insert(
-                id,
-                match &outcome {
-                    Some(outcome) => format!(
-                        "{} input tokens · {} output tokens · {outcome}",
-                        output.input_tokens, output.output_tokens
-                    ),
-                    None => format!(
-                        "{} input tokens · {} output tokens",
-                        output.input_tokens, output.output_tokens
-                    ),
-                },
-            );
+            let mut metadata = match &outcome {
+                Some(outcome) => format!(
+                    "{} input tokens · {} output tokens · {outcome}",
+                    output.input_tokens, output.output_tokens
+                ),
+                None => format!(
+                    "{} input tokens · {} output tokens",
+                    output.input_tokens, output.output_tokens
+                ),
+            };
+            // Completed metadata survives a lagging activity feed. It has no
+            // transcript body, search text or model-facing representation.
+            let mut withheld = BTreeMap::new();
+            for event in &output.events {
+                if let Event::Visibility {
+                    actor,
+                    source,
+                    rule,
+                } = event
+                {
+                    withheld
+                        .entry((source, rule))
+                        .or_insert_with(Vec::new)
+                        .push(self.actor_name(actor));
+                }
+            }
+            for ((source, rule), actors) in withheld {
+                metadata.push_str(&format!(
+                    "\nWithheld {source} from {} · {rule}",
+                    actors.join(", ")
+                ));
+            }
+            self.completion_metadata.insert(id, metadata);
         }
         self.show_scene = false;
         self.status =
@@ -4728,6 +4757,49 @@ mod tests {
             result_sha256: None,
             elapsed_ms: 1,
         }
+    }
+
+    #[test]
+    fn visibility_notice_is_answer_metadata_even_without_the_live_activity_feed() {
+        let mut view = fixture();
+        let speaker = view.parts[0].0.clone();
+        let notice = Event::from_wire_v2(
+            "visibility".into(),
+            speaker.clone(),
+            r#"{"source":"notes","rule":"restricted-stage"}"#.into(),
+        );
+        view.complete_turn(TurnOutput {
+            session: view.session.clone(),
+            speaker,
+            text: "Final answer".into(),
+            relationship: None,
+            input_tokens: 1,
+            output_tokens: 1,
+            limited: false,
+            limit_reasons: Some(vec![]),
+            response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
+            events: vec![notice.clone()],
+        });
+        assert!(view.activity.is_empty());
+        for width in [80, 120] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 35)).unwrap();
+            terminal.draw(|f| draw(f, &view)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(
+                text.contains("Withheld notes from Self") && text.contains("restricted-stage"),
+                "{text}"
+            );
+        }
+        view.event(notice);
+        assert!(view.activity[0].contains("withheld notes by restricted-stage"));
+        assert_eq!(view.transcript.len(), 1);
+        assert_eq!(view.transcript.iter().next().unwrap().1, "Final answer");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use kuru_core::{CompletionRequest, ContextBudget, Message};
 use kuru_memory::{
-    ContextSummaryConfirmation, ContextSummaryItem, MemoryStore, SessionSourceSnapshot,
+    ActorMemory, ContextSummaryConfirmation, ContextSummaryItem, MemoryStore, SessionSourceSnapshot,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -301,32 +301,21 @@ impl CompactionSource {
     }
 }
 
-pub(crate) fn summary_namespace(actor_namespace: &str) -> String {
-    let mut digest = Sha256::new();
-    digest.update(b"kuru-context-summary-namespace-v1");
-    digest.update((actor_namespace.len() as u64).to_be_bytes());
-    digest.update(actor_namespace.as_bytes());
-    let suffix = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("context-summary/{suffix}")
-}
+pub(crate) use kuru_core::visibility::summary_namespace;
 
 pub(crate) async fn load_compaction_source(
-    memory: &MemoryStore,
-    actor_namespace: &str,
-    session_id: &str,
+    memory: &ActorMemory,
     cancellation: &CancellationToken,
 ) -> Result<CompactionSource> {
     cancellation.check()?;
+    let actor_namespace = memory.grant().namespace();
+    let session_id = memory.grant().request().session;
     let source_namespace = actor_namespace.to_owned();
     let summary_namespace = summary_namespace(actor_namespace);
     let cursor = cancellation
         .wait(async {
             memory
-                .context_summary_cursor(actor_namespace, session_id, &source_namespace)
+                .cursor()
                 .await
                 .map_err(MemoryFailure)
                 .map_err(Into::into)
@@ -344,13 +333,7 @@ pub(crate) async fn load_compaction_source(
         let window = cancellation
             .wait(async {
                 memory
-                    .context_summary_window(
-                        actor_namespace,
-                        &summary_namespace,
-                        Some(session_id),
-                        Some(&source_namespace),
-                        1,
-                    )
+                    .summaries(false, 1)
                     .await
                     .map_err(MemoryFailure)
                     .map_err(Into::into)
@@ -384,13 +367,7 @@ pub(crate) async fn load_compaction_source(
     let snapshot = cancellation
         .wait(async {
             memory
-                .session_source_snapshot(
-                    actor_namespace,
-                    session_id,
-                    &source_namespace,
-                    after_exclusive,
-                    1_024,
-                )
+                .snapshot(after_exclusive, 1_024)
                 .await
                 .map_err(MemoryFailure)
                 .map_err(Into::into)
@@ -411,7 +388,7 @@ pub(crate) async fn load_compaction_source(
 }
 
 pub(crate) async fn revalidate_compaction_source(
-    memory: &MemoryStore,
+    memory: &ActorMemory,
     source: &CompactionSource,
     cancellation: &CancellationToken,
 ) -> Result<()> {
@@ -420,13 +397,7 @@ pub(crate) async fn revalidate_compaction_source(
     let prior = cancellation
         .wait(async {
             memory
-                .context_summary_window(
-                    &source.actor_namespace,
-                    &source.summary_namespace,
-                    Some(&source.session_id),
-                    Some(&source.source_namespace),
-                    1,
-                )
+                .summaries(false, 1)
                 .await
                 .map_err(MemoryFailure)
                 .map_err(Into::into)
@@ -445,13 +416,7 @@ pub(crate) async fn revalidate_compaction_source(
     let current = cancellation
         .wait(async {
             memory
-                .session_source_snapshot(
-                    &source.actor_namespace,
-                    &source.session_id,
-                    &source.source_namespace,
-                    source.after_exclusive,
-                    1_024,
-                )
+                .snapshot(source.after_exclusive, 1_024)
                 .await
                 .map_err(MemoryFailure)
                 .map_err(Into::into)
@@ -470,11 +435,7 @@ pub(crate) async fn revalidate_compaction_source(
     let cursor = cancellation
         .wait(async {
             memory
-                .context_summary_cursor(
-                    &source.actor_namespace,
-                    &source.session_id,
-                    &source.source_namespace,
-                )
+                .cursor()
                 .await
                 .map_err(MemoryFailure)
                 .map_err(Into::into)

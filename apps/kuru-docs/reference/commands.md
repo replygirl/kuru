@@ -451,7 +451,9 @@ printf 'Explain this text' | kuru run --output-format stream-json
 ```
 
 On success, `--json` returns the final `TurnOutput` object. Its events include
-each tool's settled outcome. If a batch fails or is interrupted before an
+each tool's settled outcome. A `visibility` event identifies the affected
+actor and records the withheld source kind and rule in its JSON detail.
+It omits the withheld content. If a batch fails or is interrupted before an
 answer is committed, Kuru attempts to write a report with `status`,
 `settlement` and a `tools` array. Entries contain `actor`, `call_id`, `name`
 and `outcome` only. Outcomes are `ok`, `error`, `denied`, `cancelled`,

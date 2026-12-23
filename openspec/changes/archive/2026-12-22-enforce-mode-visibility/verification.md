@@ -1,0 +1,22 @@
+# Verification
+
+## 1. Scoped memory and assembly [critical]
+
+- [x] 1.1 @unit (agent) validate serialized rules, source ownership, named readers and writers, state conditions and malformed inputs -> Six existing core policy tests and two new declaration tests passed. Replayed intervals withdrew then restored access, independent writers and readers remained distinct and invalid store names, unknown actors, duplicate rules, invalid intervals and foreign owner fields were refused.
+- [x] 1.2 @integration (agent) exercise a real Dolt store with marked history, notes and shared entries -> The real Dolt one_way_store test accepted distinct writer and reader requests, refused a mismatched view and foreign batch marker, and restored the same marked rows after a recorded turn.
+- [x] 1.3 @eval (agent) compare recorded requests and fit sizes before and after withdrawing a source from a named actor -> Three completed turns used the same reader. The middle turn excluded the ledger, own history, notes and previous public input, retained the explicit prompt and measured fewer input tokens than both adjacent turns.
+- [x] 1.4 @integration (agent) run automatic and manual compaction and inspect published summaries -> The real Dolt compaction fixture advanced the summary cursor twice. Both the automatic and manual checkpoint held rolling summary. Neither compact request nor the ordinary input included the marked note, transcript, or other actor’s raw history.
+- [x] 1.5 @integration (agent) corrupt an engine selection and an actor work binding separately -> The invalid engine source test refused foreign relationship history and missing input. Swapping actor worker mailboxes independently failed the captured namespace check. Both tests observed zero provider requests, usage invocations and actor inputs.
+
+## 2. Flow and knowledge [critical]
+
+- [x] 2.1 @integration (agent) dispatch peer mail, consultation and speaking contributions under test-only profiles -> The hidden member fixture made a real remember and peer_send call. Guardian received the named ledger and anonymous mail. The relationship speaker received neither marker, either contribution, nor the withheld consultation in any request or private history.
+- [x] 2.2 @eval (agent) compare hidden and unknown refusal, duplicate roles, member projection and anonymized sender -> The delivery test compared unknown, hidden name, ID, role and relationship refusals. A visible blocked route kept its visibility refusal. The speaker resolved the remaining manager and never saw the hidden member. The peer event retained the true sender.
+- [x] 2.3 @integration (agent) inspect withholding events, terminal rendering, public conversation and actor histories -> Runtime tests observed only actor, source and rule in the visibility event, replayed the wire record and excluded the rule from public and actor history. The TUI test confirmed the notice remains separate from transcript text.
+- [x] 2.4 @e2e (agent) exercise recorded turn notices through the presentation boundary and a shipped-mode binary in a real PTY -> Four UI tests passed, including completed 80- and 120-column frames with a delayed activity feed. The shipped demo binary passed the real macOS PTY theme-depth and no-color composer test. Only test profiles activate withholding.
+
+## 3. Compatibility and documentation
+
+- [x] 3.1 @equivalence (agent) compare built-in baseline and mode tests before and after implementation -> The original ten baseline and visibility fixtures passed before editing. Afterward all 117 core tests and 64 focused runtime tests passed, including the four reference profiles, dream consolidation and isolation, notes, hook recovery, receipt batches and the identically named shared store and actor fixture.
+- [x] 3.2 @regression (agent) run formatting, host and Windows-target lint, documentation and strict Cospec checks -> Formatting, macOS host lint for core, memory, runtime and TUI, Windows-target lint for memory, runtime and TUI and the public documentation build, lint, links and anchors passed. Strict change validation and managed drift reported zero issues. No live provider or coverage job was run in this isolated branch.
+- [~] 3.3 @runtime (agent) exercise other native runner targets where available -> defer: This checkout runs on macOS. Native Windows and Linux fixtures require their runners. The Windows-target lint exercises conditional source without claiming native execution.

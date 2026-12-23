@@ -14,6 +14,25 @@ messages describe the direction of protection. The runtime checks membership
 existence and enforces namespace access. This crate does not infer authorization
 from a caller knowing another part's namespace.
 
+`ModeProfile::grant` resolves a request-scoped `NamespaceGrant` from checked
+context sources, named shared-store readers and writers, and visibility rules.
+The only changing rule input is the recorded count of completed turns. The
+runtime checks the grant at both ends of dispatch, including compaction, and
+binds actor storage to it. Private history and notes belong to their owner.
+Knowledge of a peer, permission to receive its messages and disclosure of the
+sender are separate decisions. Human inspection and the storage-level read-only
+account retain broader access. The grant conveys no tool or shell permission.
+See [architecture](../../docs/architecture.md) for the enforcement boundaries.
+
+`DeclaredMemory` also accepts an optional `ConsolidationPlan` and ordered
+`development::DevelopmentTrack` steps. These are closed data declarations.
+The runtime checks static plans before candidate creation, then checks the
+selected plan against the captured active parts. Pure development evaluation
+uses recorded observations and earlier stages. A stage can select a plan or
+inform another policy's decision. Membership, permissions and persistence stay
+under the usual runtime checks. Leaving both fields out keeps the reference
+plan and disables development.
+
 Configuration overlays defaults with an explicit user file, ancestor
 `.kuru/config.toml` files from outermost to most local, and an explicit local file.
 Tables merge recursively; scalar values and arrays replace. Unknown keys and
@@ -69,7 +88,11 @@ effect in the table below. A required value refuses none.
 | `facing.fallback` | `authored_order` by default or `stable_id` | Stable identity order |
 | `facing.passing` | `fixed` by default or `after_report` | Keep one speaker |
 | `visibility.history`, `visibility.notes`, `visibility.transcript` | Independent switches for own history, own notes and the public transcript, each on by default | Omit that optional source |
-| `memory.proposals` | Maximum suggestions per participant in a dream, zero to two, default two | Consolidate without membership suggestions |
+| `visibility.withhold` | Ordered source or attribution restrictions by actor and completed-turn interval, default empty | No additional restrictions |
+| `memory.stores` | Named shared stores with explicit readers and writers, default empty | Keep stores private |
+| `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
+| `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
+| `memory.development` | Named tracks and validated stage conditions with optional plans, default empty | No stage changes |
 
 Resolution reports a list of refusals, each with a statement path, rule, origin
 and explanation. For example, an out-of-range history weight names

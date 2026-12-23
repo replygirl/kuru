@@ -49,12 +49,13 @@ pub use permissions::{
 };
 pub use policy::declaration;
 pub use policy::{
-    ActorPhase, ConsolidationPlan, ContextSource, Contribution, FacingDecision, FacingInput,
-    FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy, RelationshipOrigin,
-    RolesPolicy, StateKeys, VisibilityPolicy, validate_consolidation_plan,
+    ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory, FacingDecision,
+    FacingInput, FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy,
+    RelationshipOrigin, RolesPolicy, StateKeys, VisibilityPolicy, validate_consolidation_plan,
     validate_context_sources, validate_contributions, validate_facing, validate_identity_namespace,
     validate_peer_edge, validate_recipients, validate_relationship_members,
 };
+pub use policy::{development, visibility};
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,

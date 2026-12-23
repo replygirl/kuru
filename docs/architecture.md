@@ -66,12 +66,33 @@ session and selected topology after the mode checkpoint settles and an absent
 destination membership is initialized. A refused checkpoint leaves membership
 and the selected live mode unchanged.
 
-Visibility selects an actor's optional context before any of those sources are
-read and gates peer delivery alongside peering. The selected sources feed the
-same request-fit estimate used before inference. Current input, required tool
-receipts and native continuation remain mandatory; omitting older context does
-not delete it. Relationship actors use their own private namespace and explicitly
-shared contributions.
+For each request the runtime asks the validated profile for an opaque
+`NamespaceGrant`. The engine and the receiving actor check the project, session,
+memory view, identity, namespace, phase and completed-turn count. The actor gets
+an `ActorMemory` bound to those coordinates. Its methods derive private history,
+notes, same-actor summaries and tool checkpoints from the grant. Relationship
+actors have their own private memory. A shared store has a separate namespace
+and explicit readers and writers. Only writers see it as a `remember` destination.
+
+Visibility rules can withdraw access for an interval of completed turns.
+Withheld input stays out of the read, the request and its fit estimate. Automatic
+and manual compaction both require authority over the actor's own history.
+Current input, required receipts and native continuation remain mandatory.
+Withdrawal affects future access and preserves the original rows and information
+already received. It cannot scrub facts a peer includes in authorized prose.
+
+Peer knowledge filters the roster, relationship members and name, ID and role
+lookups before matching. A hidden peer gets the same refusal as an unknown name.
+Delivery decisions separately govern mail, consultation replies and shared
+drafts. The recipient can receive an unattributed message while Kuru retains the
+actual sender. Human-only visibility events record the actor, source kind and
+rule. No event is injected into the conversation.
+
+These capabilities govern actor requests inside the runtime. The trusted memory
+service still validates its normal calls. People can inspect private histories
+and notes, and the storage-level read-only account can still read across
+namespaces. Actors receive no database credentials. Tool, filesystem and
+shell permissions remain independent.
 
 The request builder puts common Kuru rules and reviewed project instructions
 before the speaking actor's identity, phase and changing public transcript.
@@ -116,6 +137,45 @@ the wire `detail` string encodes a JSON object with `reason` and the numeric
 `activation`. An unmeasured choice retains the plain reason. Neither form
 contains the report note. The settled turn and session identify the final
 speaker.
+
+`DeclaredMemory` can specify the participant order, prompt, descriptive phase
+and proposal ceiling. Static validation comes before candidate creation. The
+runtime then checks the effective plan against the active parts on that
+candidate before any inference or write. A phase description cannot change the
+typed Dream phase or its accounting, tools and permissions.
+
+Development tracks are optional. A track for the mode, a theme, a part or a
+relationship can advance one step per dream. Each step tests a completed-turn
+threshold, elapsed seconds since the preceding recorded dream, or a declared
+finding from one part in this session. Each profile allows up to 255 steps in
+total so finding checks fit one bounded state batch. Only one track can select
+a different plan. The selected step's plan applies while that stage is current.
+
+Only named authors see `record_finding` and only their declared codes are
+accepted. The runtime checks project, mode, session, author and code before
+passing a finding to the evaluator. It records the observations on the
+candidate. A finding made during a dream can affect the next dream. Rules
+receive no history, state report prose or store handles.
+
+Promotion publishes stages alongside the rest of the candidate. Visibility
+can consider the stored stages when choosing context sources, subject to the
+same grant checks. Undo compensates the latest dream that changed stages or
+membership, restoring both in one revision and leaving summaries, notes and
+later conversations in place. The reference profiles declare no tracks.
+
+Speaker selection preserves stronger runtime evidence before consulting a
+framework's authored order. An explicit caller target wins first, followed by an
+existing active runtime focus. Otherwise the greatest activation narrows the
+eligible candidates; if the previous completed speaker remains in an equal
+maximum, that continuity wins. Only a remaining tie consults the built-in order.
+The first eligible authored identity is Self for IFS, Connection for polyvagal,
+Desire for Freudian and Continuity for Jungian, with missing or ineligible
+identities skipped in favor of the next authored member. The selection event
+records `mode-authored-order`. If none of the tied eligible candidates belongs to
+the built-in authored list, including a dream-only tie, stable ID order decides
+and the event records `stable-id-order`. These are deterministic tie-break
+reasons for the current turn; they grant no identity authority or supervisory
+role over its peers.
 
 ## Peer and relationship state
 

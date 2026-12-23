@@ -302,6 +302,11 @@ pub enum Event {
         actor: String,
         detail: String,
     },
+    Visibility {
+        actor: String,
+        source: String,
+        rule: String,
+    },
     SpeakerSelection {
         actor: String,
         reason: String,
@@ -368,6 +373,15 @@ pub enum Event {
 }
 
 impl Event {
+    pub(crate) fn visibility(actor: &str, source: &str, rule: &str) -> Self {
+        Self::Visibility {
+            actor: actor.into(),
+            source: source.into(),
+            rule: rule.into(),
+        }
+        .projected()
+    }
+
     pub fn kind(&self) -> &str {
         match self {
             Self::InputAdded { .. } => "input-added",
@@ -376,6 +390,7 @@ impl Event {
             Self::Compaction { .. } => "compaction",
             Self::Active { .. } => "active",
             Self::Idle { .. } => "idle",
+            Self::Visibility { .. } => "visibility",
             Self::SpeakerSelection { .. } => "speaker-selection",
             Self::Speaker { .. } => "speaker",
             Self::ToolStarted { .. } => "tool",
@@ -401,6 +416,7 @@ impl Event {
             | Self::Compaction { actor, .. }
             | Self::Active { actor, .. }
             | Self::Idle { actor, .. }
+            | Self::Visibility { actor, .. }
             | Self::SpeakerSelection { actor, .. }
             | Self::Speaker { actor, .. }
             | Self::ToolStarted { actor, .. }
@@ -431,6 +447,9 @@ impl Event {
             | Self::Dream { detail, .. }
             | Self::Error { detail, .. }
             | Self::Legacy { detail, .. } => detail.clone(),
+            Self::Visibility { source, rule, .. } => {
+                wire_json(&json!({"source":source,"rule":rule}))
+            }
             Self::SpeakerSelection { reason, .. } => reason.clone(),
             Self::Speaker { identity_kind, .. } => identity_kind.clone(),
             Self::ToolStarted { name, .. } => name.clone(),
@@ -499,6 +518,27 @@ impl Event {
                 actor,
                 detail: project_detail(detail),
             },
+            Self::Visibility { source, rule, .. } => {
+                let identifier = |value: &str| {
+                    !value.is_empty()
+                        && value.len() <= 64
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                };
+                if identifier(&source) && identifier(&rule) {
+                    Self::Visibility {
+                        actor,
+                        source,
+                        rule: project_detail(rule),
+                    }
+                } else {
+                    Self::Withheld {
+                        kind: "visibility".into(),
+                        actor,
+                    }
+                }
+            }
             Self::SpeakerSelection {
                 reason, activation, ..
             } => {
@@ -688,6 +728,22 @@ impl Event {
                     notice,
                 })
                 .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "visibility" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Notice {
+                    source: String,
+                    rule: String,
+                }
+                match serde_json::from_str::<Notice>(&detail) {
+                    Ok(Notice { source, rule }) => Self::Visibility {
+                        actor,
+                        source,
+                        rule,
+                    },
+                    Err(_) => Self::Withheld { kind, actor },
+                }
+            }
             "compaction" => serde_json::from_str::<CompactionNotice>(&detail)
                 .ok()
                 .filter(CompactionNotice::valid)

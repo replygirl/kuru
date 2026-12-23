@@ -2,6 +2,7 @@
 mod actor;
 mod bus;
 mod context_compaction;
+mod development;
 mod dream;
 mod engine;
 mod event;
@@ -92,6 +93,9 @@ mod mode_memory_tests;
 
 #[cfg(test)]
 mod mode_consolidation_tests;
+
+#[cfg(test)]
+mod development_tests;
 
 #[cfg(test)]
 mod progress_tests;
