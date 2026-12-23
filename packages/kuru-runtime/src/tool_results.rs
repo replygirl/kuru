@@ -19,6 +19,15 @@ struct Capture {
     owner: String,
     id: Uuid,
     text: Box<str>,
+    origin: ResultOrigin,
+}
+
+/// Only the live capture carries this identity. A later page must be
+/// allowed to disclose everything the original projection contains.
+pub(crate) enum ResultOrigin {
+    ToolHost,
+    Runtime,
+    Consultation { peer: String, named: bool },
 }
 
 #[derive(Default)]
@@ -55,7 +64,7 @@ impl ToolResults {
         context: ResultContext,
         call: &ToolCall,
         result: &Result<String>,
-        from_host: bool,
+        origin: ResultOrigin,
     ) -> (Message, Receipt) {
         let is_error = result.is_err();
         if call.name == READ
@@ -74,9 +83,12 @@ impl ToolResults {
                 Receipt { output, is_error },
             );
         }
-        let projected = context
-            .budget
-            .project(call, result, from_host, Some(context.id));
+        let projected = context.budget.project(
+            call,
+            result,
+            matches!(origin, ResultOrigin::ToolHost),
+            Some(context.id),
+        );
         if let Some(text) = projected.retained {
             while self.bytes + text.len() > RETAINED_TOOL_BYTES
                 || self.captures.len() >= MAX_CAPTURES
@@ -92,6 +104,7 @@ impl ToolResults {
                 owner: context.owner,
                 id: context.id,
                 text: text.into_boxed_str(),
+                origin,
             });
         }
         let receipt = Receipt {
@@ -101,7 +114,12 @@ impl ToolResults {
         (receipt.message(call), receipt)
     }
 
-    pub fn read(&self, context: ResultContext, arguments: &Value) -> Result<String> {
+    pub fn read(
+        &self,
+        context: ResultContext,
+        arguments: &Value,
+        allows_reply: impl FnOnce(&str, bool) -> bool,
+    ) -> Result<String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Read {
@@ -115,6 +133,10 @@ impl ToolResults {
             .captures
             .iter()
             .find(|entry| entry.id == args.result_id && entry.owner == context.owner)
+            .filter(|entry| match &entry.origin {
+                ResultOrigin::Consultation { peer, named } => allows_reply(peer, *named),
+                ResultOrigin::ToolHost | ResultOrigin::Runtime => true,
+            })
             .context("tool result unavailable")?;
         context.budget.read(
             &capture.text,
@@ -143,9 +165,14 @@ mod tests {
         };
         let source = Ok("x".repeat(8193));
         for sequence in 0..=MAX_CAPTURES {
-            results.settle(context(sequence as u128), &call, &source, true);
+            results.settle(
+                context(sequence as u128),
+                &call,
+                &source,
+                ResultOrigin::ToolHost,
+            );
         }
-        let read = |arguments| results.read(context(999), &arguments);
+        let read = |arguments| results.read(context(999), &arguments, |_, _| unreachable!());
         assert!(read(json!({"result_id":context(0).id})).is_err());
         assert!(read(json!({"result_id":context(1).id})).is_ok());
         assert!(read(json!({"result_id":context(1).id,"path":"other"})).is_err());

@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+pub(crate) const MAX_PEER_BYTES: usize = 32_768;
+
 /// A2A 1.0 text messages use the same shape on local mailboxes and HTTP.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +34,7 @@ impl PeerMessage {
             "peer identities cannot be empty"
         );
         ensure!(
-            !text.trim().is_empty() && text.len() <= 32_768,
+            !text.trim().is_empty() && text.len() <= MAX_PEER_BYTES,
             "peer message must contain 1–32768 bytes"
         );
         Ok(Self {

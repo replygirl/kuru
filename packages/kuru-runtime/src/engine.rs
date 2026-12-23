@@ -1,4 +1,6 @@
+mod dispatch;
 mod selection;
+mod work;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,12 +61,15 @@ use crate::{
     actor::{Actor, PublicInputOverride, Work},
     bus::PeerMessage,
     context_compaction::CompactionNotices,
-    event::{ActorNotice, Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
+    event::{
+        ActorNotice, Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason,
+        WorkMovement, WorkRoute,
+    },
     metrics::{Operation, OperationMetrics, Outcome},
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
     tool_batches::ToolBatches,
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
-    tool_results::{self, Receipt, ToolResults},
+    tool_results::{self, Receipt, ResultOrigin, ToolResults},
     topology_state::{self, MembershipRecord, ReportInventory},
 };
 
@@ -273,19 +278,19 @@ pub(crate) enum ToolHookAdmission {
 #[derive(Clone, Copy)]
 pub(crate) enum OfferedTools<'a> {
     /// The runtime dispatches every admitted call itself, so the final call
-    /// must name exactly one of these tools (deliberation, dream).
+    /// must name exactly one of these tools (restricted flow, dream).
     Exact(&'a [ToolSpec]),
     /// Runtime-dispatched cognitive calls must be offered; every other call
     /// is admitted, permission-evaluated and typed-refused by the ToolHost
     /// against its exact final name and arguments.
-    Speaking(&'a [ToolSpec]),
+    Workspace(&'a [ToolSpec]),
 }
 
 impl OfferedTools<'_> {
     fn admits(self, name: &str) -> bool {
         match self {
             Self::Exact(tools) => tools.iter().any(|tool| tool.name == name),
-            Self::Speaking(tools) => {
+            Self::Workspace(tools) => {
                 !is_cognitive(name) || tools.iter().any(|tool| tool.name == name)
             }
         }
@@ -2330,7 +2335,7 @@ impl Harness {
                     &pending.call,
                     &Err(error),
                     started,
-                    true,
+                    ResultOrigin::Runtime,
                     card.as_ref(),
                 );
                 self.emit_event(settled);
@@ -2776,8 +2781,14 @@ impl Harness {
             };
             // Capture the worker's actual outcome now, but keep the existing
             // activity event at the end of that member's post-hook chain.
-            let (receipt, settled, post) =
-                self.record_tool(actor, &call, &result, admitted, false, card.as_ref());
+            let (receipt, settled, post) = self.record_tool(
+                actor,
+                &call,
+                &result,
+                admitted,
+                ResultOrigin::ToolHost,
+                card.as_ref(),
+            );
             let host = self.tools.hook_host();
             annotating.push(async move {
                 let hooks = run_post_tool_hooks(
@@ -2870,13 +2881,11 @@ impl Harness {
         call: &ToolCall,
         result: &Result<String>,
         admitted: tokio::time::Instant,
-        project_receipt: bool,
+        origin: ResultOrigin,
         card: Option<&ToolCardBinding>,
     ) -> (Message, Event, Receipt) {
         let context = self.tool_batches.result_context(actor, call);
-        let (message, stored) = self
-            .tool_results
-            .settle(context, call, result, !project_receipt);
+        let (message, stored) = self.tool_results.settle(context, call, result, origin);
         let outcome = match result {
             Ok(_)
                 if call.name == "shell"
@@ -2923,7 +2932,11 @@ impl Harness {
             observation: ToolObservation::from_projected_receipt(
                 &call.id,
                 &call.name,
-                call.arguments.clone(),
+                if call.name == "peer_work" {
+                    Value::Null
+                } else {
+                    call.arguments.clone()
+                },
                 outcome,
                 receipt,
                 elapsed,
@@ -5434,17 +5447,74 @@ impl Harness {
                 .chain(std::iter::once(user(text)))
                 .collect::<Vec<_>>()
         };
-        let mut pending: BTreeMap<String, Vec<Message>> = initial
-            .into_iter()
-            .map(|id| (id, current_request(&effective_prompt)))
-            .collect();
-        let deliberation_tools = cognition_tools();
+        let direct = self.profile.work.order == kuru_core::TurnOrder::Direct;
+        let mut pending = BTreeMap::<String, Vec<Message>>::new();
+        if !direct {
+            for id in &initial {
+                pending.insert(id.clone(), current_request(&effective_prompt));
+            }
+        }
+        let deliberation_phase = if self.profile.work.speaker_inputs
+            == kuru_core::SpeakerInputs::AllContributions
+        {
+            "deliberate: contribute a concise response to share with the speaker. Use permitted tools as needed."
+        } else {
+            "deliberate: form a concise useful contribution. Use permitted tools and send explicit peer messages as needed."
+        };
+        let mut tools = cognition_tools();
+        if self.profile.work.handoffs == kuru_core::Handoffs::Parts {
+            tools.push(spec(
+                "peer_work",
+                "Ask an active equal part to do a task with the shared turn budget and permissions. Send only information you intend to share.",
+                json!({"to":{"type":"string"}, "task":{"type":"string"}}),
+                &["to","task"],
+            ));
+        }
+        let hook_host = if self.profile.work.workspace == kuru_core::WorkspaceTools::EveryPart {
+            let catalog = cancellation
+                .wait(self.tools.catalog_with_lifetime(Some(native_hold.clone())))
+                .await?;
+            for status in catalog.mcp() {
+                if !status.available() {
+                    self.emit_event(Event::Mcp {
+                        actor: status.alias().into(),
+                        detail: "configured server unavailable".into(),
+                    });
+                }
+            }
+            let (catalog_tools, hook_host) = catalog.into_tools_with_hooks(hook_host);
+            tools.extend(catalog_tools);
+            hook_host
+        } else {
+            hook_host
+        };
+        // Explicit outbound A2A is a separate speaking-phase capability.
+        // Sharing workspace tools never adds an external worker destination.
+        let peer_tools = tools.len();
+        if self.profile.work.workspace == kuru_core::WorkspaceTools::EveryPart
+            && !self.config.external_agents.is_empty()
+        {
+            tools.push(external_tool());
+        }
+        let mut actions = dispatch::Dispatch {
+            turn_id,
+            cancellation,
+            reviews,
+            native_hold: &native_hold,
+            hook_host: &hook_host,
+            hook_budget: &hook_budget,
+            public_input_override: public_input_override.as_ref(),
+            tools: &tools,
+            peer_tools: &tools[..peer_tools],
+            used: 0,
+            jobs: Vec::new(),
+            speaker_results: Vec::new(),
+            instruction_generation: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            limit_reasons: BTreeSet::new(),
+        };
         let mut drafts = BTreeMap::new();
-        let mut used = 0;
-        let mut input_tokens: u64 = 0;
-        let mut output_tokens: u64 = 0;
-        let mut limited = false;
-        let mut limit_reasons = BTreeSet::new();
         for round in 0..self.config.max_rounds {
             if pending.is_empty() {
                 break;
@@ -5465,10 +5535,7 @@ impl Harness {
                 .map(|id| {
                     pending
                         .remove(&id)
-                        .map(|messages| {
-                            let offered = self.finding_tools(&id, &deliberation_tools);
-                            (id, (messages, offered))
-                        })
+                        .map(|messages| (id, messages))
                         .expect("validated pending recipient")
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -5486,7 +5553,6 @@ impl Harness {
                     batch
                         .get_mut(&id)
                         .expect("checked input recipient")
-                        .0
                         .extend_from_slice(&messages);
                 }
             }
@@ -5496,9 +5562,20 @@ impl Harness {
                     detail: format!("peer round {}", round + 1),
                 });
             }
-            let results = join_all(batch.iter().map(|(id, (inputs, offered))| self.ask_controlled_with_invocation(id, inputs.clone(),
-                "deliberate: form a concise useful contribution; explicitly send any needed peer messages. The selected speaking identity will execute workspace tools next.", ActorPhase::Deliberate, offered.to_vec(), cancellation, public_input_override.as_ref()))).await;
-            for ((id, (_, deliberation_tools)), result) in batch.into_iter().zip(results) {
+            let generation = actions.instruction_generation;
+            let results = join_all(batch.iter().map(|(id, inputs)| {
+                self.ask_controlled_with_invocation(
+                    id,
+                    inputs.clone(),
+                    deliberation_phase,
+                    ActorPhase::Deliberate,
+                    actions.available(self, id, ActorPhase::Deliberate),
+                    cancellation,
+                    public_input_override.as_ref(),
+                )
+            }))
+            .await;
+            for ((id, _), result) in batch.into_iter().zip(results) {
                 let (completion, invocation_id) = match result {
                     Ok(c) => c,
                     // A failed proposal write might already have applied. Stop
@@ -5523,8 +5600,7 @@ impl Harness {
                         continue;
                     }
                 };
-                input_tokens = input_tokens.saturating_add(completion.input_tokens());
-                output_tokens = output_tokens.saturating_add(completion.output_tokens());
+                actions.charge(&completion);
                 // A successful function-call-only response is still a viable
                 // participant. It must get a chance to speak after deliberation.
                 let draft = drafts.entry(id.clone()).or_insert_with(String::new);
@@ -5536,107 +5612,45 @@ impl Harness {
                     actor: id.clone(),
                     detail: "contribution ready".into(),
                 });
-                for original in completion.calls() {
-                    cancellation.check()?;
-                    let admitted = tokio::time::Instant::now();
-                    let admission = if used >= self.config.max_tool_calls {
-                        ToolHookAdmission::Dispatch(original)
-                    } else {
-                        self.run_pre_tool_hooks(
-                            &hook_host,
-                            &hook_budget,
-                            (&id, &invocation_id, Some(turn_id)),
-                            OfferedTools::Exact(&deliberation_tools),
-                            original,
-                            cancellation,
+                let calls = completion.calls();
+                if !calls.is_empty() {
+                    let inputs = self
+                        .dispatch_calls(
+                            &mut actions,
+                            (&id, &invocation_id),
+                            calls,
+                            generation,
+                            dispatch::Origin::Deliberation(&mut pending),
                         )
-                        .await?
-                    };
-                    let (call, pre_settled) = match admission {
-                        ToolHookAdmission::Dispatch(call) => (call, None),
-                        ToolHookAdmission::Settled(call, result) => (call, Some(result)),
-                    };
-                    let card =
-                        self.admit_tool_card(&id, &invocation_id, turn_id, &call, true, admitted);
-                    let result = if let Some(result) = pre_settled {
-                        used += 1;
-                        self.emit_event(Event::ToolStarted {
-                            actor: id.clone(),
-                            call_id: call.id.clone(),
-                            name: call.name.clone(),
-                        });
-                        trace_settled_admission(&call, &result, admitted);
-                        result
-                    } else if used >= self.config.max_tool_calls {
-                        limited = true;
-                        if limit_reasons.insert(TurnLimitReason::ToolCalls) {
-                            self.emit_event(Event::Budget {
-                                actor: "pool".into(),
-                                reason: TurnLimitReason::ToolCalls,
-                                detail: None,
-                            });
-                        }
-                        Err(anyhow::anyhow!("turn tool budget exhausted"))
-                    } else {
-                        used += 1;
-                        self.cognitive_call(
-                            &id,
-                            &call,
-                            &mut pending,
-                            cancellation,
-                            false,
-                            reviews.permission,
-                        )
-                        .await
-                    };
-                    let (output, settled, post) =
-                        self.record_tool(&id, &call, &result, admitted, true, card.as_ref());
-                    self.emit_event(settled);
-                    self.tool_batches.flush(&self.memory, &id).await?;
-                    self.settle_post_tool_hooks(
-                        &hook_host,
-                        &hook_budget,
-                        &id,
-                        &invocation_id,
-                        turn_id,
-                        &call,
-                        &post,
-                    )
-                    .await?;
-                    if result.as_ref().is_err_and(turn_was_cancelled) {
-                        return Err(result.unwrap_err());
-                    }
-                    pending.entry(id.clone()).or_default().push(output);
+                        .await?;
+                    pending.entry(id).or_default().extend(inputs);
                 }
+            }
+            if !actions.jobs.is_empty() {
+                self.run_work(&mut actions, &mut pending).await?;
             }
         }
         if !pending.is_empty() {
-            limited = true;
-            limit_reasons.insert(TurnLimitReason::PeerRounds);
+            actions.limit_reasons.insert(TurnLimitReason::PeerRounds);
             self.emit_event(Event::Budget {
                 actor: "pool".into(),
                 reason: TurnLimitReason::PeerRounds,
                 detail: Some("pending messages preserved for next invocation".into()),
             });
             for (id, messages) in pending {
-                for message in messages {
-                    if message.role == "tool" {
-                        continue;
-                    }
-                    cancellation.check()?;
-                    self.actor_memory(&self.memory, &id, ActorPhase::Deliberate)
-                        .await?
-                        .append(&message)
-                        .await?;
-                    cancellation.check()?;
-                }
+                self.preserve_mail(&id, messages, cancellation).await?;
             }
         }
-        ensure!(
-            !drafts.is_empty(),
-            "all peers failed to produce a contribution; inspect provider/model configuration and event errors"
-        );
-        let choice = self.choose_speaker(target.as_deref(), &drafts)?;
+        let candidates = if direct {
+            initial.into_iter().collect()
+        } else {
+            ensure!(
+                !drafts.is_empty(),
+                "all peers failed to produce a contribution; inspect provider/model configuration and event errors"
+            );
+            drafts.keys().cloned().collect()
+        };
+        let choice = self.choose_speaker(target.as_deref(), &candidates)?;
         let (mut speaker, mut relation, request) = self
             .start_speaking(
                 choice,
@@ -5648,23 +5662,7 @@ impl Harness {
             )
             .await?;
         let mut inputs = current_request(&request);
-        let mut tools = cognition_tools();
-        let catalog = cancellation
-            .wait(self.tools.catalog_with_lifetime(Some(native_hold.clone())))
-            .await?;
-        for status in catalog.mcp() {
-            if !status.available() {
-                self.emit_event(Event::Mcp {
-                    actor: status.alias().into(),
-                    detail: "configured server unavailable".into(),
-                });
-            }
-        }
-        let (catalog_tools, hook_host) = catalog.into_tools_with_hooks(hook_host);
-        tools.extend(catalog_tools);
-        if !self.config.external_agents.is_empty() {
-            tools.push(external_tool());
-        }
+
         let mut text = String::new();
         for request_index in 0..=self.config.max_tool_calls {
             if request_index > 0
@@ -5672,8 +5670,10 @@ impl Harness {
                 && self.profile.activation.passing == kuru_core::SpeakerPassing::AfterReport
             {
                 cancellation.check()?;
-                let next = self.choose_speaker(target.as_deref(), &drafts)?;
+                let next = self.choose_speaker(target.as_deref(), &candidates)?;
                 if next.decision.speaker != speaker {
+                    // Result mail for the requester stays with that identity.
+                    self.preserve_mail(&speaker, inputs, cancellation).await?;
                     // Never pass the previous actor's private receipts or partial answer.
                     let request;
                     (speaker, relation, request) = self
@@ -5691,16 +5691,11 @@ impl Harness {
                 }
             }
             self.activation.changed = false;
-            let available = if used < self.config.max_tool_calls {
-                if self.profile.memory.development().is_empty() {
-                    tools.clone()
-                } else {
-                    self.finding_tools(&speaker, &tools).into_owned()
-                }
-            } else {
-                vec![]
-            };
-            let offered = available.clone();
+            for reply in actions.speaker_results.drain(..) {
+                inputs.push(self.deliver_work(&speaker, reply)?);
+            }
+            let generation = actions.instruction_generation;
+            let available = actions.available(self, &speaker, ActorPhase::Speak);
             let request_round = u32::try_from(request_index + 1)
                 .context("speaking request round exceeds progress identity range")?;
             if let Some(inbox) = reviews.inbox {
@@ -5730,8 +5725,7 @@ impl Harness {
                     public_input_override.as_ref(),
                 )
                 .await?;
-            input_tokens = input_tokens.saturating_add(completion.input_tokens());
-            output_tokens = output_tokens.saturating_add(completion.output_tokens());
+            actions.charge(&completion);
             let answer = completion.text_projection();
             if !answer.trim().is_empty() {
                 text = answer;
@@ -5740,356 +5734,23 @@ impl Harness {
             if calls.is_empty() {
                 break;
             }
-            inputs = vec![];
-            let mut instructions_refreshed = false;
-            let mut call_index = 0;
-            let mut pending_admission: Option<(ToolHookAdmission, tokio::time::Instant)> = None;
-            while call_index < calls.len() || pending_admission.is_some() {
-                cancellation.check()?;
-                let admitted = pending_admission
-                    .as_ref()
-                    .map_or_else(tokio::time::Instant::now, |(_, admitted)| *admitted);
-                if pending_admission.is_none()
-                    && used < self.config.max_tool_calls
-                    && !instructions_refreshed
-                {
-                    let original = calls[call_index].clone();
-                    call_index += 1;
-                    pending_admission = Some((
-                        self.run_pre_tool_hooks(
-                            &hook_host,
-                            &hook_budget,
-                            (&speaker, &invocation_id, Some(turn_id)),
-                            OfferedTools::Speaking(&offered),
-                            original,
-                            cancellation,
-                        )
-                        .await?,
-                        admitted,
-                    ));
-                }
-                if let Some((ToolHookAdmission::Dispatch(call), admitted)) = pending_admission
-                    .take_if(|(admission, _)| matches!(admission, ToolHookAdmission::Dispatch(_)))
-                {
-                    if !is_cognitive(&call.name) && !instructions_refreshed {
-                        let context = kuru_connectors::ToolInvocationContext {
-                            session_id: self.session.id.clone(),
-                            turn_id: turn_id.to_owned(),
-                            actor_id: speaker.clone(),
-                            invocation_id: invocation_id.clone(),
-                            call_id: call.id.clone(),
-                        };
-                        if let ParallelReadAdmission::Ready(read) = self
-                            .tools
-                            .prepare_parallel_read(&call.name, call.arguments.clone(), context)
-                            .await
-                        {
-                            cancellation.check()?;
-                            let mut wave = vec![PreparedToolCall {
-                                position: 0,
-                                call,
-                                admitted,
-                                read,
-                            }];
-                            used += 1;
-                            while call_index < calls.len()
-                                && used < self.config.max_tool_calls
-                                && wave.len() < self.config.max_parallel
-                            {
-                                let original = calls[call_index].clone();
-                                call_index += 1;
-                                let next_admitted = tokio::time::Instant::now();
-                                let next = self
-                                    .run_pre_tool_hooks(
-                                        &hook_host,
-                                        &hook_budget,
-                                        (&speaker, &invocation_id, Some(turn_id)),
-                                        OfferedTools::Speaking(&offered),
-                                        original,
-                                        cancellation,
-                                    )
-                                    .await?;
-                                let ToolHookAdmission::Dispatch(next_call) = next else {
-                                    pending_admission = Some((next, next_admitted));
-                                    break;
-                                };
-                                if is_cognitive(&next_call.name) {
-                                    pending_admission = Some((
-                                        ToolHookAdmission::Dispatch(next_call),
-                                        next_admitted,
-                                    ));
-                                    break;
-                                }
-                                let ParallelReadAdmission::Ready(read) = self
-                                    .tools
-                                    .prepare_parallel_read(
-                                        &next_call.name,
-                                        next_call.arguments.clone(),
-                                        kuru_connectors::ToolInvocationContext {
-                                            session_id: self.session.id.clone(),
-                                            turn_id: turn_id.to_owned(),
-                                            actor_id: speaker.clone(),
-                                            invocation_id: invocation_id.clone(),
-                                            call_id: next_call.id.clone(),
-                                        },
-                                    )
-                                    .await
-                                else {
-                                    pending_admission = Some((
-                                        ToolHookAdmission::Dispatch(next_call),
-                                        next_admitted,
-                                    ));
-                                    break;
-                                };
-                                cancellation.check()?;
-                                used += 1;
-                                wave.push(PreparedToolCall {
-                                    position: wave.len(),
-                                    call: next_call,
-                                    admitted: next_admitted,
-                                    read,
-                                });
-                            }
-                            inputs.extend(
-                                self.execute_parallel_reads(
-                                    &hook_budget,
-                                    &speaker,
-                                    &invocation_id,
-                                    turn_id,
-                                    wave,
-                                    cancellation,
-                                )
-                                .await?,
-                            );
-                            continue;
-                        }
-                    }
-                    pending_admission = Some((ToolHookAdmission::Dispatch(call), admitted));
-                }
-                let (call, pre_settled) = match pending_admission.take() {
-                    Some((ToolHookAdmission::Dispatch(call), _)) => (call, None),
-                    Some((ToolHookAdmission::Settled(call, result), _)) => (call, Some(result)),
-                    None => {
-                        let call = calls[call_index].clone();
-                        call_index += 1;
-                        (call, None)
-                    }
-                };
-                let project_receipt = pre_settled.is_some()
-                    || used >= self.config.max_tool_calls
-                    || instructions_refreshed
-                    || is_cognitive(&call.name);
-                let card = self.admit_tool_card(
-                    &speaker,
-                    &invocation_id,
-                    turn_id,
-                    &call,
-                    project_receipt,
-                    admitted,
-                );
-                let result = if let Some(result) = pre_settled {
-                    used += 1;
-                    self.emit_event(Event::ToolStarted {
-                        actor: speaker.clone(),
-                        call_id: call.id.clone(),
-                        name: call.name.clone(),
-                    });
-                    trace_settled_admission(&call, &result, admitted);
-                    result
-                } else if used >= self.config.max_tool_calls {
-                    limited = true;
-                    if limit_reasons.insert(TurnLimitReason::ToolCalls) {
-                        self.emit_event(Event::Budget {
-                            actor: "pool".into(),
-                            reason: TurnLimitReason::ToolCalls,
-                            detail: None,
-                        });
-                    }
-                    Err(anyhow::anyhow!(
-                        "turn tool budget exhausted; finish with available evidence"
-                    ))
-                } else {
-                    used += 1;
-                    self.emit_event(Event::ToolStarted {
-                        actor: speaker.clone(),
-                        call_id: call.id.clone(),
-                        name: call.name.clone(),
-                    });
-                    if instructions_refreshed {
-                        Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
-                    } else if is_cognitive(&call.name) {
-                        let mut mail = BTreeMap::new();
-                        let mut result = self
-                            .cognitive_call(
-                                &speaker,
-                                &call,
-                                &mut mail,
-                                cancellation,
-                                true,
-                                reviews.permission,
-                            )
-                            .await;
-                        // Execute a direct peer request, not recursive delegation. Peer replies cannot spend more tools here.
-                        if !result.as_ref().is_err_and(turn_was_cancelled) {
-                            for (id, messages) in mail {
-                                let reply_from = self.admit_flow(&speaker, &id, Flow::Consultation);
-                                match self
-                                    .ask_controlled(
-                                        &id,
-                                        messages,
-                                        "peer consultation: answer the sender briefly",
-                                        ActorPhase::Consult,
-                                        vec![],
-                                        cancellation,
-                                        public_input_override.as_ref(),
-                                    )
-                                    .await
-                                {
-                                    Ok(reply) => {
-                                        input_tokens =
-                                            input_tokens.saturating_add(reply.input_tokens());
-                                        output_tokens =
-                                            output_tokens.saturating_add(reply.output_tokens());
-                                        if let Some(named) = reply_from
-                                            && let Ok(delivered) = &mut result
-                                        {
-                                            let label = if named {
-                                                format!("Peer {id}")
-                                            } else {
-                                                "A peer".into()
-                                            };
-                                            delivered.push_str(&format!(
-                                                "\n{label} replied: {}",
-                                                reply.text_projection()
-                                            ));
-                                        }
-                                    }
-                                    Err(error) if turn_was_cancelled(&error) => {
-                                        result = Err(error);
-                                        break;
-                                    }
-                                    Err(error) if error.is::<crate::actor::AccountingFailure>() => {
-                                        return Err(error);
-                                    }
-                                    Err(error) => {
-                                        if let Some(named) = reply_from
-                                            && let Ok(delivered) = &mut result
-                                        {
-                                            if named {
-                                                delivered.push_str(&format!(
-                                                    "\nPeer {id} failed: {error}"
-                                                ));
-                                            } else {
-                                                delivered.push_str("\nA peer could not reply.");
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        result
-                    } else {
-                        let span = tracing::info_span!(
-                            target: "kuru.tool",
-                            "tool",
-                            tool = "external",
-                            operation = "external"
-                        );
-                        let started = std::time::Instant::now();
-                        let effect = self.tool_batches.serial_effect(&speaker);
-                        let result = async {
-                            let execution = async {
-                                Ok(self
-                                    .tools
-                                    .execute_for_actor_observed(
-                                        &call.name,
-                                        call.arguments.clone(),
-                                        reviews.permission,
-                                        reviews.instructions,
-                                        &kuru_connectors::ToolInvocationContext {
-                                            session_id: self.session.id.clone(),
-                                            turn_id: turn_id.to_owned(),
-                                            actor_id: speaker.clone(),
-                                            invocation_id: invocation_id.clone(),
-                                            call_id: call.id.clone(),
-                                        },
-                                        card.as_ref().and_then(|card| card.progress.as_ref()),
-                                        Some(native_hold.clone()),
-                                        Some(&effect),
-                                    )
-                                    .await)
-                            };
-                            tokio::pin!(execution);
-                            let outcome = cancellation.wait(&mut execution).await;
-                            // Permission prompts remain cancellable. Once a file
-                            // mutation has been issued we can still obtain its
-                            // actual outcome, including a committed checkpoint.
-                            if outcome.is_err()
-                                && effect.load(Ordering::Acquire)
-                                && matches!(
-                                    call.name.as_str(),
-                                    "file_write" | "file_edit" | "file_delete"
-                                )
-                            {
-                                execution.await
-                            } else {
-                                outcome
-                            }
-                        }
-                        .instrument(span.clone())
-                        .await;
-                        if result.is_err() {
-                            self.tools.drain_file_workers().await;
-                        }
-                        let result = result
-                            .and_then(|outcome| {
-                                if let Some(instructions) = outcome.instructions {
-                                    self.instructions = instructions;
-                                    instructions_refreshed = true;
-                                }
-                                outcome.result
-                            })
-                            .map_err(|error| {
-                                if effect.load(Ordering::Acquire) {
-                                    error.context(ToolStop::Unknown)
-                                } else {
-                                    error
-                                }
-                            });
-                        let status = tool_diagnostic_status(&call, &result);
-                        tracing::info!(target: "kuru.tool", parent: &span, status, elapsed_ms = started.elapsed().as_millis() as u64, "external tool finished");
-                        result
-                    }
-                };
-                let (receipt, settled, post) = self.record_tool(
-                    &speaker,
-                    &call,
-                    &result,
-                    admitted,
-                    project_receipt,
-                    card.as_ref(),
-                );
-                self.emit_event(settled);
-                self.tool_batches.flush(&self.memory, &speaker).await?;
-                self.settle_post_tool_hooks(
-                    &hook_host,
-                    &hook_budget,
-                    &speaker,
-                    &invocation_id,
-                    turn_id,
-                    &call,
-                    &post,
+            inputs = self
+                .dispatch_calls(
+                    &mut actions,
+                    (&speaker, &invocation_id),
+                    calls,
+                    generation,
+                    dispatch::Origin::Speaking,
                 )
                 .await?;
-                if result.as_ref().is_err_and(turn_was_cancelled) {
-                    return Err(result.unwrap_err());
-                }
-                inputs.push(receipt);
+            if !actions.jobs.is_empty() {
+                let mut mailbox = dispatch::Mail::from([(speaker.clone(), inputs)]);
+                self.run_work(&mut actions, &mut mailbox).await?;
+                inputs = mailbox.remove(&speaker).unwrap_or_default();
             }
         }
         let response_outcome = if text.is_empty() {
             text = "The turn ended without a text response. Review the activity trace and available tool budget.".into();
-            limited = true;
             ResponseOutcome::Empty
         } else {
             ResponseOutcome::Text
@@ -6101,7 +5762,7 @@ impl Harness {
             session.label = prompt.chars().take(80).collect();
         }
         session.last_completed_speaker = Some(speaker.clone());
-        self.record_activation_history(&mut session, &drafts);
+        self.record_activation_history(&mut session, &candidates);
         let mut topology = self.topology.clone();
         if let Some(focus) = &mut topology.focus {
             focus.remaining = focus.remaining.saturating_sub(1);
@@ -6121,10 +5782,11 @@ impl Harness {
             speaker: speaker.clone(),
             text: text.clone(),
             relationship: relation,
-            input_tokens,
-            output_tokens,
-            limited,
-            limit_reasons: Some(limit_reasons.into_iter().collect()),
+            input_tokens: actions.input_tokens,
+            output_tokens: actions.output_tokens,
+            limited: response_outcome == ResponseOutcome::Empty
+                || !actions.limit_reasons.is_empty(),
+            limit_reasons: Some(actions.limit_reasons.into_iter().collect()),
             response_outcome: Some(response_outcome),
             events,
         };
@@ -6295,30 +5957,22 @@ impl Harness {
             tool_results::READ => self.tool_results.read(
                 self.tool_batches.result_context(sender, call),
                 &call.arguments,
+                |peer, named| {
+                    self.admit_flow(sender, peer, Flow::Consultation)
+                        .is_some_and(|may_name| !named || may_name)
+                },
             ),
             "peer_send" => {
                 let recipient =
                     self.resolve_for_actor(sender, string_arg(&call.arguments, "to")?)?;
                 let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
-                validate_peer_edge(sender, &recipient, &live)?;
-                ensure!(
-                    self.profile
-                        .peering
-                        .allows_direct(sender, &recipient, &live),
-                    "mode denied peer delivery"
-                );
-                if !self
-                    .profile
-                    .visibility
-                    .allows_delivery(sender, &recipient, &live)
-                {
-                    self.withhold(&recipient, "peer-mail", "delivery-policy");
-                    bail!("mode denied peer visibility");
-                }
+                self.checked_delivery(sender, &recipient, &live)?;
                 let named = self
                     .admit_flow(&recipient, sender, Flow::Mail)
                     .context("mode denied peer visibility")?;
                 if speaking {
+                    // The advisory reply must also be allowed to flow back.
+                    self.checked_delivery(&recipient, sender, &live)?;
                     let selected = self.profile.flow.consultation_recipients(&recipient, &live);
                     validate_recipients(&selected, &live)?;
                     ensure!(
@@ -6916,10 +6570,11 @@ fn is_cognitive(name: &str) -> bool {
     matches!(
         name,
         "peer_send"
+            | "peer_work"
+            | "record_finding"
             | "relate"
             | "state_report"
             | "remember"
-            | "record_finding"
             | "a2a_send"
             | tool_results::READ
     )

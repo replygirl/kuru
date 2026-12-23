@@ -11,7 +11,7 @@ use kuru_core::{
     DeclaredMemory, Message, Mode, ModeProfile, ModelInfo, ToolCall, VisibilityPolicy,
     development::{Condition, DevelopmentTrack, Finding, Stages, Step, Subject},
 };
-use kuru_memory::{MemoryStore, test_support::closing};
+use kuru_memory::MemoryStore;
 use serde_json::json;
 
 use crate::{DreamProposal, Harness, development};
@@ -172,7 +172,7 @@ fn received_note(requests: &[CompletionRequest]) -> Result<bool> {
 #[tokio::test]
 async fn scoped_turn_finding_advances_a_candidate_and_undo_restores_membership_and_visibility()
 -> Result<()> {
-    closing(async {
+    kuru_memory::test_support::closing(async {
         let dir = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
         let (profile, provider, reader) = profile(true);
@@ -287,7 +287,7 @@ async fn scoped_turn_finding_advances_a_candidate_and_undo_restores_membership_a
 #[tokio::test]
 async fn dream_findings_wait_for_next_candidate_and_stage_only_undo_survives_moved_live_base()
 -> Result<()> {
-    closing(async {
+    kuru_memory::test_support::closing(async {
         let dir = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
         let (profile, provider, second) = profile(false);
@@ -372,7 +372,7 @@ async fn dream_findings_wait_for_next_candidate_and_stage_only_undo_survives_mov
 
 #[tokio::test]
 async fn malformed_scope_or_inactive_plan_cannot_dispatch_or_mutate_history() -> Result<()> {
-    closing(async {
+    kuru_memory::test_support::closing(async {
         let dir = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
         let (profile, provider, other) = profile(false);

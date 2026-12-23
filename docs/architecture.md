@@ -48,20 +48,17 @@ for inspection. Only known default and departure names enter a `mode-policy`
 event. Sources, disputes and explanations never enter provider requests.
 Explicitly stated built-ins with no departures have no notice.
 
-Core defines each built-in mode as a validated reference profile with six
-separable, pure decision components: roles (seeds and coverage), peering
-(eligible edges and relationships), flow (recipients and contribution envelopes),
-facing (speaker choice), visibility (admitted context sources), and memory
-(namespace keys and dream consolidation plan). These components return decisions;
-the runtime still checks live identities and isolation, enforces budgets and tool
-permissions, owns candidate memory, and performs every provider or tool call.
-The engine consumes roles, peering, flow and facing at their execution boundaries:
-roles supply fresh members and required-role checks; peering admits direct
-messages and relationship proposals; flow selects pending recipients,
-consultations and shared drafts; facing chooses the speaking identity. The
-runtime validates those decisions against live identities, actual pending input
-and the caller's target before acting. Selecting a peer grants no extra tool
-authority. A mode change publishes its profile together with the configuration,
+Core defines a validated reference profile for each built-in mode. Roles
+supply seeds and coverage rules. Peering admits direct messages and
+relationships. Flow selects recipients for deliberation and consultation.
+Facing chooses the speaking identity. Visibility admits context sources.
+Memory selects namespaces and plans consolidation. Work and activation are
+independent declarations in the profile.
+
+The runtime validates these decisions against live identities, actual pending
+input and the caller's target before acting. It owns candidate memory, enforces
+permissions and budgets, and performs every provider and tool call. A mode
+change publishes its profile together with the configuration,
 session and selected topology after the mode checkpoint settles and an absent
 destination membership is initialized. A refused checkpoint leaves membership
 and the selected live mode unchanged.
@@ -111,9 +108,48 @@ cache-hit claim.
 Memory selects checked identity namespaces, transcript and state keys, and each
 dream's consolidation plan. The runtime validates those paths against the actual
 project and identity before use. Actor tasks follow the namespace of the
-published profile, including after mode changes and reconciliation. The four
-existing modes retain their behavior and namespace layout; the policy boundary
-adds no mode or user control.
+published profile, including after mode changes and reconciliation.
+
+## How work moves
+
+Built-ins deliberate, select a speaker and answer. A profile can also choose
+directly among eligible recipients without generating drafts. Every built-in
+part can propose permitted workspace and MCP operations during deliberation,
+while working for a peer or while speaking. A profile may turn workspace
+participation off for everyone. The declaration cannot name an exclusive
+tool holder or a supervisor. Configured outbound `a2a_send` remains a separate
+speaking-phase operation.
+
+The runtime captures the tool catalog once per turn. It settles proposals
+from a parallel round in stable actor and call order. Calls share permission
+checks, hooks, instruction review, cancellation and the turn's tool count.
+Independent reads may run together. Mutations run serially. A new path-specific
+instruction invalidates outstanding proposals from the earlier view across
+the entire round. Each affected part can replan with the new instructions.
+
+`peer_send` delivers a message during deliberation or requests one advisory
+response while acting. `peer_work` asks an active part to perform an explicit
+task. That part can act and ask another part for work. Each transfer and tool
+call consumes a slot from the same turn allowance. The runtime suspends
+continuations as data, releases provider permits and finishes each job's
+nested tasks in call order before resuming it. Even a cycle can make progress
+at concurrency one.
+
+Built-ins return results to the requester. A profile can instead deliver them
+to the selected speaker. A change of speaker leaves requester-only mail in
+the requester's private history. Built-ins give the speaker its own draft or
+a relationship its members' contributions. A profile may omit drafts or
+include all authorized contributions after notifying contributors. Every
+transfer identifies the sender. A `peer-work` event and the completed journal
+retain sender, recipient and movement. Tasks, results and advisory replies
+also carry the shared action number. These records omit the bodies.
+
+Workers outside the pool are unavailable. Profile validation refuses
+`work.handoffs` declarations requesting workers alone or weighted alongside
+peers. Background result and takeover choices default to the initiator and
+confer no process authority.
+
+## Speaker selection
 
 The runtime collects accepted activation reports during the current turn.
 A built-in profile honors an explicit target first and a live focus second.

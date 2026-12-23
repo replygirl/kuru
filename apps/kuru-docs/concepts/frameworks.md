@@ -1,6 +1,6 @@
 # Frameworks
 
-A framework gives Kuru its starting parts, their roles, and the perspectives their instructions encourage. Every part remains an equal peer: it can propose work, address another part, and become the speaking identity.
+A framework gives Kuru its starting parts, their roles, and the perspectives their instructions encourage. Each part can act, ask a peer for work and become the speaking identity.
 
 Choose a framework with <kbd>F4</kbd>, `/mode`, or `--mode`. The choice is independent of the inference provider, model, and tools. Terminal selections are remembered for the current project.
 
@@ -28,6 +28,19 @@ and whether the sender is named. You can still inspect the parts yourself.
 When a rule withholds something, Kuru identifies the part, source and rule
 beside the answer. The notice contains no withheld content and stays out of
 the conversation. The four reference frameworks keep their existing access.
+
+## Who can act
+
+In every built-in framework a part can use [permitted workspace tools](../reference/tools)
+before Kuru selects a speaker. For example, Reality can check a file and ask
+Standards for a second check while Desire ultimately answers. Each operation
+still needs its usual permission. Tool cards show the part responsible.
+
+A part can send a message with `peer_send` or ask another part to complete a
+task with `peer_work`. The recipient can use tools and pass work on. Results
+go back to the requester. Transfers and calls draw from one turn allowance.
+Each part keeps its private history. The speaker receives its own draft, or
+the members' contributions when a relationship speaks.
 
 ## Who speaks
 

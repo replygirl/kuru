@@ -5912,12 +5912,26 @@ async fn permission_complete(
     let speaking = request["instructions"]
         .as_str()
         .is_some_and(|text| text.contains("Phase: speak and act"));
+    permission_response(state, request, speaking)
+}
+
+async fn deliberate_permission(
+    State(state): State<PermissionProvider>,
+    Json(request): Json<Value>,
+) -> Response {
+    let acts = request["instructions"].as_str().is_some_and(|text| {
+        text.contains("Phase: deliberate") && text.contains("You are Reality (role ego,")
+    });
+    permission_response(state, request, acts)
+}
+
+fn permission_response(state: PermissionProvider, request: Value, acts: bool) -> Response {
     let continued = request["input"].as_array().is_some_and(|items| {
         items
             .iter()
             .any(|item| item["type"] == "function_call_output")
     });
-    let output = if !speaking || continued {
+    let output = if !acts || continued {
         json!([{"type":"message","content":[{"type":"output_text","text":"PERMISSION_FINAL"}]}])
     } else {
         json!([{"type":"function_call","call_id":"permission-fixture", "name":state.tool,
@@ -6169,12 +6183,17 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
         ] {
             let sandbox = Sandbox::warmed().await?;
             let marker = sandbox.project.join("literal[1].txt");
+            let handler = if remembered {
+                post(permission_complete)
+            } else {
+                post(deliberate_permission)
+            };
             let app = Router::new()
                 .route(
                     "/v1/models",
                     get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
                 )
-                .route("/v1/responses", post(permission_complete))
+                .route("/v1/responses", handler)
                 .with_state(PermissionProvider {
                     tool: "file_write".into(),
                     arguments: json!({"path":"literal[1].txt","content":"approved"}).to_string(),
@@ -6217,6 +6236,14 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
                 Ok(!screen.contains("Permission request") && screen.contains("↵ send"))
             })?;
             ensure_eq_marker(&marker, granted)?;
+            if !remembered {
+                let card = if granted {
+                    "Reality · Complete"
+                } else {
+                    "Reality · Denied"
+                };
+                terminal.wait_composer_frame(&[card, "PERMISSION_FINAL"], READY_TIMEOUT)?;
+            }
             terminal.send(b"/permissions\r")?;
             if remembered {
                 terminal.wait_text(&["Selected exact scope", "literal[1].txt"], &[])?;

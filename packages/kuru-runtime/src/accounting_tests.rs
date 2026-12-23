@@ -773,11 +773,11 @@ async fn handoff_reply_barrier_to_next_call(
 
 #[tokio::test]
 async fn grants_keep_withheld_material_out_of_automatic_and_manual_summary_checkpoints() {
-    use kuru_core::{
-        DeclaredMemory, ModeProfile,
-        visibility::{SharedStore, Source, VisibilityRule, VisibilityRules},
-    };
     kuru_memory::test_support::closing(async {
+        use kuru_core::{
+            DeclaredMemory, ModeProfile,
+            visibility::{SharedStore, Source, VisibilityRule, VisibilityRules},
+        };
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
         let provider = Arc::new(CompactionProvider {

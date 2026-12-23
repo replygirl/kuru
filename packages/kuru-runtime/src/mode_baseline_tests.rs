@@ -124,6 +124,11 @@ async fn all_four_modes_allow_one_hop_speaking_consultation_with_a_relationship(
                 .filter(|event| event.kind() == "peer")
                 .collect::<Vec<_>>();
             assert_eq!(peers.len(), 1, "consultation must stay one hop");
+            assert!(output.events.iter().any(|event| matches!(event,
+                crate::Event::PeerWork {actor, route}
+                    if actor == &relation.id && route.recipient == ids[0]
+                        && route.movement == crate::WorkMovement::Advice(1)
+            )));
             let rpc: Value = serde_json::from_str(&peers[0].detail()).unwrap();
             assert_eq!(
                 rpc["params"]["message"]["metadata"]["recipient"],
@@ -376,7 +381,17 @@ async fn all_four_modes_select_on_current_reports_and_preserve_request_boundarie
                         "peer_send",
                         "relate",
                         "state_report",
-                        "remember"
+                        "remember",
+                        "peer_work",
+                        "file_read",
+                        "file_list",
+                        "grep",
+                        "glob",
+                        "file_write",
+                        "file_edit",
+                        "file_delete",
+                        "web_fetch",
+                        "shell",
                     ]
                 );
                 let reader = &request.tools[0].parameters;

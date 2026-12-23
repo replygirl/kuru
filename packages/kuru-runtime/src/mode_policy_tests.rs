@@ -283,7 +283,7 @@ impl FacingPolicy for AlternateFacing {
     fn choose(&self, input: FacingInput<'_>) -> Result<FacingDecision> {
         match self.change {
             FacingChange::SecondDraft if input.target.is_none() => Ok(FacingDecision {
-                speaker: input.drafts.iter().nth(1).unwrap().clone(),
+                speaker: input.candidates.iter().nth(1).unwrap().clone(),
                 reason: "alternate-eligible-draft",
             }),
             FacingChange::Ineligible => Ok(FacingDecision {

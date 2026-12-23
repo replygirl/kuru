@@ -15,6 +15,20 @@ built-ins, filtered MCP metadata, and a `disabled`, `live`, `stale`, or
 tool on a live MCP alias; names are generated to stay distinct across servers.
 Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 
+## Tools during a turn
+
+Any participating part can propose workspace and MCP calls. This includes
+parts still deliberating and parts doing work for a peer. A deny rule applies
+to every caller. In a headless run, a call that needs your approval returns
+a permission-required result to that part. The turn can continue.
+
+`peer_send` and `peer_work` are internal actions available to parts during
+a turn. The first sends a message or asks for advice. The second requests
+work from another active part, which can pass the task on. The built-in
+frameworks send the result back to the requester. Every transfer and call
+counts against the same `max_tool_calls` limit. No handoff grants permission.
+Configured outbound A2A requests remain available only during speaking.
+
 ## Tool cards
 
 Use <kbd>F6</kbd> to bring the next call into view or
@@ -31,9 +45,9 @@ Its siblings and the turn continue. If the read already finished, it keeps
 its result. A stale selection or a serial call cannot stop another call.
 
 Calls keep their admitted order even when parallel results arrive out of order.
-Each header gives the tool, its public target when available, outcome and
-retained result size in bytes. A partial preview cannot establish whether
-an effect occurred.
+Each header names the acting part and tool, the public target when available,
+the outcome and retained result size in bytes. A partial preview cannot
+establish whether an effect occurred.
 
 | Outcome          | What survives                                                                                                        |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------- |

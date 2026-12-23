@@ -13,6 +13,7 @@ mod permissions;
 mod policy;
 mod prompt_sources;
 mod types;
+mod work;
 
 pub use accounting::{
     InvocationOutcome, InvocationStart, InvocationUsage, MoneyEstimate, SessionUsage,
@@ -61,4 +62,7 @@ pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,
     Message, ModelInfo, ModelMetadata, PriceBasis, PriceSchedule, SourceCitation, Sourced,
     ToolCall, ToolSpec, Usage,
+};
+pub use work::{
+    BackgroundAccess, Handoffs, SpeakerInputs, TurnOrder, WorkPolicy, WorkResults, WorkspaceTools,
 };

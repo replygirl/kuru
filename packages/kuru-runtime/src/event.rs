@@ -229,7 +229,7 @@ impl ToolObservation {
     ) -> Self {
         let call_id = project_text(call_id).unwrap_or_else(|_| EVENT_WITHHELD.into());
         let name = project_text(name).unwrap_or_else(|_| EVENT_WITHHELD.into());
-        let arguments = project_value(arguments, MAX_TOOL_ARGUMENT_BYTES);
+        let arguments = projected_arguments(&name, arguments);
         let argument_bytes = serialized_len(&arguments);
         let (result_bytes, result_sha256) = projected_result.map_or((0, None), |result| {
             let bytes = serde_json::to_vec(&result).unwrap_or_else(|_| b"null".to_vec());
@@ -270,6 +270,47 @@ impl ToolObservation {
                 | ToolOutcome::NotStarted
                 | ToolOutcome::Unknown => self.result_bytes == 0 && self.result_sha256.is_none(),
                 ToolOutcome::Error => true,
+            }
+    }
+}
+
+/// A delivery records the identities and shared action ordinal. It carries
+/// no task, contribution, receipt or result text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkRoute {
+    pub recipient: String,
+    pub movement: WorkMovement,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkMovement {
+    Task(usize),
+    Result(usize),
+    Advice(usize),
+    Contribution,
+}
+
+impl WorkRoute {
+    fn valid(&self, actor: &str) -> bool {
+        let identity = |id: &str| {
+            !id.trim().is_empty()
+                && !id.contains('/')
+                && !id.chars().any(char::is_control)
+                && id != EVENT_WITHHELD
+                && id.len() <= MAX_EVENT_PAYLOAD_BYTES
+                && project_text(id).is_ok_and(|value| value == id)
+        };
+        identity(actor)
+            && identity(&self.recipient)
+            && wire_json(self).len() <= MAX_EVENT_PAYLOAD_BYTES
+            && match self.movement {
+                WorkMovement::Task(index) | WorkMovement::Advice(index) => {
+                    (1..=1024).contains(&index) && actor != self.recipient
+                }
+                WorkMovement::Result(index) => (1..=1024).contains(&index),
+                WorkMovement::Contribution => true,
             }
     }
 }
@@ -337,6 +378,10 @@ pub enum Event {
         actor: String,
         envelope: Value,
     },
+    PeerWork {
+        actor: String,
+        route: WorkRoute,
+    },
     Relationship {
         actor: String,
         relationship: Relationship,
@@ -398,6 +443,7 @@ impl Event {
             Self::Hook { .. } => "hook",
             Self::Mcp { .. } => "mcp",
             Self::Peer { .. } => "peer",
+            Self::PeerWork { .. } => "peer-work",
             Self::Relationship { .. } => "relationship",
             Self::State { .. } => "state",
             Self::Budget { .. } => "budget",
@@ -424,6 +470,7 @@ impl Event {
             | Self::Hook { actor, .. }
             | Self::Mcp { actor, .. }
             | Self::Peer { actor, .. }
+            | Self::PeerWork { actor, .. }
             | Self::Relationship { actor, .. }
             | Self::State { actor, .. }
             | Self::Budget { actor, .. }
@@ -456,6 +503,7 @@ impl Event {
             Self::ToolSettled { observation, .. } => wire_json(observation),
             Self::Hook { observation, .. } => wire_json(observation),
             Self::Peer { envelope, .. } => wire_json(envelope),
+            Self::PeerWork { route, .. } => wire_json(route),
             Self::Relationship { relationship, .. } => wire_json(relationship),
             Self::State { report, .. } => wire_json(report),
             Self::Budget { reason, detail, .. } => {
@@ -580,6 +628,11 @@ impl Event {
             Self::Mcp { detail, .. } => Self::Mcp {
                 actor,
                 detail: project_detail(detail),
+            },
+            Self::PeerWork { route, .. } if route.valid(&actor) => Self::PeerWork { actor, route },
+            Self::PeerWork { .. } => Self::Withheld {
+                kind: "peer-work".into(),
+                actor,
             },
             Self::Peer { envelope, .. } => {
                 let envelope = project_value(envelope, MAX_EVENT_PAYLOAD_BYTES);
@@ -768,6 +821,13 @@ impl Event {
                     observation,
                 })
                 .unwrap_or_else(|| Self::Withheld { kind, actor }),
+            "peer-work" if detail.len() > MAX_EVENT_PAYLOAD_BYTES => Self::Withheld { kind, actor },
+            "peer-work" => serde_json::from_str::<WorkRoute>(&detail)
+                .map(|route| Self::PeerWork {
+                    actor: actor.clone(),
+                    route,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "peer" => strict_peer(&actor, &detail).unwrap_or(Self::Withheld { kind, actor }),
             "relationship" => {
                 strict_relationship(&actor, &detail).unwrap_or(Self::Withheld { kind, actor })
@@ -850,10 +910,18 @@ fn project_value(value: Value, bound: usize) -> Value {
     }
 }
 
+fn projected_arguments(name: &str, arguments: Value) -> Value {
+    if name == "peer_work" {
+        Value::Null
+    } else {
+        project_value(arguments, MAX_TOOL_ARGUMENT_BYTES)
+    }
+}
+
 fn project_observation(mut observation: ToolObservation) -> ToolObservation {
     observation.call_id = project_detail(observation.call_id);
     observation.name = project_detail(observation.name);
-    observation.arguments = project_value(observation.arguments, MAX_TOOL_ARGUMENT_BYTES);
+    observation.arguments = projected_arguments(&observation.name, observation.arguments);
     observation.argument_bytes = serialized_len(&observation.arguments);
     observation
 }
@@ -924,10 +992,9 @@ fn strict_peer(actor: &str, detail: &str) -> Option<Event> {
         && !message.metadata.sender.is_empty()
         && !message.metadata.recipient.is_empty()
         && !message.parts.is_empty()
-        && message
-            .parts
-            .iter()
-            .all(|part| !part.text.trim().is_empty() && part.text.len() <= 32_768))
+        && message.parts.iter().all(|part| {
+            !part.text.trim().is_empty() && part.text.len() <= crate::bus::MAX_PEER_BYTES
+        }))
     .then_some(Event::Peer {
         actor: actor.into(),
         envelope,
@@ -940,6 +1007,64 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{Event, ToolObservation, ToolOutcome};
+
+    #[test]
+    fn work_replay_preserves_only_valid_routes_and_no_payload() {
+        use super::{WorkMovement, WorkRoute};
+        for movement in [
+            WorkMovement::Task(1),
+            WorkMovement::Result(1024),
+            WorkMovement::Advice(2),
+            WorkMovement::Contribution,
+        ] {
+            let route = WorkRoute {
+                recipient: "b".into(),
+                movement,
+            };
+            let event = Event::PeerWork {
+                actor: "a".into(),
+                route: route.clone(),
+            };
+            let wire = serde_json::to_value(event).unwrap();
+            assert_eq!(wire["kind"], "peer-work");
+            let restored: Event = serde_json::from_value(wire).unwrap();
+            assert!(
+                matches!(restored, Event::PeerWork { actor, route: got } if actor=="a" && got==route)
+            );
+        }
+        for detail in [
+            json!({"recipient":"a","movement":{"task":1}}),
+            json!({"recipient":"b","movement":{"task":0}}),
+            json!({"recipient":"b","movement":{"result":1025}}),
+            json!({"recipient":" \n","movement":"contribution"}),
+            json!({"recipient":"b","movement":"contribution","task":"private"}),
+            json!({"recipient":"b","movement":"sensitive"}),
+            json!({"recipient":"x".repeat(super::MAX_EVENT_PAYLOAD_BYTES),"movement":"contribution"}),
+        ] {
+            let restored = Event::from_wire_v2("peer-work".into(), "a".into(), detail.to_string());
+            assert!(matches!(restored, Event::Withheld { .. }));
+            assert!(!restored.detail().contains("private"));
+        }
+        let mut observation = ToolObservation::projected(
+            "id",
+            "peer_work",
+            json!({"task":"private"}),
+            ToolOutcome::Denied,
+            None,
+            std::time::Duration::ZERO,
+        );
+        assert!(observation.arguments.is_null());
+        observation.arguments = json!({"task":"private"});
+        observation.argument_bytes = super::serialized_len(&observation.arguments);
+        let restored = Event::from_wire_v2(
+            "tool-observation".into(),
+            "a".into(),
+            serde_json::to_string(&observation).unwrap(),
+        );
+        assert!(
+            matches!(restored, Event::ToolSettled { observation, .. } if observation.arguments.is_null())
+        );
+    }
 
     #[test]
     fn lifecycle_replay_rejects_impossible_counts_reasons_and_extra_payloads() {

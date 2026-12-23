@@ -5,7 +5,7 @@ use kuru_core::{
     declaration::{ModeDeclaration, Statement},
     visibility::{Flow, Request, SharedStore, Source, VisibilityRule, VisibilityRules},
 };
-use kuru_memory::{ActorMemory, test_support::closing};
+use kuru_memory::ActorMemory;
 
 fn rule(id: &str, actor: Option<&str>, source: Source) -> VisibilityRule {
     VisibilityRule {
@@ -19,7 +19,7 @@ fn rule(id: &str, actor: Option<&str>, source: Source) -> VisibilityRule {
 
 #[tokio::test]
 async fn one_way_store_withdraws_for_a_recorded_turn_and_reopens_without_deletion() {
-    closing(async {
+    kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
         let mut declaration = ModeDeclaration::builtin(Mode::Ifs);
@@ -205,7 +205,7 @@ async fn one_way_store_withdraws_for_a_recorded_turn_and_reopens_without_deletio
 
 #[tokio::test]
 async fn swapped_actor_worker_rejects_valid_grant_before_admission_or_usage() {
-    closing(async {
+    kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
         let provider = Arc::new(RecordingDemo::default());
@@ -314,7 +314,7 @@ impl Provider for FlowRecorder {
 
 #[tokio::test]
 async fn hidden_member_mail_reaches_a_peer_anonymously_but_no_route_reaches_the_speaker() {
-    closing(async {
+    kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
         let mut profile = ModeProfile::builtin(Mode::Ifs);

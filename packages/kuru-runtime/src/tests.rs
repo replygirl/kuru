@@ -40,6 +40,7 @@ mod activation;
 mod batch_outcomes;
 mod metrics;
 mod tool_results;
+mod work;
 
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
 /// not strand a checked read's spawn_blocking worker inside the gate, because

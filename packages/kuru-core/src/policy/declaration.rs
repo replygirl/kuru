@@ -523,6 +523,7 @@ impl ModeDeclaration {
             peering: Arc::new(ReferencePeering { direct }),
             flow: Arc::new(ReferenceFlow { contributions }),
             facing: Arc::new(ReferenceFacing),
+            work: crate::WorkPolicy::default(),
             activation,
             visibility: Arc::new(visibility),
             memory: Arc::new(memory),

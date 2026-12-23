@@ -60,8 +60,8 @@ fn report(level: f64) -> Completion {
 
 #[tokio::test]
 async fn active_declaration_reports_names_without_exposing_the_human_account() -> Result<()> {
-    use kuru_core::declaration::{Claim, Departure, ModeDeclaration, Statement};
     kuru_memory::test_support::closing(async {
+        use kuru_core::declaration::{Claim, Departure, ModeDeclaration, Statement};
         let mut declaration = ModeDeclaration::empty(Mode::Ifs);
         declaration.statements.insert(
             "facing.source".into(),
