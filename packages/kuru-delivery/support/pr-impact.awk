@@ -9,6 +9,20 @@ function mark(symbol) {
         queue[++tail] = symbol
     }
 }
+function reference(id, receiver,    symbol) {
+    symbol = owner SUBSEP id
+    if (symbol != name && !seen[symbol, name, receiver]++)
+        callers[symbol] = callers[symbol] " " (receiver ? "." : "") name
+}
+# The sole argument to these adapters is callable. Do not interpret
+# arbitrary bindings such as check(decode) as calls to a function decode.
+function callback(rest,    id) {
+    if (!match(rest, /^ *([A-Za-z_][A-Za-z0-9_]*::)*[A-Za-z_][A-Za-z0-9_]* *,? *[)]/)) return
+    id = substr(rest, 1, RLENGTH)
+    sub(/^ *|^.*::/, "", id)
+    sub(/[^A-Za-z0-9_].*/, "", id)
+    reference(id, 0)
+}
 function scan(line, edited,    id, token, rest, receiver) {
     if (line ~ /^ *#\[(tokio::)?test(\(|\])/) {
         reset_scope()
@@ -64,12 +78,14 @@ function scan(line, edited,    id, token, rest, receiver) {
             token = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
-            token = owner SUBSEP token
-            if (token != name && !seen[token, name, receiver]++)
-                callers[token] = callers[token] " " (receiver ? "." : "") name
+            reference(token, receiver)
+            if (receiver && token ~ /^(map|filter_map|flat_map|map_err|filter|find|find_map|any|all|and_then|or_else|for_each|position|take_while|skip_while)$/)
+                callback(rest)
         }
     }
-    if (name && ((line ~ /^ *}/ && match(line, /}/) - 1 == indent) ||
+    # A brace at column zero inside a script (e.g. } else { or }"#,)
+    # does not by itself end a Rust function. Require a closing line.
+    if (name && ((line ~ /^ *} *(\/\/.*)?$/ && match(line, /}/) - 1 == indent) ||
                  (data && line ~ /(;|[{].*[}]) *(\/\/.*)?$/) ||
                  (line ~ /fn .*{.*} *$/))) reset_scope()
 }
