@@ -445,8 +445,11 @@ impl Terminal {
             (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd')), KeyModifiers::ALT) => {
                 (ch.to_ascii_uppercase() as u16, ch as u16, 2)
             }
-            (KeyCode::Char('r'), KeyModifiers::CONTROL) => (82, 18, 8),
-            (KeyCode::Char('e'), KeyModifiers::CONTROL) => (69, 5, 8),
+            (KeyCode::Char(letter), KeyModifiers::CONTROL) if letter.is_ascii_lowercase() => {
+                // VK_A..VK_Z, the corresponding control code, LEFT_CTRL_PRESSED.
+                let vk = letter.to_ascii_uppercase() as u16;
+                (vk, vk - 64, 8)
+            }
             _ => bail!("unsupported committed fixture key {key:?}/{modifiers:?}"),
         };
         self.committed_input_ready()?;
