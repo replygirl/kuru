@@ -2232,6 +2232,69 @@ fn touched() { check(3); }
         )]
     );
 
+    // A derive can assemble a command from nested types. The audit calls
+    // the outer type alone, without a direct use of either inner enum.
+    let fields = r#"enum Leaf {
+    Choose {
+        /// Earlier help
+        item: String,
+    },
+}
+pub enum Actions {
+    Route {
+        leaf: crate::options::Leaf,
+    },
+}
+pub struct Interface {
+    pub(crate) choice: Option<Box<Actions>>,
+}
+struct Unrelated {
+    // leaf: Leaf,
+    id: String,
+}
+fn build_tree() { Interface::command(); }
+#[test]
+fn audit_all() { build_tree(); }
+#[test]
+fn sibling() { Unrelated::command(); }
+#[test]
+fn unrelated_access() { Actions::show_other(); }
+#[test]
+fn edited() { check(1); }
+"#;
+    repo.write(consumer, fields);
+    let before = tree().await;
+    let revised = fields.replace("Earlier help", "Corrected help");
+    repo.write(consumer, &revised);
+    // A match through fields alone cannot displace the full fallback.
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &revised.replace("check(1)", "check(2)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- audit_all edited")]
+    );
+
+    // An exported field type can reach an otherwise unchanged dependent.
+    let (leaf, root) = fields.split_once("pub enum Actions").unwrap();
+    let dependency = format!("pub {leaf}");
+    repo.write(source, &dependency);
+    repo.write(
+        consumer,
+        &format!(
+            "pub enum Actions{}",
+            root.replace("crate::options", "kuru_core")
+        ),
+    );
+    let before = tree().await;
+    repo.write(source, &dependency.replace("Earlier help", "Updated help"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- audit_all")]
+    );
+
     // A fake process can observe the request without calling the function
     // that sends it. Only the exact method in the wire assertion is a link.
     let wire = r#"fn send_frame() {
