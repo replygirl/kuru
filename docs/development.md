@@ -96,6 +96,12 @@ results. It compares whole, unescaped strings of at least five bytes
 containing a space or slash. Constructed strings can escape this check.
 Shared labels can match more than one test.
 
+For JSON-RPC fixtures the selector compares quoted identifiers in added
+and removed Rust lines with literal `"method": "items/read"` fields in
+tests in the package and its direct Cargo dependents. The field and value
+must be on one line. The match is exact and case sensitive. A plain string
+in a different field won't count. Computed method names can escape this check.
+
 When filtering a changed package, the selector also retains
 tests that reference both the package root and a Rust source tree. This
 covers checks that read source files as data, including fixture cleanup

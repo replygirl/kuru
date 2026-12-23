@@ -63,6 +63,23 @@ function labels(line,    token, keys, i, n) {
         }
     }
 }
+# A captured JSON-RPC exchange can be the only link between a client
+# and a test. Collect changed literal values from both sides of the diff.
+# A test must actually name the method in a request object.
+function wire_edit(line,    words, i, n) {
+    if (name in tests || !index(line, "\"")) return
+    n = split(line, words, /"/)
+    for (i = 2; i < n; i += 2)
+        if (words[i] ~ /^[A-Za-z_][A-Za-z0-9_.\/-]*$/)
+            literal[owner, words[i]] = 1
+}
+function wire_assertion(line,    fields) {
+    while (match(line, /"method" *: *"[A-Za-z_][A-Za-z0-9_.\/-]*"/)) {
+        split(substr(line, RSTART, RLENGTH), fields, /"/)
+        observes[name, fields[4]] = 1
+        line = substr(line, RSTART + RLENGTH)
+    }
+}
 # The sole argument to these adapters is callable. Do not interpret
 # arbitrary bindings such as check(decode) as calls to a function decode.
 function callback(rest,    id) {
@@ -113,8 +130,10 @@ function scan(line, edited,    id, token, rest, receiver) {
     }
     if (!workspace && (data || (!diff && name in tests)) && index(line, "\"")) labels(line)
     if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
+    if (edited) wire_edit(line)
     if (name && edited) mark_edit()
     if (name && !diff) {
+        if (name in tests && index(line, "\"method\"")) wire_assertion(line)
         # Tests can read their own Rust tree as data. They need both
         # inputs, since package-relative fixture reads are also common.
         if (!workspace && name in tests) {
@@ -154,6 +173,7 @@ manifest {
     if ($0 ~ /^[a-z0-9-]+([.]workspace)? *=/) {
         dependency = $1
         sub(/[.=].*/, "", dependency)
+        imports[owner] = imports[owner] " packages/" dependency
         users["packages/" dependency] = users["packages/" dependency] " " owner
     }
     next
@@ -173,6 +193,7 @@ manifest {
         previous[owner, old] = 1
         removed = 0
     }
+    wire_edit(substr($0, 2))
     if (!workspace && data) labels(substr($0, 2))
     if (name) mark_edit()
     next
@@ -207,6 +228,21 @@ END {
                 imported = crates[j] SUBSEP pair[2]
                 if (imported in callers) mark(imported)
             }
+        }
+    }
+    # Only add wire assertions. Keep an empty local selection empty so
+    # pr-tests still runs the full owner when ordinary tracing failed.
+    if (filtered || workspace) for (key in observes) {
+        split(key, pair, SUBSEP)
+        symbol = pair[1] SUBSEP pair[2]
+        if (symbol in affected) continue
+        count = split(pair[1] imports[pair[1]], crates, " ")
+        for (j = 1; j <= count; ++j) {
+            if (!((crates[j], pair[3]) in literal)) continue
+            if (workspace) print pair[1], pair[2]
+            else print pair[2]
+            affected[symbol] = 1
+            break
         }
     }
     # Never replace a full-owner fallback with only source inspections.
