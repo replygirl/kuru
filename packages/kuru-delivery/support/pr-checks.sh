@@ -31,6 +31,10 @@ fi
 # test the owners, including both sides of a cross-package move.
 shared=false
 if changed Cargo.toml Cargo.lock .cargo rust-toolchain.toml; then shared=true; fi
+consumers=
+if ! "$shared"; then
+    consumers=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" | cut -d' ' -f1 | sort -u)
+fi
 for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     project=${manifest%/Cargo.toml}
     [[ $project =~ ^(apps|packages)/[a-z0-9-]+$ && -f $manifest ]] || exit 1
@@ -39,8 +43,9 @@ for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     }; then
         checks+=("//$project:lint")
         tests+=("//$project:test")
-    elif changed clippy.toml; then
-        checks+=("//$project:lint")
+    else
+        if grep -Fxq "$project" <<< "$consumers"; then tests+=("//$project:test"); fi
+        if changed clippy.toml; then checks+=("//$project:lint"); fi
     fi
 done
 if ((${#checks[@]})); then tools+=(rust); fi

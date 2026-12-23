@@ -1440,6 +1440,49 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let shared = tree().await;
     assert!(plan(&moved, &shared).await.ends_with(both));
     assert!(plan(&moved, &shared).await.starts_with(native));
+    repo.write(
+        "apps/kuru-tui/Cargo.toml",
+        "[package]\nname='kuru'\n[dependencies]\nkuru-runtime.workspace = true\n",
+    );
+    repo.write(
+        "packages/kuru-runtime/Cargo.toml",
+        "[package]\nname='kuru-runtime'\n[dependencies]\nkuru-core = { workspace = true }\n",
+    );
+    let library = "packages/kuru-core/src/lib.rs";
+    let api = "fn score() { calculate(1); }\npub fn decide() { score(); }\n";
+    repo.write(library, api);
+    repo.write(
+        "packages/kuru-runtime/src/lib.rs",
+        "pub fn choose() { kuru_core::decide(); }\n",
+    );
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        "#[test]\nfn trace() { kuru_runtime::choose(); }\n#[test]\nfn other() { score(); }\n",
+    );
+    // A same-named call in a crate without a dependency is unrelated.
+    repo.write(
+        "packages/independent/Cargo.toml",
+        "[package]\nname='independent'\n",
+    );
+    repo.write(
+        "packages/independent/tests/fake.rs",
+        "#[test]\nfn collision() { decide(); }\n",
+    );
+    let initial = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let revised = tree().await;
+    let result = plan(&initial, &revised).await;
+    assert!(result.ends_with(both), "{result}");
+    assert!(result.starts_with(native));
+
+    repo.write(library, &api.replace("pub fn", "fn"));
+    let private = tree().await;
+    let result = plan(&initial, &private).await;
+    assert!(
+        result.ends_with("tests=//packages/kuru-core:test\n"),
+        "{result}"
+    );
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
@@ -1476,11 +1519,11 @@ esac
             .trim()
             .to_owned()
     };
-    let select = async |base: &str, head: &str, outcome: &str, expected: i32| {
+    let select_for = async |base: &str, head: &str, task: &str, outcome: &str, expected: i32| {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-tests.sh");
         let mut command = command::rooted(root, "bash");
         command
-            .args([script, base, head, "//packages/kuru-core:test"])
+            .args([script, base, head, task])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("OUTCOME", outcome)
@@ -1502,6 +1545,9 @@ esac
             .lines()
             .filter_map(|line| line.strip_prefix("invoke ").map(str::to_owned))
             .collect::<Vec<_>>()
+    };
+    let select = async |base: &str, head: &str, outcome: &str, expected: i32| {
+        select_for(base, head, "//packages/kuru-core:test", outcome, expected).await
     };
     let source = "packages/kuru-core/src/lib.rs";
     let old = "#[test]\nfn adjacent() {\n    assert!(true);\n}\n#[test]\nfn changed() {\n    assert!(false);\n}\n";
@@ -1575,4 +1621,31 @@ fn adjacent() {
         select(&before, &mixed, "ok", 0).await,
         [format!("{full} -- -- changed existing_native")]
     );
+
+    repo.write(
+        "apps/kuru-tui/Cargo.toml",
+        "[package]\nname='kuru'\n[dependencies]\nkuru-core.workspace = true\n",
+    );
+    let shared = "fn hidden() { check(1); }\npub fn measure() { hidden(); }\n";
+    let calls = "fn call() { kuru_core::measure(); }\n#[test]\nfn indirect() { call(); }\n#[test]\nfn unrelated() { check(1); }\n";
+    let consumer = "apps/kuru-tui/tests/reader.rs";
+    repo.write(consumer, calls);
+    repo.write(source, shared);
+    let original = tree().await;
+    repo.write(source, &shared.replace('1', "2"));
+    let boundary = tree().await;
+    repo.write(consumer, &calls.replace('1', "2"));
+    let mixed = tree().await;
+    repo.write(consumer, "");
+    let task = "//apps/kuru-tui:test";
+    assert_eq!(
+        select_for(&original, &boundary, task, "ok", 0).await,
+        [format!("run {task} -- -- indirect")]
+    );
+    assert_eq!(
+        select_for(&original, &mixed, task, "ok", 0).await,
+        [format!("run {task} -- -- indirect unrelated")]
+    );
+    // The local helper has no local test. Its owner still runs in full.
+    assert_eq!(select(&original, &mixed, "ok", 0).await, [full]);
 }

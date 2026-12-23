@@ -67,10 +67,16 @@ filters to the ordinary package task. The selector identifies edited
 `#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
 looks for unchanged tests that call edited functions, including calls
 through helpers, and references to changed type and constant declarations.
-Selection uses source names within one package. It cannot resolve every
-macro, dynamic dispatch, overloaded method, generated test or external
-caller. Libtest substring matching may include related names. Review the
-filters printed in the job log when changing a shared API.
+A second pass follows public names across the workspace dependencies declared
+in the proposed Cargo manifests. A change inside a library can therefore
+select an unchanged test through a chain of callers in other packages.
+Each package keeps its own matches and full-suite fallback. Inspect the
+cross-package matches with `bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD`.
+
+The selector uses source names. It cannot resolve every macro, alias, dynamic
+dispatch, overloaded method, generated test or call through a subprocess.
+Libtest substring matching may include related names. Review the filters
+printed in the job log when changing a shared API.
 
 Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
 use the full package. The same applies when the selector finds more than 128

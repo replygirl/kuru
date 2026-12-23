@@ -23,17 +23,13 @@ full_if_changed "$base" "$head" -- Cargo.toml Cargo.lock .cargo rust-toolchain.t
 full_if_changed "$base" "$head" -- "$project/build.rs" "$project/tests/fixtures"
 full_if_changed --diff-filter=D "$base" "$head" -- "$project"
 
-# Keep pathnames out of the parser. Read the proposed tree, never ambient
-# worktree contents. Nonzero Git and awk errors must stop the gate.
-scratch=$(mktemp -d)
-trap 'rm -f "$scratch/diff" "$scratch/source" "$scratch/output"; rmdir "$scratch"' EXIT
-git diff --no-ext-diff --no-textconv --no-color --no-renames -W -U4 \
-    "$base" "$head" -- "$project/*.rs" > "$scratch/diff"
-git grep -h --no-color --no-textconv -e '' "$head" -- "$project/*.rs" > "$scratch/source" || {
-    status=$?
-    if (( status != 1 )); then exit "$status"; fi
-}
-names=$(awk -f "$(dirname "$0")/pr-impact.awk" "$scratch/diff" "$scratch/source" | sort -u)
+# Keep the owner's own matches even when another package defines a
+# same-named function. A consumer hit cannot cancel an owner's full fallback.
+impact=$(dirname "$0")/pr-impact.sh
+local_names=$(bash "$impact" "$base" "$head" "$project")
+if [[ -z $local_names ]]; then full_if_changed "$base" "$head" -- "$project"; fi
+consumers=$(bash "$impact" "$base" "$head" | awk -v p="$project" '$1 == p { print $2 }')
+names=$(printf '%s\n' "$local_names" "$consumers" | sed '/^$/d' | sort -u)
 if [[ -z $names ]]; then mise run "$task"; exit; fi
 filters=()
 while IFS= read -r name; do
@@ -42,10 +38,11 @@ while IFS= read -r name; do
 done <<< "$names"
 if (( ${#filters[@]} > 128 )); then mise run "$task"; exit; fi
 
-# An ignored or platform-specific case may be absent on Ubuntu. Require
+# An ignored or platform-specific case may be absent on this host. Require
 # observed execution. pipefail propagates a test failure before any fallback.
 printf 'Testing %s with filters %s\n' "$project" "${filters[*]}"
-output="$scratch/output"
+output=$(mktemp)
+trap 'rm -f "$output"' EXIT
 mise run "$task" -- -- "${filters[@]}" 2>&1 | tee "$output"
 if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$output"; then
     echo 'No runnable test matched. Running the full package.'
