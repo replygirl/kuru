@@ -213,7 +213,10 @@ pub enum Command {
     /// Consolidate private memories and consider reversible membership changes.
     Dream,
     /// Cancel the background exit dream identified in a closing notice.
-    CancelDream { id: uuid::Uuid },
+    CancelDream {
+        /// Exact worker ID from the session's closing notice.
+        id: uuid::Uuid,
+    },
     /// Reverse a dream with a new revision that preserves later conversations.
     UndoDream,
     /// Invoke a workspace/MCP tool directly.
