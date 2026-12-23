@@ -4,34 +4,42 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 
 ## Terminal keys
 
-| Key                                              | Action                                                                           |
-| ------------------------------------------------ | -------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> (↵)                             | Send while idle, queue while busy or accept a selection                          |
-| <kbd>F9</kbd> during work                        | Queue the draft                                                                  |
-| <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>       | Select the next / previous queued entry                                          |
-| <kbd>Alt</kbd>+<kbd>D</kbd>                      | Discard the selected entry                                                       |
-| <kbd>Alt</kbd>+<kbd>E</kbd>                      | Return the selected entry to the composer for editing                            |
-| <kbd>Alt</kbd>+<kbd>Enter</kbd>                  | Insert a newline                                                                 |
-| <kbd>Left</kbd> / <kbd>Right</kbd>               | Move one displayed character (grapheme)                                          |
-| <kbd>Up</kbd> / <kbd>Down</kbd>                  | Move vertically; at the first/last line, browse this session's submitted prompts |
-| <kbd>Ctrl</kbd>+<kbd>R</kbd>                     | Search this session's in-memory submitted prompts; repeat to cycle matches       |
-| <kbd>Escape</kbd> during prompt search           | Restore the unsent draft                                                         |
-| <kbd>Ctrl</kbd>+<kbd>G</kbd> on a paste chip     | Expand or compact its display                                                    |
-| <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip     | Remove exactly the pasted text                                                   |
-| <kbd>F6</kbd>                                    | Select the next tool card observed in this session                               |
-| <kbd>F7</kbd>                                    | Expand or collapse the selected tool card                                        |
-| <kbd>F8</kbd>                                    | Stop the selected running parallel read and let the rest of the turn continue    |
-| <kbd>F2</kbd>                                    | Choose a model                                                                   |
-| <kbd>F3</kbd>                                    | Choose reasoning effort                                                          |
-| <kbd>F4</kbd>                                    | Choose a framework                                                               |
-| Type or paste in a picker                        | Filter its choices                                                               |
-| <kbd>Escape</kbd>                                | Close suggestions or a picker, then cancel active work                           |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd>                     | Cancel work; quit while idle                                                     |
-| <kbd>Page Up</kbd> / <kbd>Page Down</kbd>        | Read older/newer public transcript pages; return to the tail at the newest edge  |
-| Mouse wheel                                      | Scroll the public transcript (enabled by default)                                |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd>                     | Find literal, case-sensitive text in the saved public transcript                 |
-| <kbd>Enter</kbd> / <kbd>Escape</kbd> in find     | Visit the next match / restore the previous reading position                     |
-| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Fill and cycle command names or local argument values                            |
+| Key                                               | Action                                                                           |
+| ------------------------------------------------- | -------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> (↵)                              | Send while idle, queue while busy or accept a selection                          |
+| <kbd>F9</kbd> during work                         | Queue the draft                                                                  |
+| <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>        | Select the next / previous queued entry                                          |
+| <kbd>Alt</kbd>+<kbd>D</kbd>                       | Discard the selected entry                                                       |
+| <kbd>Alt</kbd>+<kbd>E</kbd>                       | Return the selected entry to the composer for editing                            |
+| <kbd>Alt</kbd>+<kbd>Enter</kbd>                   | Insert a newline                                                                 |
+| <kbd>Left</kbd> / <kbd>Right</kbd>                | Move one displayed character (grapheme)                                          |
+| <kbd>Up</kbd> / <kbd>Down</kbd>                   | Move vertically; at the first/last line, browse this session's submitted prompts |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd>                      | Search this session's in-memory submitted prompts; repeat to cycle matches       |
+| <kbd>Escape</kbd> during prompt search            | Restore the unsent draft                                                         |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> on a paste chip      | Expand or compact its display                                                    |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip      | Remove exactly the pasted text                                                   |
+| <kbd>F6</kbd>                                     | Bring the next tool card into view                                               |
+| <kbd>Shift</kbd>+<kbd>F6</kbd>                    | Bring the previous tool card into view                                           |
+| <kbd>F7</kbd>                                     | Expand or collapse the selected tool card                                        |
+| <kbd>Shift</kbd>+<kbd>F7</kbd>                    | Reveal retained output or read the next checked diff page                        |
+| <kbd>F8</kbd>                                     | Stop the selected running parallel read and let the rest of the turn continue    |
+| <kbd>F2</kbd>                                     | Choose a model                                                                   |
+| <kbd>F3</kbd>                                     | Choose reasoning effort                                                          |
+| <kbd>F4</kbd>                                     | Choose a framework                                                               |
+| Type or paste in a picker                         | Filter its choices                                                               |
+| <kbd>Escape</kbd>                                 | Close suggestions or a picker, then cancel active work                           |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd>                      | Cancel work; quit while idle                                                     |
+| <kbd>Page Up</kbd> / <kbd>Page Down</kbd>         | Read older/newer public transcript pages; return to the tail at the newest edge  |
+| Mouse wheel                                       | Scroll the public transcript (enabled by default)                                |
+| Click                                             | Select a message, toggle a tool header or place the caret                        |
+| <kbd>F11</kbd>                                    | Enter or leave message selection                                                 |
+| <kbd>Up</kbd> / <kbd>Down</kbd> in selection      | Select an older or newer public message                                          |
+| <kbd>Enter</kbd> / <kbd>Escape</kbd> in selection | Send the selected text to the terminal clipboard or clear the selection          |
+| <kbd>Alt</kbd>+<kbd>Y</kbd>                       | Send the selection or latest settled reply to the terminal clipboard             |
+| <kbd>F12</kbd>                                    | Release the mouse for native selection or retake it                              |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd>                      | Find literal, case-sensitive text in the saved public transcript                 |
+| <kbd>Enter</kbd> / <kbd>Escape</kbd> in find      | Visit the next match / restore the previous reading position                     |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>  | Fill and cycle command names or local argument values                            |
 
 Prompt history is bounded and held only in memory for the current run. It is
 separate from durable conversation history and is grouped by session. Pasted
@@ -86,7 +94,8 @@ Scrollback fetches bounded pages of the saved public transcript. The window
 reports the exact number of public records outside it. Reading an older item
 keeps that item and its wrapped row in view while new activity arrives; reaching
 the newest edge returns to following the tail. Tool-card details remain temporary
-and are not reconstructed from older history.
+and are not reconstructed from older history. See [Tool cards](./tools#tool-cards)
+for preview limits, checked diffs and privacy.
 
 <kbd>Ctrl</kbd>+<kbd>F</kbd> searches saved public messages, including pages outside
 the viewport. It is separate from <kbd>Ctrl</kbd>+<kbd>R</kbd> prompt recall and
@@ -95,11 +104,33 @@ match, a scan still in progress, completion and an unavailable or stale scan.
 Restart a stale search to read the current revision. Search does not inspect
 private peer history or current provisional output.
 
-Mouse navigation and terminal focus reporting are enabled during the interface
-and restored on exit. An unfocused terminal receives a fixed bell after a new
+Mouse capture and terminal focus reporting start enabled and are restored on exit. An unfocused terminal receives a fixed bell after a new
 successful turn, without prompt or answer content. On Unix terminals advertising
 `xterm` or `xterm-256color`, Kuru saves and restores the title through the terminal
 stack and displays a sanitized session suffix. Other terminals keep their title.
+
+## Select and copy
+
+Click a public message to mark it with a bar in the left margin. Press
+<kbd>Alt</kbd>+<kbd>Y</kbd> or enter `/copy` to send its original text, including
+Markdown, indentation and line breaks. With no selection, both actions send
+the latest settled public reply. Drafts, tool details, private messages and
+notices stay out of the clipboard.
+
+To use the keyboard, press <kbd>F11</kbd>, move with <kbd>Up</kbd> or
+<kbd>Down</kbd> across messages and saved pages, then press <kbd>Enter</kbd>
+to send the selection. Press <kbd>Escape</kbd> to clear it. Your unsent draft
+stays in place. Click in the composer to move the caret without editing text.
+
+Kuru sends one OSC 52 request to the terminal, including over a remote shell.
+It cannot confirm that the clipboard changed and never reads it. Some terminals
+and multiplexers block or limit these requests. Press <kbd>F12</kbd> to release
+the mouse and use your terminal’s own text selection. The footer shows when
+the mouse is released. Press <kbd>F12</kbd> again to restore Kuru’s controls.
+
+Messages over 64 KiB are refused in full. Use `/export PATH` to save the
+public session. If a submitted prompt was rewritten before storage, reload
+the session and select the saved text.
 
 ## Slash commands
 
@@ -111,6 +142,7 @@ stack and displays a sanitized session suffix. Other terminals keep their title.
 | `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
 | `/resume SESSION_ID`                         | Resume one exact active session                                                                                  |
 | `/export PATH`                               | Export this public session as Markdown                                                                           |
+| `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard                               |
 | `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
 | `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                                        |

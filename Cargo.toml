@@ -36,6 +36,7 @@ sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-toki
 sqlx-core = { version = "=0.9.0", default-features = false }
 uuid = { version = "=1.27.0", features = ["v4", "v5", "serde"] }
 sha2 = "=0.11.0"
+similar = { version = "=3.3.0", default-features = false, features = ["std"] }
 getrandom = "=0.4.3"
 tokio = { version = "=1.53.2", features = ["full"] }
 tracing = "=0.1.44"
@@ -67,6 +68,7 @@ usage-lib = { version = "=6.12.0", features = ["clap"] }
 usage-cli = "=6.12.0"
 usage-argv = { version = "=6.12.0", features = ["complete"] }
 tempfile = "=3.27.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 url = "=2.5.9"
 unicode-width = "=0.2.2"
 unicode-normalization = "=0.1.26"

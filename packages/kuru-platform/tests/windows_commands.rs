@@ -671,7 +671,7 @@ async fn process_capabilities_and_case_equivalent_environment_are_checked() {
 }
 
 #[tokio::test]
-async fn owned_private_console_restores_real_modes_and_native_focus_records() {
+async fn owned_private_console_restores_modes_and_verifies_native_focus_and_mouse_records() {
     use kuru_platform::windows::process::{Console, NativeSpawnSpec};
     let root = tempfile::tempdir().unwrap();
     let mut spec = NativeSpawnSpec::new(

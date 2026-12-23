@@ -9,7 +9,7 @@ async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use kuru_platform::windows::{
         console::{
-            ConsoleModeGuard, configure_test_baseline, inject_focus,
+            ConsoleModeGuard, TestMouse, configure_test_baseline, inject_focus, inject_mouse,
             virtual_terminal_output_enabled,
         },
         process::{NativeSpawnSpec, StandardStream, inherited_stdio},
@@ -75,7 +75,8 @@ async fn main() -> anyhow::Result<()> {
         }
         if plan.mode == "error-unwind" {
             let result = (|| -> anyhow::Result<()> {
-                let _session = kuru::ui::TerminalSession::enter(&mut std::io::stdout())?;
+                let session = kuru::ui::TerminalSession::enter(&mut std::io::stdout())?;
+                session.set_mouse_capture(&mut std::io::stdout(), false)?;
                 ensure!(
                     virtual_terminal_output_enabled(StandardStream::Output),
                     "owned TUI session did not enable the queried stdout VT mode"
@@ -183,6 +184,18 @@ async fn main() -> anyhow::Result<()> {
                 let reply = if let Some(focus) = value["focus"].as_bool() {
                     inject_focus(focus)?;
                     json!({"focus":focus})
+                } else if let Some(mouse) = value["mouse"].as_str() {
+                    let action = match mouse {
+                        "click" => TestMouse::Click,
+                        "up" => TestMouse::ScrollUp,
+                        "down" => TestMouse::ScrollDown,
+                        _ => anyhow::bail!("unknown mouse fixture action"),
+                    };
+                    let [x, y]: [i16; 2] = serde_json::from_value(value["position"].clone())?;
+                    inject_mouse(action, x, y)?;
+                    json!({"mouse":mouse})
+                } else if value["mode"].as_bool() == Some(true) {
+                    json!({"input":observer.current()?.input})
                 } else if value["cursor"].as_bool() == Some(true) {
                     // On Windows this reads the active CONOUT$ screen buffer,
                     // independently of ConPTY's lossy VT text projection.

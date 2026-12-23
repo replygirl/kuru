@@ -108,6 +108,18 @@ impl ConsoleModeGuard {
         )
     }
 
+    /// Hand selection to the console without restoring line input or changing
+    /// resize reporting. Quick Edit requires ENABLE_EXTENDED_FLAGS, even when
+    /// the pre-session console did not enable Quick Edit.
+    pub fn release_mouse(&self) -> io::Result<()> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_EXTENDED_FLAGS, ENABLE_MOUSE_INPUT, ENABLE_QUICK_EDIT_MODE,
+        };
+        let released = (mode(&self.input)? | ENABLE_EXTENDED_FLAGS | ENABLE_QUICK_EDIT_MODE)
+            & !ENABLE_MOUSE_INPUT;
+        set(&self.input, released)
+    }
+
     /// Attempt both restorations even if one fails; retain handles for retry.
     pub fn restore(&mut self) -> io::Result<()> {
         let input = set(&self.input, self.original.input);
@@ -127,13 +139,8 @@ impl Drop for ConsoleModeGuard {
 /// Test-facing native records: VT focus sequences do not exercise ReadConsoleInput.
 #[cfg(feature = "test-support")]
 pub fn inject_focus(focused: bool) -> io::Result<()> {
-    queue_focus(&stream(StandardStream::Input)?, focused)
-}
-
-#[cfg(feature = "test-support")]
-fn queue_focus(input: &OwnedHandle, focused: bool) -> io::Result<()> {
     use windows_sys::Win32::System::Console::{
-        FOCUS_EVENT, FOCUS_EVENT_RECORD, INPUT_RECORD, INPUT_RECORD_0, WriteConsoleInputW,
+        FOCUS_EVENT, FOCUS_EVENT_RECORD, INPUT_RECORD, INPUT_RECORD_0,
     };
     let record = INPUT_RECORD {
         EventType: FOCUS_EVENT as u16,
@@ -143,6 +150,58 @@ fn queue_focus(input: &OwnedHandle, focused: bool) -> io::Result<()> {
             },
         },
     };
+    queue_input(&stream(StandardStream::Input)?, record)
+}
+
+#[cfg(feature = "test-support")]
+pub enum TestMouse {
+    Click,
+    ScrollUp,
+    ScrollDown,
+}
+
+/// Inject native records into the same input buffer as the ConPTY child.
+/// The fixture's alternate buffer starts at (0, 0). A wheel notch is a signed
+/// 120 in the high word, per Microsoft's MOUSE_EVENT_RECORD contract.
+#[cfg(feature = "test-support")]
+pub fn inject_mouse(event: TestMouse, column: i16, row: i16) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{
+        COORD, FROM_LEFT_1ST_BUTTON_PRESSED, INPUT_RECORD, INPUT_RECORD_0, MOUSE_EVENT,
+        MOUSE_EVENT_RECORD, MOUSE_WHEELED,
+    };
+    let input = stream(StandardStream::Input)?;
+    let send = |state, flags| {
+        queue_input(
+            &input,
+            INPUT_RECORD {
+                EventType: MOUSE_EVENT as u16,
+                Event: INPUT_RECORD_0 {
+                    MouseEvent: MOUSE_EVENT_RECORD {
+                        dwMousePosition: COORD { X: column, Y: row },
+                        dwButtonState: state,
+                        dwControlKeyState: 0,
+                        dwEventFlags: flags,
+                    },
+                },
+            },
+        )
+    };
+    match event {
+        TestMouse::Click => {
+            send(FROM_LEFT_1ST_BUTTON_PRESSED, 0)?;
+            send(0, 0)
+        }
+        TestMouse::ScrollUp => send(120 << 16, MOUSE_WHEELED),
+        TestMouse::ScrollDown => send((-120_i32 as u32) << 16, MOUSE_WHEELED),
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn queue_input(
+    input: &OwnedHandle,
+    record: windows_sys::Win32::System::Console::INPUT_RECORD,
+) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::WriteConsoleInputW;
     let mut written = 0;
     // SAFETY: one fully initialized matching union variant and a valid count
     // pointer remain alive until the synchronous console call completes.
@@ -150,7 +209,7 @@ fn queue_focus(input: &OwnedHandle, focused: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     if written != 1 {
-        return Err(io::Error::other("focus record was not queued"));
+        return Err(io::Error::other("input record was not queued"));
     }
     Ok(())
 }
@@ -165,9 +224,11 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     use windows_sys::Win32::{
         Foundation::HANDLE,
         System::Console::{
-            ENABLE_INSERT_MODE, ENABLE_WRAP_AT_EOL_OUTPUT, FOCUS_EVENT, FlushConsoleInputBuffer,
-            GetStdHandle, INPUT_RECORD, PeekConsoleInputW, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
-            STD_OUTPUT_HANDLE, SetStdHandle,
+            ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_INSERT_MODE, ENABLE_LINE_INPUT,
+            ENABLE_MOUSE_INPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_WINDOW_INPUT,
+            ENABLE_WRAP_AT_EOL_OUTPUT, FOCUS_EVENT, FROM_LEFT_1ST_BUTTON_PRESSED,
+            FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, MOUSE_EVENT, MOUSE_WHEELED,
+            PeekConsoleInputW, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
         },
     };
     // Standard slots are borrowed process-owned handles. Retain a private
@@ -275,6 +336,14 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     set(&input, before.input ^ ENABLE_INSERT_MODE)?;
     set(&output, before.output ^ ENABLE_WRAP_AT_EOL_OUTPUT)?;
     let changed = guard.current()?;
+    // Release must keep raw input and resize events until full restoration.
+    let captured =
+        (changed.input | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT)
+            & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE);
+    set(&input, captured)?;
+    let capturing = guard.current()?;
+    guard.release_mouse()?;
+    let released = guard.current()?;
     guard.restore()?;
     let restored = guard.current()?;
     set(&input, before.input ^ ENABLE_INSERT_MODE)?;
@@ -290,11 +359,21 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     }
     inject_focus(false)?;
     inject_focus(true)?;
-    let mut records = [INPUT_RECORD::default(); 2];
+    inject_mouse(TestMouse::Click, 9, 3)?;
+    inject_mouse(TestMouse::ScrollUp, 12, 4)?;
+    inject_mouse(TestMouse::ScrollDown, 8, 5)?;
+    let mut records = [INPUT_RECORD::default(); 6];
     let mut count = 0;
-    // SAFETY: two initialized writable records and count are retained; Peek is
+    // SAFETY: six initialized writable records and count are retained. Peek is
     // nonblocking and cannot consume another application's input buffer.
-    if unsafe { PeekConsoleInputW(input.as_raw_handle(), records.as_mut_ptr(), 2, &mut count) } == 0
+    if unsafe {
+        PeekConsoleInputW(
+            input.as_raw_handle(),
+            records.as_mut_ptr(),
+            records.len() as u32,
+            &mut count,
+        )
+    } == 0
     {
         return Err(io::Error::last_os_error());
     }
@@ -323,9 +402,15 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
         );
     }
     assert_ne!(changed, before, "console modes did not change");
+    assert_eq!(capturing.input, captured);
+    assert_eq!(
+        released.input,
+        (captured | ENABLE_EXTENDED_FLAGS | ENABLE_QUICK_EDIT_MODE) & !ENABLE_MOUSE_INPUT
+    );
+    assert_eq!(released.output, changed.output);
     assert_eq!(restored, before, "explicit console restoration");
     assert_eq!(after_drop, before, "Drop console restoration");
-    assert_eq!(count, 2, "native focus record count");
+    assert_eq!(count, 6, "native focus and mouse record count");
     assert_eq!(
         [records[0].EventType, records[1].EventType],
         [FOCUS_EVENT as u16; 2],
@@ -340,6 +425,27 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
         ]
     };
     assert_eq!(focus, [0, 1], "native focus states");
+    for (record, expected) in records[2..].iter().zip([
+        (9, 3, FROM_LEFT_1ST_BUTTON_PRESSED, 0),
+        (9, 3, 0, 0),
+        (12, 4, 120 << 16, MOUSE_WHEELED),
+        (8, 5, 0xff88_0000, MOUSE_WHEELED),
+    ]) {
+        assert_eq!(record.EventType, MOUSE_EVENT as u16);
+        // SAFETY: the checked tag identifies the active mouse variant.
+        let mouse = unsafe { record.Event.MouseEvent };
+        let position = mouse.dwMousePosition;
+        assert_eq!(
+            (
+                position.X,
+                position.Y,
+                mouse.dwButtonState,
+                mouse.dwEventFlags
+            ),
+            expected
+        );
+        assert_eq!(mouse.dwControlKeyState, 0);
+    }
     Ok(())
 }
 
