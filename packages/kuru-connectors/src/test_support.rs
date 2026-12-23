@@ -18,6 +18,15 @@ use tokio::{
     sync::Mutex,
 };
 
+/// Advance only at a known I/O boundary. Keep real loopback traffic on a
+/// running clock so waiting on the OS cannot auto-advance the next timeout.
+#[cfg(test)]
+pub(crate) async fn advance_gap(gap: std::time::Duration) {
+    tokio::time::pause();
+    tokio::time::advance(gap).await;
+    tokio::time::resume();
+}
+
 /// Poll the public caller synchronously inside its native result wake. This
 /// prevents the sender from finishing post-send drops before the caller checks
 /// ownership, making completion-order regressions independent of scheduling.
@@ -95,6 +104,7 @@ pub struct Recorded {
     pub body: Value,
     pub headers: HeaderMap,
     pub method: Method,
+    pub uri: axum::http::Uri,
 }
 pub struct Reply {
     pub body: String,
@@ -165,15 +175,20 @@ impl Drop for HttpFixture {
 async fn handle(
     State(state): State<Queue>,
     method: Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    state.requests.lock().await.push(Recorded {
+    let mut requests = state.requests.lock().await;
+    requests.push(Recorded {
         body: body.clone(),
         headers,
         method,
+        uri,
     });
+    let sequence = requests.len();
+    drop(requests);
     let reply = state
         .replies
         .lock()
@@ -205,9 +220,10 @@ async fn handle(
     };
     let mut response = (reply.status, [("Content-Type", content_type)], text).into_response();
     if reply.session {
-        response
-            .headers_mut()
-            .insert("Mcp-Session-Id", "fixture-session".parse().unwrap());
+        response.headers_mut().insert(
+            "Mcp-Session-Id",
+            format!("fixture-session-{sequence}").parse().unwrap(),
+        );
     }
     response
 }
@@ -226,11 +242,9 @@ pub enum Step {
     Park,
     /// Hold the peer until the test calls [`StdioFixture::release`] with this
     /// name. The name is one plan word: it must not contain whitespace. Place
-    /// it after the [`Step::Read`] of a request the product awaits under
-    /// `crate::IO_TIMEOUT` (`rpc.rs:545,555`; `mcp.rs:1948`): the peer fails
-    /// once that long has passed without a release, when the held request has
-    /// already failed in the product. The bound is a backstop for an owner
-    /// killed before its cleanup, never what decides a test.
+    /// it after the [`Step::Read`] of a request. Waiting without a release
+    /// leaves the peer silent under `crate::IO_TIMEOUT`. The fixture bound
+    /// is a backstop for an owner killed before its cleanup.
     AwaitRelease(&'static str),
     Eof,
 }
@@ -323,11 +337,8 @@ impl StdioFixture {
             .collect()
     }
 
-    /// Each awaited request is sent under the product's MCP request bound,
-    /// `crate::IO_TIMEOUT`: `Rpc::request` times the write and the reply
-    /// together (`rpc.rs:545,555`; `Transport::request` passes `IO_TIMEOUT`,
-    /// `mcp.rs:1948`, as does the `rpc.rs:1068-1071` caller). A request the
-    /// peer has not recorded by then has failed in the product as well.
+    /// A fixture backstop for observing the request. The product monitors
+    /// inactivity separately on each read, write and flush.
     pub async fn wait_for_requests(&self, count: usize) {
         tokio::time::timeout(crate::IO_TIMEOUT, async {
             loop {
