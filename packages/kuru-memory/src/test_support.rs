@@ -810,9 +810,9 @@ pub async fn open_fixture(options: OpenOptions) -> Result<MemoryStore> {
 /// refuses with attached clients, until one deadline carried across those
 /// retries: the product's own maintenance request budget,
 /// `service::maintenance_deadline` (the longer of the owner's close budget and
-/// `memory.startup_timeout_secs`), from the first attempt. That is the budget
-/// each attempt itself enforces on its start-lock wait, owner response and
-/// owner-lock wait, so the fixture chooses no bound of its own. The asking
+/// `memory.startup_timeout_secs`), from the first attempt. The product
+/// restarts that interval on verified phase transitions. The fixture
+/// uses a single backstop across all attempts. The asking
 /// phase covers an owner that has not shown it is closing (a client still
 /// attached, the start lock held, or no reply yet), including
 /// one still opening: a request that finds no live endpoint while the
@@ -925,9 +925,8 @@ pub(crate) async fn retire_idle_service_traced(
         }
     })
     .await;
-    // An attempt's own deadline is never shorter than this one, so an attempt
-    // failing at or after it is the same expiry as the timeout's and is
-    // reported alike.
+    // A failure that coincides with the fixture backstop reports that
+    // expiry and preserves the underlying attempt's error.
     let expired = |error: Error| {
         error.context(format!(
             "managed owner retirement asking phase: no request found the owner closing within \

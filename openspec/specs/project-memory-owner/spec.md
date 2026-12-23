@@ -7,9 +7,19 @@ Define the private per-project storage owner, authenticated local attachments, b
 
 ### Requirement: One project owner controls the live engine
 
-Kuru SHALL elect at most one writable memory service for a canonical project and store. The starter SHALL retain a separate election lock through authenticated readiness or the end of its readiness wait; the child SHALL retain owner authority before opening storage and through Dolt reap. Neither a stale endpoint nor a numeric PID SHALL authorize replacing or killing a live owner. Election, the wait for a previous owner to close, and a read-only inspection's wait for a booting owner SHALL each remain bounded by one `startup_timeout_secs` from the command's start; only the elected starter's wait for the owner it spawned is bounded by that owner's progress, as "Readiness wait bounded by owner progress" states.
+Kuru SHALL elect at most one writable memory service per canonical project and store. The starter MUST retain its election lock through authenticated readiness or the end of its readiness wait. The child MUST retain owner authority before opening storage and through Dolt reap. A stale endpoint, numeric PID or elapsed time MUST NOT authorize replacing or killing a live owner.
 
-On Windows, an independent-service launch MUST first request Job breakaway. If and only if that exact create attempt fails with access denied and the current process is confirmed to belong to a Job, Kuru MAY recreate the mutable launch state and retry once without breakaway. The contained owner MUST remain independent of the starter process handle while remaining subject to the inherited nonpermitting Job. Kuru MUST NOT retry another create error, add a new owned Job, expand ordinary owned-process breakaway, or claim survival after the inherited Job closes.
+#### Scenario: Election followed by a held owner lock
+- **WHEN** a starter or read-only inspection first acquires the election lock and encounters an active owner
+- **THEN** it gets one fresh `startup_timeout_secs` interval for the owner. Repeated acquisition during inspection, a failed attach and unverified activity never extend it. The election wait itself has one such interval from command start. Only the elected starter observes its own spawned owner's progress.
+
+#### Scenario: Maintenance crosses ownership phases
+- **WHEN** maintenance wins election or the verified owner accepts retirement
+- **THEN** each transition starts one fresh wait of the longer of the startup interval and the close allowance. A busy owner, missing endpoint, peer closure or unchanged lock never renews that wait. Only the verified locks allow maintenance.
+
+#### Scenario: Windows service launch
+- **WHEN** an independent service is launched on Windows
+- **THEN** it first requests Job breakaway. Only access denied on that create with confirmed membership in a Job permits recreating mutable launch state and retrying once without breakaway. The contained owner stays independent of the starter handle and subject to that Job. Kuru cannot retry another create error, add an owned Job, expand ordinary process breakaway or claim survival after inherited Job closure.
 
 #### Scenario: Two cold starters
 - **WHEN** two independent processes start storage clients for the same cold canonical project at once and the elected owner is ready within `startup_timeout_secs` of the second client's start
@@ -50,6 +60,14 @@ The owner SHALL expose only enumerated storage operations over bounded request a
 #### Scenario: Concurrent typed writes
 - **WHEN** two authenticated clients append typed messages concurrently
 - **THEN** both committed messages remain readable from one owner without a general SQL execution endpoint
+
+#### Scenario: Advancing authenticated transfer
+- **WHEN** a client and owner exchange a bounded operation frame in several reads or writes
+- **THEN** transferring bytes keeps the frame alive. The size check precedes allocation and memory admission remains bounded. Silence, closed peers and invalid messages cannot dispatch incomplete requests or prove an uncertain write.
+
+#### Scenario: An untrusted peer delays authentication
+- **WHEN** a connection provides only part of a private handshake proof
+- **THEN** partial proof grants no authority or additional authentication interval. A cancelled writable exchange can retain its old connection while a replacement authenticates to the same owner.
 
 ### Requirement: Attachment-bound idle cleanup
 

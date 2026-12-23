@@ -272,11 +272,11 @@ stalls or is an older client without a pipe, the service logs a warning and
 retires once empty after `memory.startup_timeout_secs` of silence since it
 published its endpoint.
 
-A command that starts while the previous service is still
-shutting down waits for that shutdown, shows the waiting sentence while it does,
-and then starts or attaches to a successor, within the same timeout; meeting a
-retiring service is not an error in itself. If the shutdown outlasts the timeout, the error says the previous
-service was still shutting down. If a successor's record replaces the endpoint
+Once a command wins election it gets a fresh startup interval to wait for
+the previous service to release its owner lock. It shows the waiting
+sentence during shutdown and then starts or attaches to a successor.
+If the lock stays held, the error names the previous service's shutdown.
+If a successor's record replaces the endpoint
 record after a command reads it and before the command verifies it, the command
 treats the endpoint as not yet published and keeps waiting as it does for any
 unpublished endpoint; a replacement that is not a private regular file is still
@@ -780,11 +780,12 @@ reports an error. The service may still be finishing accepted work and reaping
 Dolt after the command exits.
 Migration, recovery, purge, and other maintenance use explicit quiescence gates
 and hold the lifecycle lock through directory activation, so an active database
-cannot be moved underneath another process. Maintenance that meets a service
-still starting or shutting down waits for it, within the longer of
-`memory.startup_timeout_secs` and the service's own shutdown allowance (about 32
-seconds: pool drain, engine stop and reap, and a final drain), and then fails
-naming the still-active service.
+cannot be moved underneath another process. Maintenance waits for election,
+then for the owner to release its lock. Each wait uses the longer of
+`memory.startup_timeout_secs` and the service's own shutdown allowance
+(about 32 seconds). A verified acceptance of retirement starts a fresh
+interval to observe actual release. A busy service with active clients
+can refuse maintenance sooner.
 
 Within Kuru, dropping or explicitly closing a managed memory view releases that
 client attachment; it never abandons a candidate or kills the shared owner. If a
