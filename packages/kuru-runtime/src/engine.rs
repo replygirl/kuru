@@ -42,8 +42,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use tokio::sync::Notify;
-use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
+use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
