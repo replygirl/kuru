@@ -49,6 +49,15 @@ Stdout writing MUST NOT prevent polling the controlled turn or cancellation. One
 - **WHEN** input mismatch, overall permission denial, provider failure or cleanup uncertainty occurs
 - **THEN** public status and exits follow exact typed evidence, raw error bodies stay out of JSONL and no substring classifier fabricates a no-effect result.
 
+### Requirement: Public batch outcomes
+
+Run SHALL report settled tool outcomes individually, including cancellation, unstarted work and uncertain effects. Successful final JSON SHALL preserve the existing TurnOutput and event shape. On failed or interrupted batches, `--json` SHALL make public outcome metadata available without emitting a fabricated answer or disclosing private receipts. Signal handling MUST retain owned cleanup and bounded delivery under blocked output.
+
+#### Scenario: JSON reports a partial batch
+
+- **WHEN** the user stops a JSON run after one call succeeds and another is interrupted
+- **THEN** when output is writable the run reports the distinct public outcomes, without private receipt bodies or a successful answer, and preserves the interruption exit code
+
 ### Requirement: Actor lifecycle notices
 
 The runtime SHALL project a typed event for each detected crash, stall, recreation and exhausted count. The terminal and headless Run SHALL show the identity, action, reason and replacement count. Stream JSONL MUST use allowlisted status metadata and the existing gap policy. Diagnostics MUST exclude private work, arbitrary failure bodies and panic payloads.
