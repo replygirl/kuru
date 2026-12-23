@@ -62,6 +62,44 @@ use kuru_memory::test_budgets::OPERATION_TIMEOUT;
 use mcp_oauth_https::HttpsMcpFixture;
 use terminal::{FRAME_ALLOWANCE, IO_TIMEOUT, READY_TIMEOUT, Terminal, startup_timeout};
 
+// Check every entry in complete frames, allowing catalog growth and wrapping
+// to move commands across the ten-line scroll boundaries.
+fn inspect_help(terminal: &mut Terminal, entries: &[&str]) -> Result<()> {
+    terminal.command("/help", None)?;
+    terminal.wait_composer_frame(
+        &["Model, effort and mode selections", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    let mut missing = entries.to_vec();
+    let mut pages = 0;
+    loop {
+        let screen = terminal.screen();
+        missing.retain(|entry| !screen.contains(*entry));
+        if missing.is_empty() {
+            break;
+        }
+        ensure!(pages < 12, "entries missing from help: {missing:?}");
+        let previous = terminal.output.len();
+        terminal.send(b"\x1b[5~")?;
+        terminal.wait(
+            &format!("page help for {missing:?}"),
+            READY_TIMEOUT,
+            |tty| Ok(tty.completed_frame_after(previous) && tty.screen() != screen),
+        )?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
+        pages += 1;
+    }
+
+    if pages > 0 {
+        terminal.send(&b"\x1b[6~".repeat(pages))?;
+        terminal.wait_composer_frame(
+            &["Model, effort and mode selections", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+    }
+    Ok(())
+}
+
 /// Bound for a PTY child to exit after `/quit` (or after a fixture's own last
 /// step). `/quit` runs the runtime's `shutdown(true)` (src/ui.rs; kuru-runtime
 /// `Harness::shutdown` in src/engine.rs), on the managed Remote backend
@@ -2762,14 +2800,7 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             &["What shall we explore or build?", "↵ send"],
             READY_TIMEOUT,
         )?;
-        terminal.command("/help", None)?;
-        // Help is a real scrollable transcript at this height. Inspect both
-        // completed pages instead of requiring top and bottom commands at once.
-        terminal.wait_composer_frame(&["/status", "↵ send"], READY_TIMEOUT)?;
-        terminal.send(b"\x1b[5~")?;
-        terminal.wait_composer_frame(&["/clear", "/compact [ID]", "↵ send"], READY_TIMEOUT)?;
-        terminal.send(b"\x1b[6~")?;
-        terminal.wait_composer_frame(&["/status", "↵ send"], READY_TIMEOUT)?;
+        inspect_help(&mut terminal, &["/status", "/clear", "/compact [ID]"])?;
 
         let before_compact = requests.lock().unwrap().len();
         terminal.send(b"/comp\t")?;
@@ -3161,22 +3192,18 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
         terminal.wait_composer_frame(&["CLI-PARITY-ORIGIN", "↵ send"], sandbox.startup_timeout)?;
-        terminal.command("/help", None)?;
-        terminal.wait_composer_frame(
+        inspect_help(
+            &mut terminal,
             &[
+                "/tools",
                 "/file-undo",
                 "/memory-candidate-abandon",
                 "/sessions",
-                "↵ send",
+                "/new",
+                "/resume",
+                "/export",
             ],
-            READY_TIMEOUT,
         )?;
-        // The shared registry has grown beyond one 48-row viewport. Page the real
-        // transcript instead of requiring its top and bottom entries at once.
-        terminal.send(b"\x1b[5~")?;
-        terminal.wait_composer_frame(&["/new", "/resume", "/export"], READY_TIMEOUT)?;
-        terminal.send(b"\x1b[6~")?;
-        terminal.wait_composer_frame(&["/tools", "↵ send"], READY_TIMEOUT)?;
         for (command, result) in [
             ("/file-checkpoints", "[]"),
             ("/file-inspect missing-id", "file checkpoint does not exist"),
@@ -5853,8 +5880,7 @@ async fn real_pty_mcp_device_login_status_logout_matches_cli() -> Result<()> {
         terminal
             .wait_composer_frame(&["\"state\": \"login_required\"", "↵ send"], READY_TIMEOUT)?;
         assert_eq!(cli_status()?["state"], "login_required");
-        terminal.command("/help", None)?;
-        terminal.wait_composer_frame(&["/mcp", "↵ send"], READY_TIMEOUT)?;
+        inspect_help(&mut terminal, &["/mcp"])?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;
@@ -6021,8 +6047,7 @@ async fn real_pty_mcp_refusals_keep_composer_and_other_aliases_idle() -> Result<
                 "{request} sent a provider request"
             );
         }
-        terminal.command("/help", None)?;
-        terminal.wait_composer_frame(&["/mcp", "↵ send"], READY_TIMEOUT)?;
+        inspect_help(&mut terminal, &["/mcp"])?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         ensure!(
