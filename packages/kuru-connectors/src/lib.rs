@@ -24,6 +24,7 @@ mod shell_diagnostic;
 #[cfg(any(test, feature = "test-support"))]
 pub mod shell_warmup;
 mod tool_output;
+mod tool_result;
 mod tools;
 #[cfg(unix)]
 mod unix_shell;
@@ -68,9 +69,9 @@ pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
     ContextPrefixEstimate, DemoProvider, Provider, ProviderEvent, ProviderFailureKind,
     ProviderReasoningSummary, ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
-    discover_subscription_models, largest_fitting_context_prefix, observe_responses_catalog,
-    observe_subscription_catalog, provider, provider_for_private_state, subscription_canary,
-    subscription_canary_with_auth,
+    discover_subscription_models, largest_fitting_context_prefix, measure_provider_context,
+    observe_responses_catalog, observe_subscription_catalog, provider, provider_for_private_state,
+    subscription_canary, subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{
@@ -83,15 +84,18 @@ pub use shell_diagnostic::{
     MAX_SHELL_PREVIEW_BYTES, ShellPreview, ShellPreviewSnapshot, ShellProgress, ShellStream,
 };
 pub use tool_output::is_permission_denied;
+pub use tool_result::{ProjectedToolResult, RETAINED_TOOL_BYTES, ToolResultBudget};
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;
 pub use tools::{
-    ActorToolOutcome, ParallelReadAdmission, ParallelReadCancellation, ParallelReadCancelled,
-    PreparedRead, ToolCatalog, ToolHost, ToolInvocationContext,
+    ActorToolOutcome, MentionListing, MentionSource, ParallelReadAdmission,
+    ParallelReadCancellation, ParallelReadCancelled, PreparedRead, ToolCatalog, ToolHost,
+    ToolInvocationContext,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Abort a missing initial response or stalled bounded protocol read.
 pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Longest silence a streamed completion may hold between wire chunks before
 /// the stream fails; any chunk, including a frame Kuru does not forward,
@@ -105,5 +109,18 @@ pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// vendor's own Responses client documents a 300000 ms default SSE idle timeout
 /// (Codex configuration reference, `model_providers.<id>.stream_idle_timeout_ms`,
 /// read 2026-10-03). Kuru adopts that client default as its product silence
-/// budget; it is not a server guarantee. The total remains [`COMPLETION_TIMEOUT`].
+/// budget. [`COMPLETION_TIMEOUT`] applies only before streaming starts.
 pub const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A provider stopped making progress. Keeps silence distinguishable from a
+/// model rejection, caller cancellation and the separate startup budget.
+#[derive(Debug)]
+pub struct ProviderSilence(pub String);
+
+impl std::fmt::Display for ProviderSilence {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProviderSilence {}

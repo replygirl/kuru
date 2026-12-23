@@ -234,14 +234,13 @@ Kuru-owned diagnostic class. The application MUST render only fixed Kuru text
 and an HTTP status where present; it MUST NOT render provider message, parameter,
 header, unknown code/type, endpoint URL/query, or other remote diagnostic text.
 
-Provider failed-body inspection MUST be limited to 8 KiB and a two-second total
-reader deadline within the existing operation deadline. A malformed, oversized,
-stalled, or dribbling body MUST retain its fixed status-derived diagnostic. The
-application MUST sanitize every error-chain element exposed to callers under
-both Display and Debug formatting, including unexpected HTTP-success status
-strings, and MUST
-preserve the existing single rejected-401 rotation and no-replay-after-partial
-completion rules.
+#### Scenario: Protect a failed response
+- **WHEN** the connector inspects a failed response
+- **THEN** inspection MUST stop at 8 KiB or after two seconds with no arriving
+  body data. Malformed, oversized or stalled bodies keep a fixed status message.
+  Every error-chain element exposed by Display or Debug MUST be sanitized,
+  including unexpected HTTP-success status strings. The single rejected-401
+  rotation and no-replay-after-partial-completion rules remain in effect.
 
 #### Scenario: Known API model error is redacted
 - **WHEN** a Responses completion receives HTTP 400 with `error.code` equal to
@@ -268,96 +267,128 @@ completion rules.
   code, type, message, or secret and without replaying the completion
 
 #### Scenario: Dribbling failed body times out within the operation budget
-- **WHEN** a non-success provider response dribbles its diagnostic body beyond
-  the two-second diagnostic-reader deadline
-- **THEN** it returns the fixed status-derived diagnostic before the containing
-  catalog or completion deadline expires
+- **WHEN** a fragmented diagnostic does not supply another byte within the
+  two-second read silence window
+- **THEN** the connector stops reading and retains the fixed status diagnostic
+
+#### Scenario: Diagnostic body advances across a silence window
+- **WHEN** fragments of a valid bounded error arrive less than two seconds apart
+- **THEN** the connector reads the entire diagnostic and classifies it without
+  exposing remote text, even if its total transfer exceeds two seconds
 
 ### Requirement: Bounded provider retry and credential rotation
 
 Responses API-key and native ChatGPT subscription catalog and completion
-operations SHALL use one private absolute operation budget across provider
+operations SHALL use one private send and attempt budget across provider
 retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
-The catalog deadline MUST remain 60 seconds and the completion deadline MUST
-remain 600 seconds. An operation MUST execute at most four application HTTP
-sends in total, at most three provider endpoint sends, at most two retry
-delays, at most one logical credential rotation, and at most two refresh HTTP
-sends; the second refresh send is permitted only after the first is proved not
-dispatched. A provider retry MUST reserve sufficient remaining send capacity
-for any started rotation and provider replay.
 
-The application MAY replay only an explicit rejected provider HTTP response
-with status 429, 500, or 503 before a successful JSON body or SSE stream is
-accepted. Responses API quota or billing codes, all other statuses, ambiguous
-transport outcomes, malformed or incomplete bodies, accepted streams, partial
-completion output, and any provider error after response acceptance MUST remain
-terminal and MUST NOT be replayed. A received native subscription 401 MAY use
-the one logical rotation and replay only within the same operation budget; a
-second 401 is terminal. The route, account, session, request body, actor-local
-pending state, and tool-execution ordering MUST remain unchanged through retries
-until the ordinary update after one fully validated completion. The request body
-and actor-local protocol input MUST be built once and cloned for each provider
-send; API-key environment resolution MUST occur once per operation.
+#### Scenario: Recover from a provider error
+- **WHEN** the connector evaluates a failed attempt for retry or a change of credentials
+- **THEN** the connector MUST detect missing headers on each attempt and
+  silence between catalog reads. It MUST allow progressing reads to finish
+  across any number of silence windows within the existing byte limit.
+  Successful completion headers begin the existing stream silence checks.
+- **AND** An operation MUST execute at most four application HTTP
+  sends in total, at most three provider endpoint sends, at most two retry
+  delays, at most one logical credential rotation, and at most two refresh HTTP
+  sends; the second refresh send is permitted only after the first is proved not
+  dispatched.
+- **AND** A provider retry MUST reserve sufficient remaining send capacity
+  for any started rotation and provider replay.
 
-The implementation MUST inspect at most one bounded Retry-After value without
-rendering it. It MAY accept delta-seconds or an exact canonical IMF-fixdate and
-otherwise uses a bounded jittered fallback. It MUST NOT shorten a valid server
-minimum, sleep more than 30 seconds per retry or 60 seconds total, reset the
-operation deadline, or send after the chosen delay cannot fit the remaining
-budget. An all-digit delay that overflows the represented duration is an unfit
-server minimum and MUST terminate without a fallback replay. Exhaustion MUST
-return fixed redacted text and the application attempt count, without remote
-body, header, URL, token, or raw transport-chain values.
+#### Scenario: Decide whether to retry
+- **WHEN** a provider request encounters a failure
+- **THEN** The application MAY replay only an explicit rejected provider HTTP response
+  with status 429, 500, or 503 before a successful JSON body or SSE stream is
+  accepted.
+- **AND** Responses API quota or billing codes, all other statuses, ambiguous
+  transport outcomes, malformed or incomplete bodies, accepted streams, partial
+  completion output, and any provider error after response acceptance MUST remain
+  terminal and MUST NOT be replayed.
+- **AND** A received native subscription 401 MAY use
+  the one logical rotation and replay only within the same operation budget; a
+  second 401 is terminal. The route, account, session, request body, actor-local
+  pending state, and tool-execution ordering MUST remain unchanged through retries
+  until the ordinary update after one fully validated completion.
+- **AND** The request body
+  and actor-local protocol input MUST be built once and cloned for each provider
+  send; API-key environment resolution MUST occur once per operation.
 
-The fallback bases MUST be 500 milliseconds then one second with equal jitter
-in each `[base / 2, base]` interval. The implementation MUST seed once per
-operation from the existing OS entropy source and use the upper bound if entropy
-is unavailable. It MUST use the greater of a valid header minimum and jittered
-fallback, round a positive date-derived fractional wait up, and supply only
-private fixed clock/seed controls to tests.
+#### Scenario: Determine the next retry time
+- **WHEN** a provider response is eligible for retry within the remaining operation budget
+- **THEN** The implementation MUST inspect at most one bounded Retry-After value without
+  rendering it. It MAY accept delta-seconds or an exact canonical IMF-fixdate and
+  otherwise uses a bounded jittered fallback.
+- **AND** It MUST NOT shorten a valid server minimum or count the authorized
+  wait as provider silence. A delay outside the representable clock range
+  MUST terminate without a fallback replay. Cancellation MUST end a scheduled
+  wait before another attempt.
+- **AND** Exhaustion MUST
+  return fixed redacted text and the application attempt count, without remote
+  body, header, URL, token, or raw transport-chain values.
+- **AND** The fallback bases MUST be 500 milliseconds then one second with equal jitter
+  in each `[base / 2, base]` interval. The implementation MUST seed once per
+  operation from the existing OS entropy source and use the upper bound if entropy
+  is unavailable.
+- **AND** It MUST use the greater of a valid header minimum and jittered
+  fallback, round a positive date-derived fractional wait up, and supply only
+  private fixed clock/seed controls to tests.
 
-Refresh remains an owned rotating-credential operation under the existing
-credential lease. The caller MUST grant its RefreshAllowance with an absolute
-`std::time::Instant` capped by the caller's then-remaining operation deadline
-and the auth 60-second limit; a worker starting later MUST NOT re-anchor or
-extend that authorization. The owner MUST check caller closure and this
-deadline before its first and each subsequent OAuth POST. It MAY repeat exactly
-one refresh POST only for auth-local `reqwest::Error::is_connect` when the
-pinned connector graph establishes every applicable `ErrorKind::Connect` site
-occurs during connection acquisition before `pooled.try_send_request`, and a
-native fixture observes zero OAuth POSTs. Proxy CONNECT traffic is not an OAuth
-POST proof. The implementation MUST classify that exact audited auth-local
-`is_connect` result first, including when the same connection-acquisition error
-also reports a timeout or arises while acquiring direct or proxy transport.
-`is_timeout`, proxy use, or observed CONNECT traffic MUST NOT independently
-establish that the token POST was absent. Every other final canceled/send error,
-timeout, proxy outcome, HTTP response, response loss, or possibly dispatched
-outcome MUST NOT be replayed. It MUST instead reconcile the exact durable
-new-generation, pending, or unknown state. A lower HTTP/1 layer internally
-returning an unaccepted request MUST NOT be inferred from the final reqwest
-canceled/send result because auth does not receive that request-object proof.
+#### Scenario: Own a credential rotation
+- **WHEN** a refresh operation may replace the stored credential
+- **THEN** Refresh remains an owned rotating-credential operation under the existing
+  credential lease. The caller MUST grant its RefreshAllowance with an absolute
+  `std::time::Instant` capped by the auth dispatch limit when granted.
+  A worker starting later MUST NOT re-anchor or
+  extend that authorization.
+- **AND** The owner MUST check caller closure and this
+  deadline before its first and each subsequent OAuth POST.
+- **AND** It MAY repeat exactly
+  one refresh POST only for auth-local `reqwest::Error::is_connect` when the
+  pinned connector graph establishes every applicable `ErrorKind::Connect` site
+  occurs during connection acquisition before `pooled.try_send_request`, and a
+  native fixture observes zero OAuth POSTs. Proxy CONNECT traffic is not an OAuth
+  POST proof.
+- **AND** The implementation MUST classify that exact audited auth-local
+  `is_connect` result first, including when the same connection-acquisition error
+  also reports a timeout or arises while acquiring direct or proxy transport. `is_timeout`, proxy use, or observed CONNECT traffic MUST NOT independently
+  establish that the token POST was absent.
+- **AND** Every other final canceled/send error,
+  timeout, proxy outcome, HTTP response, response loss, or possibly dispatched
+  outcome MUST NOT be replayed. It MUST instead reconcile the exact durable
+  new-generation, pending, or unknown state.
+- **AND** A lower HTTP/1 layer internally
+  returning an unaccepted request MUST NOT be inferred from the final reqwest
+  canceled/send result because auth does not receive that request-object proof.
 
-The owner MUST prepare and clone the secret-bearing refresh request before it
-publishes pending, then publish and reread the exact pending record under the
-retained lease before any OAuth POST. Local preparation failure makes zero HTTP
-calls and leaves the record unchanged. The shared rotation permission is used
-by expiry resolution, received 401, or reuse of a durably newer generation;
-newer-generation reuse consumes no refresh HTTP send. Once rotation starts,
-the RefreshAllowance MUST reserve one provider replay and the caller MUST NOT
-reclaim that reservation while the owner is live.
+#### Scenario: Prepare the refresh before publication
+- **WHEN** the refresh owner prepares to mark a credential as pending
+- **THEN** The owner MUST prepare and clone the secret-bearing refresh request before it
+  publishes pending, then publish and reread the exact pending record under the
+  retained lease before any OAuth POST. Local preparation failure makes zero HTTP
+  calls and leaves the record unchanged.
+- **AND** The shared rotation permission is used
+  by expiry resolution, received 401, or reuse of a durably newer generation;
+  newer-generation reuse consumes no refresh HTTP send. Once rotation starts,
+  the RefreshAllowance MUST reserve one provider replay and the caller MUST NOT
+  reclaim that reservation while the owner is live.
 
-After pending state is published, every return path MUST reconcile an exact
-old-token rollback, exact new-generation record, or exact pending record before
-releasing its lease; unreadable, missing, or mismatched state MUST be reported
-as unknown. Caller loss or caller deadline MAY stop waiting, but MUST NOT cancel
-post-dispatch response and publication reconciliation. If no OAuth POST was
-dispatched and the owner stops before dispatch, it MUST attempt and reconcile
-the exact rollback before lease release; an uncertain rollback publication
-remains pending/unknown. The owner MUST remove the outer whole-refresh timeout
-that can cancel it, using bounded phase deadlines instead. The provider and
-refresh clients MUST explicitly disable library policy retries; this requirement
-MUST NOT alter generic MCP, A2A, browser/device login, logout, or
-authentication-management behavior.
+#### Scenario: Resolve the pending generation
+- **WHEN** a refresh has published pending state
+- **THEN** After pending state is published, every return path MUST reconcile an exact
+  old-token rollback, exact new-generation record, or exact pending record before
+  releasing its lease; unreadable, missing, or mismatched state MUST be reported
+  as unknown. Caller loss or caller deadline MAY stop waiting, but MUST NOT cancel
+  post-dispatch response and publication reconciliation.
+- **AND** If no OAuth POST was
+  dispatched and the owner stops before dispatch, it MUST attempt and reconcile
+  the exact rollback before lease release; an uncertain rollback publication
+  remains pending/unknown. The owner MUST remove the outer whole-refresh timeout
+  that can cancel it, using bounded phase deadlines instead.
+- **AND** The provider and
+  refresh clients MUST explicitly disable library policy retries; this requirement
+  MUST NOT alter generic MCP, A2A, browser/device login, logout, or
+  authentication-management behavior.
 
 #### Scenario: Rejected provider response uses the shared budget
 - **WHEN** one completion receives a rejected 503, a rejected subscription 401,
@@ -389,10 +420,13 @@ authentication-management behavior.
 - **THEN** the owner does not replay it and reconciles an exact durable pending
   or newer-generation record, or reports unknown state, before lease release
 
+#### Scenario: Delay exceeds former sleep allowance
+- **WHEN** a retryable rejection supplies a representable minimum longer than
+  thirty seconds and the shared send budget allows another request
+- **THEN** cancellation remains available and a replay cannot precede that minimum
+
 #### Scenario: Delay cannot fit the operation deadline
-- **WHEN** a retryable rejected response has a valid Retry-After minimum that
-  exceeds the remaining operation budget, retry-delay cap, or representable
-  duration
+- **WHEN** the selected delay cannot be represented
 - **THEN** the operation returns a fixed exhaustion failure without sleeping or
   sending a replay
 
@@ -937,31 +971,27 @@ For dream `dream_suggest` calls, the authored proposal cap MUST be enforced befo
 
 ### Requirement: Completion progress and silence bounds
 
-A model completion SHALL remain bounded by the 600-second completion deadline
-and SHALL otherwise fail only when its provider has made no progress for the
-300-second stream silence budget. The Responses stream MUST fail when no wire
-chunk arrives within that budget. The runtime's turn and context compaction
-model calls MUST each use the same silence budget, restarted by every provider
-event the call observes, and MUST enforce the 600-second completion deadline
-themselves, so a provider outside the connector's HTTP client is bounded too.
-The runtime MUST NOT impose a shorter flat bound on a completion that keeps
-making progress. Forwarding provider events to the runtime's observers for this
-purpose MUST NOT alter, drop or reorder them. A silence failure MUST name the
-model call and the silence; a deadline failure MUST name the model call and the
-completion budget; a provider failure MUST be returned unchanged. Cancellation
-MUST still end the call before either bound.
+An accepted completion SHALL have no total time limit. Responses streams MUST fail after 300 seconds without a wire chunk. Turn and compaction model calls MUST each fail after 300 seconds without a provider event, including for providers outside the connector's HTTP client. Event forwarding MUST preserve order and content. Nothing in this rule relaxes cancellation, parser bounds or deterministic usage budgets.
+
+#### Scenario: Track provider progress
+- **WHEN** a provider emits events during a turn or compaction
+- **THEN** every event restarts the silence window. Time spent forwarding events to an observer never counts as provider silence. A provider failure is returned unchanged.
 
 #### Scenario: Completion streaming past three minutes
-- **WHEN** a provider delivers events at intervals shorter than the silence budget for longer than 180 seconds and then completes within the completion deadline
+- **WHEN** a provider delivers events at intervals shorter than the silence budget for longer than 180 seconds and then completes
 - **THEN** the turn or compaction model call succeeds and its observers receive every event unchanged
+
+#### Scenario: Completion streaming past ten minutes
+- **WHEN** an API-key or subscription response streams for longer than 600 seconds with ongoing provider events and then completes
+- **THEN** the connector returns its validated answer without interrupting the stream or sending a new request
 
 #### Scenario: Provider falls silent
 - **WHEN** a provider delivers an event and then none for the silence budget
-- **THEN** the model call fails one silence budget after that event with a message naming the call and the absence of provider progress
+- **THEN** the model call fails one silence budget after that event with a typed failure naming the call and the absence of provider progress
 
 #### Scenario: Stream that never settles
-- **WHEN** a provider keeps delivering events within the silence budget but never completes
-- **THEN** the model call fails at the 600-second completion deadline with a message naming the call and the completion budget
+- **WHEN** a provider keeps delivering events within the silence budget but never completes and the caller cancels
+- **THEN** cancellation stops the call without waiting for silence or replaying the request
 
 ### Requirement: Separate chunk-safe partial shell presentation
 
@@ -998,6 +1028,34 @@ Kuru SHALL serialize sign-out with credential publication and attempt exactly on
 #### Scenario: Local failure
 - **WHEN** the connector cannot establish local sign-out
 - **THEN** the command reports failure without claiming the local grant is gone or exposing its contents.
+
+### Requirement: Bounded actor tool results
+
+Every tool result and error delivered to a part SHALL use a single byte allowance after credential projection. Cuts MUST report omitted amounts, keep UTF-8 and redaction markers whole and preserve structured status, exit and paging fields. Shortened text SHALL keep its head and tail. Producer safety limits and protocol rejections SHALL remain independent.
+
+#### Scenario: Structured and plain results cross the allowance
+
+- **WHEN** a built-in, cognitive, peer or MCP result exceeds its allowance
+- **THEN** the part receives a bounded result with an omission count, complete text boundaries and valid JSON for structured results, and the corresponding hook receives only bounded projected data
+
+#### Scenario: A producer reaches its safety limit
+
+- **WHEN** a file, shell stream or web body reaches its capture limit or an MCP record exceeds its hard limit
+- **THEN** Kuru identifies capture loss before any actor cut or rejects the oversized protocol record without offering it for recovery
+
+### Requirement: Private recovery during an open session
+
+A part SHALL be able to read omitted, redacted output of an effectful tool using bounded pages during the current session, subject to bounded retention. Recovery MUST NOT repeat the effect, restore secrets, expose the payload to another part, hooks or the public transcript, or persist the retained data. Evicted and foreign references SHALL be unavailable.
+
+#### Scenario: Read a shell or MCP result
+
+- **WHEN** the calling part follows a retained result reference
+- **THEN** the live continuation receives a page of the projected result with a byte cursor, and the private receipt and post-tool hook retain only page metadata
+
+#### Scenario: Session or reader changes
+
+- **WHEN** another part requests a result or the caller switches or closes its session
+- **THEN** the result cannot be read from that other part, session or a later reopen
 
 ### Requirement: Request-scoped MCP event stream recovery
 
@@ -1036,3 +1094,21 @@ MCP and outbound A2A requests SHALL end on completion, failure, cancellation or 
 
 - **WHEN** an MCP peer keeps sending side messages without a matching result
 - **THEN** the exchange remains bounded by the protocol's existing response bytes or side-message count and can still be cancelled
+
+### Requirement: Native authorization and transfer progress
+
+Native authentication SHALL distinguish waiting for valid authorization, the permission to dispatch a refresh, and lack of transport progress. Once a request is admitted, crossing an earlier deadline MUST NOT by itself lose a progressing bounded response or abandon an accepted rotation.
+
+#### Scenario: Accepted authorization
+- **WHEN** a valid browser callback arrives or an authorized device poll begins within its grant
+- **THEN** exchange and publication may finish after the waiting window, subject to cancellation and the existing identity and revision checks
+- **AND** malformed callbacks do not extend that window and no new poll starts after device expiry
+
+#### Scenario: Owned rotation
+- **WHEN** a refresh starts within its absolute permission and the issuer sends bounded data across the end of that permission
+- **THEN** the owner reads through completion or lost progress and reconciles under the lease
+- **AND** expiry never permits another refresh send and lost responses never authorize replay
+
+#### Scenario: Stalled issuer
+- **WHEN** an authentication endpoint stops sending headers or body data
+- **THEN** missing progress still ends the wait without exposing secrets or switching providers

@@ -8,8 +8,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::{
-    COMPLETION_TIMEOUT, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSink,
-    STREAM_IDLE_TIMEOUT, collect_completion, largest_fitting_context_prefix,
+    Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence, ProviderSink,
+    STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion, largest_fitting_context_prefix,
+    measure_provider_context,
 };
 use kuru_core::{
     Completion, CompletionRequest, ContentBlock, ContextBudget, ContextCompactionPolicy,
@@ -31,6 +32,7 @@ use tokio::{
 use tracing::Instrument;
 
 use crate::{
+    ActorAction, ActorLoss, ActorNotice,
     context_compaction::{
         CompactionNotices, CompactionSource, load_compaction_source, revalidate_compaction_source,
     },
@@ -43,34 +45,42 @@ pub(crate) const MODEL_CALL: &str = "model call";
 /// Failure-message subject of a context compaction's model call.
 pub(crate) const COMPACTION_CALL: &str = "context compaction model call";
 
-/// Longest a model call may go without a provider event. It is the
-/// connector's stream silence budget, not a second number: on real wire
-/// silence both expire together, since the connector re-arms its read once a
-/// chunk's events are forwarded. This window restarts only on forwarded
-/// events, and it also bounds providers that have no stream idle bound.
+/// Longest a model call may go without progress. Before an accepted stream
+/// this excludes the connector's scheduled wait after an explicit rejection.
+/// During streaming only a forwarded event renews the actor's window.
 const NO_PROGRESS_WINDOW: Duration = STREAM_IDLE_TIMEOUT;
 
-/// When the provider last made progress, shared between the forwarding sink
-/// and the silence watcher of one model call.
-struct LastProgress(std::sync::Mutex<tokio::time::Instant>);
+/// None while a fallible observer owns the event. A provider waiting for
+/// durable accounting cannot make more progress until the observer returns.
+struct LastProgress(std::sync::Mutex<Option<tokio::time::Instant>>);
+
+struct Observing<'a>(&'a LastProgress);
+
+impl Drop for Observing<'_> {
+    fn drop(&mut self) {
+        self.0.set(Some(tokio::time::Instant::now()));
+    }
+}
 
 impl LastProgress {
     fn now() -> Self {
-        Self(std::sync::Mutex::new(tokio::time::Instant::now()))
+        Self(std::sync::Mutex::new(Some(tokio::time::Instant::now())))
     }
 
-    fn record(&self) {
+    fn set(&self, instant: Option<tokio::time::Instant>) {
         *self
             .0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = tokio::time::Instant::now();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = instant;
     }
 
     fn silence_deadline(&self) -> tokio::time::Instant {
-        *self
-            .0
+        // During forwarding the earliest possible deadline is a full
+        // window from now. Every wake rechecks the actual return time.
+        self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(tokio::time::Instant::now)
             + NO_PROGRESS_WINDOW
     }
 
@@ -94,27 +104,31 @@ struct ProgressWindow<'a> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn request_progress(&mut self, retry_wait: Duration) {
+        let now = tokio::time::Instant::now();
+        let resume = now
+            .checked_add(retry_wait)
+            .filter(|wake| wake.checked_add(NO_PROGRESS_WINDOW).is_some())
+            .unwrap_or(now);
+        self.last_progress.set(Some(resume));
+        self.observer.request_progress(retry_wait);
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
-            self.last_progress.record();
-            let forwarded = self.observer.emit(event).await;
-            // The window measures provider silence, not the observer's own
-            // accounting work, so it restarts once forwarding returns.
-            self.last_progress.record();
-            forwarded
+            self.last_progress.set(None);
+            let _observing = Observing(self.last_progress);
+            self.observer.emit(event).await
         })
     }
 }
 
-/// Collect one completion while its provider keeps making progress: the call
-/// fails after [`NO_PROGRESS_WINDOW`] without a provider event, and in any
-/// case once the connector's total [`COMPLETION_TIMEOUT`] has elapsed. A
-/// provider that bypasses the connector's HTTP client is held to the same
-/// total here. `call` names the model call in either failure; a provider
-/// failure is returned unchanged.
+/// Keep collecting while the provider makes progress. A silent provider
+/// fails after [`NO_PROGRESS_WINDOW`] even if it has no HTTP idle check.
+/// Time spent forwarding events to the observer is excluded.
 pub(crate) async fn bounded_completion(
     provider: &dyn Provider,
     request: CompletionRequest,
@@ -126,24 +140,14 @@ pub(crate) async fn bounded_completion(
         observer,
         last_progress: &last_progress,
     };
-    let progressing = async {
-        tokio::select! {
-            biased;
-            result = collect_completion(provider, request, Some(&mut window)) => result,
-            () = last_progress.silence() => Err(anyhow!(
-                "{call}: no provider progress for {} s",
-                NO_PROGRESS_WINDOW.as_secs()
-            )),
-        }
-    };
-    tokio::time::timeout(COMPLETION_TIMEOUT, progressing)
-        .await
-        .unwrap_or_else(|_| {
-            Err(anyhow!(
-                "{call} exceeded the {} s completion budget",
-                COMPLETION_TIMEOUT.as_secs()
-            ))
-        })
+    tokio::select! {
+        biased;
+        result = collect_completion(provider, request, Some(&mut window)) => result,
+        () = last_progress.silence() => Err(ProviderSilence(format!(
+            "{call}: no provider progress for {} s",
+            NO_PROGRESS_WINDOW.as_secs()
+        )).into()),
+    }
 }
 
 #[derive(Debug)]
@@ -163,6 +167,49 @@ impl std::fmt::Display for AccountingFailure {
     }
 }
 impl std::error::Error for AccountingFailure {}
+
+#[derive(Debug)]
+pub(crate) struct ActorUnavailable {
+    actor: String,
+    reason: ActorLoss,
+}
+
+impl std::fmt::Display for ActorUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "actor {} unavailable after {} replacements: {}",
+            self.actor,
+            ActorNotice::LIMIT,
+            self.reason.description()
+        )
+    }
+}
+
+impl std::error::Error for ActorUnavailable {}
+
+fn stall_reason(error: &anyhow::Error) -> Option<ActorLoss> {
+    if error.is::<ProviderSilence>() {
+        return Some(ActorLoss::ProviderSilence);
+    }
+    let memory = error
+        .downcast_ref::<MemoryFailure>()
+        .map(|failure| &failure.0)
+        .or_else(|| {
+            error
+                .downcast_ref::<AccountingFailure>()
+                .map(|failure| &failure.0)
+        })?;
+    // Managed frame waits retain Tokio's elapsed cause. Local statements
+    // report whether they expired while still waiting for a pool session.
+    if memory.is::<tokio::time::error::Elapsed>() {
+        return Some(ActorLoss::MemoryDeadline);
+    }
+    memory
+        .downcast_ref::<kuru_memory::pool::BudgetElapsed>()
+        .filter(|elapsed| elapsed.acquire.is_none())
+        .map(|_| ActorLoss::MemoryDeadline)
+}
 
 pub(crate) struct Work {
     pub memory: MemoryStore,
@@ -192,7 +239,6 @@ pub(crate) struct Work {
     pub cancellation: CancellationToken,
     pub progress: Option<ProgressDescriptor>,
     pub span: tracing::Span,
-    pub reply: Option<oneshot::Sender<Result<Completion>>>,
     #[cfg(test)]
     pub step_timings: crate::step_timings::StepTimings,
 }
@@ -232,15 +278,31 @@ impl PublicInputOverride {
 }
 
 pub(crate) struct Actor {
+    source: WorkerSource,
+    // One FIFO mailbox per identity. Serialize its use and replacement here,
+    // independently of every other actor and the shared permit pool.
+    worker: tokio::sync::Mutex<WorkerState>,
+}
+
+struct WorkerSource {
     namespace: String,
-    pub tx: mpsc::Sender<ActorCommand>,
-    task: JoinHandle<()>,
+    provider: Arc<dyn Provider>,
+    permits: Arc<Semaphore>,
     #[cfg(test)]
     started_work: Arc<AtomicU64>,
 }
 
-pub(crate) enum ActorCommand {
-    Work(Box<Work>),
+/// An exhausted slot retains the last reason without a live mailbox.
+type WorkerState = Result<Worker, ActorLoss>;
+
+struct Worker {
+    replacements: u8,
+    tx: mpsc::Sender<ActorCommand>,
+    task: JoinHandle<()>,
+}
+
+enum ActorCommand {
+    Work(Box<Work>, oneshot::Sender<Result<Completion>>),
     Drain(oneshot::Sender<()>),
 }
 
@@ -359,18 +421,18 @@ impl ProviderSink for AccountingObserver {
     }
 }
 
-impl Actor {
-    pub fn spawn(namespace: String, provider: Arc<dyn Provider>, permits: Arc<Semaphore>) -> Self {
+impl WorkerSource {
+    fn spawn(&self, replacements: u8) -> Worker {
         let (tx, mut rx) = mpsc::channel::<ActorCommand>(16);
-        let captured_namespace = namespace.clone();
+        let namespace = self.namespace.clone();
+        let provider = self.provider.clone();
+        let permits = self.permits.clone();
         #[cfg(test)]
-        let started_work = Arc::new(AtomicU64::new(0));
-        #[cfg(test)]
-        let worker_started_work = started_work.clone();
+        let worker_started_work = self.started_work.clone();
         let task = tokio::spawn(async move {
             while let Some(command) = rx.recv().await {
-                let mut work = match command {
-                    ActorCommand::Work(work) => *work,
+                let (work, mut reply) = match command {
+                    ActorCommand::Work(work, reply) => (*work, reply),
                     ActorCommand::Drain(reply) => {
                         let _ = reply.send(());
                         continue;
@@ -380,10 +442,6 @@ impl Actor {
                 worker_started_work.fetch_add(1, Ordering::SeqCst);
                 let span = work.span.clone();
                 let started = Instant::now();
-                let mut reply = work
-                    .reply
-                    .take()
-                    .expect("actor work omitted its reply channel");
                 let run = async {
                     work.cancellation.check()?;
                     let _permit = work
@@ -547,7 +605,7 @@ impl Actor {
                     )?;
                     let full_estimate = work
                         .cancellation
-                        .wait(provider.estimate_context(&full_request))
+                        .wait(measure_provider_context(provider.as_ref(), &full_request))
                         .await?;
                     let threshold_reached =
                         work.compaction_policy.threshold_reached(&full_estimate)?;
@@ -629,7 +687,7 @@ impl Actor {
                         observer.runtime_sources = sources;
                         let estimate = work
                             .cancellation
-                            .wait(provider.estimate_context(&request))
+                            .wait(measure_provider_context(provider.as_ref(), &request))
                             .await?;
                         if let Err(error) = estimate.ensure_fits() {
                             if !optional_shared_summaries.is_empty() {
@@ -772,7 +830,36 @@ impl Actor {
                         if let Some(batches) = &work.tool_batches
                             && !calls.is_empty()
                         {
-                            let marker = batches.propose(&namespace, &work.invocation, calls)?;
+                            // Only the connector can measure a pending native
+                            // continuation. Size all mandatory IDs once, with
+                            // optional history removable by normal preflight.
+                            let empty = calls
+                                .iter()
+                                .map(|call| {
+                                    Message::tool_result(
+                                        &call.id,
+                                        Value::String(String::new()),
+                                        false,
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            let (next, _) = ordinary_request(
+                                &work,
+                                &namespace,
+                                &[],
+                                &[],
+                                retained_summary.as_ref(),
+                                &[],
+                                &[],
+                                &empty,
+                            )?;
+                            let required = work
+                                .cancellation
+                                .wait(provider.estimate_context(&next))
+                                .await?;
+                            let budget = ToolResultBudget::share(&required, calls.len());
+                            let marker =
+                                batches.propose(&namespace, &work.invocation, calls, budget)?;
                             work.memory
                                 .checkpoint_session(
                                     &namespace,
@@ -819,47 +906,171 @@ impl Actor {
                 .await;
             }
         });
-        Self {
-            namespace: captured_namespace,
+        Worker {
+            replacements,
             tx,
             task,
-            #[cfg(test)]
-            started_work,
         }
+    }
+}
+
+impl Actor {
+    pub fn spawn(namespace: String, provider: Arc<dyn Provider>, permits: Arc<Semaphore>) -> Self {
+        let source = WorkerSource {
+            namespace,
+            provider,
+            permits,
+            #[cfg(test)]
+            started_work: Arc::new(AtomicU64::new(0)),
+        };
+        let worker = tokio::sync::Mutex::new(Ok(source.spawn(0)));
+        Self { source, worker }
     }
 
     pub(crate) fn namespace(&self) -> &str {
-        &self.namespace
+        &self.source.namespace
+    }
+
+    /// A busy worker remains eligible. Only an exhausted slot is unavailable.
+    pub(crate) fn available(&self) -> bool {
+        !self.worker.try_lock().is_ok_and(|slot| slot.is_err())
     }
 
     #[cfg(test)]
     pub(crate) fn started_work_counter(&self) -> Arc<AtomicU64> {
-        self.started_work.clone()
+        self.source.started_work.clone()
     }
 
-    /// A FIFO acknowledgement after every earlier work item has fully exited.
-    pub(crate) async fn drain(&self) -> Result<()> {
+    /// Never resend lost work. Only a later request uses the new mailbox.
+    async fn recover(
+        &self,
+        slot: &mut WorkerState,
+        reason: ActorLoss,
+        report: &impl Fn(ActorNotice),
+    ) {
+        let Ok(worker) = slot else { return };
+        worker.task.abort();
+        let _ = (&mut worker.task).await;
+        let replacements = worker.replacements;
+        let action = if reason == ActorLoss::TaskEnded {
+            ActorAction::Crashed
+        } else {
+            ActorAction::Stalled
+        };
+        report(ActorNotice {
+            action,
+            reason,
+            replacements,
+        });
+        if replacements == ActorNotice::LIMIT {
+            *slot = Err(reason);
+            report(ActorNotice {
+                action: ActorAction::Exhausted,
+                reason,
+                replacements,
+            });
+        } else {
+            let replacements = replacements + 1;
+            *slot = Ok(self.source.spawn(replacements));
+            report(ActorNotice {
+                action: ActorAction::Recreated,
+                reason,
+                replacements,
+            });
+        }
+    }
+
+    pub(crate) async fn dispatch(
+        &self,
+        work: Work,
+        report: impl Fn(ActorNotice),
+    ) -> Result<Completion> {
+        let cancellation = work.cancellation.clone();
+        let mut slot = cancellation
+            .wait(async { Ok(self.worker.lock().await) })
+            .await?;
+        if slot.as_ref().is_ok_and(Worker::ended) {
+            self.recover(&mut slot, ActorLoss::TaskEnded, &report).await;
+        }
+        let worker = slot.as_ref().map_err(|&reason| ActorUnavailable {
+            actor: work.invocation.actor_id.clone(),
+            reason,
+        })?;
         let (reply, received) = oneshot::channel();
-        self.tx
-            .send(ActorCommand::Drain(reply))
-            .await
-            .context("actor stopped before cleanup barrier")?;
-        received
-            .await
-            .context("actor stopped during cleanup barrier")
+        #[cfg(test)]
+        let timings = (work.step_timings.clone(), work.invocation.actor_id.clone());
+        let sent = cancellation
+            .wait(async {
+                Ok(worker
+                    .tx
+                    .send(ActorCommand::Work(Box::new(work), reply))
+                    .await)
+            })
+            .await?;
+        if sent.is_err() {
+            self.recover(&mut slot, ActorLoss::TaskEnded, &report).await;
+            return Err(anyhow!("actor stopped before dispatch"));
+        }
+        #[cfg(test)]
+        timings
+            .0
+            .mark(format!("{}: work sent to its actor", timings.1));
+        // Wait through the actor's own cancellation and ledger settlement.
+        let Ok(result) = received.await else {
+            self.recover(&mut slot, ActorLoss::TaskEnded, &report).await;
+            return Err(anyhow!("actor response channel closed"));
+        };
+        if let Err(error) = &result
+            && let Some(reason) = stall_reason(error)
+        {
+            self.recover(&mut slot, reason, &report).await;
+        }
+        result
     }
 
-    pub(crate) fn abort(&self) {
-        self.task.abort();
+    /// A live worker must acknowledge FIFO cleanup. If it ended instead,
+    /// joining that exact task also proves the worker no longer owns work.
+    pub(crate) async fn drain(&self, report: impl Fn(ActorNotice)) {
+        let mut slot = self.worker.lock().await;
+        let Ok(worker) = slot.as_ref() else { return };
+        let (reply, received) = oneshot::channel();
+        if worker.tx.send(ActorCommand::Drain(reply)).await.is_err() || received.await.is_err() {
+            self.recover(&mut slot, ActorLoss::TaskEnded, &report).await;
+        }
+    }
+
+    pub(crate) fn abort(&mut self) -> Option<ActorNotice> {
+        let worker = self.worker.get_mut().as_ref().ok()?;
+        let ended = worker.ended();
+        worker.task.abort();
+        ended.then_some(ActorNotice {
+            action: ActorAction::Crashed,
+            reason: ActorLoss::TaskEnded,
+            replacements: worker.replacements,
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn abort_handle(&self) -> tokio::task::AbortHandle {
-        self.task.abort_handle()
+        self.worker
+            .try_lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .task
+            .abort_handle()
     }
 
     pub(crate) async fn wait(&mut self) {
-        let _ = (&mut self.task).await;
+        if let Ok(worker) = self.worker.get_mut() {
+            let _ = (&mut worker.task).await;
+        }
+    }
+}
+
+impl Worker {
+    fn ended(&self) -> bool {
+        self.task.is_finished() || self.tx.is_closed()
     }
 }
 
@@ -1585,9 +1796,52 @@ fn durable_completion_blocks(completion: &Completion) -> Result<Vec<ContentBlock
     Ok(blocks)
 }
 
-impl Drop for Actor {
+impl Drop for Worker {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+
+    #[test]
+    fn actor_stall_requires_typed_progress_evidence() {
+        let expired = || {
+            anyhow::Error::new(kuru_memory::pool::BudgetElapsed {
+                budget: Duration::from_secs(1),
+                acquire: None,
+            })
+            .context("statement failed")
+        };
+        for error in [
+            anyhow!(MemoryFailure(expired())),
+            anyhow!(AccountingFailure(expired())),
+        ] {
+            assert_eq!(stall_reason(&error), Some(ActorLoss::MemoryDeadline));
+        }
+        assert_eq!(stall_reason(&anyhow!("no provider progress")), None);
+        assert_eq!(
+            stall_reason(&anyhow!(MemoryFailure(anyhow!("statement timed out")))),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_managed_memory_frame_deadline_retains_its_elapsed_cause() {
+        kuru_memory::test_support::closing(async {
+            let elapsed =
+                tokio::time::timeout(Duration::from_secs(1), std::future::pending::<()>())
+                    .await
+                    .context("memory service frame read deadline exceeded")
+                    .unwrap_err();
+            assert_eq!(
+                stall_reason(&anyhow!(MemoryFailure(elapsed))),
+                Some(ActorLoss::MemoryDeadline)
+            );
+        })
+        .await
     }
 }
 

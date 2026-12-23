@@ -21,6 +21,8 @@ pub use login::{BrowserLogin, DeviceLogin};
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const ISSUER: &str = "https://auth.openai.com";
+// No matching browser authorization, or no device decision when the issuer
+// omitted its own expiry. Neither limits transfer of an accepted response.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const REFRESH_SKEW: u64 = 300;
 
@@ -186,8 +188,15 @@ impl AuthManager {
         lease.write(&store::Record::new(Some(session))?)
     }
 
+    async fn read_record(&self) -> Result<Option<store::Record>> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || inner.store.read())
+            .await
+            .context("authentication read worker stopped")?
+    }
+
     pub async fn status(&self) -> Result<AuthStatus> {
-        let record = self.inner.store.read()?;
+        let record = self.read_record().await?;
         Ok(self.status_from(record.as_ref().and_then(|record| record.session.as_ref())))
     }
 
@@ -290,14 +299,13 @@ impl AuthManager {
             });
         }
         let session = self
-            .inner
-            .store
-            .read()?
+            .read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")?;
         let credentials = session.credentials();
         if session.refresh_pending || session.expires_at <= now()?.saturating_add(REFRESH_SKEW) {
-            let budget = OperationBudget::new(self.inner.http_timeout);
+            let budget = OperationBudget::new();
             let allowance = budget.begin_rotation(self.inner.http_timeout)?;
             self.refresh_with_allowance(&credentials, allowance).await
         } else {
@@ -306,9 +314,8 @@ impl AuthManager {
     }
 
     pub(crate) async fn credentials_snapshot(&self) -> Result<RequestCredentials> {
-        self.inner
-            .store
-            .read()?
+        self.read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")
             .map(|session| session.credentials())
@@ -335,9 +342,8 @@ impl AuthManager {
         budget: &OperationBudget,
     ) -> Result<RequestCredentials> {
         let record = self
-            .inner
-            .store
-            .read()?
+            .read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")?;
         let current = record.credentials();
@@ -367,7 +373,7 @@ impl AuthManager {
         &self,
         observed: &RequestCredentials,
     ) -> Result<RequestCredentials> {
-        let budget = OperationBudget::new(self.inner.http_timeout);
+        let budget = OperationBudget::new();
         let allowance = budget.begin_rotation(self.inner.http_timeout)?;
         self.refresh_with_allowance(observed, allowance).await
     }
@@ -386,7 +392,6 @@ impl AuthManager {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         // A refresh can rotate its token after the caller disappears. The same
         // bounded worker owns its reactor, lease, response and durable write.
-        let deadline = allowance.deadline();
         let span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         std::thread::Builder::new()
@@ -416,10 +421,10 @@ impl AuthManager {
                 let _ = sender.send(result);
             })
             .context("start authentication refresh worker")?;
-        let remaining = allowance_wait(self.inner.http_timeout, deadline);
-        tokio::time::timeout(remaining, receiver)
+        // The worker enforces its lease, dispatch and transfer waits. After
+        // dispatch a still-interested caller must see the reconciled outcome.
+        receiver
             .await
-            .context("ChatGPT refresh deadline exceeded; completion remains owned")?
             .context("authentication refresh worker stopped")?
     }
 
@@ -571,25 +576,13 @@ impl AuthManager {
                 bail!("OpenAI authentication request outcome is uncertain; run kuru login")
             }
         };
-        let Some(response_time) = allowance
-            .deadline()
-            .checked_duration_since(std::time::Instant::now())
-        else {
-            ensure_pending(&lease, &pending)?;
-            bail!("OpenAI authentication request outcome is uncertain; run kuru login")
+        let response = match http::json_response(response).await {
+            Ok(response) => response,
+            Err(error) => {
+                ensure_pending(&lease, &pending)?;
+                return Err(error);
+            }
         };
-        let response =
-            match tokio::time::timeout(response_time, http::json_response(response)).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    ensure_pending(&lease, &pending)?;
-                    return Err(error);
-                }
-                Err(_) => {
-                    ensure_pending(&lease, &pending)?;
-                    bail!("OpenAI authentication request outcome is uncertain; run kuru login")
-                }
-            };
         let response: http::Tokens = match serde_json::from_value(response) {
             Ok(response) => response,
             Err(_) => {
