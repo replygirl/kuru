@@ -366,9 +366,19 @@ The project memory service shuts down as soon as all clients have disconnected a
 
 Kuru includes its pinned full-Dolt engine and licenses. First memory use extracts them locally into `tools/dolt` inside the data directory, or the configured `cache_dir`; an empty cache works offline. Existing caches are verified, and corrupt entries fail without automatic repair. The engine cache also holds the store template new projects are created from; data directories that share a `cache_dir` share it, and with `dolt_binary` set new projects are built without it (see [memory](../concepts/memory)).
 
-`offline` remains accepted for compatibility; bundled engine provisioning never uses HTTP. `cache_dir` and `dolt_binary` must be absolute native paths and are not resolved relative to a configuration file. `dolt_binary` is an optional development override and must report the supported exact version. The startup timeout is 1–300 seconds (default 30). When a command starts its project's memory service, the timeout means "no progress for this long", not a limit on the whole start: the command keeps waiting while the service it started makes progress, and gives up only after this many seconds without any. The first period starts when the service is started, and there is no overall cap. A service makes progress when its open begins a new stage or completes a bounded step of work: a stage of the open, an engine start or check it reaches, each 8 MiB of extracting or verifying the bundled engine, or one completed migration step. Time alone, waiting for a lock and retrying never count. Each engine start inside the service is still limited to this many seconds, so a single engine start that takes longer still fails.
+`offline` remains accepted for compatibility; bundled engine provisioning never uses HTTP. `cache_dir` and `dolt_binary` must be absolute native paths and are not resolved relative to a configuration file. `dolt_binary` is an optional development override and must report the supported exact version.
 
-The wait ends with one of four errors, each naming the last stage the service reported, its progress count and the time since its last progress:
+The startup timeout is 1–300 seconds (default 30). A command that starts a
+project's memory service keeps waiting as long as the service makes progress.
+The first interval starts at spawn. Each new stage, each 8 MiB extracted or
+verified and each completed migration step starts a fresh interval. Engine
+startup follows the same rule. Progress includes acquiring the lifecycle
+lease, preparing the store, completing database setup steps and authenticating
+the opening connections. Waiting for a lock, retrying a connection or hearing
+from a server that owns another directory never extends the wait.
+
+If the wait fails, each of the four errors names the last stage reported,
+the progress count and the time since the last progress.
 
 | Error                                            | When                                                                                                                                                                                                          |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

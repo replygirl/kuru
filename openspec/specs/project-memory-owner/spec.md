@@ -177,14 +177,19 @@ Only when the environment variable `KURU_OPEN_TIMELINE` is exactly `1` in the me
 
 ### Requirement: Readiness wait bounded by owner progress
 
-By the maintainer's ruling of 2026-10-02, no readiness wait SHALL abandon an owner that is still making progress. This supersedes the earlier rule that the open activity record never changes the meaning of `startup_timeout_secs`: for the elected starter's wait for the owner it spawned, `startup_timeout_secs` SHALL mean "no progress for this long", while its value, documented range and parse are unchanged. After spawning its owner, the starter SHALL wait for that owner's authenticated readiness while the owner's own tagged record changes. It SHALL take the time of progress from its own monotonic clock at the poll that first observes a record whose stages, progress count or failing mark differ from the last record it read; a missing, foreign, unreadable or unchanged record SHALL move nothing. The first window SHALL start when the owner is spawned. The wait SHALL fail with a typed error, whose leading texts are distinct and none a prefix of another:
+Under the maintainer's 2026-10-02 ruling, the elected starter MUST await its own owner's authenticated readiness while that owner's tagged activity advances. From spawn, `startup_timeout_secs` SHALL limit silence, including during individual engine starts. Its value, range and parse stay unchanged. The starter MUST NOT cap total time, retry the start, kill, replace or signal the owner.
 
-- `memory service readiness deadline exceeded` after `startup_timeout_secs` with no change, naming the last stage seen, the advances seen and the time since the last change, followed by the client phase split;
-- `memory service exited before readiness` at once when its owner has exited, naming the exit status and the last stage seen;
-- `memory service ended its open before readiness` at once when a record it has read is no longer present before it has attached, naming the last stage seen;
-- `memory service open failed before readiness` at once when the record it reads is marked failing, naming the recorded reason and the last stage seen.
+#### Scenario: Only own progress renews readiness
+- **WHEN** the starter polls during an open
+- **THEN** it uses its own monotonic time at the first observation of changed stages, progress count or failing mark. A missing, foreign, unreadable or unchanged record never renews the wait.
 
-Stage names SHALL be the record's stage names; no path, tag or token SHALL appear in the progress part of the error. Each engine start SHALL remain bounded by the owner's own deadline, so a single engine start longer than `startup_timeout_secs` still fails. The wait SHALL have no overall cap, SHALL NOT retry, and SHALL NOT kill, replace or signal its owner.
+#### Scenario: Distinct readiness failures
+- **WHEN** the starter returns one of the four readiness failures below
+- **THEN** it reports a typed error with a distinct leading text that is no prefix of another, uses the record's stage names and excludes paths, tags and tokens from progress details. Silence reports the advances and time since the last change followed by the client phase split.
+
+#### Scenario: A progressing engine takes several windows
+- **WHEN** an owned Dolt start passes its previous total interval while securing the lease, verifying the data directory and completing bootstrap work
+- **THEN** completed steps advance only this open's count and allow startup to finish. A poll, timer, foreign listener or repeated attempt cannot renew the wait.
 
 #### Scenario: Advancing owner is waited for
 - **WHEN** the owner's record changes at least once in every `startup_timeout_secs` window and the owner becomes ready several windows after spawn

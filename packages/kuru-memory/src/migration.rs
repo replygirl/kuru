@@ -3,6 +3,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -142,7 +143,7 @@ pub enum LegacyInventoryRefusal {
     NameLimit,
     /// The source names more project scopes than one inventory lists.
     ScopeLimit,
-    /// The consistent read view did not finish within its interval.
+    /// The consistent read view stalled for the full observation interval.
     Deadline,
 }
 
@@ -152,7 +153,7 @@ impl std::fmt::Display for LegacyInventoryRefusal {
             Self::RowLimit => "legacy inventory row limit exceeded",
             Self::NameLimit => "legacy inventory name byte limit exceeded",
             Self::ScopeLimit => "legacy inventory scope limit exceeded",
-            Self::Deadline => "legacy inventory deadline exceeded",
+            Self::Deadline => "legacy SQLite read stalled, retry when older writers are idle",
         })
     }
 }
@@ -175,32 +176,38 @@ pub(crate) struct LegacyInventory {
 /// Inspect one consistent legacy SQLite read view without creating a Dolt
 /// project or a retained migration snapshot. SQLite may rebuild its SHM index.
 pub(crate) fn inventory(data_dir: &Path) -> Result<Option<LegacyInventory>> {
-    inventory_with_deadline(data_dir, Instant::now() + INVENTORY_TIMEOUT)
+    read_source(data_dir, Instant::now, inventory_read)
 }
 
-/// Bounded observation interval of one legacy inventory read view.
-pub(crate) const INVENTORY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Silence between SQLite scan steps or returned rows. A long integrity
+/// check or exact search may visit many pages before yielding a single row.
+const READ_STALL_BOUND: Duration = Duration::from_secs(30);
 
-fn inventory_with_deadline(data_dir: &Path, deadline: Instant) -> Result<Option<LegacyInventory>> {
-    inventory_read(data_dir, deadline).map_err(|error| {
-        if interrupted(&error) && Instant::now() >= deadline {
-            anyhow::Error::new(LegacyInventoryRefusal::Deadline)
-        } else {
-            error
-        }
-    })
+/// SQLite owns a 'static callback. Share its observation with the row loop
+/// and the final check so even a short query can report a stall.
+fn stall_check(
+    mut now: impl FnMut() -> Instant + Send + 'static,
+) -> impl Fn() -> bool + Clone + Send + 'static {
+    let clock = Arc::new(Mutex::new((now(), now)));
+    move || {
+        let Ok(mut clock) = clock.lock() else {
+            return true;
+        };
+        let (last, now) = &mut *clock;
+        let current = now();
+        let stalled = current.duration_since(*last) >= READ_STALL_BOUND;
+        *last = current;
+        stalled
+    }
 }
 
-fn interrupted(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<rusqlite::Error>())
-        .any(|cause| cause.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted))
-}
-
-/// Pin the original source and sidecars and open one read-only, deadline
-/// interrupted connection. An absent source is `None`.
-fn open_source(data_dir: &Path, deadline: Instant) -> Result<Option<(SourcePins, Connection)>> {
+/// Pin the original source and sidecars through one read-only transaction.
+/// An absent source is `None`.
+fn read_source<T>(
+    data_dir: &Path,
+    now: impl FnMut() -> Instant + Send + 'static,
+    read: impl FnOnce(&Connection, &dyn Fn() -> bool) -> Result<T>,
+) -> Result<Option<T>> {
     let source = data_dir.join("memory.sqlite3");
     match fs::symlink_metadata(&source) {
         Ok(metadata) => ensure!(metadata.is_file(), "legacy memory must be a regular file"),
@@ -214,21 +221,52 @@ fn open_source(data_dir: &Path, deadline: Instant) -> Result<Option<(SourcePins,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .context("cannot inspect legacy SQLite memory")?;
+    // A conflicting lock cannot advance the scan until its owner releases it.
     source.busy_timeout(Duration::from_secs(5))?;
-    source.progress_handler(1_000, Some(move || Instant::now() >= deadline))?;
-    Ok(Some((pins, source)))
+    let stalled = stall_check(now);
+    source.progress_handler(1_000, Some(stalled.clone()))?;
+    let result = (|| -> Result<T> {
+        source.execute_batch("BEGIN")?;
+        // A recursive view could manufacture VM activity forever without
+        // advancing through stored rows. Verify both tables in this read view.
+        for table in ["messages", "state"] {
+            let kind: String = source
+                .query_row(&format!("PRAGMA main.table_list('{table}')"), [], |row| {
+                    row.get(2)
+                })
+                .with_context(|| format!("inspect legacy {table} table"))?;
+            ensure!(kind == "table", "legacy {table} must be an ordinary table");
+        }
+        ensure!(!stalled(), LegacyInventoryRefusal::Deadline);
+        let result = read(&source, &stalled)?;
+        source.execute_batch("COMMIT")?;
+        ensure!(!stalled(), LegacyInventoryRefusal::Deadline);
+        Ok(result)
+    })();
+    drop(source);
+    let result = result.map_err(|error| {
+        // Only our private progress callback can interrupt this connection.
+        if error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code)
+            == Some(rusqlite::ErrorCode::OperationInterrupted)
+        {
+            error.context(LegacyInventoryRefusal::Deadline)
+        } else {
+            error
+        }
+    })?;
+    pins.verify()?;
+    Ok(Some(result))
 }
 
-fn inventory_read(data_dir: &Path, deadline: Instant) -> Result<Option<LegacyInventory>> {
+fn inventory_read(source: &Connection, stalled: &dyn Fn() -> bool) -> Result<LegacyInventory> {
     const MAX_ROWS: u64 = 250_000;
     const MAX_SCOPES: usize = 1_024;
     const MAX_NAME_BYTES: i64 = 1_024;
 
-    let Some((pins, source)) = open_source(data_dir, deadline)? else {
-        return Ok(None);
-    };
-    source.execute_batch("BEGIN")?;
-    validate(&source)?;
+    validate(source)?;
+    ensure!(!stalled(), LegacyInventoryRefusal::Deadline);
     let mut scopes = BTreeMap::<String, (u64, u64)>::new();
     let mut unresolved_rows = 0u64;
     let mut total_rows = 0u64;
@@ -239,7 +277,7 @@ fn inventory_read(data_dir: &Path, deadline: Instant) -> Result<Option<LegacyInv
         while let Some(row) = rows.next()? {
             total_rows += 1;
             ensure!(total_rows <= MAX_ROWS, LegacyInventoryRefusal::RowLimit);
-            ensure!(Instant::now() < deadline, LegacyInventoryRefusal::Deadline);
+            ensure!(!stalled(), LegacyInventoryRefusal::Deadline);
             let length: i64 = row.get(0)?;
             ensure!(
                 (0..=MAX_NAME_BYTES).contains(&length),
@@ -266,10 +304,7 @@ fn inventory_read(data_dir: &Path, deadline: Instant) -> Result<Option<LegacyInv
             }
         }
     }
-    source.execute_batch("COMMIT")?;
-    drop(source);
-    pins.verify()?;
-    Ok(Some(LegacyInventory {
+    Ok(LegacyInventory {
         scopes: scopes
             .into_iter()
             .map(|(scope, (messages, state))| InventoryScope {
@@ -279,7 +314,7 @@ fn inventory_read(data_dir: &Path, deadline: Instant) -> Result<Option<LegacyInv
             })
             .collect(),
         unresolved_rows,
-    }))
+    })
 }
 
 fn inventory_scope(name: &str) -> Option<&str> {
@@ -299,40 +334,33 @@ fn inventory_scope(name: &str) -> Option<&str> {
 
 /// Prove that one source scope has at least one row, stopping at the first
 /// match. Unlike inventory, no whole-source row, name or scope bound applies;
-/// the observation interval still bounds the read view.
+/// the same stall detection still applies.
 pub(crate) fn source_scope_proved(data_dir: &Path, source_scope: &str) -> Result<bool> {
-    let deadline = Instant::now() + INVENTORY_TIMEOUT;
-    let Some((pins, source)) = open_source(data_dir, deadline)? else {
-        return Ok(false);
-    };
+    source_scope_proved_with_clock(data_dir, source_scope, Instant::now)
+}
+
+fn source_scope_proved_with_clock(
+    data_dir: &Path,
+    source_scope: &str,
+    now: impl FnMut() -> Instant + Send + 'static,
+) -> Result<bool> {
     // Under BINARY collation, every `scope/<non-empty>` name sorts after
     // `scope/` and before `scope0` ('/' precedes '0'); nothing else does.
     let lower = format!("{source_scope}/");
     let upper = format!("{source_scope}0");
-    let proved = (|| -> Result<bool> {
-        source.execute_batch("BEGIN")?;
-        validate_identity(&source)?;
+    let proved = read_source(data_dir, now, |source, stalled| {
+        validate_identity(source)?;
+        ensure!(!stalled(), LegacyInventoryRefusal::Deadline);
         let proved = source.query_row(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE namespace > ?1 AND namespace < ?2)
                  OR EXISTS(SELECT 1 FROM state WHERE key > ?1 AND key < ?2)",
             rusqlite::params![lower, upper],
             |row| row.get::<_, bool>(0),
         )?;
-        source.execute_batch("COMMIT")?;
         Ok(proved)
-    })();
-    drop(source);
-    let proved = proved.map_err(|error| {
-        if interrupted(&error) && Instant::now() >= deadline {
-            error.context(
-                "legacy source scope proof deadline exceeded; retry when older writers are idle",
-            )
-        } else {
-            error
-        }
-    })?;
-    pins.verify()?;
-    Ok(proved)
+    })
+    .context("verify selected legacy source scope")?;
+    Ok(proved.unwrap_or(false))
 }
 
 /// Row selection of one legacy import. Automatic first-open import keeps its
@@ -953,6 +981,117 @@ mod tests {
     }
 
     #[test]
+    fn progressing_inventory_and_exact_search_outlast_the_stall_bound() {
+        let root = fixture();
+        let source = legacy(&root.path().join("memory.sqlite3"));
+        let scope = format!("project/{}", "c".repeat(64));
+        source
+            .execute_batch(
+                "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<5000)
+                 INSERT INTO messages (namespace,role,content) SELECT 'other','user','row' FROM n",
+            )
+            .unwrap();
+        source
+            .execute(
+                "INSERT INTO messages (namespace,role,content) VALUES (?1,'user','last')",
+                [format!("{scope}/transcript/last")],
+            )
+            .unwrap();
+        // The exact search returns only one row, after many VM callbacks.
+        let step = Duration::from_secs(5);
+        let found = read_source(root.path(), stepping_clock(step), inventory_read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.unresolved_rows, 5000);
+        assert_eq!(
+            found.scopes,
+            [InventoryScope {
+                scope: scope.clone(),
+                messages: 1,
+                state: 0
+            }]
+        );
+        assert!(source_scope_proved_with_clock(root.path(), &scope, stepping_clock(step)).unwrap());
+
+        // Stall the same scan after it has already progressed for a while.
+        let start = Instant::now();
+        let mut ticks = [start; 8].into_iter();
+        let error = source_scope_proved_with_clock(root.path(), &scope, move || {
+            ticks.next().unwrap_or(start + READ_STALL_BOUND)
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<LegacyInventoryRefusal>(),
+            Some(&LegacyInventoryRefusal::Deadline)
+        );
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::OperationInterrupted),
+            "{error:#}"
+        );
+        assert!(!root.path().join("memory").exists());
+    }
+
+    #[test]
+    fn progress_cannot_extend_inventory_limits() {
+        let root = fixture();
+        let source = legacy(&root.path().join("memory.sqlite3"));
+        for (count, name, refusal) in [
+            (
+                1025,
+                "printf('project/%064x/notes',x)",
+                LegacyInventoryRefusal::ScopeLimit,
+            ),
+            (250_001, "'other'", LegacyInventoryRefusal::RowLimit),
+        ] {
+            source
+                .execute_batch(&format!(
+                    "DELETE FROM messages;
+                     WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<{count})
+                     INSERT INTO messages (namespace,role,content) SELECT {name},'user','row' FROM n"
+                ))
+                .unwrap();
+            let error = inventory(root.path()).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<LegacyInventoryRefusal>(),
+                Some(&refusal)
+            );
+        }
+        assert!(!root.path().join("memory").exists());
+    }
+
+    #[test]
+    fn legacy_reads_reject_generated_rows_and_missing_columns() {
+        let root = fixture();
+        let source = legacy(&root.path().join("memory.sqlite3"));
+        let scope = format!("project/{}", "a".repeat(64));
+        for (sql, expected) in [
+            (
+                "DROP TABLE messages;
+                 CREATE VIEW messages AS SELECT 1 AS sequence, 'other' AS namespace,
+                     'user' AS role, 'row' AS content",
+                "ordinary table",
+            ),
+            (
+                "DROP VIEW messages;
+                 CREATE TABLE messages (sequence INTEGER, namespace TEXT, role TEXT)",
+                "no such column: content",
+            ),
+        ] {
+            source.execute_batch(sql).unwrap();
+            for error in [
+                inventory(root.path()).unwrap_err(),
+                source_scope_proved(root.path(), &scope).unwrap_err(),
+            ] {
+                assert!(format!("{error:#}").contains(expected), "{error:#}");
+            }
+        }
+        assert!(!root.path().join("memory").exists());
+    }
+
+    #[test]
     fn interrupted_inventory_returns_no_partial_scope_list_or_activation() {
         let root = fixture();
         let source = legacy(&root.path().join("memory.sqlite3"));
@@ -965,8 +1104,16 @@ mod tests {
             .unwrap();
         let before_db = fs::read(root.path().join("memory.sqlite3")).unwrap();
         let before_wal = fs::read(root.path().join("memory.sqlite3-wal")).unwrap();
-        let error = inventory_with_deadline(root.path(), Instant::now() - Duration::from_secs(1))
-            .unwrap_err();
+        // This small read may never fire a VM callback. Report the gap before
+        // returning even if all its rows have already been collected.
+        let start = Instant::now();
+        let mut ticks = [start; 4].into_iter();
+        let error = read_source(
+            root.path(),
+            move || ticks.next().unwrap_or(start + READ_STALL_BOUND),
+            inventory_read,
+        )
+        .unwrap_err();
         assert_eq!(
             error.downcast_ref::<LegacyInventoryRefusal>(),
             Some(&LegacyInventoryRefusal::Deadline),

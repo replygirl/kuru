@@ -162,11 +162,10 @@ async fn contended_acquire_outlives_the_slow_threshold_within_its_statement_budg
 }
 
 /// The cold stage's one engine start is the first Dolt start of a fresh
-/// open. Its main pool continues that start's deadline. A post-open pool's
+/// open. Its main pool receives the same silence window. A post-open pool's
 /// creation is bounded by its creation budget, not a shorter window.
 #[tokio::test]
-async fn stage_pool_uses_remaining_startup_budget_and_post_open_pools_are_statement_bounded()
--> Result<()> {
+async fn stage_pool_uses_startup_window_and_post_open_pools_are_statement_bounded() -> Result<()> {
     // Past the opening floor, well inside the startup budget.
     let beyond_ordinary = crate::server::OPENING_POOL_FLOOR * 3 / 2;
 
@@ -246,7 +245,7 @@ async fn stage_pool_uses_remaining_startup_budget_and_post_open_pools_are_statem
     store.close().await?;
     outcome?;
 
-    // Past the whole startup budget, the same pool fails with its own bound.
+    // A complete window without progress still fails this pool.
     let mut options = crate::test_support::warmed_open_options(
         root.path().join("past-budget"),
         format!("project/{}", "2".repeat(64)),
