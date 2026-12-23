@@ -1876,7 +1876,10 @@ instrumented test-profile (unoptimized) build, copied privately because
 archive limit before stripping, including compiler metadata. Hashing and copying
 check the selected file's original length. On macOS the debug CLI exports only
 its entry point to keep private Rust names out of the dynamic export table.
-Debug information and LLVM coverage maps remain available. The prepared
+The coverage report uses the original binary and its source maps. On Linux,
+the private copy omits the redundant `__llvm_covfun` and `__llvm_covmap`
+sections. Its counters and profile data remain active. A small Linux fixture
+checks the sections with `readelf` and runs the stripped program. The prepared
 executable and the package must still meet the production limits.
 
 In `ci.yml`, only each installation job's `Verify
