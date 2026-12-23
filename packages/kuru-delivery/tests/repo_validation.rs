@@ -1696,12 +1696,12 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         "Cargo.toml",
         &format!("{root_addition}\n[profile.dev]\ndebug = false\n"),
     );
-    assert_eq!(
-        batches(&plan(&locked, &tree().await).await)[0]
-            .split_whitespace()
-            .count(),
-        4
-    );
+    let profile = tree().await;
+    for selection in [plan(&locked, &profile).await, plan(&profile, &core).await] {
+        assert_eq!(batches(&selection)[0].split_whitespace().count(), 4);
+        assert!(selection.contains("\nshared=true\n"), "{selection}");
+    }
+    assert!(result.contains("\nshared=false\n"), "{result}");
 
     // Four owners fit one worker. The fifth begins a second. A shared
     // dependency still requires every owner exactly once in either case.
@@ -1801,7 +1801,7 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
-        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\nbatches=[{\"id\":1,\"tests\":\"\"}]\n"
+        "hosts=[\"ubuntu-latest\"]\nshared=false\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\nbatches=[{\"id\":1,\"tests\":\"\"}]\n"
     );
 }
 
