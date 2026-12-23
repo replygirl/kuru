@@ -773,6 +773,20 @@ impl View {
             // The inbox receipt binds the exact draft, including when the
             // event stream lagged or projected its text for the trace.
             Event::InputAdded { .. } => return,
+            Event::ModePolicy { actor, notice } => {
+                let entries = notice
+                    .departures
+                    .iter()
+                    .map(|(key, rule)| format!("{key} limited by {rule}"))
+                    .chain(
+                        notice
+                            .defaults
+                            .iter()
+                            .map(|(key, source)| format!("{key} defaults to {source}")),
+                    )
+                    .collect::<Vec<_>>();
+                ("mode".into(), actor, entries.join(" · "))
+            }
             Event::ActorLifecycle { actor, notice } => {
                 let text = format!("{} {notice}", self.actor_name(&actor));
                 self.transcript.push(("kuru".into(), text));
@@ -4903,6 +4917,23 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn mode_activity_explains_defaults_and_departures_outside_the_transcript() {
+        let mut view = fixture();
+        view.transcript.clear();
+        view.event(Event::ModePolicy {
+            actor: "fixture".into(),
+            notice: kuru_core::declaration::ModeNotice {
+                defaults: [("roles.order".into(), "seed_order".into())].into(),
+                departures: [("peering.direct".into(), "runtime.equal_peers".into())].into(),
+            },
+        });
+        let status = view.activity.last().unwrap();
+        assert!(status.contains("peering.direct limited by runtime.equal_peers"));
+        assert!(status.contains("roles.order defaults to seed_order"));
+        assert!(view.transcript.is_empty());
     }
 
     #[test]

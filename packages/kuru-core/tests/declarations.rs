@@ -1,0 +1,223 @@
+use anyhow::Result;
+use kuru_core::{
+    ActivationSource, ActorPhase, ContextSource, Mode, ModeProfile, SilentChoice, SpeakerPassing,
+    declaration::{Claim, Departure, ModeDeclaration, RuleOrigin, Statement},
+};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn fixture() -> ModeDeclaration {
+    let mut declaration = ModeDeclaration::empty(Mode::default());
+    declaration.statements = BTreeMap::from([
+        ("peering.direct".into(), Statement::None),
+        ("flow.contributions".into(), Statement::None),
+        ("visibility.history".into(), Statement::Value(json!(false))),
+        ("visibility.notes".into(), Statement::None),
+        (
+            "facing.passing".into(),
+            Statement::Value(json!("after_report")),
+        ),
+        ("facing.fallback".into(), Statement::None),
+        ("memory.proposals".into(), Statement::None),
+    ]);
+    declaration.claims.insert(
+        "peering.direct".into(),
+        Claim {
+            sources: vec!["Fixture source".into()],
+            disputed_because: Some("Unverified framework interpretation".into()),
+            departure: Some(Departure {
+                rule: "runtime.equal_peers".into(),
+                reason: "The source designates one permanent manager.".into(),
+            }),
+        },
+    );
+    declaration
+}
+
+#[test]
+fn omitted_supplied_and_explicit_none_round_trip_with_independent_effects() -> Result<()> {
+    let fixture = fixture();
+    let mut ids = fixture.resolve(32)?.roles.authored_order();
+    ids.reverse();
+    let mut authored = fixture;
+    authored
+        .statements
+        .insert("roles.order".into(), Statement::Value(json!(ids)));
+    let encoded = serde_json::to_vec(&authored)?;
+    let decoded: ModeDeclaration = serde_json::from_slice(&encoded)?;
+    assert_eq!(decoded, authored);
+    let profile = decoded.resolve(32)?;
+    let check = authored.resolve(32)?;
+    assert_eq!(profile.inspection, check.inspection);
+    let record = &profile.inspection;
+    assert_eq!(
+        record.declaration.statements["peering.direct"],
+        Statement::None
+    );
+    assert_eq!(
+        record.declaration.statements["visibility.history"],
+        Statement::Value(json!(false))
+    );
+    assert!(
+        !record
+            .declaration
+            .statements
+            .contains_key("visibility.transcript")
+    );
+    assert_eq!(
+        record.defaults["visibility.transcript"].source,
+        "public_transcript"
+    );
+    assert_eq!(record.defaults["facing.history"].choice, Statement::None);
+    assert_eq!(record.defaults["roles.required"].source, "seed_roles");
+    assert!(!record.defaults.contains_key("roles.order"));
+    assert_eq!(profile.roles.authored_order(), ids);
+    let active: BTreeSet<_> = ids.iter().cloned().collect();
+    assert!(!profile.peering.allows_direct(&ids[0], &ids[1], &active));
+    let drafts = BTreeMap::from([(ids[0].clone(), "draft".into())]);
+    assert!(
+        profile
+            .flow
+            .shared_contributions(&ids[0], None, &drafts)
+            .is_empty()
+    );
+    assert_eq!(profile.activation.source, ActivationSource::Report);
+    assert_eq!(profile.activation.passing, SpeakerPassing::AfterReport);
+    assert_eq!(profile.activation.fallback, SilentChoice::StableId);
+    assert_eq!(
+        profile
+            .visibility
+            .context_sources(&ids[0], ActorPhase::Speak),
+        [
+            ContextSource::PublicTranscript,
+            ContextSource::ExplicitInput
+        ]
+    );
+    let plan = profile.memory.consolidation_plan(&ids);
+    assert_eq!(plan.max_proposals_per_part, 0);
+    assert!(plan.prompt.contains("No membership suggestions"));
+    let mut notice = record.notice().unwrap();
+    assert!(notice.valid());
+    assert_eq!(notice.departures["peering.direct"], "runtime.equal_peers");
+    notice
+        .defaults
+        .insert("roles.order".into(), "untrusted claim".into());
+    assert!(!notice.valid());
+    Ok(())
+}
+
+#[test]
+fn all_six_axes_report_path_rule_and_origin_before_activation() {
+    let mut invalid = ModeDeclaration::empty(Mode::default());
+    for (key, value) in [
+        ("roles.order", json!([])),
+        ("roles.required", json!(["missing"])),
+        ("peering.direct", json!("only_one_supervisor")),
+        ("flow.contributions", json!(["another_history"])),
+        ("facing.source", json!({"report_or_draft":2.0})),
+        ("facing.history", json!({"turns":0,"weight":1.0})),
+        ("visibility.history", json!({"other":"secret"})),
+        ("memory.proposals", json!(3)),
+        ("flow.unimplemented", json!(true)),
+    ] {
+        invalid
+            .statements
+            .insert(key.into(), Statement::Value(value));
+    }
+    let faults = invalid.resolve(32).err().unwrap();
+    assert_eq!(faults.0.len(), invalid.statements.len(), "{faults}");
+    for (key, _) in invalid.statements {
+        let fault = faults
+            .0
+            .iter()
+            .find(|fault| fault.statement == key)
+            .unwrap();
+        assert!(!fault.reason.is_empty() && !fault.rule.is_empty());
+        if key.starts_with("facing.") || key.starts_with("roles.") || key == "memory.proposals" {
+            assert_eq!(fault.origin, RuleOrigin::Runtime);
+        } else {
+            assert_eq!(fault.origin, RuleOrigin::Declaration);
+        }
+    }
+    let mut invalid = ModeDeclaration::builtin(Mode::default());
+    let Statement::Value(seeds) = invalid.statements.get_mut("roles.seeds").unwrap() else {
+        panic!()
+    };
+    seeds[0]["supervisor"] = json!(true);
+    assert!(invalid.resolve(32).is_err());
+}
+
+#[test]
+fn a_contested_replacement_requires_valid_evidence_and_preserves_the_rest() -> Result<()> {
+    let mut declaration = fixture();
+    let claim = Claim {
+        sources: vec!["New source".into()],
+        disputed_because: None,
+        departure: None,
+    };
+    declaration
+        .claims
+        .insert("visibility.history".into(), claim.clone());
+    let key = "peering.direct";
+    let value = Statement::Value(json!(true));
+    let replacement = declaration.replace_contested(key, value.clone(), claim.clone(), 32)?;
+    let ids = replacement.roles.authored_order();
+    assert!(
+        replacement
+            .peering
+            .allows_direct(&ids[0], &ids[1], &ids.iter().cloned().collect())
+    );
+    assert!(
+        declaration
+            .replace_contested("visibility.history", value.clone(), claim.clone(), 32)
+            .is_err()
+    );
+    assert!(
+        declaration
+            .replace_contested(key, Statement::Value(json!("unknown")), claim.clone(), 32)
+            .is_err()
+    );
+    assert!(
+        declaration
+            .replace_contested(
+                key,
+                value.clone(),
+                Claim {
+                    sources: vec![],
+                    ..claim.clone()
+                },
+                32
+            )
+            .is_err()
+    );
+    assert_eq!(declaration.statements[key], Statement::None);
+    declaration.statements.insert(key.into(), value);
+    declaration.claims.insert(key.into(), claim);
+    assert_eq!(replacement.inspection.declaration, declaration);
+    declaration.claims.get_mut(key).unwrap().departure = Some(Departure {
+        rule: "runtime.role_coverage".into(),
+        reason: "unrelated".into(),
+    });
+    declaration
+        .claims
+        .insert("unknown".into(), declaration.claims[key].clone());
+    assert!(declaration.resolve(32).err().unwrap().0.len() >= 2);
+    Ok(())
+}
+
+#[test]
+fn all_builtins_are_fully_stated_and_keep_their_effects() -> Result<()> {
+    for mode in Mode::ALL {
+        let profile = ModeProfile::builtin(mode);
+        let declaration = ModeDeclaration::builtin(mode);
+        let roundtrip: ModeDeclaration =
+            serde_json::from_str(&serde_json::to_string(&declaration)?)?;
+        let resolved = roundtrip.resolve(32)?;
+        assert_eq!(profile.roles.seeds(), resolved.roles.seeds());
+        assert_eq!(profile.activation, resolved.activation);
+        assert_eq!(profile.inspection, resolved.inspection);
+        assert!(profile.inspection.notice().is_none());
+        assert!(declaration.resolve(0).is_err());
+    }
+    Ok(())
+}

@@ -4103,6 +4103,20 @@ impl Harness {
         Ok(())
     }
 
+    /// Human inspection only. Claims are never projected into an actor request.
+    pub fn mode_inspection(&self) -> &kuru_core::declaration::ModeInspection {
+        &self.profile.inspection
+    }
+
+    fn report_mode_policy(&self) {
+        if let Some(notice) = self.mode_inspection().notice() {
+            self.emit_event(Event::ModePolicy {
+                actor: self.profile.mode.to_string(),
+                notice,
+            });
+        }
+    }
+
     pub async fn set_mode(&mut self, mode: Mode) -> Result<()> {
         self.reconcile_with_refresh(false).await?;
         let mut config = self.config.clone();
@@ -4141,7 +4155,9 @@ impl Harness {
             vec![update],
             PublicationScope::Session,
         )
-        .await
+        .await?;
+        self.report_mode_policy();
+        Ok(())
     }
 
     /// Commit the provider-specific pair before exposing the new live choice.
@@ -5228,6 +5244,7 @@ impl Harness {
     ) -> Result<TurnOutput> {
         self.active_turn.store(true, Ordering::Release);
         self.activation = selection::TurnActivation::default();
+        self.report_mode_policy();
         self.reset_context_snapshot();
         self.operation_id = journal.id.clone();
         let progress_turn = ProgressTurn::new(self.progress.clone(), journal.id.clone());

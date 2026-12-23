@@ -7,6 +7,10 @@ use std::{
     sync::Arc,
 };
 
+pub mod declaration;
+
+const MAX_PROPOSALS: usize = 2;
+
 pub trait RolesPolicy: Send + Sync {
     fn seeds(&self) -> Vec<Part>;
     fn authored_order(&self) -> Vec<String> {
@@ -152,6 +156,7 @@ pub trait MemoryPolicy: Send + Sync {
 #[derive(Clone)]
 pub struct ModeProfile {
     pub mode: Mode,
+    pub inspection: Arc<declaration::ModeInspection>,
     pub roles: Arc<dyn RolesPolicy>,
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
@@ -163,68 +168,22 @@ pub struct ModeProfile {
 
 impl ModeProfile {
     pub fn builtin(mode: Mode) -> Self {
-        let profile = Self {
-            mode,
-            roles: Arc::new(ReferenceRoles(mode)),
-            peering: Arc::new(ReferencePeering),
-            flow: Arc::new(ReferenceFlow),
-            facing: Arc::new(ReferenceFacing),
-            activation: crate::ActivationPolicy::default(),
-            visibility: Arc::new(ReferenceVisibility),
-            memory: Arc::new(ReferenceMemory),
-        };
-        profile
-            .validate(usize::MAX)
-            .expect("built-in mode profile is valid");
-        profile
+        declaration::builtin(mode)
     }
 
     pub fn validate(&self, max_parts: usize) -> Result<()> {
         self.activation.validate()?;
         let seeds = self.roles.seeds();
-        ensure!(
-            !seeds.is_empty() && seeds.len() <= max_parts,
-            "invalid mode seed count"
-        );
-        let ids = seeds
-            .iter()
-            .map(|part| part.id.as_str())
-            .collect::<BTreeSet<_>>();
-        ensure!(ids.len() == seeds.len(), "duplicate mode seed ID");
-        let names = seeds
-            .iter()
-            .map(|part| part.name.to_ascii_lowercase())
-            .collect::<BTreeSet<_>>();
-        ensure!(names.len() == seeds.len(), "duplicate mode seed name");
-        ensure!(
-            seeds.iter().all(|part| {
-                part.active
-                    && !part.id.trim().is_empty()
-                    && !part.id.contains('\0')
-                    && !part.name.trim().is_empty()
-                    && !part.name.contains('\0')
-                    && !part.role.trim().is_empty()
-                    && !part.instruction.trim().is_empty()
-                    && crate::canonical_peer_instruction(&part.instruction)
-                        .is_ok_and(|wrapped| wrapped == part.instruction)
-            }),
-            "invalid mode seed identity or instruction"
-        );
-        let authored = self.roles.authored_order();
-        ensure!(
-            authored.len() == seeds.len()
-                && authored.iter().collect::<BTreeSet<_>>().len() == seeds.len()
-                && authored.iter().all(|id| ids.contains(id.as_str())),
-            "invalid authored seed order"
-        );
-        let required = self.roles.required_roles();
-        ensure!(
-            !required.is_empty()
-                && required
-                    .iter()
-                    .all(|role| seeds.iter().any(|part| &part.role == role)),
-            "required mode role is uncovered"
-        );
+        if let Some(fault) = declaration::role_faults(
+            &seeds,
+            &self.roles.authored_order(),
+            &self.roles.required_roles(),
+            max_parts,
+        )
+        .first()
+        {
+            anyhow::bail!("{}", fault.reason);
+        }
         for seed in &seeds {
             for phase in [
                 ActorPhase::Deliberate,
@@ -303,7 +262,7 @@ pub fn validate_consolidation_plan(
         "mode consolidation plan has blank prompt or phase"
     );
     ensure!(
-        plan.max_proposals_per_part <= 2,
+        plan.max_proposals_per_part <= MAX_PROPOSALS,
         "mode consolidation plan exceeds proposal ceiling"
     );
     Ok(())
@@ -401,17 +360,29 @@ pub fn validate_facing(decision: &FacingDecision, live: &BTreeSet<String>) -> Re
     Ok(())
 }
 
-struct ReferenceRoles(Mode);
+struct ReferenceRoles {
+    seeds: Vec<Part>,
+    order: Vec<String>,
+    required: BTreeSet<String>,
+}
 impl RolesPolicy for ReferenceRoles {
     fn seeds(&self) -> Vec<Part> {
-        crate::framework::builtin_seed_parts(self.0)
+        self.seeds.clone()
+    }
+    fn authored_order(&self) -> Vec<String> {
+        self.order.clone()
+    }
+    fn required_roles(&self) -> BTreeSet<String> {
+        self.required.clone()
     }
 }
 
-struct ReferencePeering;
+struct ReferencePeering {
+    direct: bool,
+}
 impl PeeringPolicy for ReferencePeering {
     fn allows_direct(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool {
-        sender != recipient && active.contains(sender) && active.contains(recipient)
+        self.direct && sender != recipient && active.contains(sender) && active.contains(recipient)
     }
     fn relationship(
         &self,
@@ -463,7 +434,9 @@ impl PeeringPolicy for ReferencePeering {
     }
 }
 
-struct ReferenceFlow;
+struct ReferenceFlow {
+    contributions: bool,
+}
 impl FlowPolicy for ReferenceFlow {
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String> {
         target.map_or_else(
@@ -495,6 +468,9 @@ impl FlowPolicy for ReferenceFlow {
         relationship: Option<&Relationship>,
         drafts: &BTreeMap<String, String>,
     ) -> Vec<Contribution> {
+        if !self.contributions {
+            return vec![];
+        }
         let ids: Vec<&str> = relationship.map_or_else(
             || vec![speaker],
             |relation| relation.members.iter().map(String::as_str).collect(),
@@ -568,22 +544,34 @@ impl FacingPolicy for ReferenceFacing {
     }
 }
 
-struct ReferenceVisibility;
+struct ReferenceVisibility {
+    history: bool,
+    notes: bool,
+    transcript: bool,
+}
 impl VisibilityPolicy for ReferenceVisibility {
     fn context_sources(&self, identity: &str, _phase: ActorPhase) -> Vec<ContextSource> {
-        vec![
-            ContextSource::OwnHistory(identity.into()),
-            ContextSource::OwnNotes(identity.into()),
-            ContextSource::PublicTranscript,
-            ContextSource::ExplicitInput,
-        ]
+        let mut sources = Vec::with_capacity(4);
+        if self.history {
+            sources.push(ContextSource::OwnHistory(identity.into()));
+        }
+        if self.notes {
+            sources.push(ContextSource::OwnNotes(identity.into()));
+        }
+        if self.transcript {
+            sources.push(ContextSource::PublicTranscript);
+        }
+        sources.push(ContextSource::ExplicitInput);
+        sources
     }
     fn allows_delivery(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool {
         sender != recipient && active.contains(sender) && active.contains(recipient)
     }
 }
 
-struct ReferenceMemory;
+struct ReferenceMemory {
+    proposals: usize,
+}
 impl MemoryPolicy for ReferenceMemory {
     fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
         format!("{scope}/{mode}/identity/{identity}")
@@ -600,11 +588,19 @@ impl MemoryPolicy for ReferenceMemory {
         }
     }
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan {
+        if self.proposals == 0 {
+            return ConsolidationPlan {
+                participants: active_parts.to_vec(),
+                prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. No membership suggestions or other tools are available.".into(),
+                phase: "dream: consolidate your own memory".into(),
+                max_proposals_per_part: 0,
+            };
+        }
         ConsolidationPlan {
             participants: active_parts.to_vec(),
             prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. You may suggest a new complementary member of an existing role or retire yourself if your role is redundantly covered. A suggestion is optional; do not manufacture changes. No other tools are available during dreaming.".into(),
             phase: "dream: consolidate your own memory, optionally propose membership changes".into(),
-            max_proposals_per_part: 2,
+            max_proposals_per_part: self.proposals,
         }
     }
 }
