@@ -63,6 +63,7 @@ mod render;
 #[cfg(test)]
 mod runtime_tests;
 mod scene;
+mod syntax;
 pub(crate) mod theme;
 use theme::{Depth as ColorDepth, Theme};
 mod terminal_integration;

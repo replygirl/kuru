@@ -34,6 +34,8 @@ private peer messages; they do not determine the final reply.
 
 Your messages, the provisional draft and completed answers show Markdown headings, quotes, nested lists, task boxes, horizontal rules and pipe tables. Wide cells wrap. In a narrow pane each row becomes a list of fields labelled by their headers. Long headers can appear once in a numbered legend. Bold, italics, strikethrough and inline code work inside lists, quotes and tables. Indented and fenced code stays literal.
 
+Name the language on the opening fence, for example `rust`, `py` or `ts`, to distinguish comments, strings and keywords. Kuru colors the draft before its closing fence arrives. The [terminal palette](/reference/configuration#terminal-presentation) lists languages, size limits and optional overrides.
+
 Simple web links are clickable in recognized, directly attached terminals. In other terminals and multiplexers the address follows the label unless they match. Search finds the original source, including link destinations.
 
 Help, status messages, errors and tool results keep their literal formatting. Images, HTML, mathematical notation, diagrams and footnotes stay visible as source. Session exports and headless output retain the original text.

@@ -150,6 +150,34 @@ Help, settings, status messages, errors, notices and tool data remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
 
+### Reading fenced code
+
+Put the language on the opening fence to distinguish keywords, strings,
+comments and other tokens. This example selects Rust.
+
+````markdown
+```rust
+let answer = "hello"; // a greeting
+```
+````
+
+Kuru recognizes Rust (`rs`), Python (`py`), JavaScript (`js`), TypeScript
+(`ts`), JSX, TSX, Go, Java, Kotlin, Swift, C, C++ (`cpp`), C# (`csharp`),
+Ruby, PHP, SQL, shell (`sh`, `bash`), PowerShell (`pwsh`, `ps1`), JSON, YAML
+(`yml`), TOML, HTML, XML, CSS, Markdown (`md`), Dockerfile, Makefile and diff.
+Labels are case-insensitive. The built-in scanner recognizes common syntax
+and can approximate unusual dialects. It never runs the code.
+
+An open draft uses its retained language label as soon as the opening line
+is complete. Missing or unknown labels, an opening outside the retained draft,
+unclosed settled blocks and blocks over 64 KiB or with a line over 4 KiB stay
+readable without token colors. Inline and indented code keep their usual style.
+
+The [palette](configuration.md#terminal-presentation) accepts `comment`,
+`keyword`, `string`, `number`, `type`, `function`, `variable`, `operator` and
+`punctuation`. Nonempty `NO_COLOR` or a terminal without color support
+disables token colors. Wrapping, search and text stay the same.
+
 ## Motion and rendering
 
 Motion stays on by default: ambient frames are capped at 4 FPS and factual work

@@ -18,6 +18,8 @@ use std::{
 
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
+#[path = "support/highlight.rs"]
+mod highlight;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/notice_https.rs"]

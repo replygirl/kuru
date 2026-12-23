@@ -52,6 +52,14 @@ struct ActiveViewport {
     projection: uuid::Uuid,
     resume: BodyResume,
 }
+struct DraftStart {
+    view: uuid::Uuid,
+    turn: String,
+    round: u32,
+    seq: u64,
+    height: u16,
+    resume: BodyResume,
+}
 #[derive(Default)]
 struct TranscriptCache {
     view_identity: Option<uuid::Uuid>,
@@ -60,6 +68,7 @@ struct TranscriptCache {
     items: BTreeMap<super::transcript::ItemId, ItemLayout>,
     heights: Vec<usize>,
     active: Option<ActiveViewport>,
+    draft: Option<DraftStart>,
 }
 
 thread_local! {
@@ -435,7 +444,10 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
 
 fn draw_preview(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
-    let Some(preview) = &view.preview else { return };
+    let Some(preview) = &view.preview else {
+        TRANSCRIPT.with_borrow_mut(|cache| cache.draft = None);
+        return;
+    };
     if area.width < 4 || area.height < 3 {
         return;
     }
@@ -502,13 +514,34 @@ fn draw_preview(frame: &mut Frame<'_>, view: &View, area: Rect) {
             style(theme, MUTED),
         )));
     } else {
-        flow.body(
-            &preview.text_tail,
-            Format::Draft {
+        // A published progress sequence is immutable. Reuse one restart for
+        // the hidden code prefix while keystrokes or animation redraw it.
+        TRANSCRIPT.with_borrow_mut(|cache| {
+            let format = Format::Draft {
                 truncated: preview.text_truncated,
-            },
-            None,
-        );
+            };
+            let identity = view.tool_card_cache_identity.0;
+            if let Some(previous) = &cache.draft
+                && previous.view == identity
+                && previous.turn == preview.turn_id
+                && previous.round == preview.request_round
+                && previous.seq == preview.seq
+                && previous.height == text_height
+            {
+                flow.body(&preview.text_tail, format, Some(previous.resume));
+            } else {
+                cache.draft =
+                    flow.body(&preview.text_tail, format, None)
+                        .map(|resume| DraftStart {
+                            view: identity,
+                            turn: preview.turn_id.clone(),
+                            round: preview.request_round,
+                            seq: preview.seq,
+                            height: text_height,
+                            resume,
+                        });
+            }
+        });
     }
     let title = if preview.text_truncated || flow.row > usize::from(text_height) {
         " draft · earlier text omitted "
@@ -748,9 +781,7 @@ fn item_layout(
         Origin::Notice if speaker == "error" => (speaker.as_str(), ROSE),
         _ => (speaker.as_str(), identity_color(speaker)),
     };
-    if let Some(point) = resume {
-        flow.row = point.row;
-    } else {
+    if resume.is_none() {
         flow.literal(Line::from(vec![
             Span::styled(
                 if origin == Origin::Reply {
