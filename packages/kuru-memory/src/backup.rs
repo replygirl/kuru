@@ -212,12 +212,16 @@ pub(crate) async fn prepare_from_owner(
     cancellation: &BackupCancellation,
 ) -> Result<PreparedBackup> {
     ensure!(target.is_absolute(), "backup destination must be absolute");
+    // blocking-review: Retain the destination parent from validation through private staging.
     let parent = crate::files::parent(target, Privacy::Inherited, NameRetention::Movable)?;
+    // blocking-review: Bind the backup exclusion to the currently admitted live store.
     let live = crate::files::directory(&store.status().await?.directory)?;
+    // blocking-review: Refuse overlap on the retained pair before creating any stage.
     ensure!(
         !parent.is_within(&live)?,
         "backup destination cannot be inside the live memory directory"
     );
+    // blocking-review: Check for a pre-existing target at staging admission. Final publication is exclusive.
     ensure!(
         matches!(fs::symlink_metadata(target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
         "backup destination already exists or cannot be checked"
@@ -227,7 +231,9 @@ pub(crate) async fn prepare_from_owner(
         "backup cancelled before staging"
     );
     let name = format!("kuru-backup-stage-{}", uuid::Uuid::new_v4());
+    // blocking-review: Keep the new private stage under the checked parent from creation.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
+    // blocking-review: Bind the empty image to that stage before starting the native copy.
     let image = directory.create_private_directory(OsStr::new("image"))?;
     let path = directory.path().to_owned();
     let prepared = async {
@@ -240,7 +246,9 @@ pub(crate) async fn prepare_from_owner(
             cancellation,
         )
         .await?;
+        // blocking-review: Recheck the copied stage before passing any path to the inspector.
         directory.revalidate()?;
+        // blocking-review: Recheck the exact image in that stage before native inspection.
         image.revalidate()?;
         let inspected = inspect_image(
             store.image_runtime(),
@@ -250,31 +258,59 @@ pub(crate) async fn prepare_from_owner(
             cancellation,
         )
         .await?;
-        let manifest = BackupManifest::new(
-            source,
-            inspected.schema_version,
-            inspected.refs,
-            image.path(),
-        )?;
-        manifest.write(&directory.path().join("backup.json"))?;
-        manifest.verify_image(image.path())?;
-        ensure!(
-            BackupManifest::read(&directory.path().join("backup.json"))? == manifest,
-            "completed backup metadata changed before publication"
-        );
-        ensure!(
-            !cancellation.is_cancelled(),
-            "backup cancelled before publication"
-        );
-        directory.revalidate()?;
-        Ok(PreparedBackup {
-            directory,
-            target: target.to_owned(),
-            manifest,
+        let target = target.to_owned();
+        metadata_worker(cancellation, move || {
+            directory.revalidate()?;
+            image.revalidate()?;
+            let manifest = BackupManifest::new(
+                source,
+                inspected.schema_version,
+                inspected.refs,
+                image.path(),
+            )?;
+            manifest.write(&directory.path().join("backup.json"))?;
+            manifest.verify_image(image.path())?;
+            ensure!(
+                BackupManifest::read(&directory.path().join("backup.json"))? == manifest,
+                "completed backup metadata changed before publication"
+            );
+            image.revalidate()?;
+            directory.revalidate()?;
+            Ok(PreparedBackup {
+                directory,
+                target,
+                manifest,
+            })
         })
+        .await
     }
     .await;
     prepared.with_context(|| format!("unpublished private backup retained at {path:?}"))
+}
+
+/// The service may still be serving another session. Hash the captured image
+/// independently and keep its exact handles through cancellation. Reuse the
+/// native owner's drop guard so even caller loss joins the accepted work.
+async fn metadata_worker<T: Send + 'static>(
+    cancellation: &BackupCancellation,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("kuru-backup-metadata".into())
+        .spawn(move || {
+            let _ = reply.send(work());
+        })
+        .context("start backup metadata worker")?;
+    let mut worker = native::WorkerGuard::new(thread, cancellation.clone());
+    let outcome = result.await.context("backup metadata worker stopped");
+    worker.join();
+    let prepared = outcome??;
+    ensure!(
+        !cancellation.is_cancelled(),
+        "backup cancelled before publication"
+    );
+    Ok(prepared)
 }
 
 async fn inspect_image(
@@ -285,6 +321,7 @@ async fn inspect_image(
     cancellation: &BackupCancellation,
 ) -> Result<crate::store::backup_validation::Inspection> {
     let name = format!("kuru-backup-validation-{}", uuid::Uuid::new_v4());
+    // blocking-review: Bind the validation directory directly to its native cleanup owner.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
     let path = directory.path().to_owned();
     let stage = native::ImageStage::new(directory, runtime.binary, runtime.lifecycle_root, None)?;
@@ -315,6 +352,7 @@ pub(crate) async fn verify(
         "backup verification cancelled before launch"
     );
     let runtime = image_runtime(options).await?;
+    // blocking-review: Standalone verification pins a private parent before validation launch.
     let parent =
         crate::files::ensure_private_directory(&options.data_dir.join("backup-validation"))?;
     let inspected = inspect_image(
@@ -373,6 +411,7 @@ pub(crate) async fn restore(
         "restoring to another canonical project requires --remap-project"
     );
     let target = crate::store::project_directory(&options.data_dir, &options.project_scope)?;
+    // blocking-review: Refuse occupied targets before admitting exclusive restore maintenance.
     ensure!(
         matches!(fs::symlink_metadata(&target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
         "restore target already exists or cannot be checked"
@@ -385,6 +424,7 @@ pub(crate) async fn restore(
     // The one permit owns native maintenance, owner/startup coordination and
     // all stage work. No nested project-exclusive permit is acquired.
     let runtime = image_runtime(&options).await?;
+    // blocking-review: Hold the restore permit while binding a private parent for the new stage.
     let parent = crate::files::ensure_private_directory(
         target.parent().context("restore target has no parent")?,
     )?;
@@ -396,6 +436,7 @@ pub(crate) async fn restore(
             .to_string_lossy(),
         uuid::Uuid::new_v4()
     );
+    // blocking-review: Transfer the new stage directly to its maintenance owner.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
     let retained_path = directory.path().to_owned();
     let stage = native::ImageStage::new(
@@ -406,6 +447,7 @@ pub(crate) async fn restore(
     )?;
     let outcome = async {
         stage.restore(checked.image_path(), cancellation).await?;
+        // blocking-review: Match the restore handle to its name before reading the native dataset root.
         stage.directory.revalidate()?;
         ensure!(
             pinned_nbs_root(
@@ -458,6 +500,7 @@ pub(crate) async fn restore(
             crate::server::close_budget(),
         )
         .await?;
+        // blocking-review: Check the stopped stage against its seal immediately before publication.
         stage.directory.revalidate()?;
         ensure!(
             seal.directory.identity() == stage.directory.identity(),
@@ -1004,6 +1047,38 @@ mod tests {
     fn backup_async_fixtures_use_the_closing_scope() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         crate::test_support::assert_async_tests_run_in_closing(&root, &[root.join("backup.rs")]);
+    }
+
+    #[tokio::test]
+    async fn cancelled_metadata_work_joins_the_held_inventory() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let root = tempfile::tempdir()?;
+            let image = Directory::ensure_private(&root.path().join("image"))?;
+            fs::write(image.path().join("chunk"), b"retained bytes")?;
+            let cancellation = BackupCancellation::default();
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (done, completed) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let operation = metadata_worker(&cancellation, move || {
+                let _ = entered.send(());
+                released.recv_timeout(crate::test_budgets::QUERY_TIMEOUT)?;
+                let (_, entries) = inventory(image.path())?;
+                image.revalidate()?;
+                let _ = done.send(entries.len());
+                Ok(())
+            });
+            tokio::pin!(operation);
+            tokio::select! {
+                outcome = &mut operation => anyhow::bail!("inventory escaped the hold: {outcome:?}"),
+                reached = tokio::time::timeout(crate::test_budgets::QUERY_TIMEOUT, started) => reached??,
+            }
+            cancellation.cancel();
+            assert!(futures::poll!(&mut operation).is_pending());
+            release.send(())?;
+            assert!(operation.await.unwrap_err().to_string().contains("cancelled"));
+            assert_eq!(completed.await?, 1);
+            Ok(())
+        }).await
     }
 
     #[tokio::test]

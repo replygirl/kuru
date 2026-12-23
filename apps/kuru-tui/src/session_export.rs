@@ -51,6 +51,7 @@ pub async fn export(
     let staging_parent = match target.as_ref() {
         Some(target) => target.directory(),
         None => {
+            // blocking-review: Standalone export retains the checked parent through spool cleanup.
             temporary_parent = Directory::open(
                 &std::env::temp_dir(),
                 Privacy::Inherited,
@@ -102,6 +103,7 @@ pub async fn export(
         },
         snapshot.pending.as_ref(),
     )?;
+    // blocking-review: Flush the single-command spool before removing it and publishing the staged export.
     spool
         .sync_all()
         .context("flush private session export spool")?;
