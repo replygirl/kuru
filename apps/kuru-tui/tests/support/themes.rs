@@ -76,7 +76,9 @@ async fn native_theme_preview_and_switch_preserve_queued_turn_and_draft() -> Res
 
         terminal.send(b"opening thought\r")?;
         let opening = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
-        terminal.send(b"queued thought\rkept")?;
+        terminal.send(b"queued thought")?;
+        press(&mut terminal, KeyCode::F(9))?;
+        terminal.send(b"kept")?;
         #[cfg(unix)]
         terminal.send(b"\x1b[200~one\ntwo\nthree\nfour\x1b[201~")?;
         terminal.send(b"tail")?;

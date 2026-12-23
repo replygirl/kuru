@@ -47,6 +47,8 @@ use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
+mod turn_inputs;
+pub use turn_inputs::{InputOutcome, InputTicket, TurnInbox};
 mod user_shell;
 pub use user_shell::UserShellEvidence;
 
@@ -104,6 +106,10 @@ pub(crate) const PRE_TURN_REWRITE_FORMAT: u64 = 1;
 /// `cleared` tombstone (no input), so projections use the original again.
 pub(crate) fn pre_turn_rewrite_key(scope: &str, primary_node_id: &str) -> String {
     format!("{scope}/pre-turn-rewrite/{primary_node_id}")
+}
+
+pub(crate) fn addition_rewrite_key(scope: &str, node_id: &str, index: usize) -> String {
+    format!("{scope}/pre-turn-rewrite/{node_id}/addition/{index}")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,6 +222,7 @@ impl std::error::Error for TurnInputMismatch {}
 
 #[derive(Clone, Copy, Default)]
 struct TurnReviewChannels<'a> {
+    inbox: Option<&'a TurnInbox>,
     permission: Option<&'a ApprovalSender>,
     instructions: Option<&'a InstructionReviewSender>,
 }
@@ -652,8 +659,8 @@ pub struct Harness {
     compaction_notices: CompactionNotices,
     tool_cards: ToolCards,
     tool_batches: ToolBatches,
-    tool_results: ToolResults,
     pub(crate) metrics: OperationMetrics,
+    tool_results: ToolResults,
     tool_read_control: ToolReadControl,
     progress: watch::Sender<Option<FacingProgress>>,
     context: watch::Sender<ContextSnapshot>,
@@ -1170,8 +1177,8 @@ impl Harness {
             compaction_notices: CompactionNotices::default(),
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
-            tool_results: ToolResults::default(),
             metrics: OperationMetrics::default(),
+            tool_results: ToolResults::default(),
             tool_read_control: ToolReadControl::default(),
             progress,
             context,
@@ -2358,8 +2365,9 @@ impl Harness {
             .collect()
     }
 
-    /// Preserve the session claim until each worker acknowledges FIFO
-    /// settlement or recovery joins that exact failed worker.
+    /// A dropped join cannot cancel accepted file work. Keep the invocation
+    /// lease until its checkpoint and the actor queues have settled. A lost
+    /// worker is observed and recovered by the same mailbox barrier.
     async fn drain_actors(&self) {
         self.tools.drain_file_workers().await;
         join_all(
@@ -4813,6 +4821,7 @@ impl Harness {
             TurnReviewChannels {
                 permission: Some(&approval),
                 instructions: None,
+                inbox: None,
             },
         )
         .await
@@ -4838,6 +4847,7 @@ impl Harness {
             TurnReviewChannels {
                 permission: Some(&approval),
                 instructions: Some(&instruction_approval),
+                inbox: None,
             },
         )
         .await
@@ -4898,6 +4908,7 @@ impl Harness {
             TurnReviewChannels {
                 permission: approval,
                 instructions: instruction_approval,
+                inbox: None,
             },
         )
         .await
@@ -5235,40 +5246,9 @@ impl Harness {
         }
         let hook_host = self.tools.hook_host();
         let hook_budget = hook_host.budget_with_lifetime(native_hold.clone());
-        let mut rewriting_hooks = Vec::new();
-        let effective_prompt = if hook_host.configured(HookEvent::PreTurn) {
-            let run = cancellation
-                .wait(async {
-                    Ok(hook_host
-                        .run_pre(
-                            &hook_budget,
-                            HookEvent::PreTurn,
-                            &journal.id,
-                            "pool",
-                            Some(turn_id),
-                            None,
-                            serde_json::to_value(PreTurnValue {
-                                input: prompt.into(),
-                            })?,
-                        )
-                        .await)
-                })
-                .await?;
-            rewriting_hooks = run
-                .observations
-                .iter()
-                .filter(|observation| observation.outcome == HookOutcomeKind::Rewritten)
-                .map(|observation| observation.hook_index + 1)
-                .collect();
-            self.emit_hook_observations("pool", &journal.id, Some(turn_id), None, run.observations);
-            match run.outcome {
-                Ok(PreHookOutcome::Allowed(value)) => PreTurnValue::checked(value)?.input,
-                Ok(PreHookOutcome::Denied(reason)) => bail!(reason),
-                Err(_) => bail!("pre-turn hook failed"),
-            }
-        } else {
-            prompt.into()
-        };
+        let (effective_prompt, rewriting_hooks) = self
+            .checked_user_input((&hook_host, &hook_budget), turn_id, prompt, cancellation)
+            .await?;
         let public_input_override = if effective_prompt != prompt {
             let page = self
                 .memory
@@ -5334,29 +5314,9 @@ impl Harness {
         };
         self.mark_possible_dispatch(journal_key, journal, cancellation)
             .await?;
-        // A rewritten input is hook-authored text. Wherever it is retained in
-        // an actor's durable history, this record precedes it so it is never
-        // indistinguishable from the user's own words; the original stays in
-        // the public transcript. The record is private: provider projections
-        // omit it, so the model sees only the rewritten request.
-        let rewrite_provenance = public_input_override.as_ref().map(|_| {
-            Message::text(
-                HOOK_RECORD_ROLE,
-                json!({
-                    "session_id": self.session.id,
-                    "operation_id": self.operation_id,
-                    "actor": "pool",
-                    "record_id": Uuid::new_v4().to_string(),
-                    "event": HookEvent::PreTurn.label(),
-                    "outcome": HookOutcomeKind::Rewritten.label(),
-                    "hook_indexes": rewriting_hooks,
-                    "invocation_id": journal.id,
-                    "turn_id": turn_id,
-                    "note": "the following current user request was rewritten by a pre_turn hook",
-                })
-                .to_string(),
-            )
-        });
+        let rewrite_provenance = public_input_override
+            .as_ref()
+            .map(|_| self.rewrite_marker(turn_id, &rewriting_hooks));
         let current_request = |text: &str| {
             rewrite_provenance
                 .iter()
@@ -5390,7 +5350,7 @@ impl Harness {
             if selected.is_empty() {
                 break;
             }
-            let batch = selected
+            let mut batch = selected
                 .into_iter()
                 .map(|id| {
                     pending
@@ -5399,6 +5359,23 @@ impl Harness {
                         .expect("validated pending recipient")
                 })
                 .collect::<BTreeMap<_, _>>();
+            if let Some(inbox) = reviews.inbox {
+                let (recipients, messages) = self
+                    .add_waiting_inputs(
+                        inbox,
+                        kuru_memory::TurnBoundary::Deliberation(u32::try_from(round + 1)?),
+                        batch.keys(),
+                        (&hook_host, &hook_budget),
+                        cancellation,
+                    )
+                    .await?;
+                for id in recipients {
+                    batch
+                        .get_mut(&id)
+                        .expect("checked input recipient")
+                        .extend_from_slice(&messages);
+                }
+            }
             for id in batch.keys() {
                 self.emit_event(Event::Active {
                     actor: id.clone(),
@@ -5633,6 +5610,18 @@ impl Harness {
             let offered = available.clone();
             let request_round = u32::try_from(request_index + 1)
                 .context("speaking request round exceeds progress identity range")?;
+            if let Some(inbox) = reviews.inbox {
+                let (_, messages) = self
+                    .add_waiting_inputs(
+                        inbox,
+                        kuru_memory::TurnBoundary::Speaking(request_round),
+                        std::iter::once(&speaker),
+                        (&hook_host, &hook_budget),
+                        cancellation,
+                    )
+                    .await?;
+                inputs.extend(messages);
+            }
             let (completion, invocation_id) = self
                 .ask_controlled_with_progress(
                     &speaker,
@@ -9718,7 +9707,7 @@ mod publication_tests {
                 harness.actors.values().next().unwrap().hold_mailbox(),
             )
             .await
-            .expect("could not hold actor admission before selection");
+            .expect("could not hold a live actor mailbox before the session switch");
             let driver = harness.driver.clone();
             let next = {
                 let selection = harness.new_session();

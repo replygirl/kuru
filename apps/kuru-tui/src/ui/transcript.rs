@@ -36,6 +36,7 @@ pub(super) enum ItemId {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum MessageSlot {
     User,
+    Added(usize),
     Terminal(usize),
 }
 
@@ -104,6 +105,7 @@ impl Navigation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Origin {
     Person,
+    Added,
     Shell,
     Reply,
     Notice,
@@ -225,6 +227,19 @@ pub(super) fn turn_key(session: &str, turn: &str, view: &str) -> String {
 impl Transcript {
     pub fn push(&mut self, text: (String, String)) {
         self.push_item(text, None);
+    }
+
+    pub(super) fn push_addition(&mut self, session: &str, turn: &str, index: usize, text: String) {
+        self.push(("user".into(), text));
+        if let Some(item) = self.items.last_mut()
+            && let Ok(node) = kuru_memory::public_turn_node_id(session, turn)
+        {
+            item.origin = Origin::Added;
+            item.id = ItemId::Turn {
+                node,
+                slot: MessageSlot::Added(index),
+            };
+        }
     }
 
     /// Preserve the checked occurrence across page refreshes without
@@ -652,7 +667,7 @@ impl Transcript {
         transcript
     }
 
-    fn append_turn(&mut self, record: kuru_memory::PublicTurnRecord, view: &str, label: Label) {
+    fn append_turn(&mut self, mut record: kuru_memory::PublicTurnRecord, view: &str, label: Label) {
         let key = turn_key(&record.origin_session_id, &record.turn_id, view);
         if let Some(message) = record.user_entry {
             self.append(
@@ -678,7 +693,37 @@ impl Transcript {
                 },
             );
         }
-        for (slot, message) in record.terminal_entries.into_iter().enumerate() {
+        let mut terminal = record.terminal_entries.into_iter();
+        for slot in 0..=terminal.len() {
+            // An earlier safe interruption precedes the correction. Include
+            // the final position for an addition on a still pending turn.
+            if let Some(group) = record
+                .added_inputs
+                .take_if(|group| usize::from(group.after_terminal_entries) == slot)
+            {
+                for (index, input) in group.entries.into_iter().enumerate() {
+                    self.append(
+                        ("user".into(), input.text),
+                        Item {
+                            origin: Origin::Added,
+                            plain: true,
+                            projection: uuid::Uuid::new_v4(),
+                            id: ItemId::Turn {
+                                node: record.node_id.clone(),
+                                slot: MessageSlot::Added(index),
+                            },
+                            turn_key: None,
+                            speaker: None,
+                            local: false,
+                            anchor: None,
+                            sequence: 0,
+                        },
+                    );
+                }
+            }
+            let Some(message) = terminal.next() else {
+                break;
+            };
             // Only a real part or relationship id is a speaker to name. The
             // interruption marker projects as the kernel's own voice and a
             // record without a speaker stays `unknown`.
@@ -821,6 +866,7 @@ mod tests {
                     settlement: PublicTurnSettlement::Completed,
                     user_entry: user.then(|| Message::text("user", format!("question-{turn}"))),
                     speaker_id: Some("speaker".into()),
+                    added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
                     record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
                 },
@@ -1182,6 +1228,39 @@ mod tests {
             "speaker" => "Self".into(),
             other => other.chars().take(16).collect(),
         }
+    }
+
+    #[test]
+    fn added_input_keeps_its_identity_and_original_bytes_across_reload() {
+        let original = "  **original**\n猫  ";
+        let mut transcript = Transcript::default();
+        transcript.push_addition("session", "1", 0, original.into());
+        let id = transcript.items[0].id.clone();
+        assert_eq!(transcript.public_text(&id).unwrap().1, original);
+        let mut source = page(1, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!()
+        };
+        record
+            .terminal_entries
+            .insert(0, Message::text(INTERRUPTION_ROLE, "earlier stop"));
+        record.added_inputs = Some(Box::new(kuru_memory::TurnAdditions {
+            after_terminal_entries: 1,
+            entries: vec![kuru_memory::TurnAddition {
+                before: kuru_memory::TurnBoundary::Speaking(2),
+                text: original.into(),
+                rewritten: true,
+            }],
+        }));
+        record.record_format = "public_turn.v2".into();
+        transcript.install_newest(source, &same);
+        assert_eq!(
+            texts(&transcript),
+            ["question-1", "earlier stop", original, "answer-1"]
+        );
+        assert_eq!(transcript.items[2].origin, Origin::Added);
+        assert_eq!(transcript.items[2].id, id);
+        assert_eq!(transcript.public_text(&id).unwrap().1, original);
     }
 
     #[test]

@@ -892,6 +892,7 @@ fn layout_with_cards<'a>(
     let origin = view.transcript.items[index].origin;
     let (label, color) = match origin {
         Origin::Person | Origin::Shell => ("you", BLUE),
+        Origin::Added => ("you · added", BLUE),
         Origin::Notice if matches!(speaker.as_str(), "system" | "help") => {
             (speaker.as_str(), AMBER)
         }
@@ -1224,13 +1225,21 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 fn queue_line(view: &View, width: u16) -> Line<'static> {
     let theme = &view.theme;
-    let label = format!("Queued {} ", view.queue.len());
+    let waiting = view.queue.waiting();
+    let queued = view.queue.len() - waiting;
+    let label = match (waiting, queued) {
+        (0, _) => format!("Queued {queued} "),
+        (_, 0) => format!("Waiting to join {waiting} "),
+        _ if width < 54 => format!("Join {waiting} · Queue {queued} "),
+        _ => format!("Waiting to join {waiting} · Queued {queued} "),
+    };
     let available = usize::from(width).saturating_sub(label.width());
     let count = (available / 22).clamp(1, 3).min(view.queue.len());
     let mut spans = vec![Span::styled(label, bold(theme, BLUE))];
     for (position, text, selected) in view.queue.previews(count) {
         let marker = if selected { '›' } else { ' ' };
-        let number = format!("{marker}{position} ");
+        let kind = if position <= waiting { "+" } else { "" };
+        let number = format!("{marker}{kind}{position} ");
         let budget = (available / count).saturating_sub(number.width() + 1);
         let preview: String = text
             .chars()
@@ -2039,6 +2048,16 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         } else {
             "  ↵ run shell  ·  alt+↵ newline"
         }
+    } else if view.queue.joining() {
+        if area.width < 61 {
+            "  ↵ join · F9 queue · esc cancel"
+        } else if view.queue.len() == 0 {
+            "  ↵ join  ·  F9 queue  ·  esc cancel  ·  alt+↵ newline"
+        } else if area.width >= 77 {
+            "  ↵ join · F9 queue · Alt+J/K select · Alt+D discard · Alt+E edit · esc cancel"
+        } else {
+            "  ↵ join · F9 queue · esc cancel · Alt+E edit · Alt+D discard"
+        }
     } else if view.queue.len() > 0 {
         "  esc cancel  ·  Alt+J/K select  ·  Alt+D discard  ·  Alt+E edit"
     } else if view.busy {
@@ -2047,11 +2066,14 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         "  ↵ send  ·  alt+↵ newline"
     };
     let mut spans = vec![Span::styled(hint, style(theme, MUTED))];
-    if area.width >= 65 {
+    // Leave room for the history or character-count label when it fits.
+    let right = area.width >= 90 && usize::from(area.width) >= hint.width() + 20;
+    let remaining = usize::from(area.width).saturating_sub(if right { 20 } else { 0 });
+    if area.width >= 65 && remaining >= hint.width() + 10 {
         spans.push(Span::styled("  ·  /help", style(theme, MUTED)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    if area.width >= 90 {
+    if right {
         let label = if view.input.is_empty() {
             "PgUp/PgDn history  ".into()
         } else {

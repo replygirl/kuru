@@ -921,6 +921,10 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             )?,
         ),
         (
+            "turn_boundary",
+            serde_variants::<crate::TurnBoundary>("TurnBoundary", unknown_unit())?,
+        ),
+        (
             "public_turn_kind",
             serde_variants::<crate::store::PublicTurnKind>("PublicTurnKind", unknown_unit())?,
         ),
@@ -1065,6 +1069,14 @@ fn content_block_samples() -> Vec<kuru_core::ContentBlock> {
 fn session_turn_checkpoint_samples() -> Vec<crate::SessionTurnCheckpoint> {
     use crate::SessionTurnCheckpoint;
     vec![
+        SessionTurnCheckpoint::AddInputs {
+            expected_generation: 0,
+            turn_id: "turn".into(),
+            expected_node_id: "node".into(),
+            expected_count: 0,
+            before: crate::TurnBoundary::Deliberation(1),
+            rewritten: vec![false],
+        },
         SessionTurnCheckpoint::ShellEvidence {
             expected_generation: 0,
             occurrence_id: "command".into(),
@@ -1452,6 +1464,17 @@ fn wire_surface() -> Result<String> {
     lines.push(format!(
         "projection context_summary_confirmation {}",
         shape(&serde_json::to_value(confirmation)?)
+    ));
+    lines.push(format!(
+        "projection turn_additions {}",
+        shape(&serde_json::to_value(crate::TurnAdditions {
+            after_terminal_entries: 0,
+            entries: vec![crate::TurnAddition {
+                before: crate::TurnBoundary::Speaking(1),
+                text: "correction".into(),
+                rewritten: true,
+            }],
+        })?)
     ));
     lines.push(format!(
         "projection backup_result {}",

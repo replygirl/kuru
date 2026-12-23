@@ -589,7 +589,7 @@ impl View {
     }
 
     fn begin_operation(&mut self) {
-        // The rename command is now owned by dispatch. Restore its underlying
+        // The rename or fork is now owned by dispatch. Restore its underlying
         // draft before any busy edits or queue actions can take place.
         if let Some(((input, cursor, chips), edits)) = self.saved_input.take() {
             self.input = input;
@@ -687,6 +687,7 @@ impl View {
     }
 
     fn settle(&mut self) {
+        self.queue.settled();
         self.operation_start = None;
         self.preview = None;
         self.calling_tool.clear();
@@ -767,6 +768,9 @@ impl View {
 
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
+            // The inbox receipt binds the exact draft, including when the
+            // event stream lagged or projected its text for the trace.
+            Event::InputAdded { .. } => return,
             Event::ActorLifecycle { actor, notice } => {
                 let text = format!("{} {notice}", self.actor_name(&actor));
                 self.transcript.push(("kuru".into(), text));
@@ -1563,7 +1567,7 @@ impl View {
             KeyCode::Enter if self.input.starts_with('!') => self.insert("\n"),
             KeyCode::Enter => return self.submit_input(),
             KeyCode::F(9) if self.busy || self.input.starts_with('!') => {
-                return self.submit_input();
+                return self.submit_or_queue(false);
             }
             KeyCode::Char(c @ ('j' | 'k' | 'd' | 'e'))
                 if key.modifiers == KeyModifiers::ALT && self.queue.len() > 0 =>
@@ -2896,6 +2900,7 @@ async fn apply_completion(
         !view.focused && matches!(&message, Ok(DispatchOutcome::Turn(result)) if !result.reused);
 
     let activity = drain_activity(events, view, ACTIVITY_DRAIN_CAP);
+    view.drain_inputs();
     let mut can_continue = message
         .as_ref()
         .is_ok_and(|result| result.keeps_queue(&view.session));
@@ -3156,11 +3161,11 @@ where
     let initial = project_initial_view(&harness).await?;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
-    let mut background = background::Probe::default();
     let account = terminal_signals.accounts.take().map(|terminal| {
         view.account_feedback(terminal.notice);
         terminal.account
     });
+    let mut background = background::Probe::default();
     view.config_projection = config_projection;
     view.presentation = harness.config.ui.clone();
     view.theme = Theme::new(&view.presentation, terminal_signals.color_depth);
@@ -3212,6 +3217,7 @@ where
         loop {
             cancel_stale_public_read(&mut public_read, &mut public_read_tag,
                 &view.session, &public_source.view, view.transcript_navigation.epoch).await;
+            dirty |= view.drain_inputs();
             if dirty {
                 scanner.update(&view);
                 if let Some(id) = view.history_request() {
@@ -3721,11 +3727,6 @@ where
                     view.withdraw_queue();
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {
-                    closing_notice = match std::mem::take(&mut view.queue).len() {
-                        0 => None,
-                        1 => Some("Closing session · 1 queued entry not sent".to_owned()),
-                        count => Some(format!("Closing session · {count} queued entries not sent")),
-                    };
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
@@ -3742,6 +3743,12 @@ where
                     if let Some(job) = job.take() {
                         let _ = job.await;
                     }
+                    view.drain_inputs();
+                    closing_notice = match std::mem::take(&mut view.queue).len() {
+                        0 => None,
+                        1 => Some("Closing session · 1 queued entry not sent".to_owned()),
+                        count => Some(format!("Closing session · {count} queued entries not sent")),
+                    };
                     view.begin_operation();
                     view.part_activity.clear();
                     view.routes.clear();
@@ -3784,10 +3791,6 @@ where
                     view.scroll = 0;
                 } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
                     view.clear_visible_conversation();
-                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Metrics) {
-                    view.transcript.push(("metrics".into(), crate::metrics::terminal(&metrics, request.args)));
-                    view.show_scene = false;
-                    view.scroll = 0;
                 } else if command_id == Some(CommandId::Status) && no_args {
                     view.transcript.push(("status".into(), view.current_session_status()));
                     view.show_scene = false;
@@ -3867,6 +3870,7 @@ where
                     view.routes.clear();
                     generation = generation.wrapping_add(1);
                     let turn_id = prompt.then(|| uuid::Uuid::new_v4().to_string());
+                    let inbox = turn_id.as_deref().map(|turn| view.queue.start(&view.session, turn));
                     view.active_operation_id = turn_id.clone();
                     view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
                     if let Some(turn) = &turn_id {
@@ -3904,6 +3908,7 @@ where
                                 &operation_cancellation,
                                 turn_id.as_deref(),
                                 DispatchReviews {
+                                    inbox,
                                     boundary_cut,
                                     permission: Some(approval),
                                     instructions: Some(InstructionReviewSender::new(instruction_tx)),
@@ -3969,6 +3974,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    inbox: Option<kuru_runtime::TurnInbox>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
     permission: Option<ApprovalSender>,
     instructions: Option<InstructionReviewSender>,
@@ -4007,6 +4013,7 @@ async fn dispatch_controlled_inner(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        inbox,
         boundary_cut,
         permission: approval,
         instructions: instruction_approval,
@@ -4458,16 +4465,28 @@ async fn dispatch_controlled_inner(
                 if let (Some(approval), Some(instruction_approval)) =
                     (approval.clone(), instruction_approval)
                 {
-                    harness
-                        .run_local_controlled_with_reviews(
-                            prompt,
-                            None,
-                            turn_id,
-                            cancellation,
-                            approval,
-                            instruction_approval,
-                        )
-                        .await?
+                    if let Some(inbox) = inbox {
+                        harness
+                            .run_interactive(
+                                prompt,
+                                &inbox,
+                                cancellation,
+                                approval,
+                                instruction_approval,
+                            )
+                            .await?
+                    } else {
+                        harness
+                            .run_local_controlled_with_reviews(
+                                prompt,
+                                None,
+                                turn_id,
+                                cancellation,
+                                approval,
+                                instruction_approval,
+                            )
+                            .await?
+                    }
                 } else if let Some(approval) = approval {
                     harness
                         .run_local_controlled_with_approval(
@@ -4585,6 +4604,7 @@ mod tests {
             settlement: kuru_memory::PublicTurnSettlement::Completed,
             user_entry: Some(Message::text("user", "question")),
             speaker_id: Some("stable-speaker".into()),
+            added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "answer")],
             record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
         };
@@ -5251,6 +5271,47 @@ mod tests {
     }
 
     #[test]
+    fn queue_waiting_messages_can_be_edited_or_discarded_until_the_checkpoint() {
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        let mut view = fixture();
+        view.begin_operation();
+        let _inbox = view.queue.start(&view.session, "prompt-1");
+        view.insert("separate");
+        view.key(key(KeyCode::F(9)));
+        let paste = "first\nsecond\nthird\n猫";
+        view.paste(paste);
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.waiting(), 1);
+        assert_eq!(view.queue.selected(), Some((0, paste)));
+        view.key(alt('e'));
+        assert_eq!(view.input, paste);
+        assert!(
+            view.paste_chips
+                .project(&view.input, view.cursor)
+                .0
+                .contains("[paste")
+        );
+        view.key(key(KeyCode::Enter));
+        view.key(alt('d'));
+        assert_eq!(view.queue.waiting(), 0);
+        view.insert("fallback");
+        view.key(key(KeyCode::Enter));
+        view.insert("/model later");
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.waiting(), 1);
+        view.settle();
+        view.busy = false;
+        for expected in ["fallback", "separate", "/model later"] {
+            assert_eq!(view.next_queued_input().as_deref(), Some(expected));
+        }
+        view.begin_operation();
+        view.insert("during a dream");
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.waiting(), 0);
+        assert_eq!(view.queue.selected(), Some((0, "during a dream")));
+    }
+
+    #[test]
     fn queue_controls_preserve_live_drafts_and_recover_commands_separately() {
         let mut view = fixture();
         view.begin_operation();
@@ -5718,6 +5779,7 @@ mod tests {
                 format!("\n履歴\x07\t\rnew  {}", "z".repeat(4096)),
             )),
             speaker_id: Some("part-b".into()),
+            added_inputs: None,
             terminal_entries: vec![Message::text("tool", "excluded payload")],
             record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
         };
@@ -7712,6 +7774,7 @@ mod tests {
                     settlement: kuru_memory::PublicTurnSettlement::Completed,
                     user_entry: None,
                     speaker_id: speaker.map(Into::into),
+                    added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
                     record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
                 },

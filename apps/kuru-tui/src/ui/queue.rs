@@ -1,5 +1,6 @@
 //! Unsent terminal input. An entry has no turn ID or review scope until dispatch.
 
+use kuru_runtime::{InputOutcome, InputTicket, TurnInbox};
 use std::collections::VecDeque;
 
 use super::{
@@ -17,6 +18,11 @@ pub(super) const RUN_SHELL: KeyCode = KeyCode::Enter;
 #[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
     entries: VecDeque<SavedDraft>,
+    /// Drafts with tickets form the prefix. If a turn ends before accepting
+    /// them, they already precede every explicitly queued submission.
+    waiting: VecDeque<InputTicket>,
+    inbox: Option<TurnInbox>,
+    accepted: usize,
     selected: usize,
     /// One byte after each entry reserves a newline before the next draft.
     reserved: usize,
@@ -25,6 +31,26 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub(super) fn start(&mut self, session: &str, turn: &str) -> TurnInbox {
+        let inbox = TurnInbox::new(session, turn);
+        self.inbox = Some(inbox.clone());
+        self.accepted = 0;
+        inbox
+    }
+
+    pub(super) fn joining(&self) -> bool {
+        self.inbox.is_some()
+    }
+
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(super) fn settled(&mut self) {
+        self.inbox = None;
+        self.waiting.clear();
     }
 
     pub(super) fn fits(&self, draft_bytes: usize) -> bool {
@@ -51,14 +77,27 @@ impl Queue {
         })
     }
 
-    fn push(&mut self, draft: SavedDraft) {
+    fn push(&mut self, draft: SavedDraft, ticket: Option<InputTicket>) {
         self.reserved += draft.0.len() + 1;
-        self.selected = self.len();
-        self.entries.push_back(draft);
+        if let Some(ticket) = ticket {
+            self.selected = self.waiting.len();
+            self.entries.insert(self.selected, draft);
+            self.waiting.push_back(ticket);
+        } else {
+            self.selected = self.len();
+            self.entries.push_back(draft);
+        }
+    }
+
+    fn withdraw(&self, index: usize) -> bool {
+        self.waiting
+            .get(index)
+            .is_none_or(|id| self.inbox.as_ref().is_some_and(|inbox| inbox.withdraw(*id)))
     }
 
     fn remove(&mut self, index: usize) -> Option<SavedDraft> {
         let draft = self.entries.remove(index)?;
+        self.waiting.remove(index);
         self.reserved -= draft.0.len() + 1;
         if self.selected > index || self.selected == self.len() {
             self.selected = self.selected.saturating_sub(1);
@@ -85,6 +124,10 @@ impl View {
     }
 
     pub(super) fn submit_input(&mut self) -> Option<String> {
+        self.submit_or_queue(true)
+    }
+
+    pub(super) fn submit_or_queue(&mut self, join: bool) -> Option<String> {
         if self.input.trim().is_empty() {
             return None;
         }
@@ -108,13 +151,74 @@ impl View {
             self.notify(reason);
             return None;
         }
+        let ticket = if join
+            && action == BusyAction::Queue
+            && !self.input.starts_with('/')
+            && let Some(inbox) = &self.queue.inbox
+        {
+            let Some(ticket) = inbox.offer(&self.input) else {
+                self.notify("Turn input limit reached · F9 queues a separate turn");
+                return None;
+            };
+            Some(ticket)
+        } else {
+            None
+        };
         let draft = self.take_draft();
         if action == BusyAction::Queue {
-            self.queue.push(draft);
+            self.queue.push(draft, ticket);
             None
         } else {
             Some(draft.0)
         }
+    }
+
+    /// Drain receipts independently of the bounded activity broadcast.
+    /// The original draft stays intact until the exact checkpoint is known.
+    pub(super) fn drain_inputs(&mut self) -> bool {
+        if self.queue.waiting.is_empty() {
+            return false;
+        }
+        let Some(inbox) = &self.queue.inbox else {
+            return false;
+        };
+        let updates = inbox.take_outcomes();
+        let dirty = !updates.is_empty();
+        let mut refused = VecDeque::new();
+        for outcome in updates {
+            let id = match outcome {
+                InputOutcome::Added(id) | InputOutcome::Denied(id, _) => id,
+            };
+            let Some(index) = self.queue.waiting.iter().position(|item| *item == id) else {
+                continue;
+            };
+            let Some(draft) = self.queue.remove(index) else {
+                continue;
+            };
+            match outcome {
+                InputOutcome::Added(_) => {
+                    if let Some(turn) = self.active_operation_id.as_ref() {
+                        self.transcript.push_addition(
+                            &self.session,
+                            turn,
+                            self.queue.accepted,
+                            draft.0,
+                        );
+                    }
+                    self.queue.accepted += 1;
+                }
+                InputOutcome::Denied(_, reason) => {
+                    refused.push_back(draft);
+                    self.transcript
+                        .push(("kuru".into(), format!("Message declined · {reason}")));
+                }
+            }
+            self.show_scene = false;
+        }
+        if !refused.is_empty() {
+            self.restore_entries(refused, "Declined text returned to draft");
+        }
+        dirty
     }
 
     fn take_draft(&mut self) -> SavedDraft {
@@ -134,6 +238,9 @@ impl View {
         match key {
             'j' => self.queue.selected = (index + 1) % self.queue.len(),
             'k' => self.queue.selected = (index + self.queue.len() - 1) % self.queue.len(),
+            'd' | 'e' if !self.queue.withdraw(index) => {
+                self.notify("Message already being recorded");
+            }
             'd' => {
                 self.queue.remove(index);
                 self.notify("Discarded queued input");
@@ -180,16 +287,20 @@ impl View {
         self.queue.remove(0).map(|(text, ..)| text)
     }
 
+    pub(super) fn withdraw_queue(&mut self) {
+        if self.queue.len() > 0 {
+            let entries = std::mem::take(&mut self.queue).entries;
+            self.restore_entries(entries, "Queue stopped · unsent messages returned to draft");
+        }
+    }
+
     /// Build the prefix in one pass. Repeatedly inserting at the front of
     /// the live draft would copy the whole queue for each short message.
-    pub(super) fn withdraw_queue(&mut self) {
-        if self.queue.len() == 0 {
-            return;
-        }
+    fn restore_entries(&mut self, entries: VecDeque<SavedDraft>, notice: &str) {
         let mut messages = String::new();
         let mut chips = composer::PasteChips::default();
         let mut commands = String::new();
-        for (text, _, paste) in std::mem::take(&mut self.queue).entries {
+        for (text, _, paste) in entries {
             if text.starts_with('/') {
                 commands.push('\n');
                 commands.push_str(&text);
@@ -211,7 +322,7 @@ impl View {
         if !messages.is_empty() {
             let cursor = messages.len();
             self.prepend_draft((messages, cursor, chips));
-            self.notify("Queue stopped · unsent messages returned to draft");
+            self.notify(notice);
         }
     }
 }

@@ -162,18 +162,19 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes)?;
     request.plan.config.validate()?;
     let data = data.context("missing exit dream state path")?;
-    let (request, root, state, exclusion, lease, mut options) =
+    let (request, root, state, exclusion, lease, options) =
         tokio::task::spawn_blocking(move || -> Result<_> {
             let (root, state) = request.directories(&std::env::current_dir()?, Path::new(&data))?;
             let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
             exclusion.verify_directory(&state)?;
             crate::trust::check_state_path(state.path(), &root, Some(&exclusion))?;
             let lease = project_startup_lease(state.path(), root.path())?;
-            let options = OpenOptions::new(state.path().to_owned(), project_scope(root.path())?);
+            let mut options =
+                OpenOptions::new(state.path().to_owned(), project_scope(root.path())?);
+            options.config = request.plan.config.memory.clone();
             Ok((request, root, Arc::new(state), exclusion, lease, options))
         })
         .await??;
-    options.config = request.plan.config.memory.clone();
     let memory = MemoryStore::attach_for_handoff(
         options,
         root.path().to_owned(),

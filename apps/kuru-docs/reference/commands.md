@@ -6,9 +6,9 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 
 | Key                                                                          | Action                                                                          |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> (↵)                                                         | Send while idle, queue while busy or accept a selection                         |
+| <kbd>Enter</kbd> (↵)                                                         | Send, join a running turn, queue during other work or accept a selection        |
 | `!command` while idle                                                        | Run your command with Enter on Unix or F9 on Windows                            |
-| <kbd>F9</kbd> during work                                                    | Queue an ordinary prompt                                                        |
+| <kbd>F9</kbd> during work                                                    | Queue a separate turn                                                           |
 | <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>                                   | Select the next / previous queued entry                                         |
 | <kbd>Alt</kbd>+<kbd>D</kbd>                                                  | Discard the selected entry                                                      |
 | <kbd>Alt</kbd>+<kbd>E</kbd>                                                  | Return the selected entry to the composer for editing                           |
@@ -31,9 +31,9 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>F6</kbd>                                                                | Bring the next tool card into view                                              |
 | <kbd>Shift</kbd>+<kbd>F6</kbd>                                               | Bring the previous tool card into view                                          |
 | <kbd>F7</kbd>                                                                | Expand or collapse the selected tool card                                       |
-| <kbd>F8</kbd>                                                                | Stop the selected running parallel read and let the rest of the turn continue   |
 | <kbd>Shift</kbd>+<kbd>F7</kbd>                                               | Reveal retained output or read the next checked diff page                       |
 | <kbd>F1</kbd>                                                                | Preview themes, including while work continues                                  |
+| <kbd>F8</kbd>                                                                | Stop the selected running parallel read and let the rest of the turn continue   |
 | <kbd>F2</kbd>                                                                | Choose a model                                                                  |
 | <kbd>F3</kbd>                                                                | Choose reasoning effort                                                         |
 | <kbd>F4</kbd>                                                                | Choose a framework                                                              |
@@ -139,8 +139,9 @@ older entries were left out. Reopen search to pick up new submissions or
 changes to the active sessions.
 
 Kuru saves exactly what you submit for a turn, including pasted text and
-custom commands before expansion. A queued prompt joins history only when
-its turn starts. Unsent drafts, built-in commands, retries, scripted turns,
+custom commands before expansion. An addition joins history when it enters
+the turn. A queued prompt joins when its own turn starts. Unsent drafts,
+built-in commands, retries, scripted turns,
 replies and peer messages stay out. The record survives restart even if the
 turn later fails or you cancel it. Removing a session hides its prompts from
 new searches. Restoring it makes them eligible again. A full project memory
@@ -166,10 +167,26 @@ includes just the path. Reading the file still requires a separate tool call.
 
 ## Work with waiting input
 
-During a turn, compaction or dream, the queue shows numbered previews.
-Taking back a message puts it ahead of existing text. A command needs an
-empty composer. Submit an edit again to place it last. Queue controls
-pause while an instruction or permission prompt awaits an answer.
+During a running prompt, press <kbd>Enter</kbd> to add a message at the
+next model request. <kbd>F9</kbd> queues a separate turn. During a dream,
+compaction or other work, both keys queue ordinary prompts. The numbered
+previews mark additions waiting to join with a plus. If the turn finishes
+first, those messages run next, ahead of the separate queue.
+
+The current request or tool call finishes normally. A pre-turn hook can
+deny or rewrite the message. Denial shows the reason, returns the
+original text to your draft and lets the turn continue.
+A rewrite changes what the model receives. The **you · added** entry keeps
+your original text. Kuru keeps additions in order on resume, fork and retry.
+In session exports, `added_inputs.entries` records the text and the request
+it preceded. Turns without additions retain their original format.
+
+The mode can select only parts already due to receive requests. Adding
+input preserves the turn's limits. A turn accepts at most 1,024 additions
+and 128 KiB of added text, with the same byte limit on rewritten text.
+Take back or discard a waiting message before Kuru starts recording it.
+Take-back puts it ahead of existing text. A command needs an empty composer.
+Queue controls pause during an instruction or permission review.
 
 - `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
@@ -244,6 +261,7 @@ the session and select the saved text.
 | `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
 | `/resume SESSION_ID`                         | Resume one exact active session                                                                                  |
 | `/export PATH`                               | Export this public session as Markdown                                                                           |
+| `/theme [NAME]`                              | Preview colors or apply a named palette for this run                                                             |
 | `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard                               |
 | `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
 | `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
@@ -270,7 +288,6 @@ the session and select the saved text.
 | `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
 | `/quit`                                      | End the session                                                                                                  |
 | `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                   |
-| `/theme [NAME]`                              | Preview colors or apply a named palette for this run                                                             |
 
 Use <kbd>F1</kbd> or `/theme` to preview the highlighted colors. Type to filter,
 press <kbd>Enter</kbd> to apply or <kbd>Escape</kbd> to restore your colors.
@@ -441,8 +458,8 @@ and `outcome` only. Outcomes are `ok`, `error`, `denied`, `cancelled`,
 `not_started` or `unknown`. Check the exit code before reading the answer.
 An unknown effect needs inspection before another attempt.
 
-`--output-format stream-json` is
-mutually exclusive with it and writes JSONL envelopes with `version: 1`,
+`--output-format stream-json` and `--json` are mutually exclusive.
+The streaming option writes JSONL envelopes with `version: 1`,
 increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 
 | Kind       | Public content                                                                                         |

@@ -55,6 +55,10 @@ pub struct Contribution {
 pub trait FlowPolicy: Send + Sync {
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String>;
     fn next_recipients(&self, pending: &BTreeSet<String>) -> Vec<String>;
+    /// Select only from requests the current flow already scheduled.
+    fn added_input_recipients(&self, scheduled: &BTreeSet<String>) -> Vec<String> {
+        scheduled.iter().cloned().collect()
+    }
     fn consultation_recipients(
         &self,
         recipient: &str,

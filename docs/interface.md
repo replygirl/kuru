@@ -109,10 +109,22 @@ keeps the draft, caret, paste chips and queue intact. A new review closes
 the preview. See [terminal presentation](configuration.md#terminal-presentation)
 for user files, automatic background detection and limited-color fallbacks.
 
-During a turn, compaction or dream, Enter or F9 moves an ordinary draft into a
-numbered queue above the model controls. Alt+J and Alt+K select the next
-or previous entry. Alt+D discards it. Alt+E puts it before the current
-draft for editing. A command needs an empty draft for take-back.
+Press Enter during a running turn to add text at the next model request.
+F9 queues a separate turn. During other work, including compaction and
+dreaming, both keys queue ordinary text. A plus marks messages waiting to
+join. The mode chooses from parts already about to receive a request.
+Current requests and tools finish normally and the same turn limits apply.
+
+An added message passes the usual pre-turn check. A denial shows its reason
+and returns the original text to your draft while work continues. On a
+rewrite, the model receives the replacement and
+`you · added` shows your original wording. Session history, exact retry and
+export keep additions in order. An addition still waiting when a turn
+finishes starts the next turn ahead of messages queued with F9.
+
+Alt+J and Alt+K select the next or previous entry above the model controls.
+Alt+D discards it. Alt+E puts it before the current draft for editing.
+A command needs an empty draft for take-back.
 The draft and waiting entries share the 128 KiB limit, including the
 newlines needed to restore them. Review prompts take priority over queue keys.
 

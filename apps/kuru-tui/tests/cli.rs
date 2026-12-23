@@ -3082,6 +3082,7 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("fixture-speaker".into()),
+                added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
                     format!("answer-{index:04}:{large_answer}"),

@@ -22,6 +22,8 @@ use serde_json::json;
 
 use crate::{DreamProposal, Event, Harness, ToolOutcome};
 
+mod turn_inputs;
+
 #[derive(Clone, Copy)]
 enum Script {
     Plain,
@@ -29,6 +31,7 @@ enum Script {
     DeliberateRelate,
     SpeakingPeer,
     SpeakingFileWrite,
+    SpeakingHeldShell,
 }
 
 struct ScriptedProvider {
@@ -84,6 +87,11 @@ impl Provider for ScriptedProvider {
                     name: "peer_send".into(),
                     arguments: json!({"to":self.recipient,"message":"consult once"}),
                 }]
+            }
+            Script::SpeakingHeldShell
+                if speak && !self.speaking_call_issued.swap(true, Ordering::SeqCst) =>
+            {
+                vec![turn_inputs::held_tool()]
             }
             Script::SpeakingFileWrite
                 if speak && !self.speaking_call_issued.swap(true, Ordering::SeqCst) =>
@@ -182,6 +190,10 @@ enum FlowChange {
     NoConsultation,
     ForgedContribution,
     OmitContributions,
+    AddFirst,
+    AddLast,
+    AddNobody,
+    AddUnscheduled,
 }
 
 struct AlternateFlow {
@@ -210,6 +222,16 @@ impl FlowPolicy for AlternateFlow {
             FlowChange::NonpendingNext if !pending.is_empty() => vec!["not-pending".into()],
             FlowChange::PausePending => vec![],
             _ => self.base.next_recipients(pending),
+        }
+    }
+
+    fn added_input_recipients(&self, scheduled: &BTreeSet<String>) -> Vec<String> {
+        match self.change {
+            FlowChange::AddFirst => scheduled.first().cloned().into_iter().collect(),
+            FlowChange::AddLast => scheduled.last().cloned().into_iter().collect(),
+            FlowChange::AddNobody => vec![],
+            FlowChange::AddUnscheduled => vec!["unscheduled".into()],
+            _ => self.base.added_input_recipients(scheduled),
         }
     }
 
