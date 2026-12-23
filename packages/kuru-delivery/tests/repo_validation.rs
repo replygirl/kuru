@@ -1722,6 +1722,51 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         assert_eq!(seen.len(), expected);
     }
 
+    // One shared edit can reach hundreds of tests in multiple packages.
+    // Keep the same selected tasks, but never put the long runs together.
+    let large = |call: &str, count: usize| {
+        (0..count)
+            .map(|i| format!("#[test]\nfn sample_{i}() {{ {call}(); }}\n"))
+            .collect::<String>()
+    };
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 199),
+    );
+    repo.write(
+        "packages/kuru-runtime/tests/test.rs",
+        &large("kuru_core::decide", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//apps/kuru-tui:test //packages/kuru-core:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//packages/kuru-core:test",
+            "//apps/kuru-tui:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
@@ -2145,6 +2190,46 @@ fn touched() { check(2); }
     assert_eq!(
         select_for(&before, &after, task, "ok", 0).await,
         [format!("run {task} -- -- real_client touched")]
+    );
+
+    // The client is driven through a terminal, with no Rust reference
+    // to its catalog. Suggestions depend on all entries, even when the
+    // assertion only names an unchanged sibling.
+    let catalog = r#"pub(crate) const MENU: &[(&str, &str)] = &[
+    ("/list", "List all entries"),
+    ("/open", "Open the file"),
+];
+const SEPARATE: &str = "Unrelated command";
+#[test]
+fn before_text() { expect("Open the file"); }
+#[test]
+fn after_text() { expect("Open the item"); }
+#[test]
+fn adjacent() { expect("List all entries"); }
+#[test]
+fn keypress() { send(b"/list"); }
+#[test]
+fn other_label() { expect("Unrelated command"); }
+#[test]
+fn partial() { expect("Open the"); }
+#[test]
+fn touched() { check(3); }
+"#;
+    repo.write(consumer, catalog);
+    let before = tree().await;
+    let updated = catalog.replacen("Open the file", "Open the item", 1);
+    repo.write(consumer, &updated);
+    // Literal hints alone must not shrink an existing full-owner fallback.
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &updated.replace("check(3)", "check(4)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- adjacent after_text before_text keypress touched"
+        )]
     );
 
     // Some tests inspect the source tree as data. A fixture path alone

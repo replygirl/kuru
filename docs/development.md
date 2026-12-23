@@ -60,8 +60,11 @@ Workflow and script edits select repository tooling and delivery tests.
 Each changed Rust package runs all-target Clippy. Rust changes and native
 build inputs also run the selected tests on macOS and Windows in parallel
 with Linux. Even shared tests can encounter host-specific paths and process
-behavior. Each host runs up to four package suites per worker. Larger
-selections distribute the same tasks round-robin across more workers.
+behavior. On each host, a package with at least 200 test names in the
+workspace impact analysis gets a dedicated worker. Full Cargo selections
+use the number of test declarations in the proposed tree as an estimate.
+Other tasks share a worker in groups of up to four. The estimate affects
+scheduling only. The runner still computes the actual filters and fallbacks.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
 The required `ci-gate` checks the plan and every worker on every host.
 
@@ -84,6 +87,14 @@ For CLI subprocess tests, the selector can connect a library call inside
 a match arm such as `FileCommand::ReadBack` to a test or helper using
 `.args(["file", "read-back"])`. This checks the literal leading pair on
 one line. Dynamically built arguments and renamed commands can escape it.
+
+A test that drives the compiled program can also refer to an edited
+catalog through its visible text. Within a package, the selector looks
+for matching double-quoted strings from the expanded declaration,
+including deleted labels and neighboring entries that can change search
+results. It compares whole, unescaped strings of at least five bytes
+containing a space or slash. Constructed strings can escape this check.
+Shared labels can match more than one test.
 
 When filtering a changed package, the selector also retains
 tests that reference both the package root and a Rust source tree. This

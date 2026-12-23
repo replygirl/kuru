@@ -46,6 +46,23 @@ function command_scope(line,    width, token, words) {
         reference("@" token, 0)
     }
 }
+# An integration test may only see the text displayed by the binary.
+# Keep old and new labels from the expanded declaration. All entries
+# can affect the order or number of matches, including unchanged ones.
+function labels(line,    token, keys, i, n) {
+    while (match(line, /"[^"\\]+"/)) {
+        token = substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+        if (length(token) < 5 || token !~ /[ \/]/) continue
+        if (diff) {
+            if (!listed[token, name]++) tables[token] = tables[token] " " name
+        } else if (token in tables) {
+            n = split(tables[token], keys, " ")
+            for (i = 1; i <= n; ++i)
+                if (keys[i] in affected) uses_label[name] = 1
+        }
+    }
+}
 # The sole argument to these adapters is callable. Do not interpret
 # arbitrary bindings such as check(decode) as calls to a function decode.
 function callback(rest,    id) {
@@ -94,6 +111,7 @@ function scan(line, edited,    id, token, rest, receiver) {
             data = 1
         }
     }
+    if (!workspace && (data || (!diff && name in tests)) && index(line, "\"")) labels(line)
     if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
     if (name && edited) mark_edit()
     if (name && !diff) {
@@ -155,6 +173,7 @@ manifest {
         previous[owner, old] = 1
         removed = 0
     }
+    if (!workspace && data) labels(substr($0, 2))
     if (name) mark_edit()
     next
 }
@@ -191,8 +210,8 @@ END {
         }
     }
     # Never replace a full-owner fallback with only source inspections.
-    if (filtered) for (symbol in reads_tree) {
-        if (has_root[symbol] && !(symbol in affected)) {
+    if (filtered) for (symbol in tests) {
+        if ((uses_label[symbol] || (has_root[symbol] && reads_tree[symbol])) && !(symbol in affected)) {
             split(symbol, pair, SUBSEP)
             print pair[2]
         }
