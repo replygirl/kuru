@@ -1670,7 +1670,12 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     ));
     // Only a successful partition publishes receipt evidence under the name
     // the merge accepts; failures publish diagnostics under a name it rejects.
-    assert_eq!(workflow.matches("if: ${{ !cancelled() }}").count(), 1);
+    assert_eq!(
+        workflow
+            .matches("\n        if: ${{ !cancelled() }}")
+            .count(),
+        1
+    );
     assert!(!shards.contains("if: ${{ !cancelled() }}"));
     // A host cancel or the job time limit also ends a stalled partition, so
     // its diagnostics upload runs on cancellation as well as on failure.
@@ -1730,7 +1735,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     // An older successful attempt must not stand in for a partition whose
     // latest attempt failed: the merge runs even after failures, then
     // refuses before any other step unless every partition job succeeded.
-    assert!(merge.starts_with("    if: always()\n    needs: shard\n"));
+    assert!(merge.starts_with("    if: ${{ !cancelled() }}\n    needs: shard\n"));
     let merge_steps = workflow_steps(merge);
     assert!(
         merge_steps[0]
@@ -1779,7 +1784,7 @@ fn windows_on_arm_partitions_are_uninstrumented_behavioral_evidence_with_an_impo
     assert!(install.starts_with(
         "    needs: dolt-windows-arm64\n    if: ${{ inputs.install && !cancelled() && needs.dolt-windows-arm64.result == (inputs.os == 'windows-11-arm' && 'success' || 'skipped') }}\n"
     ));
-    assert!(merge.starts_with("    if: always()\n    needs: shard\n"));
+    assert!(merge.starts_with("    if: ${{ !cancelled() }}\n    needs: shard\n"));
     // The mode follows the label table; the merge and partitions agree on it.
     let mode = "${{ inputs.os == 'windows-11-arm' && 'uninstrumented' || 'instrumented' }}\n";
     assert!(shards.contains(&format!("      KURU_NATIVE_MODE: {mode}")));
@@ -2203,7 +2208,7 @@ fn arm64_memory_suite_runs_as_gated_uninstrumented_partitions() {
             "memory partitions use {forbidden}"
         );
     }
-    assert!(merge.starts_with("    if: always()\n    needs: native-memory\n"));
+    assert!(merge.starts_with("    if: ${{ !cancelled() }}\n    needs: native-memory\n"));
     for required in [
         "    runs-on: ubuntu-latest\n",
         "KURU_COVERAGE_SHARDS_RESULT: ${{ needs.native-memory.result }}",
@@ -2590,6 +2595,26 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains("test \"$(git rev-parse --verify HEAD)\" = \"$GITHUB_SHA\""));
     assert!(pr.contains("test \"$(git rev-parse --verify HEAD^2)\" = \"$HEAD_SHA\""));
     assert!(pr.contains("pr-checks.sh HEAD^1 HEAD"));
+    assert!(pr.contains("os: ${{ fromJSON(needs.plan.outputs.hosts) }}"));
+    assert!(pr.contains("runs-on: ${{ matrix.os }}"));
+    assert!(pr.contains("pr-tests.sh HEAD^1 HEAD \"$task\""));
+    let required = workflow_job(&pr, "ci-gate", "\u{0}");
+    for guard in [
+        "if: ${{ !cancelled() }}",
+        "needs: [plan, checks]",
+        "test \"${{ needs.plan.result }}\" = success",
+        "test \"${{ needs.checks.result }}\" = success",
+    ] {
+        assert!(required.contains(guard), "missing PR guard {guard}");
+    }
+    for (file, name) in [
+        ("ci.yml", "ci-gate"),
+        ("native-tests.yml", "native-gate"),
+        ("quality.yml", "quality-gate"),
+    ] {
+        let workflow = fs::read_to_string(workflows.join(file)).unwrap();
+        assert!(workflow_job(&workflow, name, "\u{0}").contains("if: ${{ !cancelled() }}"));
+    }
     assert!(!pr.contains("github.event.pull_request.base.sha"));
     assert!(!pr.contains("continue-on-error:"));
     assert!(!pr.contains("native-tests.yml"));
