@@ -55,6 +55,10 @@ use crate::{
 
 mod ansi16;
 mod composer;
+mod mentions;
+mod palette;
+use palette::CommandCompletion;
+mod queue;
 mod render;
 #[cfg(test)]
 mod runtime_tests;
@@ -92,14 +96,6 @@ pub struct InstructionPrompt {
     pub display: String,
     pub persistent_allowed: bool,
     pub scroll: u16,
-}
-
-#[derive(Debug, Clone)]
-struct CommandCompletion {
-    original_prefix: String,
-    matches: Vec<String>,
-    selected: usize,
-    rendered: String,
 }
 
 type SavedDraft = (String, usize, composer::PasteChips);
@@ -217,6 +213,16 @@ pub(crate) enum DispatchOutcome {
     Turn(ControlledTurnOutput),
 }
 
+impl DispatchOutcome {
+    fn keeps_queue(&self, session: &str) -> bool {
+        match self {
+            Self::Turn(turn) => turn.output.session == session,
+            Self::Command(_) => true,
+            Self::Session { .. } | Self::Sessions(_) | Self::SessionBoundaries { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeSnapshot {
     pub turns: usize,
@@ -252,8 +258,10 @@ pub struct View {
     pub input: String,
     pub cursor: usize,
     command_completion: Option<CommandCompletion>,
+    mentions: Option<mentions::Picker>,
     command_registry: Arc<commands::Registry>,
     saved_input: Option<SavedDraft>,
+    queue: queue::Queue,
     paste_chips: composer::PasteChips,
     history: composer::SubmittedHistory,
     recall: Option<Recall>,
@@ -542,7 +550,7 @@ impl View {
                 selected,
                 ..
             }) => Some(format!(
-                "reverse search ‘{}’ · {}/{} · enter use esc draft",
+                "reverse search ‘{}’ · {}/{} · ↵ use esc draft",
                 query.chars().take(24).collect::<String>(),
                 usize::from(!choices.is_empty()) + selected,
                 choices.len()
@@ -574,8 +582,10 @@ impl View {
             input: String::new(),
             cursor: 0,
             command_completion: None,
+            mentions: None,
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
+            queue: queue::Queue::default(),
             paste_chips: composer::PasteChips::default(),
             history: composer::SubmittedHistory::default(),
             recall: None,
@@ -701,6 +711,13 @@ impl View {
     }
 
     fn begin_operation(&mut self) {
+        // The rename command is now owned by dispatch. Restore its underlying
+        // draft before any busy edits or queue actions can take place.
+        if let Some((input, cursor, chips)) = self.saved_input.take() {
+            self.input = input;
+            self.cursor = cursor;
+            self.paste_chips = chips;
+        }
         self.busy = true;
         self.preview = None;
         self.calling_tool.clear();
@@ -752,59 +769,6 @@ impl View {
         )
     }
 
-    fn complete_command(&mut self, backwards: bool) {
-        if self.busy || !self.input.starts_with('/') {
-            self.command_completion = None;
-            return;
-        }
-        let token_end = self
-            .input
-            .find(char::is_whitespace)
-            .unwrap_or(self.input.len());
-        if self.cursor > token_end {
-            self.command_completion = None;
-            return;
-        }
-        let completion = self
-            .command_completion
-            .take()
-            .filter(|previous| previous.rendered == self.input);
-        let (original_prefix, matches, selected) = if let Some(previous) = completion {
-            let selected = if backwards {
-                (previous.selected + previous.matches.len() - 1) % previous.matches.len()
-            } else {
-                (previous.selected + 1) % previous.matches.len()
-            };
-            (previous.original_prefix, previous.matches, selected)
-        } else {
-            let prefix = self.input[..self.cursor].to_owned();
-            let matches = self.command_registry.names_matching(&prefix);
-            if matches.is_empty() {
-                return;
-            }
-            let selected = if backwards { matches.len() - 1 } else { 0 };
-            (prefix, matches, selected)
-        };
-        let completed_len = self
-            .input
-            .len()
-            .saturating_sub(token_end)
-            .saturating_add(matches[selected].len());
-        if completed_len > composer::DRAFT_BYTE_LIMIT {
-            self.notify("Draft is at its 128 KiB limit");
-            return;
-        }
-        if !self.edit_range(0, token_end, &matches[selected]) {
-            return;
-        }
-        self.command_completion = Some(CommandCompletion {
-            original_prefix,
-            matches,
-            selected,
-            rendered: self.input.clone(),
-        });
-    }
-
     pub fn apply_runtime(&mut self, runtime: RuntimeSnapshot) {
         self.turns = runtime.turns;
         self.mode = runtime.mode;
@@ -822,6 +786,13 @@ impl View {
         });
         if roster_changed {
             self.relabel_transcript();
+        }
+        if self
+            .command_completion
+            .as_ref()
+            .is_some_and(CommandCompletion::values)
+        {
+            self.refresh_palette();
         }
     }
 
@@ -848,10 +819,10 @@ impl View {
         }
     }
 
-    pub fn options(&self) -> Vec<String> {
-        let options: Vec<String> = match self.picker {
-            Some(Picker::Models) => self.models.iter().map(|m| m.id.clone()).collect(),
-            Some(Picker::Efforts) => {
+    fn picker_choices(&self, picker: Picker) -> Vec<String> {
+        match picker {
+            Picker::Models => self.models.iter().map(|m| m.id.clone()).collect(),
+            Picker::Efforts => {
                 let mut efforts = vec!["default".to_owned()];
                 if let Some(model) = self.models.iter().find(|m| m.id == self.model) {
                     efforts.extend(
@@ -864,20 +835,22 @@ impl View {
                 }
                 efforts
             }
-            Some(Picker::Modes) => ["ifs", "polyvagal", "freudian", "jungian"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            Some(Picker::Sessions) => self.sessions.iter().map(session_picker_label).collect(),
-            Some(Picker::SessionBoundaries) => self
+            Picker::Modes => Mode::ALL.into_iter().map(|mode| mode.to_string()).collect(),
+            Picker::Sessions => self.sessions.iter().map(session_picker_label).collect(),
+            Picker::SessionBoundaries => self
                 .session_boundaries
                 .iter()
                 .map(|boundary| boundary.label.clone())
                 .collect(),
-            None => vec![],
+        }
+    }
+
+    pub fn options(&self) -> Vec<String> {
+        let Some(picker) = self.picker else {
+            return Vec::new();
         };
         let query = self.query.to_lowercase();
-        options
+        self.picker_choices(picker)
             .into_iter()
             .filter(|option| option.to_lowercase().contains(&query))
             .collect()
@@ -1223,6 +1196,7 @@ impl View {
             return None;
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.mentions = None;
             return Some(if self.busy { "/cancel" } else { "/quit" }.into());
         }
         if let Some(prompt) = &mut self.instruction_prompt {
@@ -1268,6 +1242,13 @@ impl View {
                 }
             }
             match key.code {
+                // Review answers and cancellation retain priority. Ordinary
+                // typing is still available, but submission and queue edits
+                // must wait until the pending review has an answer.
+                KeyCode::Enter | KeyCode::F(9) => return None,
+                KeyCode::Char('j' | 'k' | 'd' | 'e') if key.modifiers == KeyModifiers::ALT => {
+                    return None;
+                }
                 KeyCode::Up => {
                     prompt.scroll = prompt.scroll.saturating_sub(1);
                     return None;
@@ -1452,7 +1433,11 @@ impl View {
             self.status = "Session rename cancelled".into();
             return None;
         }
+        if self.mention_key(key) || self.palette_key(key) {
+            return None;
+        }
         if self.permission_prompt.is_none() && self.handle_recall_key(key) {
+            self.command_completion = None;
             return None;
         }
         if self.recall.is_none()
@@ -1528,19 +1513,21 @@ impl View {
             }
             return None;
         }
-        if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            self.command_completion = None;
-        }
         self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
+        let old_cursor = self.cursor;
+        let old_len = self.input.len();
         match key.code {
-            KeyCode::Tab if !self.busy => self.complete_command(false),
-            KeyCode::BackTab if !self.busy => self.complete_command(true),
             KeyCode::F(5) if !self.busy => return Some("/permissions".into()),
             KeyCode::F(6) if self.permission_prompt.is_none() && self.recall.is_none() => {
                 self.select_tool_card();
             }
             KeyCode::F(7) if self.permission_prompt.is_none() && self.recall.is_none() => {
                 self.toggle_tool_card();
+            }
+            KeyCode::F(8)
+                if self.busy && self.permission_prompt.is_none() && self.recall.is_none() =>
+            {
+                return Some("/cancel-read".into());
             }
             KeyCode::F(2) => {
                 self.open_picker(Picker::Models);
@@ -1561,14 +1548,12 @@ impl View {
             {
                 self.insert("\n")
             }
-            KeyCode::Enter if !self.busy => {
-                let text = std::mem::take(&mut self.input);
-                self.cursor = 0;
-                self.paste_chips.clear();
-                self.command_completion = None;
-                if !text.trim().is_empty() {
-                    return Some(text);
-                }
+            KeyCode::Enter => return self.submit_input(),
+            KeyCode::F(9) if self.busy => return self.submit_input(),
+            KeyCode::Char(c @ ('j' | 'k' | 'd' | 'e'))
+                if key.modifiers == KeyModifiers::ALT && self.queue.len() > 0 =>
+            {
+                self.queue_control(c);
             }
             KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if self.paste_chips.toggle_at(&self.input, self.cursor) {
@@ -1638,11 +1623,16 @@ impl View {
             _ => {}
         }
         self.cursor = self.paste_chips.snap_cursor(&self.input, self.cursor);
+        if old_cursor != self.cursor || old_len != self.input.len() {
+            self.refresh_mentions(key, old_cursor);
+            self.refresh_palette();
+        }
         None
     }
 
     pub fn paste(&mut self, text: &str) {
         self.command_completion = None;
+        self.mentions = None;
         if self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
@@ -1662,14 +1652,15 @@ impl View {
                 self.notify("Leave prompt search before pasting");
                 return;
             }
-            if self.input.len().saturating_add(text.len()) > composer::DRAFT_BYTE_LIMIT {
-                self.notify("Paste exceeds the 128 KiB draft limit · nothing inserted");
+            if !self.queue.fits(self.input.len().saturating_add(text.len())) {
+                self.notify("Paste exceeds the 128 KiB draft limit including queued text · nothing inserted");
                 return;
             }
             self.recall = None;
             self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
             let start = self.cursor;
             if self.edit_range(start, start, text) {
+                self.refresh_palette();
                 let large =
                     text.len() >= 512 || text.bytes().filter(|byte| *byte == b'\n').count() >= 3;
                 if large && !self.paste_chips.add_paste(start, text) {
@@ -1680,10 +1671,10 @@ impl View {
     }
 
     fn insert(&mut self, text: &str) {
-        if self.input.len().saturating_add(text.len()) <= composer::DRAFT_BYTE_LIMIT {
+        if self.queue.fits(self.input.len().saturating_add(text.len())) {
             let _ = self.edit_range(self.cursor, self.cursor, text);
         } else {
-            self.notify("Draft is at its 128 KiB limit");
+            self.notify("Draft and queue are at the 128 KiB limit");
         }
     }
 
@@ -2327,6 +2318,7 @@ impl WakeSource {
 #[derive(Debug)]
 enum Wake {
     Terminal(Option<io::Result<TerminalEvent>>),
+    Queued(String),
     Completion(Option<(u64, Result<DispatchOutcome>)>),
     Activity(Result<Event, broadcast::error::RecvError>),
     Progress(Result<(), watch::error::RecvError>),
@@ -2449,6 +2441,7 @@ enum PublicReadKind {
 }
 
 enum LoopWake {
+    Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
     Instruction(Option<InstructionReviewRequest>),
     Context(Result<(), watch::error::RecvError>),
@@ -2768,6 +2761,9 @@ async fn apply_completion(
         !view.focused && matches!(&message, Ok(DispatchOutcome::Turn(result)) if !result.reused);
 
     let activity = drain_activity(events, view, ACTIVITY_DRAIN_CAP);
+    let mut can_continue = message
+        .as_ref()
+        .is_ok_and(|result| result.keeps_queue(&view.session));
     let notices = {
         let mut harness = harness.lock().await;
         let recovery = harness.reconcile_compaction_notices().await;
@@ -2776,6 +2772,7 @@ async fn apply_completion(
         // the same terminal card state as the ordinary next dirty frame.
         view.refresh_tool_cards(harness.tool_card_feed().snapshot_for_session(&view.session));
         if let Err(error) = recovery {
+            can_continue = false;
             view.transcript.push((
                 "error".into(),
                 format!("Compaction checkpoint recovery remains unresolved: {error:#}"),
@@ -2891,13 +2888,11 @@ async fn apply_completion(
     if !notices.is_empty() {
         present_settled_compactions(events, view, notices);
     }
-    if let Some((input, cursor, chips)) = view.saved_input.take() {
-        view.input = input;
-        view.cursor = cursor;
-        view.paste_chips = chips;
-    }
     view.apply_runtime(project_runtime(harness).await);
     view.usage = Some(harness.lock().await.session_usage().await?);
+    if !can_continue {
+        view.withdraw_queue();
+    }
     view.settle();
     Ok(CompletionState::Settled {
         quit: false,
@@ -3012,7 +3007,9 @@ where
     let mut progress = harness.subscribe_progress();
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
+    let tool_read_control = harness.tool_read_control();
     let diff_reader = harness.file_checkpoint_diff_reader();
+    let mut scanner = mentions::Scanner::new(harness.mention_source());
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
     let mut diff_tag: Option<tool_cards::DiffResult> = None;
     let mut public_read: Option<JoinHandle<PublicRead>> = None;
@@ -3028,6 +3025,7 @@ where
     let mut instruction_rx: Option<mpsc::Receiver<InstructionReviewRequest>> = None;
     let mut pending_instruction: Option<InstructionReviewRequest> = None;
     let mut quit_pending = false;
+    let mut closing_notice = None;
     let mut generation = 0u64;
     let mut preview_fence = PreviewFence::default();
     let started = Instant::now();
@@ -3046,6 +3044,7 @@ where
             cancel_stale_public_read(&mut public_read, &mut public_read_tag,
                 &view.session, &public_source.view, view.transcript_navigation.epoch).await;
             if dirty {
+                scanner.update(&view);
                 view.refresh_tool_cards(tool_feed.snapshot_for_session(&view.session));
                 view.completion_metadata.retain(|id, _| view.transcript.items.iter().any(|item| &item.id == id));
                 while !view.busy && diff_job.is_none()
@@ -3118,7 +3117,11 @@ where
                 }
             }
 
-            let wake = tokio::select! {
+            // After settlement, the next queued entry precedes any fresh
+            // terminal input. Both paths use the submission block below.
+            let wake = if let Some(text) = view.next_queued_input() {
+                LoopWake::Regular(Wake::Queued(text))
+            } else { tokio::select! {
                 request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
                 request = async { instruction_rx.as_mut().expect("guarded instruction receiver").recv().await }, if instruction_rx.is_some() => LoopWake::Instruction(request),
                 update = context.changed(), if context_open => LoopWake::Context(update),
@@ -3126,6 +3129,7 @@ where
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
                 page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
                 diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
+                names = scanner.next() => LoopWake::Mention(names),
                 wake = next_wake_with_progress(
                     &scheduler,
                     &mut input,
@@ -3140,7 +3144,7 @@ where
                     progress_open,
                     animation_at,
                 ) => LoopWake::Regular(wake),
-            };
+            }};
 
             let wake = match wake {
                 LoopWake::Approval(Some(request)) => {
@@ -3200,6 +3204,11 @@ where
                     }
                     continue;
                 }
+                LoopWake::Mention(result) => {
+                    view.accept_names(result);
+                    dirty = true;
+                    continue;
+                }
                 LoopWake::ToolDiff(result) => {
                     diff_job = None;
                     let unavailable = diff_tag.take();
@@ -3217,225 +3226,17 @@ where
                 LoopWake::Regular(wake) => wake,
             };
 
-            match wake {
+            let command = match wake {
+                Wake::Queued(command) => {
+                    dirty = true;
+                    Some(command)
+                }
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
+                    if quit_pending { continue; }
                     let (redraw, command) = view.terminal_event(event);
                     dirty |= redraw;
-                    if let Some(command) = command {
-                        let registered = commands::parse(&command);
-                        let custom_prompt = view
-                            .command_registry
-                            .custom(&command)
-                            .map(|(entry, args)| commands::expand_custom(entry, args));
-                        let command_id = registered.map(|request| request.id);
-                        let no_args = registered.is_some_and(|request| request.args.is_empty());
-                        if let Some(answer) = match command.as_str() {
-                            "/instruction-once" => Some(InstructionReviewAnswer::Once),
-                            "/instruction-persist" => Some(InstructionReviewAnswer::Persist),
-                            "/instruction-deny" => Some(InstructionReviewAnswer::Deny),
-                            _ => None,
-                        } {
-                            if let Some(request) = pending_instruction.take() {
-                                let _ = request.reply.send(answer);
-                                view.instruction_prompt = None;
-                                dirty = true;
-                            }
-                        } else if let Some(answer) = match command.as_str() {
-                            "/approval-once" => Some(ApprovalAnswer::Once),
-                            "/approval-session" => Some(ApprovalAnswer::Session),
-                            "/approval-always" => Some(ApprovalAnswer::Always),
-                            "/approval-deny" => Some(ApprovalAnswer::Deny),
-                            _ => None,
-                        } {
-                            if let Some(request) = pending_approval.take() {
-                                let _ = request.reply.send(answer);
-                                view.permission_prompt = None;
-                                dirty = true;
-                            }
-                        } else if command_id == Some(CommandId::Permissions) && no_args && !view.busy {
-                            open_permission_inspector(&permission_service, &mut view)?;
-                            dirty = true;
-                        } else if command == "/permissions-revoke" && !view.busy {
-                            revoke_selected_permission(&permission_service, &mut view)?;
-                            dirty = true;
-                        } else if command == "/cancel" {
-                            // The worker may be awaiting this exact oneshot. Close
-                            // both ends before waiting for its cancelled result.
-                            pending_approval = None;
-                            approval_rx = None;
-                            view.permission_prompt = None;
-                            pending_instruction = None;
-                            instruction_rx = None;
-                            view.instruction_prompt = None;
-                            view.preview = None;
-                            view.calling_tool.clear();
-                            preview_fence.clear();
-                            preview_paint.clear();
-                            activity_open = activity_still_open(
-                                activity_open,
-                                cancel_operation(
-                                    &mut rx,
-                                    &mut events,
-                                    &mut view,
-                                    &harness,
-                                    &mut job,
-                                    &mut cancellation,
-                                    &mut generation,
-                                    &mut quit_pending,
-                                )
-                                .await?,
-                            );
-                            dirty = true;
-                        } else if command_id == Some(CommandId::Quit) && no_args {
-                            pending_approval = None;
-                            approval_rx = None;
-                            view.permission_prompt = None;
-                            pending_instruction = None;
-                            instruction_rx = None;
-                            view.instruction_prompt = None;
-                            view.preview = None;
-                            view.calling_tool.clear();
-                            preview_fence.clear();
-                            preview_paint.clear();
-                            if let Some(cancellation) = cancellation.take() {
-                                cancellation.cancel();
-                            }
-                            if let Some(job) = job.take() {
-                                let _ = job.await;
-                            }
-                            view.begin_operation();
-                            view.part_activity.clear();
-                            view.routes.clear();
-                            if let Some(read) = public_read.take() { read.abort(); let _ = read.await; }
-                            public_read_tag = None;
-                            view.status = "Closing session".into();
-                            quit_pending = true;
-                            generation = generation.wrapping_add(1);
-                            preview_fence.clear();
-                            let harness = harness.clone();
-                            let tx = tx.clone();
-                            job = Some(tokio::spawn(async move {
-                                let result = harness
-                                    .lock()
-                                    .await
-                                    .shutdown(true)
-                                    .await
-                                    .map(|()| DispatchOutcome::Command(String::new()));
-                                let _ = tx.send((generation, result)).await;
-                            }));
-                        } else if command_id == Some(CommandId::Help) && no_args {
-                            view.transcript.push(("help".into(), view.command_registry.help_text()));
-                            view.show_scene = false;
-                        } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
-                            view.clear_visible_conversation();
-                        } else if command_id == Some(CommandId::Status) && no_args && !view.busy {
-                            view.transcript.push(("status".into(), view.current_session_status()));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if command_id == Some(CommandId::Config) && no_args && !view.busy {
-                            view.transcript.push(("config".into(), format_config_inspection(&view)));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if !no_args
-                            && matches!(
-                                command_id,
-                                Some(
-                                    CommandId::Clear
-                                        | CommandId::Config
-                                        | CommandId::Help
-                                        | CommandId::Permissions
-                                        | CommandId::Quit
-                                        | CommandId::Status
-                                )
-                            )
-                            && !view.busy
-                        {
-                            view.transcript.push((
-                                "kuru".into(),
-                                format!(
-                                    "{} takes no arguments",
-                                    command.split_whitespace().next().unwrap_or("command")
-                                ),
-                            ));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if command.starts_with('/') && command_id.is_none() && custom_prompt.is_none() && !view.busy {
-                            view.transcript.push(("kuru".into(), "Unknown command; use /help".into()));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if !view.busy {
-                            if command_id == Some(CommandId::Model) && no_args {
-                                view.open_picker(Picker::Models);
-                                continue;
-                            }
-                            if command_id == Some(CommandId::Effort) && no_args {
-                                view.open_picker(Picker::Efforts);
-                                continue;
-                            }
-                            if command_id == Some(CommandId::Mode) && no_args {
-                                view.open_picker(Picker::Modes);
-                                continue;
-                            }
-                            if !command.starts_with('/') || custom_prompt.is_some() {
-                                let submitted_session = view.session.clone();
-                                view.record_submitted_prompt(&submitted_session, &command);
-                                view.transcript.push(("user".into(), command.clone()));
-                                view.show_scene = false;
-                                view.scroll = 0;
-                                view.transcript_navigation.follow();
-                            }
-                            view.begin_operation();
-                            view.status = if command.starts_with('/') && custom_prompt.is_none() {
-                                "Updating session"
-                            } else {
-                                "Listening to the parts"
-                            }
-                            .into();
-                            view.part_activity.clear();
-                            view.routes.clear();
-                            generation = generation.wrapping_add(1);
-                            let turn_id = (!command.starts_with('/') || custom_prompt.is_some())
-                                .then(|| uuid::Uuid::new_v4().to_string());
-                            view.active_operation_id = turn_id.clone();
-                            view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
-                            if let Some(turn) = &turn_id {
-                                view.transcript.bind_user(&view.session, turn, &public_source.view);
-                            }
-                            if turn_id.is_some() {
-                                view.request_context = None;
-                                view.facing_context = None;
-                            }
-                            preview_fence.start(generation, turn_id.clone());
-                            preview_paint.clear();
-                            let harness = harness.clone();
-                            let tx = tx.clone();
-                            let models = view.models.clone();
-                            let command_registry = view.command_registry.clone();
-                            let operation_cancellation = CancellationToken::new();
-                            cancellation = Some(operation_cancellation.clone());
-                            let (approval_tx, receiver) = mpsc::channel(1);
-                            approval_rx = Some(receiver);
-                            let (instruction_tx, receiver) = mpsc::channel(1);
-                            instruction_rx = Some(receiver);
-                            job = Some(tokio::spawn(async move {
-                                let result = dispatch_controlled(
-                                    &mut *harness.lock().await,
-                                    &models,
-                                    &command,
-                                    &command_registry,
-                                    &operation_cancellation,
-                                    turn_id.as_deref(),
-                                    DispatchReviews {
-                                        permission: Some(ApprovalSender::new(approval_tx)),
-                                        instructions: Some(InstructionReviewSender::new(instruction_tx)),
-                                    },
-                                )
-                                .await;
-                                let _ = tx.send((generation, result)).await;
-                            }));
-                        }
-                    }
+                    command
                 }
                 Wake::Terminal(Some(Err(error))) => {
                     scheduler.served(WakeSource::Terminal);
@@ -3478,6 +3279,9 @@ where
                             activity_closed,
                         } => {
                             activity_open = activity_still_open(activity_open, activity_closed);
+                            if let Some(message) = closing_notice.take() {
+                                view.notify(message);
+                            }
                             let size = terminal.size()?;
                             render::clamp_scroll(&mut view, size.into());
                             terminal_signals.present(
@@ -3497,6 +3301,7 @@ where
                             dirty = true;
                         }
                     }
+                    continue;
                 }
                 Wake::Completion(None) => {
                     scheduler.served(WakeSource::Completion);
@@ -3504,6 +3309,7 @@ where
                     if job.is_some() {
                         anyhow::bail!("TUI dispatch completion channel closed");
                     }
+                    continue;
                 }
                 Wake::Activity(Ok(event)) => {
                     scheduler.served(WakeSource::Activity);
@@ -3511,16 +3317,19 @@ where
                     view.event(event);
                     if settled_tool { refresh_permission_state(&permission_service, &mut view)?; }
                     dirty = true;
+                    continue;
                 }
                 Wake::Activity(Err(broadcast::error::RecvError::Lagged(count))) => {
                     scheduler.served(WakeSource::Activity);
                     view.activity
                         .push(format!("{count} activity events omitted"));
                     dirty = true;
+                    continue;
                 }
                 Wake::Activity(Err(broadcast::error::RecvError::Closed)) => {
                     scheduler.served(WakeSource::Activity);
                     activity_open = false;
+                    continue;
                 }
                 Wake::Progress(Ok(())) => {
                     scheduler.served(WakeSource::Progress);
@@ -3532,10 +3341,12 @@ where
                         view.preview = Some(snapshot);
                         preview_paint.mark();
                     }
+                    continue;
                 }
                 Wake::Progress(Err(_)) => {
                     scheduler.served(WakeSource::Progress);
                     progress_open = false;
+                    continue;
                 }
                 Wake::Animation => {
                     scheduler.served(WakeSource::Animation);
@@ -3547,6 +3358,251 @@ where
                         Duration::from_millis(100)
                     };
                     animation_at = TokioInstant::now() + delay;
+                    continue;
+                }
+            };
+
+            if let Some(command) = command {
+                let registered = commands::parse(&command);
+                let custom_prompt = view
+                    .command_registry
+                    .custom(&command)
+                    .map(|(entry, args)| commands::expand_custom(entry, args));
+                let command_id = registered.map(|request| request.id);
+                let no_args = registered.is_some_and(|request| request.args.is_empty());
+                if let Some(answer) = match command.as_str() {
+                    "/instruction-once" => Some(InstructionReviewAnswer::Once),
+                    "/instruction-persist" => Some(InstructionReviewAnswer::Persist),
+                    "/instruction-deny" => Some(InstructionReviewAnswer::Deny),
+                    _ => None,
+                } {
+                    if let Some(request) = pending_instruction.take() {
+                        let _ = request.reply.send(answer);
+                        view.instruction_prompt = None;
+                        dirty = true;
+                    }
+                } else if let Some(answer) = match command.as_str() {
+                    "/approval-once" => Some(ApprovalAnswer::Once),
+                    "/approval-session" => Some(ApprovalAnswer::Session),
+                    "/approval-always" => Some(ApprovalAnswer::Always),
+                    "/approval-deny" => Some(ApprovalAnswer::Deny),
+                    _ => None,
+                } {
+                    if let Some(request) = pending_approval.take() {
+                        let _ = request.reply.send(answer);
+                        view.permission_prompt = None;
+                        dirty = true;
+                    }
+                } else if command_id == Some(CommandId::Permissions) && no_args && !view.busy {
+                    open_permission_inspector(&permission_service, &mut view)?;
+                    dirty = true;
+                } else if command == "/permissions-revoke" && !view.busy {
+                    revoke_selected_permission(&permission_service, &mut view)?;
+                    dirty = true;
+                } else if command == "/cancel-read" && view.busy {
+                    let stopped = view.selected_tool_card.as_deref()
+                        .is_some_and(|id| tool_read_control.cancel(id));
+                    view.notify(if stopped {
+                        "Cancellation requested for the selected read"
+                    } else {
+                        "Select a running parallel read with F6"
+                    });
+                    dirty = true;
+                } else if command == "/cancel" {
+                    // The worker may be awaiting this exact oneshot. Close
+                    // both ends before waiting for its cancelled result.
+                    pending_approval = None;
+                    approval_rx = None;
+                    view.permission_prompt = None;
+                    pending_instruction = None;
+                    instruction_rx = None;
+                    view.instruction_prompt = None;
+                    view.preview = None;
+                    view.calling_tool.clear();
+                    preview_fence.clear();
+                    preview_paint.clear();
+                    activity_open = activity_still_open(
+                        activity_open,
+                        cancel_operation(
+                            &mut rx,
+                            &mut events,
+                            &mut view,
+                            &harness,
+                            &mut job,
+                            &mut cancellation,
+                            &mut generation,
+                            &mut quit_pending,
+                        )
+                        .await?,
+                    );
+                    // A cancellation can race a successful completion. The
+                    // user's stop still applies to every waiting entry.
+                    view.withdraw_queue();
+                    dirty = true;
+                } else if command_id == Some(CommandId::Quit) && no_args {
+                    closing_notice = match std::mem::take(&mut view.queue).len() {
+                        0 => None,
+                        1 => Some("Closing session · 1 queued entry not sent".to_owned()),
+                        count => Some(format!("Closing session · {count} queued entries not sent")),
+                    };
+                    pending_approval = None;
+                    approval_rx = None;
+                    view.permission_prompt = None;
+                    pending_instruction = None;
+                    instruction_rx = None;
+                    view.instruction_prompt = None;
+                    view.preview = None;
+                    view.calling_tool.clear();
+                    preview_fence.clear();
+                    preview_paint.clear();
+                    if let Some(cancellation) = cancellation.take() {
+                        cancellation.cancel();
+                    }
+                    if let Some(job) = job.take() {
+                        let _ = job.await;
+                    }
+                    view.begin_operation();
+                    view.part_activity.clear();
+                    view.routes.clear();
+                    if let Some(read) = public_read.take() { read.abort(); let _ = read.await; }
+                    public_read_tag = None;
+                    view.status = closing_notice.clone().unwrap_or_else(|| "Closing session".into());
+                    view.active_operation_id = None;
+                    quit_pending = true;
+                    generation = generation.wrapping_add(1);
+                    preview_fence.clear();
+                    let harness = harness.clone();
+                    let tx = tx.clone();
+                    job = Some(tokio::spawn(async move {
+                        let result = harness
+                            .lock()
+                            .await
+                            .shutdown(true)
+                            .await
+                            .map(|()| DispatchOutcome::Command(String::new()));
+                        let _ = tx.send((generation, result)).await;
+                    }));
+                } else if command_id == Some(CommandId::Help) && no_args {
+                    view.transcript.push(("help".into(), view.command_registry.help_text()));
+                    view.show_scene = false;
+                } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
+                    view.clear_visible_conversation();
+                } else if command_id == Some(CommandId::Status) && no_args {
+                    view.transcript.push(("status".into(), view.current_session_status()));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if command_id == Some(CommandId::Config) && no_args {
+                    view.transcript.push(("config".into(), format_config_inspection(&view)));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if view.busy && command_id == Some(CommandId::Cost) && no_args {
+                    let usage = view.usage.as_ref().map(format_session_usage)
+                        .unwrap_or_else(|| "Usage unavailable".into());
+                    view.transcript.push(("kuru".into(), format!("Last settled usage\n{usage}")));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if view.busy && command_id == Some(CommandId::Parts) && no_args {
+                    let roster = view.parts.iter().map(|(id, name)| format!("{name} · {id}")).collect::<Vec<_>>().join("\n");
+                    view.transcript.push(("kuru".into(), format!("Active roster\n{roster}")));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if !no_args
+                    && matches!(
+                        command_id,
+                        Some(
+                            CommandId::Clear
+                                | CommandId::Config
+                                | CommandId::Help
+                                | CommandId::Permissions
+                                | CommandId::Quit
+                                | CommandId::Status
+                        )
+                    )
+                    && !view.busy
+                {
+                    view.transcript.push((
+                        "kuru".into(),
+                        format!(
+                            "{} takes no arguments",
+                            command.split_whitespace().next().unwrap_or("command")
+                        ),
+                    ));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if command.starts_with('/') && command_id.is_none() && custom_prompt.is_none() && !view.busy {
+                    view.transcript.push(("kuru".into(), "Unknown command; use /help".into()));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if !view.busy {
+                    if command_id == Some(CommandId::Model) && no_args {
+                        view.open_picker(Picker::Models);
+                        continue;
+                    }
+                    if command_id == Some(CommandId::Effort) && no_args {
+                        view.open_picker(Picker::Efforts);
+                        continue;
+                    }
+                    if command_id == Some(CommandId::Mode) && no_args {
+                        view.open_picker(Picker::Modes);
+                        continue;
+                    }
+                    if !command.starts_with('/') || custom_prompt.is_some() {
+                        let submitted_session = view.session.clone();
+                        view.record_submitted_prompt(&submitted_session, &command);
+                        view.transcript.push(("user".into(), command.clone()));
+                        view.show_scene = false;
+                        view.scroll = 0;
+                        view.transcript_navigation.follow();
+                    }
+                    view.begin_operation();
+                    view.status = if command.starts_with('/') && custom_prompt.is_none() {
+                        "Updating session"
+                    } else {
+                        "Listening to the parts"
+                    }
+                    .into();
+                    view.part_activity.clear();
+                    view.routes.clear();
+                    generation = generation.wrapping_add(1);
+                    let turn_id = (!command.starts_with('/') || custom_prompt.is_some())
+                        .then(|| uuid::Uuid::new_v4().to_string());
+                    view.active_operation_id = turn_id.clone();
+                    view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
+                    if let Some(turn) = &turn_id {
+                        view.transcript.bind_user(&view.session, turn, &public_source.view);
+                    }
+                    if turn_id.is_some() {
+                        view.request_context = None;
+                        view.facing_context = None;
+                    }
+                    preview_fence.start(generation, turn_id.clone());
+                    preview_paint.clear();
+                    let harness = harness.clone();
+                    let tx = tx.clone();
+                    let models = view.models.clone();
+                    let command_registry = view.command_registry.clone();
+                    let operation_cancellation = CancellationToken::new();
+                    cancellation = Some(operation_cancellation.clone());
+                    let (approval_tx, receiver) = mpsc::channel(1);
+                    approval_rx = Some(receiver);
+                    let (instruction_tx, receiver) = mpsc::channel(1);
+                    instruction_rx = Some(receiver);
+                    job = Some(tokio::spawn(async move {
+                        let result = dispatch_controlled(
+                            &mut *harness.lock().await,
+                            &models,
+                            &command,
+                            &command_registry,
+                            &operation_cancellation,
+                            turn_id.as_deref(),
+                            DispatchReviews {
+                                permission: Some(ApprovalSender::new(approval_tx)),
+                                instructions: Some(InstructionReviewSender::new(instruction_tx)),
+                            },
+                        )
+                        .await;
+                        let _ = tx.send((generation, result)).await;
+                    }));
                 }
             }
         }
@@ -3561,6 +3617,7 @@ where
         read.abort();
         let _ = read.await;
     }
+    scanner.finish().await;
     if let Some(job) = diff_job.take() {
         let _ = job.await;
     }
@@ -4684,6 +4741,137 @@ mod tests {
         )
     }
 
+    #[test]
+    fn queue_requires_settlement_in_the_same_session_and_stops_at_pickers() {
+        let view = fixture();
+        let limited = DispatchOutcome::Turn(ControlledTurnOutput {
+            output: TurnOutput {
+                session: view.session.clone(),
+                speaker: "part".into(),
+                text: "limited".into(),
+                relationship: None,
+                input_tokens: 1,
+                output_tokens: 1,
+                limited: true,
+                limit_reasons: Some(vec![kuru_runtime::TurnLimitReason::PeerRounds]),
+                response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
+                events: vec![],
+            },
+            reused: false,
+        });
+        assert!(limited.keeps_queue(&view.session));
+        assert!(!limited.keeps_queue("another-session"));
+        assert!(DispatchOutcome::Command("saved".into()).keeps_queue(&view.session));
+        for boundary in [
+            DispatchOutcome::Sessions(vec![]),
+            DispatchOutcome::SessionBoundaries {
+                session_id: view.session.clone(),
+                boundaries: vec![],
+                next: None,
+            },
+            DispatchOutcome::Session {
+                initial: Box::new(InitialViewData {
+                    session: "different".into(),
+                    project: view.project.clone(),
+                    transcript: Transcript::default(),
+                    motion: false,
+                    runtime: runtime_snapshot(),
+                    usage: None,
+                }),
+                notice: "new session".into(),
+            },
+        ] {
+            assert!(!boundary.keeps_queue(&view.session));
+        }
+    }
+
+    #[test]
+    fn queue_controls_preserve_live_drafts_and_recover_commands_separately() {
+        let mut view = fixture();
+        view.begin_operation();
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        for command in ["/help", "/status", "/parts", "/cost", "/config", "/quit"] {
+            view.insert(command);
+            assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some(command));
+        }
+        for command in ["/new", "/sessions", "/model", "/unknown"] {
+            view.insert(command);
+            view.notice = None;
+            assert_eq!(view.key(key(KeyCode::Enter)), None);
+            assert!(view.notice.is_some());
+            assert_eq!(view.input, command);
+            view.input.clear();
+            view.cursor = 0;
+        }
+        assert_eq!(view.queue.len(), 0);
+        let paste = "first\nsecond\nthird\n猫";
+        for text in [paste, "drop this", "next", "/model later"] {
+            view.paste(text);
+            assert_eq!(view.key(key(KeyCode::F(9))), None);
+        }
+        assert!(view.next_queued_input().is_none());
+        view.paste(paste);
+        view.key(alt('e'));
+        assert_eq!(view.queue.len(), 4);
+        assert!(view.notice.as_deref().unwrap().contains("Empty the draft"));
+        view.key(alt('k'));
+        view.key(alt('k'));
+        view.key(alt('d'));
+        assert_eq!(view.queue.selected(), Some((1, "next")));
+        view.key(alt('j'));
+        view.key(alt('j'));
+        assert_eq!(view.queue.selected(), Some((0, paste)));
+        view.withdraw_queue();
+        assert_eq!(
+            view.transcript.last().unwrap().1,
+            "Withdrawn commands (not run)\n/model later"
+        );
+        assert_eq!(view.input, format!("{paste}\nnext\n{paste}"));
+        assert_eq!(&view.input[view.cursor..], format!("\n{paste}"));
+        let (visible, _) = view.paste_chips.project(&view.input, view.cursor);
+        assert_eq!(visible.matches("[paste").count(), 2);
+        assert!(visible.contains("\nnext\n"));
+        assert_eq!(view.queue.len(), 0);
+    }
+
+    #[test]
+    fn queue_drain_leaves_cursor_and_pastes_untouched_and_reserves_room_for_return() {
+        let mut view = fixture();
+        view.begin_operation();
+        let large = "a".repeat(composer::DRAFT_BYTE_LIMIT - 5);
+        view.paste(&large);
+        view.submit_input();
+        view.insert("live");
+        view.paste("x");
+        view.insert("z");
+        assert_eq!(view.input, "live");
+        view.withdraw_queue();
+        assert_eq!(view.input, format!("{large}\nlive"));
+        assert_eq!(view.input.len(), composer::DRAFT_BYTE_LIMIT);
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.len(), 1);
+        view.insert("!");
+        assert!(view.input.is_empty());
+        view.busy = false;
+        assert_eq!(view.next_queued_input(), Some(format!("{large}\nlive")));
+        view.begin_operation();
+        for text in ["original", "/mode ifs", "next"] {
+            view.insert(text);
+            view.submit_input();
+        }
+        view.paste("a\nb\nc\nd");
+        view.insert("draft");
+        view.key(key(KeyCode::Left));
+        let original = view.paste_chips.project(&view.input, view.cursor);
+        view.busy = false;
+        for text in ["original", "/mode ifs", "next"] {
+            assert_eq!(view.next_queued_input().as_deref(), Some(text));
+            assert_eq!(view.paste_chips.project(&view.input, view.cursor), original);
+        }
+        assert!(view.next_queued_input().is_none());
+        assert_eq!(&view.input[view.cursor..], "t");
+    }
+
     fn card_fixture(id: &str, ordinal: u64) -> Arc<kuru_runtime::ToolCard> {
         Arc::new(kuru_runtime::ToolCard {
             id: id.into(),
@@ -4935,6 +5123,14 @@ mod tests {
                 (ToolCardState::Settled(ToolOutcome::Error), "Failed"),
                 (ToolCardState::Settled(ToolOutcome::Denied), "Denied"),
                 (ToolCardState::Settled(ToolOutcome::Cancelled), "Cancelled"),
+                (
+                    ToolCardState::Settled(ToolOutcome::NotStarted),
+                    "Not started",
+                ),
+                (
+                    ToolCardState::Settled(ToolOutcome::Unknown),
+                    "Outcome unknown",
+                ),
                 (ToolCardState::Interrupted, "Interrupted"),
             ] {
                 let mut view = fixture();
@@ -4978,10 +5174,10 @@ mod tests {
                         "missing {text:?} at {width}: {screen}"
                     );
                 }
-                let missing = if state == ToolCardState::Pending {
-                    "Settled result not available yet"
-                } else {
-                    "No settled output available"
+                let missing = match state {
+                    ToolCardState::Pending => "Settled result not available yet",
+                    ToolCardState::Settled(ToolOutcome::Unknown) => "Check effects before retrying",
+                    _ => "No settled output available",
                 };
                 assert!(screen.contains(missing), "{screen}");
                 assert!(!screen.contains('\u{1b}') && !screen.contains('\u{7}'));
@@ -5108,6 +5304,115 @@ mod tests {
         assert_eq!(view.key(key(KeyCode::Esc)), None);
         assert_eq!(view.input, "retained draft");
         assert_eq!(view.cursor, view.input.len());
+    }
+
+    #[test]
+    fn palette_uses_the_local_picker_values_and_replaces_only_the_active_argument() {
+        for (draft, filled) in [
+            ("/mode   ju", "/mode   jungian"),
+            ("/model d", "/model demo"),
+            ("/effort h", "/effort high"),
+            ("/focus au", "/focus auto"),
+        ] {
+            let mut view = fixture();
+            view.paste(&format!("{draft}zzz  猫 after"));
+            view.cursor = draft.len();
+            view.refresh_palette();
+            let before = view.input.clone();
+            assert_eq!(view.key(key(KeyCode::Down)), None);
+            assert_eq!(view.input, before);
+            assert_eq!(view.key(key(KeyCode::Enter)), None);
+            assert_eq!(view.input, format!("{filled}  猫 after"));
+            assert_eq!(view.cursor, filled.len());
+            assert_eq!(view.key(key(KeyCode::Esc)), None);
+            assert!(view.palette().is_none());
+            assert_eq!(view.input, format!("{filled}  猫 after"));
+        }
+        let mut view = fixture();
+        view.paste("/memory ");
+        let part = view.parts[0].0.clone();
+        assert_eq!(view.key(key(KeyCode::Tab)), None);
+        assert_eq!(view.input, format!("/memory {part}"));
+        assert_eq!(
+            view.key(key(KeyCode::Enter)),
+            Some(format!("/memory {part}"))
+        );
+        view.paste("/mode unlisted");
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/mode unlisted")
+        );
+    }
+
+    #[test]
+    fn palette_requires_deliberate_selection_and_keeps_other_surfaces_in_charge() {
+        let mut view = fixture();
+        view.paste("/mo");
+        view.key(key(KeyCode::Down));
+        assert_eq!(view.input, "/mo");
+        view.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/model"));
+        view.paste("/undo-d");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/undo-dream");
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/undo-dream")
+        );
+        view.paste("/qu");
+        view.key(key(KeyCode::Down));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/quit"));
+        view.paste("/expo");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/export ");
+        assert_eq!(view.palette().unwrap().hint, "PATH");
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/export "));
+        view.record_submitted_prompt("plain-session", "/sta");
+        view.key(key(KeyCode::Up));
+        assert_eq!(view.input, "/sta");
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Char('t')));
+        assert!(view.palette().is_some());
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/status"));
+    }
+
+    #[test]
+    fn palette_scrolls_every_command_in_monochrome_and_obeys_the_shared_draft_limit() {
+        let mut view = fixture();
+        view.theme = Theme::new(&UiConfig::default(), ColorDepth::None);
+        view.busy = true;
+        view.paste("/");
+        for command in commands::BUILT_INS {
+            view.key(key(KeyCode::Down));
+            let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+            terminal.draw(|frame| draw(frame, &view)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen = buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            let policy = match view.command_registry.while_busy(command.name) {
+                commands::BusyAction::Now => "now",
+                commands::BusyAction::Queue => "queue",
+                commands::BusyAction::Refuse(_) => "refused",
+            };
+            assert!(
+                screen.contains(&format!("› {policy} {}", command.name)),
+                "{screen}"
+            );
+            assert_eq!(view.input, "/");
+        }
+        view.key(key(KeyCode::Esc));
+        view.key(key(KeyCode::Backspace));
+        view.paste(&"a".repeat(composer::DRAFT_BYTE_LIMIT - 5));
+        view.key(key(KeyCode::Enter));
+        view.paste("/qu");
+        assert_eq!(view.key(key(KeyCode::Tab)), None);
+        assert_eq!(view.input, "/qu");
+        assert_eq!(view.queue.len(), 1);
     }
 
     #[test]
@@ -5496,6 +5801,8 @@ mod tests {
     fn permission_prompt_preserves_draft_and_requires_visible_scope_for_remembering() {
         let mut view = fixture();
         view.busy = true;
+        view.insert("already waiting");
+        view.submit_input();
         view.permission_prompt = Some(PermissionPrompt {
             display: PermissionDisplay {
                 label: "native file write".into(),
@@ -5509,6 +5816,26 @@ mod tests {
         });
         view.key(key(KeyCode::Char('7')));
         assert_eq!(view.input, "7");
+        for review in ["permission", "instructions"] {
+            if review == "instructions" {
+                view.instruction_prompt = Some(InstructionPrompt {
+                    display: "review source".into(),
+                    persistent_allowed: true,
+                    scroll: 0,
+                });
+            }
+            for event in [
+                key(KeyCode::Enter),
+                key(KeyCode::F(9)),
+                KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT),
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT),
+            ] {
+                assert_eq!(view.key(event), None);
+                assert_eq!(view.queue.selected(), Some((0, "already waiting")));
+                assert_eq!(view.input, "7");
+            }
+        }
+        view.instruction_prompt = None;
         assert_eq!(
             view.key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT)),
             Some("/approval-session".into())
@@ -6617,7 +6944,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect::<String>();
         assert!(text.contains("Models"));
-        assert!(text.contains("Enter selects"));
+        assert!(text.contains("↵ selects"));
     }
 
     #[test]

@@ -158,8 +158,8 @@ kuru
 Use `kuru login --no-browser` to open the printed URL yourself, or
 `kuru login --device` for device authorization. Kuru keeps credentials in its
 own private data directory and does not copy another application's auth store.
-`kuru auth` reports redacted local status; `kuru logout` clears Kuru's ChatGPT
-credentials.
+`kuru auth` reports redacted local status. `kuru logout` requests revocation
+of Kuru's ChatGPT grant and signs out locally.
 
 For API-key access, supply `OPENAI_API_KEY` through your environment or secret
 manager and run `kuru --provider responses --model MODEL_ID`. Provider selection

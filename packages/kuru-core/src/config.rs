@@ -752,7 +752,7 @@ pub struct MemoryConfig {
     pub cache_dir: Option<PathBuf>,
     pub offline: bool,
     pub startup_timeout_secs: u64,
-    /// Retain an unused checked memory owner for sequential standalone calls.
+    /// Legacy compatibility field. The owner retires on the last settled detach.
     pub service_idle_timeout_secs: u64,
 }
 
