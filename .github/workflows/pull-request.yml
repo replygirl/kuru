@@ -27,7 +27,7 @@ jobs:
     outputs:
       tools: ${{ steps.plan.outputs.tools }}
       checks: ${{ steps.plan.outputs.checks }}
-      tests: ${{ steps.plan.outputs.tests }}
+      batches: ${{ steps.plan.outputs.batches }}
       hosts: ${{ steps.plan.outputs.hosts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +51,8 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.hosts) }}
+        batch: ${{ fromJSON(needs.plan.outputs.batches) }}
+    name: checks (${{ matrix.os }}, ${{ matrix.batch.id }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -69,7 +71,7 @@ jobs:
         with:
           experimental: true
           version: 2026.9.18
-          install_args: ${{ runner.os == 'Linux' && needs.plan.outputs.tools || 'rust github:aligned-team/cospec' }}
+          install_args: ${{ runner.os == 'Linux' && matrix.batch.id == 1 && needs.plan.outputs.tools || 'rust github:aligned-team/cospec' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
@@ -79,13 +81,13 @@ jobs:
           shared-key: ${{ runner.os == 'Linux' && 'quality-lint' || format('native-install-{0}', matrix.os) }}
           save-if: "false"
       - name: Prepare selected lint components
-        if: runner.os == 'Linux' && (contains(needs.plan.outputs.checks, ':lint') || contains(needs.plan.outputs.checks, 'format:code'))
+        if: runner.os == 'Linux' && matrix.batch.id == 1 && (contains(needs.plan.outputs.checks, ':lint') || contains(needs.plan.outputs.checks, 'format:code'))
         run: rustup component add clippy rustfmt --toolchain 1.99.0
       - name: Install app-owned documentation tools
-        if: runner.os == 'Linux' && contains(needs.plan.outputs.checks, 'docs:check')
+        if: runner.os == 'Linux' && matrix.batch.id == 1 && contains(needs.plan.outputs.checks, 'docs:check')
         run: mise run //apps/kuru-docs:setup:tools
       - name: Run selected static checks
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.batch.id == 1
         env:
           CHECKS: ${{ needs.plan.outputs.checks }}
         run: |
@@ -93,19 +95,19 @@ jobs:
           (( ${#tasks[@]} > 0 ))
           for task in "${tasks[@]}"; do mise run "$task"; done
       - name: Install delivery fixture tools
-        if: contains(needs.plan.outputs.tests, '//packages/kuru-delivery:test')
+        if: contains(matrix.batch.tests, '//packages/kuru-delivery:test')
         run: mise run //packages/kuru-delivery:setup:test-tools
       - name: Install the native secret-store fixture tools
-        if: runner.os == 'Linux' && (contains(needs.plan.outputs.tests, 'kuru-platform:') || contains(needs.plan.outputs.tests, 'kuru-tui:') || contains(needs.plan.outputs.tests, 'kuru-connectors:'))
+        if: runner.os == 'Linux' && (contains(matrix.batch.tests, 'kuru-platform:') || contains(matrix.batch.tests, 'kuru-tui:') || contains(matrix.batch.tests, 'kuru-connectors:'))
         timeout-minutes: 13
         id: secrets
         run: |
           timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null update
           timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null install -y --no-install-recommends dbus gnome-keyring libsecret-tools
       - name: Test changed packages
-        if: needs.plan.outputs.tests != ''
+        if: matrix.batch.tests != ''
         env:
-          TESTS: ${{ needs.plan.outputs.tests }}
+          TESTS: ${{ matrix.batch.tests }}
           KEYRING: ${{ steps.secrets.outcome }}
         run: |
           read -ra tasks <<< "$TESTS"

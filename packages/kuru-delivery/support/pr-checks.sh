@@ -59,4 +59,19 @@ if (( ${#tests[@]} )) && { "$shared" || changed 'apps/kuru-tui' 'packages/*/*.rs
     hosts='["ubuntu-latest","macos-latest","windows-latest"]'
 fi
 printf 'hosts=%s\n' "$hosts"
-printf 'tools=%s\nchecks=%s\ntests=%s\n' "${tools[*]}" "${checks[*]}" "${tests[*]-}"
+printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
+# Eight full suites exceeded one Windows job. Distribute the selected
+# owners round-robin, with one worker even for a static-only change.
+workers=$(( (${#tests[@]} + 3) / 4 ))
+if ((workers == 0)); then workers=1; fi
+printf 'batches=['
+for ((i=0; i<workers; i++)); do
+    batch=()
+    for ((j=i; j<${#tests[@]}; j+=workers)); do
+        batch+=("${tests[j]}")
+    done
+    if ((i)); then printf ','; fi
+    # Only the validated task addresses above enter this string.
+    printf '{"id":%d,"tests":"%s"}' "$((i+1))" "${batch[*]-}"
+done
+printf ']\n'

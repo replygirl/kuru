@@ -1408,6 +1408,21 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         assert_eq!(result.status.success(), base != "missing", "{result:?}");
         String::from_utf8(result.stdout).unwrap()
     };
+    fn batches(plan: &str) -> Vec<String> {
+        let raw = plan
+            .lines()
+            .find_map(|line| line.strip_prefix("batches="))
+            .expect("missing PR matrix");
+        let scheduled: Vec<serde_json::Value> = serde_json::from_str(raw).unwrap();
+        scheduled
+            .iter()
+            .enumerate()
+            .map(|(index, batch)| {
+                assert_eq!(batch["id"], index + 1);
+                batch["tests"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
     let original = repo.write("packages/kuru-core/src/lib.rs", "pub fn first() {}");
     let base = tree().await;
     repo.write("apps/kuru-docs/guide/renamed\ntests=bogus.md", "Guide");
@@ -1415,7 +1430,7 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let docs = tree().await;
     let result = plan(&base, &docs).await;
     assert!(
-        result.contains("docs:check") && result.ends_with("tests=\n"),
+        result.contains("docs:check") && batches(&result) == [""],
         "{result}"
     );
     assert!(!result.contains("bogus"));
@@ -1428,17 +1443,17 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let native = "hosts=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]\n";
     assert!(result.starts_with(native), "{result}");
     assert!(
-        result.ends_with("tests=//packages/kuru-core:test\n"),
+        batches(&result) == ["//packages/kuru-core:test"],
         "{result}"
     );
     repo.write("apps/kuru-tui/src/new.rs", "pub fn first() {}");
     let moved = tree().await;
-    let both = "tests=//apps/kuru-tui:test //packages/kuru-core:test\n";
+    let both = ["//apps/kuru-tui:test //packages/kuru-core:test"];
     let result = plan(&docs, &moved).await;
-    assert!(result.ends_with(both), "{result}");
+    assert!(batches(&result) == both, "{result}");
     repo.write("Cargo.lock", "shared");
     let shared = tree().await;
-    assert!(plan(&moved, &shared).await.ends_with(both));
+    assert!(batches(&plan(&moved, &shared).await) == both);
     assert!(plan(&moved, &shared).await.starts_with(native));
     repo.write(
         "apps/kuru-tui/Cargo.toml",
@@ -1472,21 +1487,48 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     repo.write(library, &api.replace('1', "2"));
     let revised = tree().await;
     let result = plan(&initial, &revised).await;
-    assert!(result.ends_with(both), "{result}");
+    assert!(batches(&result) == both, "{result}");
     assert!(result.starts_with(native));
 
     repo.write(library, &api.replace("pub fn", "fn"));
     let private = tree().await;
     let result = plan(&initial, &private).await;
     assert!(
-        result.ends_with("tests=//packages/kuru-core:test\n"),
+        batches(&result) == ["//packages/kuru-core:test"],
         "{result}"
     );
+
+    // Four owners fit one worker. The fifth begins a second. A shared
+    // dependency still requires every owner exactly once in either case.
+    let four = batches(&plan(&moved, &private).await);
+    assert_eq!(four.len(), 1);
+    assert_eq!(four[0].split_whitespace().count(), 4);
+    for owner in ["a", "b", "c", "d", "e"] {
+        repo.write(&format!("packages/{owner}/Cargo.toml"), "[package]\n");
+        let broad = tree().await;
+        let groups = batches(&plan(&moved, &broad).await);
+        let expected = 5 + (owner.as_bytes()[0] - b'a') as usize;
+        assert_eq!(groups.len(), expected.div_ceil(4));
+        let mut seen = std::collections::BTreeSet::new();
+        for group in &groups {
+            assert!((1..=4).contains(&group.split_whitespace().count()));
+            for task in group.split_whitespace() {
+                assert!(seen.insert(task), "duplicate {task}");
+                let address = task
+                    .strip_prefix("//")
+                    .unwrap()
+                    .strip_suffix(":test")
+                    .unwrap();
+                assert!(root.join(address).join("Cargo.toml").is_file());
+            }
+        }
+        assert_eq!(seen.len(), expected);
+    }
 
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
-        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
+        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\nbatches=[{\"id\":1,\"tests\":\"\"}]\n"
     );
 }
 
