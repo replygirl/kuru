@@ -3,6 +3,7 @@
 
 mod a2a;
 mod auth;
+mod command_time;
 mod compatibility;
 mod file_edits;
 mod hooks;

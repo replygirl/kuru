@@ -162,7 +162,10 @@ handler recovery resolves them.
 
 A checked native session lease remains held through admitted work and locally
 owned cleanup, including after presence EOF or memory-owner restart. An old
-driver therefore cannot overlap a replacement while draining. Ownership loss
+driver therefore cannot overlap a replacement while draining. After a dropped
+turn or lost owner, session recovery waits for each actor to finish earlier
+work and settle its accounting. Provider and memory operations retain their
+own silence checks. Ownership loss
 cancels further dispatch and requires explicit checked existing-store admission
 before private context resumes. This provides local exclusion, not rollback of
 accepted external effects. Presence and final-client retirement follow actual
@@ -211,8 +214,9 @@ Each dream runs on a candidate branch, including its actor histories, summaries,
 tool receipts and proposed membership. The candidate's coherent membership is
 read before proposal inference; its writes do not change session focus or live
 modeled-state reports. The project service serializes dream writers through its
-owned lease, including inference and recovery; ordinary memory writes do not hold
-that lease. If live memory advances, the runtime reconciles the exact captured
+owned lease, including inference and recovery. A competing dream waits for
+release, cancellation or an acquisition error with no overall time limit.
+Ordinary memory writes remain available. If live memory advances, the runtime reconciles the exact captured
 live revision into the private candidate before checked fast-forward promotion.
 An independently advanced membership token conflicts when the dream also changed
 that membership, even if the resulting row values are identical. Reports, session

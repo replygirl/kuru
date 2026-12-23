@@ -52,6 +52,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod log_reader;
+mod startup;
+use log_reader::LogReader;
+use startup::{BootstrapPhase, Startup};
+
 /// The floor of an opening server's pool attempt window and identity query,
 /// and the attach probe's window. Once memory is open, pool creation and
 /// every acquisition are bounded by the budget of the work they serve
@@ -62,14 +67,17 @@ const DATA_DIRECTORY_MISMATCH: &str = "memory server data directory mismatch";
 const IDENTITY_MISMATCH: &str = "memory SQL project/instance identity mismatch";
 const RECORD_LIMIT: usize = 64 * 1024;
 const LOG_LIMIT: usize = 32 * 1024;
+/// Stalled pool drain or no progress after graceful shutdown was requested.
 const CLOSE_GRACE: Duration = Duration::from_secs(8);
+/// No retained process cleanup, pending pipe cancellation or complete
+/// failure response on a closing supervisor's private channel.
 const KILL_GRACE: Duration = Duration::from_secs(3);
-/// Supervisor-transport allowance beyond a Dolt-side budget: added to the
-/// configured startup timeout for readiness and the first authenticated
-/// connection, and to the Dolt stop graces for the supervisor's exit report.
+/// Permit the supervisor to report a stalled start or stop after its own
+/// inactivity window. This allowance covers the private channel only.
 pub(crate) const SUPERVISOR_TRANSPORT_ALLOWANCE: Duration = Duration::from_secs(2);
-/// Bound for the supervisor to stop Dolt gracefully, kill it, and report its
-/// own exit after its lifetime closes. `finish_owner` enforces it.
+/// After closing the lifetime channel, only the supervisor's exact exit is
+/// visible to `finish_owner`. On silence, hand observation to the retained
+/// reaper. A delayed supervisor still owns its lease and child.
 pub(crate) const SUPERVISOR_REAP_ALLOWANCE: Duration = CLOSE_GRACE
     .saturating_add(KILL_GRACE)
     .saturating_add(SUPERVISOR_TRANSPORT_ALLOWANCE);
@@ -165,9 +173,9 @@ impl fmt::Display for TemplateVerdict {
 
 impl std::error::Error for TemplateVerdict {}
 
-/// Worst-case owned close, as bounded by `close_pools_and_owner`: the first
-/// graceful pool drain, the Windows lifetime close, the supervisor reap
-/// allowance in `finish_owner`, and the post-reap pool drain.
+/// An unchanged owner or lock can be waiting on a pool drain, the Windows
+/// lifetime close, the supervisor's exit and a post-reap drain. This observer
+/// sees only the release. Advancing work inside the owner can take longer.
 pub(crate) fn close_budget() -> Duration {
     CLOSE_GRACE
         .saturating_add(KILL_GRACE)
@@ -256,8 +264,9 @@ impl BackupConnection {
             .ssl_mode(MySqlSslMode::Disabled);
         crate::pool::within(crate::store::QUERY_TIMEOUT, async {
             let mut connection = sqlx::MySqlConnection::connect_with(&options).await?;
+            crate::pool::advanced();
             let datadir: String = sqlx::query_scalar("SELECT @@datadir")
-                .fetch_one(&mut connection)
+                .fetch_one(crate::pool::Observed(&mut connection))
                 .await?;
             ensure!(
                 same_directory(Path::new(&datadir), &server.directory.join("data"))?,
@@ -266,7 +275,7 @@ impl BackupConnection {
             let row = sqlx::query(
                 "SELECT instance_id, project_scope FROM kuru_instance WHERE singleton = 1",
             )
-            .fetch_one(&mut connection)
+            .fetch_one(crate::pool::Observed(&mut connection))
             .await?;
             let (instance, scope) = identity.sql_identity();
             ensure!(
@@ -277,7 +286,7 @@ impl BackupConnection {
             Ok::<_, anyhow::Error>(connection)
         })
         .await
-        .context("authenticate dedicated native backup connection deadline exceeded")?
+        .context("dedicated native backup connection authentication stalled")?
     }
 }
 
@@ -293,10 +302,9 @@ struct ServerInner {
     next_backup_discard_reply: AtomicBool,
     pools: Mutex<BTreeMap<String, Weak<MemoryPool>>>,
     pool_admission: Mutex<BTreeMap<String, Weak<Mutex<()>>>>,
-    /// The deadline that bounded this owned start's readiness and first
-    /// authenticated probe. Pools the store opening requests from this server
-    /// continue that one startup operation until the store reports ready.
-    opening_deadline: StdMutex<Option<Instant>>,
+    /// While opening, a completed authentication or identity check allows
+    /// the next one its own full window. Cleared when the store is ready.
+    opening_window: StdMutex<Option<Duration>>,
     #[cfg(test)]
     candidate_wait_observer: Mutex<Option<oneshot::Sender<()>>>,
     #[cfg(test)]
@@ -533,6 +541,9 @@ struct Endpoint {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    /// A legacy opener reads one terminal frame. Never send it progress.
+    #[serde(default)]
+    observe_progress: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expected_instance: Option<String>,
     binary: PathBuf,
@@ -546,6 +557,8 @@ struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 enum Response {
+    /// Monotone, supervisor-local count. No credentials, paths or SQL.
+    Progress(u64),
     Ready {
         endpoint: Endpoint,
         owned: bool,
@@ -558,12 +571,19 @@ enum Response {
     TemplateRejected(String),
 }
 
-async fn drain_closed_pools(pools: &[Arc<MemoryPool>]) {
+async fn drain_closed_pools(pools: &[Arc<MemoryPool>]) -> Result<(), tokio::time::error::Elapsed> {
     // `Pool::close` marks its pool closed before returning the future. Build
     // all futures first so one slow MySQL QUIT cannot leave a sibling branch
     // pool admitting work while the exact owner is being reaped.
-    let drains = pools.iter().map(|pool| pool.close()).collect::<Vec<_>>();
-    futures::future::join_all(drains).await;
+    let drains = pools
+        .iter()
+        .map(|pool| pool.close_observed(CLOSE_GRACE))
+        .collect::<Vec<_>>();
+    // Await progressing siblings even if another pool has stalled.
+    futures::future::join_all(drains)
+        .await
+        .into_iter()
+        .collect()
 }
 
 async fn close_pools_and_owner(pools: &[Arc<MemoryPool>], owner: Option<Owner>) -> Result<()> {
@@ -573,7 +593,7 @@ async fn close_pools_and_owner(pools: &[Arc<MemoryPool>], owner: Option<Owner>) 
     // can unblock that close; a timeout alone never authorizes releasing its
     // lifecycle lease or reporting a completed shutdown.
     let mut owner = owner;
-    let first_drain = timeout(CLOSE_GRACE, drain_closed_pools(pools)).await;
+    let first_drain = drain_closed_pools(pools).await;
     let reaped = if let Some(owned) = owner.as_mut() {
         finish_owner(owned).await?;
         true
@@ -585,11 +605,9 @@ async fn close_pools_and_owner(pools: &[Arc<MemoryPool>], owner: Option<Owner>) 
             reaped,
             "memory pool close deadline exceeded without an owned engine to reap"
         );
-        timeout(CLOSE_GRACE, drain_closed_pools(pools))
-            .await
-            .context(
-                "post-reap memory pool close deadline exceeded after initial graceful drain",
-            )?;
+        drain_closed_pools(pools).await.context(
+            "post-reap memory pool close deadline exceeded after initial graceful drain",
+        )?;
     }
     // Retain owner bookkeeping and any startup guard until the final pool
     // drain settles. The supervisor's lifecycle lease ends at child reap.
@@ -812,6 +830,7 @@ impl Server {
         }
 
         let request = Request {
+            observe_progress: true,
             expected_instance: options.expected_instance.clone(),
             binary: options.binary.clone(),
             directory: directory.clone(),
@@ -820,12 +839,6 @@ impl Server {
             read_only: options.read_only,
             lifecycle_root: options.lifecycle_root.clone(),
         };
-        // Readiness, the first authenticated connection, and its identity
-        // check are one startup operation. The two seconds are the existing
-        // supervisor-transport allowance, not a fresh budget after Ready.
-        // Pools the store opening requests from this server before it reports
-        // ready continue the same operation; see `Server::pool_attempt`.
-        let startup_deadline = Instant::now() + options.timeout + SUPERVISOR_TRANSPORT_ALLOWANCE;
         #[cfg(unix)]
         let (mut owner, response) = {
             let mut command = Command::new(&options.supervisor);
@@ -906,19 +919,15 @@ impl Server {
                 .context("supervisor readiness pipe missing")?;
             owner.lifetime = Some(pipe::Sender::from_owned_fd(OwnedFd::from(lifetime))?);
             let mut output = pipe::Receiver::from_owned_fd(OwnedFd::from(output))?;
-            let step = ReadinessStep::new(ReadinessPart::Write);
-            let response = timeout_at(startup_deadline, async {
-                write_frame(owner.lifetime.as_mut().expect("owned lifetime"), &request)
+            let response = async {
+                request
+                    .send(owner.lifetime.as_mut().expect("owned lifetime"), spawned)
+                    .await?;
+                request
+                    .readiness(&mut output, spawned, options.ticks.as_ref())
                     .await
-                    .context("send memory supervisor startup request")?;
-                step.set(ReadinessPart::Read);
-                read_frame::<_, Response>(&mut output)
-                    .await
-                    .context("read memory supervisor readiness response")
-            })
-            .await
-            .map_err(|elapsed| readiness_deadline(elapsed.into(), step.get(), spawned))
-            .and_then(|response| response);
+            }
+            .await;
             (owner, response)
         };
         #[cfg(windows)]
@@ -972,10 +981,8 @@ impl Server {
                 crate::open_timeline::Event::SupervisorSpawned,
             );
             drop(_test_spawn_guard);
-            let accept = listener.accept(
-                &child,
-                startup_deadline.saturating_duration_since(Instant::now()),
-            );
+            let accept_deadline = Instant::now() + request.transport_window();
+            let accept = listener.accept(&child, request.transport_window());
             let mut owner = Owner {
                 child: Some(child),
                 lifetime: None,
@@ -988,118 +995,77 @@ impl Server {
                 #[cfg(any(test, feature = "test-support"))]
                 ledger: Some(crate::test_support::engine_ledger::register(&directory)),
             };
-            let step = ReadinessStep::new(ReadinessPart::Accept);
-            let response = timeout_at(startup_deadline, async {
-                // The accept's own timer runs to the same deadline. When it
-                // fires first, its timeout is this deadline, reported as one.
-                let accepted = accept.await.map_err(|error| {
-                    match readiness_deadline_part(&error, Instant::now(), startup_deadline) {
-                        Some(part) => readiness_deadline(error.into(), part, spawned),
-                        None => anyhow::Error::new(error)
-                            .context("accept memory supervisor private channel"),
-                    }
-                })?;
+            let response = async {
+                let accepted = timeout_at(accept_deadline, accept)
+                    .await
+                    .map_err(|elapsed| {
+                        readiness_deadline(elapsed.into(), ReadinessPart::Accept, spawned)
+                    })?
+                    .map_err(|error| {
+                        match readiness_deadline_part(&error, Instant::now(), accept_deadline) {
+                            Some(part) => readiness_deadline(error.into(), part, spawned),
+                            None => anyhow::Error::new(error)
+                                .context("accept memory supervisor private channel"),
+                        }
+                    })?;
                 crate::progress::milestone(
                     options.ticks.as_ref(),
                     crate::open_timeline::Event::ChannelAccepted,
                 );
                 owner.lifetime = Some(accepted);
                 let channel = owner.lifetime.as_mut().expect("owned lifetime");
-                step.set(ReadinessPart::Write);
-                write_frame(channel, &request)
+                request.send(channel, spawned).await?;
+                request
+                    .readiness(channel, spawned, options.ticks.as_ref())
                     .await
-                    .context("send memory supervisor startup request")?;
-                step.set(ReadinessPart::Read);
-                read_frame::<_, Response>(channel)
-                    .await
-                    .context("read memory supervisor readiness response")
-            })
-            .await
-            .map_err(|elapsed| readiness_deadline(elapsed.into(), step.get(), spawned))
-            .and_then(|response| response);
+            }
+            .await;
             (owner, response)
         };
-        let response = match response {
+        let (endpoint, owned) = match response {
             Ok(response) => response,
             Err(error) => {
                 return Err(startup_failure(&mut owner, error, options.ticks.as_ref()).await);
             }
         };
-        let (endpoint, owned) = match response {
-            Response::Ready { endpoint, owned } => {
-                crate::progress::milestone(
-                    options.ticks.as_ref(),
-                    crate::open_timeline::Event::SupervisorReady,
-                );
-                if !owned && !options.read_only {
-                    return Err(startup_failure(
-                        &mut owner,
-                        anyhow!("writable memory requires an owned supervisor lifetime"),
-                        options.ticks.as_ref(),
-                    )
-                    .await);
-                }
-                (endpoint, owned)
-            }
-            Response::Failed(message) => {
-                return Err(startup_failure(
-                    &mut owner,
-                    anyhow!("memory server startup failed: {message}"),
-                    options.ticks.as_ref(),
-                )
-                .await);
-            }
-            Response::TemplateRejected(message) => {
-                return Err(startup_failure(
-                    &mut owner,
-                    TemplateVerdict::new(format!(
-                        "memory server startup rejected the store template: {message}"
-                    ))
-                    .into(),
-                    options.ticks.as_ref(),
-                )
-                .await);
-            }
-        };
+        let opening_window = options.timeout.max(OPENING_POOL_FLOOR);
         let verified = async {
             let identity = load_identity(&directory, &options.project_scope)
                 .context("read memory identity after supervisor readiness")?
                 .context("memory identity missing after startup")?;
-            let remaining = startup_deadline.saturating_duration_since(Instant::now());
-            ensure!(
-                !remaining.is_zero(),
-                "post-readiness memory authentication deadline exceeded"
-            );
-            let probe = timeout_at(
-                startup_deadline,
-                connect_pool_with_timeout(
-                    &identity,
-                    &endpoint,
-                    &directory,
-                    "main",
-                    options.read_only,
-                    1,
-                    PoolAttemptOptions {
-                        // One transient attempt, closed after verification.
-                        acquire_timeout: remaining,
-                        first_acquire_window: Some(remaining),
-                        identity_rejection_is_terminal: true,
-                        _test_probe_delay: _initial_probe_delay,
-                        #[cfg(test)]
-                        _test_first_release_hold: None,
-                        #[cfg(test)]
-                        _test_authentication_gate: None,
-                    },
-                ),
+            let probe = connect_pool_with_timeout(
+                &identity,
+                &endpoint,
+                &directory,
+                "main",
+                options.read_only,
+                1,
+                PoolAttemptOptions {
+                    // One transient attempt, closed after verification.
+                    acquire_timeout: opening_window,
+                    first_acquire_window: Some(opening_window),
+                    ticks: options.ticks.clone(),
+                    identity_rejection_is_terminal: true,
+                    _test_probe_delay: _initial_probe_delay,
+                    #[cfg(test)]
+                    _test_first_release_hold: None,
+                    #[cfg(test)]
+                    _test_authentication_gate: None,
+                },
             )
             .await
-            .context("post-readiness memory authentication deadline exceeded")?
             .context("authenticate post-readiness memory connection")?
             .0;
-            let verification =
-                verify_identity_until(&probe, &directory, &identity, startup_deadline)
-                    .await
-                    .context("verify post-readiness memory identity");
+            let verification = verify_identity(
+                &probe,
+                &directory,
+                &identity,
+                opening_window,
+                options.ticks.as_ref(),
+            )
+            .await
+            .context("verify post-readiness memory identity");
+            // A one-connection pool has only its terminal close to observe.
             let closed = timeout(CLOSE_GRACE, probe.close())
                 .await
                 .context("post-readiness memory pool close deadline exceeded");
@@ -1138,7 +1104,7 @@ impl Server {
             options.read_only,
             owner,
             reap_guard,
-            Some(startup_deadline),
+            Some(opening_window),
             crate::backup::ImageRuntime::from_server(&options),
             options.ticks,
         ))
@@ -1155,7 +1121,7 @@ impl Server {
         read_only: bool,
         owner: Option<Owner>,
         reap_guard: Arc<StdMutex<Option<File>>>,
-        opening_deadline: Option<Instant>,
+        opening_window: Option<Duration>,
         image_runtime: crate::backup::ImageRuntime,
         ticks: Option<crate::progress::OpenTicks>,
     ) -> Self {
@@ -1171,7 +1137,7 @@ impl Server {
             next_backup_discard_reply: AtomicBool::new(false),
             pools: Mutex::new(BTreeMap::new()),
             pool_admission: Mutex::new(BTreeMap::new()),
-            opening_deadline: StdMutex::new(opening_deadline),
+            opening_window: StdMutex::new(opening_window),
             #[cfg(test)]
             candidate_wait_observer: Mutex::new(None),
             #[cfg(test)]
@@ -1235,30 +1201,32 @@ impl Server {
         }
         pools.retain(|_, pool| pool.strong_count() != 0);
         // Read once: the opening phase can end while this pool is created.
-        let pool = if let Some(window) = self.pool_attempt_window() {
-            // While opening, the attempt continues the startup deadline and
-            // verification takes its own window, never less than the floor.
+        let pool = if let Some(window) = self.opening_window() {
             let pool = self.create_pool(branch, Some(window)).await?;
-            verify_identity_until(
+            verify_identity(
                 &pool,
                 &self.0.directory,
                 &self.0.identity,
-                Instant::now() + self.pool_attempt_window().unwrap_or(OPENING_POOL_FLOOR),
+                window,
+                self.0.ticks.as_ref(),
             )
             .await
             .context("verify memory branch pool identity")?;
             pool
         } else {
-            // Once open, the first acquire, the first release and identity
-            // verification share one creation budget, nested in any
-            // enclosing budget scope. Its expiry fails the creation and
-            // retains no pool; nothing is retried.
-            let deadline = Instant::now() + crate::store::QUERY_TIMEOUT;
-            crate::pool::within_until(deadline, async {
+            // An authenticated checkout, its return and each identity
+            // query renew this wait. A stalled step retains no pool.
+            crate::pool::within(crate::store::QUERY_TIMEOUT, async {
                 let pool = self.create_pool(branch, None).await?;
-                verify_identity_until(&pool, &self.0.directory, &self.0.identity, deadline)
-                    .await
-                    .context("verify memory branch pool identity")?;
+                verify_identity(
+                    &pool,
+                    &self.0.directory,
+                    &self.0.identity,
+                    crate::store::QUERY_TIMEOUT,
+                    None,
+                )
+                .await
+                .context("verify memory branch pool identity")?;
                 Ok::<_, anyhow::Error>(pool)
             })
             .await
@@ -1304,34 +1272,13 @@ impl Server {
     }
 
     /// End the opening phase once the store that started this server is
-    /// ready. Later pools are created under one creation budget.
+    /// ready. Later pools use the ordinary statement silence interval.
     pub(crate) fn finish_opening(&self) {
-        *self
-            .0
-            .opening_deadline
-            .lock()
-            .expect("opening deadline lock") = None;
+        *self.0.opening_window.lock().expect("opening window lock") = None;
     }
 
-    pub(crate) fn opening_deadline(&self) -> Option<Instant> {
-        *self
-            .0
-            .opening_deadline
-            .lock()
-            .expect("opening deadline lock")
-    }
-
-    /// While opening, the remaining startup deadline that bounded this
-    /// server's own probe, never less than the opening floor: a slow but
-    /// healthy start must not leave the next open-sequence pool with less
-    /// than the floor. Once open, `None`: the creation budget bounds the
-    /// attempt.
-    fn pool_attempt_window(&self) -> Option<Duration> {
-        self.opening_deadline().map(|deadline| {
-            deadline
-                .saturating_duration_since(Instant::now())
-                .max(OPENING_POOL_FLOOR)
-        })
+    pub(crate) fn opening_window(&self) -> Option<Duration> {
+        *self.0.opening_window.lock().expect("opening window lock")
     }
 
     fn pool_attempt(&self, first_acquire_window: Option<Duration>) -> PoolAttemptOptions {
@@ -1342,6 +1289,7 @@ impl Server {
             // scope is bounded by what remains of that budget.
             acquire_timeout: crate::store::QUERY_TIMEOUT,
             first_acquire_window,
+            ticks: first_acquire_window.and(self.0.ticks.clone()),
             // No window may wait out an identity rejection; the same
             // endpoint cannot answer differently.
             identity_rejection_is_terminal: true,
@@ -1492,33 +1440,40 @@ impl Server {
         Ok(SessionsEnded { admission })
     }
 
-    /// Wait, within `duration`, until the server lists no session on
-    /// `kuru/<branch>`. Observation alone; it grants no branch procedure.
+    /// Wait until no session remains on `kuru/<branch>`. Only a reduction
+    /// below the lowest observed count renews the silence interval.
     pub(crate) async fn await_branch_sessions_end(
         &self,
         observer: &MemoryPool,
         branch: &str,
         duration: Duration,
     ) -> Result<()> {
+        const ELAPSED: &str = "candidate source session retirement deadline exceeded";
         let database = format!("kuru/{branch}");
         crate::pool::within(duration, async {
+            let mut fewest = None;
             loop {
-                let active: i64 = sqlx::query_scalar(
+                let active: i64 = crate::pool::within_until(Instant::now() + duration, sqlx::query_scalar(
                     "SELECT COUNT(*) FROM information_schema.processlist WHERE BINARY DB = BINARY ?",
                 )
                 .bind(&database)
-                .fetch_one(observer)
-                .await?;
+                .fetch_one(observer))
+                .await
+                .context(ELAPSED)??;
+                if active == 0 || fewest.is_some_and(|count| active < count) {
+                    crate::pool::advanced();
+                }
                 if active == 0 {
                     return Ok::<_, anyhow::Error>(());
                 }
+                fewest = Some(fewest.map_or(active, |count| active.min(count)));
                 #[cfg(test)]
                 self.notify_candidate_wait().await;
                 sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .context("candidate source session retirement deadline exceeded")?
+        .context(ELAPSED)?
     }
 
     /// The raw pool close. Private: outside this module a pool is released
@@ -1535,7 +1490,7 @@ impl Server {
             .remove(branch)
             .and_then(|pool| pool.upgrade());
         if let Some(pool) = pool {
-            timeout(CLOSE_GRACE, pool.close())
+            pool.close_observed(CLOSE_GRACE)
                 .await
                 .context("memory branch pool close deadline exceeded")?;
         }
@@ -1647,7 +1602,6 @@ async fn finish_owner(owner: &mut Owner) -> Result<()> {
 
 /// The step a supervisor start was in when its readiness deadline passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub(crate) enum ReadinessPart {
     /// Only a Windows start accepts a private channel.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -1666,32 +1620,7 @@ impl std::fmt::Display for ReadinessPart {
     }
 }
 
-/// The current [`ReadinessPart`], set by the readiness steps and read after
-/// the deadline dropped them. Atomic only so the start stays `Send`.
-struct ReadinessStep(std::sync::atomic::AtomicU8);
-
-impl ReadinessStep {
-    fn new(part: ReadinessPart) -> Self {
-        Self(std::sync::atomic::AtomicU8::new(part as u8))
-    }
-
-    fn set(&self, part: ReadinessPart) {
-        self.0
-            .store(part as u8, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    fn get(&self) -> ReadinessPart {
-        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => ReadinessPart::Accept,
-            1 => ReadinessPart::Write,
-            _ => ReadinessPart::Read,
-        }
-    }
-}
-
-/// The supervisor readiness deadline, naming the step it passed in. The
-/// outer cause text is unchanged; only the step between it and `cause` is
-/// new. The one deadline instant, and every bound, stay as they are.
+/// Keep the diagnostic tied to the exact stalled supervisor exchange.
 pub(crate) fn readiness_deadline(
     cause: anyhow::Error,
     part: ReadinessPart,
@@ -2802,7 +2731,7 @@ impl Drop for ConnectionGate {
 struct PoolAttemptOptions {
     /// SQLx's per-acquire timeout for the whole lifetime of the pool.
     acquire_timeout: Duration,
-    /// Bound on the pool's first acquisition and its first release. An
+    /// Silence bound on each of the first acquisition and first release. An
     /// acquire that SQLx times out before it ends is retried, which happens
     /// only when it is longer than `acquire_timeout` (an opening startup
     /// budget above `QUERY_TIMEOUT`). `None` for a pool created once memory
@@ -2810,6 +2739,8 @@ struct PoolAttemptOptions {
     /// the first acquire and so fires no later than `acquire_timeout`,
     /// bounds both, and nothing is retried.
     first_acquire_window: Option<Duration>,
+    /// Active only for the store's own opening sequence.
+    ticks: Option<crate::progress::OpenTicks>,
     /// SQLx retries every `after_connect` error until `acquire_timeout`.
     /// When set, an authored identity rejection ends acquisition instead.
     identity_rejection_is_terminal: bool,
@@ -2829,6 +2760,7 @@ impl PoolAttemptOptions {
         Self {
             acquire_timeout: OPENING_POOL_FLOOR,
             first_acquire_window: Some(OPENING_POOL_FLOOR),
+            ticks: None,
             identity_rejection_is_terminal: false,
             _test_probe_delay: None,
             #[cfg(test)]
@@ -2922,6 +2854,7 @@ async fn connect_pool_attempt(
         .max_connections(max)
         .min_connections(0)
         .acquire_timeout(attempt.acquire_timeout)
+        // SQLx retires only unused connections, never a checked-out operation.
         .idle_timeout(Duration::from_secs(30))
         .after_connect(move |connection, _| {
             let instance = instance.clone();
@@ -3026,9 +2959,13 @@ async fn connect_pool_attempt(
     };
     let result = match acquired {
         Ok(mut connection) => {
+            crate::pool::advanced();
+            if let Some(ticks) = &attempt.ticks {
+                ticks.advance();
+            }
             // Return the first connection inline so the next statement on
             // this pool reuses it instead of racing SQLx's spawned release.
-            // While opening, the attempt's own deadline bounds the release
+            // While opening, a fresh silence window bounds the release
             // ping: when it runs out the future is dropped, SQLx closes the
             // connection, and the identity verification opens one under its
             // own deadline. Once open, the creation's budget scope bounds it
@@ -3038,13 +2975,17 @@ async fn connect_pool_attempt(
                 let _ = hold.send(observation.gate_next_release());
             }
             let returning = connection.return_to_pool();
-            let returned = match first_deadline {
-                Some(deadline) => timeout_at(deadline, returning).await.is_ok(),
+            let returned = match attempt.first_acquire_window {
+                Some(window) => timeout(window, returning).await.is_ok(),
                 None => {
                     returning.await;
+                    crate::pool::advanced();
                     true
                 }
             };
+            if returned && let Some(ticks) = &attempt.ticks {
+                ticks.advance();
+            }
             if !returned {
                 #[cfg(test)]
                 observation
@@ -3064,50 +3005,45 @@ async fn connect_pool_attempt(
     Ok((result, observation))
 }
 
-async fn verify_identity<'p, P>(pool: P, directory: &Path, identity: &Identity) -> Result<()>
-where
-    P: sqlx::Executor<'p, Database = sqlx::MySql> + Copy,
-{
-    verify_identity_until(
-        pool,
-        directory,
-        identity,
-        Instant::now() + OPENING_POOL_FLOOR,
-    )
-    .await
-}
-
-async fn verify_identity_until<'p, P>(
+/// Check both identities in order. Each completed query advances its own
+/// open or branch pool creation.
+async fn verify_identity<'p, P>(
     pool: P,
     directory: &Path,
     identity: &Identity,
-    deadline: Instant,
+    window: Duration,
+    ticks: Option<&crate::progress::OpenTicks>,
 ) -> Result<()>
 where
     P: sqlx::Executor<'p, Database = sqlx::MySql> + Copy,
 {
-    crate::pool::within_until(deadline, async {
-        let datadir: String = sqlx::query_scalar("SELECT @@datadir")
-            .fetch_one(pool)
-            .await?;
-        ensure!(
-            same_directory(Path::new(&datadir), &directory.join("data"))?,
-            "memory server data directory mismatch"
-        );
-        let row =
-            sqlx::query("SELECT instance_id, project_scope FROM kuru_instance WHERE singleton = 1")
-                .fetch_one(pool)
-                .await?;
-        let (instance, scope) = identity.sql_identity();
-        ensure!(
-            row.try_get::<String, _>("instance_id")? == instance
-                && row.try_get::<String, _>("project_scope")? == scope,
-            "memory SQL project/instance identity mismatch"
-        );
-        Ok(())
-    })
+    let datadir: String = crate::pool::within(
+        window,
+        sqlx::query_scalar("SELECT @@datadir").fetch_one(pool),
+    )
     .await
-    .context("memory identity query deadline exceeded")?
+    .context("memory identity query deadline exceeded")??;
+    ensure!(
+        same_directory(Path::new(&datadir), &directory.join("data"))?,
+        "memory server data directory mismatch"
+    );
+    if let Some(ticks) = ticks {
+        ticks.advance();
+    }
+    let row = crate::pool::within(
+        window,
+        sqlx::query("SELECT instance_id, project_scope FROM kuru_instance WHERE singleton = 1")
+            .fetch_one(pool),
+    )
+    .await
+    .context("memory identity query deadline exceeded")??;
+    let (instance, scope) = identity.sql_identity();
+    ensure!(
+        row.try_get::<String, _>("instance_id")? == instance
+            && row.try_get::<String, _>("project_scope")? == scope,
+        "memory SQL project/instance identity mismatch"
+    );
+    Ok(())
 }
 
 async fn live_endpoint(
@@ -3122,6 +3058,8 @@ async fn live_endpoint(
         identity.initialized && endpoint.instance == identity.instance,
         "memory endpoint is not initialized for this instance"
     );
+    // A stale published endpoint may have no listener. This limits only
+    // silence establishing a loopback connection, never authentication.
     match timeout(
         Duration::from_millis(250),
         TcpStream::connect(("127.0.0.1", endpoint.port)),
@@ -3150,11 +3088,13 @@ async fn live_endpoint(
                 .context("authenticate published memory endpoint");
         }
     };
-    let verified = verify_identity(&pool, directory, identity)
+    let verified = verify_identity(&pool, directory, identity, OPENING_POOL_FLOOR, None)
         .await
         .context("verify published memory endpoint identity");
-    pool.close().await;
+    // The endpoint probe has only one connection to close.
+    let closed = timeout(CLOSE_GRACE, pool.close()).await;
     verified?;
+    closed.context("published memory endpoint probe stalled closing")?;
     Ok(Some(endpoint))
 }
 
@@ -3187,6 +3127,10 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, value: &impl Seriali
     Ok(())
 }
 
+/// A private channel which never connects or never supplies a valid bounded
+/// request must not strand an unconfigured supervisor.
+const CONFIGURATION_SILENCE: Duration = Duration::from_secs(5);
+
 /// Internal entrypoint shared by the application and package test helper.
 pub async fn supervisor_entry() -> Result<()> {
     #[cfg(unix)]
@@ -3195,7 +3139,7 @@ pub async fn supervisor_entry() -> Result<()> {
             pipe::Receiver::from_owned_fd(std::io::stdin().as_fd().try_clone_to_owned()?)?;
         let mut output =
             pipe::Sender::from_owned_fd(std::io::stdout().as_fd().try_clone_to_owned()?)?;
-        let request: Request = timeout(Duration::from_secs(5), read_frame(&mut input))
+        let request: Request = timeout(CONFIGURATION_SILENCE, read_frame(&mut input))
             .await
             .context("memory supervisor configuration deadline exceeded")??;
         supervisor_request(request, &mut input, &mut output).await
@@ -3205,10 +3149,9 @@ pub async fn supervisor_entry() -> Result<()> {
         let address = std::env::args_os()
             .nth(2)
             .context("Windows memory supervisor needs its private rendezvous address")?;
-        let started = Instant::now();
-        let mut channel = pipe::connect(&address, Duration::from_secs(5)).await?;
+        let mut channel = pipe::connect(&address, CONFIGURATION_SILENCE).await?;
         let request = timeout(
-            Duration::from_secs(5).saturating_sub(started.elapsed()),
+            CONFIGURATION_SILENCE,
             read_frame::<_, Request>(&mut channel),
         )
         .await
@@ -3251,8 +3194,8 @@ async fn supervise<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     supervise_with_port_hook(request, input, output, |_| Ok(())).await
 }
 
-/// At most this many owned Dolt startup attempts may run, all inside the one
-/// original startup deadline, and only while Dolt itself reports that the
+/// At most this many owned Dolt startup attempts may run. Retrying cannot
+/// renew the silence window and requires Dolt itself to report that the
 /// freshly selected loopback port was taken before it could bind.
 const OWNED_START_ATTEMPTS: usize = 3;
 
@@ -3279,7 +3222,11 @@ async fn supervise_with_port_hook<
         fs::canonicalize(&request.directory)? == request.directory,
         "memory directory must be canonical"
     );
-    let deadline = Instant::now() + Duration::from_millis(request.timeout_millis);
+    let mut startup = Startup::new(
+        output,
+        Duration::from_millis(request.timeout_millis),
+        request.observe_progress,
+    );
     let lease = LifecycleLease::new(&request.directory, request.lifecycle_root.as_deref())?;
     loop {
         lease.verify()?;
@@ -3295,18 +3242,10 @@ async fn supervise_with_port_hook<
                     && let Some(endpoint) =
                         live_endpoint(&request.directory, &identity, request.read_only).await?
                 {
-                    write_frame(
-                        output,
-                        &Response::Ready {
-                            endpoint,
-                            owned: false,
-                        },
-                    )
-                    .await?;
-                    return Ok(());
+                    return startup.ready(endpoint, false).await;
                 }
                 ensure!(
-                    Instant::now() < deadline,
+                    Instant::now() < startup.deadline,
                     "memory lifecycle lock is held; refusing takeover"
                 );
                 let mut byte = [0];
@@ -3318,6 +3257,7 @@ async fn supervise_with_port_hook<
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
     }
+    startup.advanced().await?;
     if let Some(expected) = &request.expected_instance {
         require_existing_instance(&request.directory, &request.project_scope, expected)?;
     }
@@ -3351,6 +3291,7 @@ async fn supervise_with_port_hook<
         private_directory(&request.directory.join(name))?;
     }
     crate::provision::prepare_private_home(&request.directory.join("home"))?;
+    startup.advanced().await?;
     let mut signals = ShutdownSignals::new()?;
     let mut byte = [0];
     let mut attempt = 0usize;
@@ -3404,24 +3345,24 @@ async fn supervise_with_port_hook<
         };
         #[cfg(not(any(test, feature = "test-support")))]
         let (stdout_mirror, stderr_mirror): (LogMirror, LogMirror) = ((), ());
-        let stdout = tokio::spawn(drain(
+        let stdout = LogReader::start(
             child.stdout().context("Dolt stdout missing")?,
             log.clone(),
             stdout_mirror,
-        ));
-        let stderr = tokio::spawn(drain(
+        );
+        let stderr = LogReader::start(
             child.stderr().context("Dolt stderr missing")?,
             log.clone(),
             stderr_mirror,
-        ));
+        );
         let run_result = async {
         tokio::select! {
-            ready = start_database(&mut child, &request.directory, &mut identity, &endpoint, deadline) => ready,
+            ready = start_database(&mut child, &request.directory, &mut identity, &endpoint, &mut startup) => ready,
             result = input.read(&mut byte) => { result?; Err(anyhow!("memory parent closed during startup")) },
             _ = signals.recv() => Err(anyhow!("memory supervisor terminated during startup")),
         }?;
         write_record(&request.directory.join("endpoint.json"), &endpoint)?;
-        write_frame(output, &Response::Ready { endpoint: endpoint.clone(), owned: true }).await?;
+        startup.ready(endpoint.clone(), true).await?;
         tokio::select! {
             status = child.wait() => { let status = status?; ensure!(status.success(), "Dolt exited unexpectedly ({status})"); Ok(()) },
             result = input.read(&mut byte) => { result?; Ok(()) },
@@ -3458,12 +3399,7 @@ async fn supervise_with_port_hook<
             eprintln!("Dolt cleanup is delayed; retaining the memory lifecycle lease");
             observe_dolt(&mut child, Child::try_wait).await;
         }
-        let drained = timeout(Duration::from_secs(1), async {
-            stdout.await?;
-            stderr.await?;
-            Ok::<(), tokio::task::JoinError>(())
-        })
-        .await;
+        let drained = tokio::join!(stdout.finish(), stderr.finish());
         let mut diagnostic = String::from_utf8_lossy(&log.lock().await)
             .replace(&identity.password, "[redacted]")
             .replace(&identity.reader_password, "[redacted]");
@@ -3491,11 +3427,11 @@ async fn supervise_with_port_hook<
             Err(error)
                 if attempt + 1 < OWNED_START_ATTEMPTS
                     && error.downcast_ref::<DoltPrematureExit>().is_some()
-                    && drained.is_ok_and(|result| result.is_ok())
+                    && drained == (true, true)
                     && diagnostic.lines().any(|line| {
                         line.trim_end_matches('\r') == format!("Port {port} already in use.")
                     })
-                    && Instant::now() < deadline =>
+                    && Instant::now() < startup.deadline =>
             {
                 // A parent close or termination may have become ready while
                 // the failed child was being reaped. It must win over retry.
@@ -3620,27 +3556,6 @@ type LogMirror = Option<Arc<crate::test_support::lifecycle_trace::DoltMirror>>;
 #[cfg(not(any(test, feature = "test-support")))]
 type LogMirror = ();
 
-async fn drain<R: AsyncRead + Unpin>(mut reader: R, log: Arc<Mutex<Vec<u8>>>, mirror: LogMirror) {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let () = mirror;
-    let mut bytes = [0; 4096];
-    while let Ok(length) = reader.read(&mut bytes).await {
-        if length == 0 {
-            break;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(mirror) = &mirror {
-            mirror.write(&bytes[..length]);
-        }
-        let mut log = log.lock().await;
-        log.extend_from_slice(&bytes[..length]);
-        if log.len() > LOG_LIMIT {
-            let remove = log.len() - LOG_LIMIT;
-            log.drain(..remove);
-        }
-    }
-}
-
 #[derive(Debug)]
 struct DoltPrematureExit(std::process::ExitStatus);
 
@@ -3673,22 +3588,12 @@ async fn start_database(
     directory: &Path,
     identity: &mut Identity,
     endpoint: &Endpoint,
-    deadline: Instant,
+    startup: &mut Startup<impl AsyncWrite + Unpin>,
 ) -> Result<()> {
     // A foreign server that answered the probe: retained only for the error.
     let mut foreign: Option<anyhow::Error> = None;
     loop {
-        if let Some(status) = child.try_wait()? {
-            let exit = anyhow::Error::new(DoltPrematureExit(status));
-            return Err(match foreign {
-                Some(_) => exit.context(format!(
-                    "{ForeignDataDirectory}: another server answered on port {}",
-                    endpoint.port
-                )),
-                None => exit,
-            });
-        }
-        if Instant::now() >= deadline {
+        if Instant::now() >= startup.deadline {
             let exceeded = "authenticated Dolt startup deadline exceeded";
             return Err(match foreign {
                 Some(error) => error.context(exceeded),
@@ -3701,29 +3606,46 @@ async fn start_database(
             .username("root")
             .password(&identity.password)
             .ssl_mode(MySqlSslMode::Disabled);
-        if let Ok(Ok(pool)) = timeout(
-            Duration::from_millis(400),
-            MySqlPoolOptions::new()
-                .max_connections(1)
-                .connect_with(options),
-        )
-        .await
-        {
+        // An in-progress connection does not prove this is our listener.
+        // Observe the owned child's exit even if a foreign peer stays quiet.
+        let connecting = MySqlPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(startup.deadline.saturating_duration_since(Instant::now()))
+            .connect_with(options);
+        let connected = tokio::select! {
+            biased;
+            status = child.wait() => {
+                let exit = anyhow::Error::new(DoltPrematureExit(status?));
+                return Err(match foreign {
+                    Some(_) => exit.context(format!(
+                        "{ForeignDataDirectory}: another server answered on port {}",
+                        endpoint.port
+                    )),
+                    None => exit,
+                });
+            }
+            connected = timeout_at(startup.deadline, connecting) => connected,
+        };
+        if let Ok(Ok(pool)) = connected {
             #[cfg(all(test, unix))]
             adoption_fault::engine_started(child);
             let initialized =
-                bootstrap_database(&pool, directory, identity, deadline, &mut foreign).await;
-            pool.close().await;
+                bootstrap_database(&pool, directory, identity, startup, &mut foreign).await;
+            // Preserve the bootstrap error if its single connection stalls closing.
+            let closed = timeout(CLOSE_GRACE, pool.close()).await;
             match initialized {
                 // Not this store's server: keep observing the owned Dolt,
                 // whose own exit reports the taken port to the bounded retry.
                 Ok(BootstrapOutcome::Foreign(error)) => {
                     foreign = Some(error);
                 }
-                Ok(BootstrapOutcome::Initialized) => return Ok(()),
+                Ok(BootstrapOutcome::Initialized) => {
+                    return closed.context("Dolt bootstrap pool stalled closing");
+                }
                 Err(error) => return Err(error),
             }
         }
+        // Retry pacing only. The next attempt uses the same silence window.
         sleep(Duration::from_millis(25)).await;
     }
 }
@@ -3738,29 +3660,30 @@ async fn bootstrap_database(
     pool: &MySqlPool,
     directory: &Path,
     identity: &mut Identity,
-    deadline: Instant,
+    startup: &mut Startup<impl AsyncWrite + Unpin>,
     foreign: &mut Option<anyhow::Error>,
 ) -> Result<BootstrapOutcome> {
-    let mut phase = "checking the bootstrap data directory";
-    let initialized = timeout(deadline.saturating_duration_since(Instant::now()), async {
-        #[cfg(all(test, unix))]
-        bootstrap_fault::before_datadir(foreign.is_some()).await;
-        initialize_database(pool, directory, identity, &mut phase, foreign).await
-    })
-    .await;
+    let (mut phase, completed) = BootstrapPhase::new();
+    let initialized = startup
+        .bootstrap(completed, async {
+            #[cfg(all(test, unix))]
+            bootstrap_fault::before_datadir(foreign.is_some()).await;
+            initialize_database(pool, directory, identity, &mut phase, foreign).await
+        })
+        .await;
+    let phase = phase.name;
     match initialized {
-        Ok(Err(error)) if error.downcast_ref::<ForeignDataDirectory>().is_some() => {
+        Ok(()) => Ok(BootstrapOutcome::Initialized),
+        Err(error) if error.is::<ForeignDataDirectory>() => {
             Ok(BootstrapOutcome::Foreign(error))
+        }
+        Err(error) if !error.is::<tokio::time::error::Elapsed>() => {
+            Err(error.context(format!("Dolt database bootstrap failed while {phase}")))
         }
         Err(_) if foreign.is_some() => Err(foreign.take().expect("retained foreign observation")
             .context("the last data-directory probe timed out; retaining the previously observed foreign listener")
             .context("authenticated Dolt startup deadline exceeded")),
-        initialized => {
-            initialized
-                .with_context(|| format!("Dolt database bootstrap deadline exceeded while {phase}"))?
-                .with_context(|| format!("Dolt database bootstrap failed while {phase}"))?;
-            Ok(BootstrapOutcome::Initialized)
-        }
+        Err(error) => Err(error.context(format!("Dolt database bootstrap deadline exceeded while {phase}"))),
     }
 }
 
@@ -3768,7 +3691,7 @@ async fn initialize_database(
     pool: &MySqlPool,
     directory: &Path,
     identity: &mut Identity,
-    phase: &mut &'static str,
+    phase: &mut BootstrapPhase,
     foreign: &mut Option<anyhow::Error>,
 ) -> Result<()> {
     let datadir: String = sqlx::query_scalar("SELECT @@datadir")
@@ -3788,7 +3711,7 @@ async fn initialize_database(
     // store whatever key it was compiled with.
     let adopting = match (&identity.template, identity.initialized) {
         (Some(key), false) => {
-            *phase = "comparing the store template key";
+            phase.next("comparing the store template key");
             let compiled = compiled_template_key();
             ensure!(
                 key == compiled,
@@ -3811,7 +3734,7 @@ async fn initialize_database(
     if identity.source.is_some() {
         // Verify the retained row before reader-account setup or ordinary
         // initializer DDL. Restored history must never be silently repaired.
-        *phase = "verifying the restored SQL origin";
+        phase.next("verifying the restored SQL origin");
         let rows = sqlx::query(
             "SELECT instance_id, project_scope FROM kuru.kuru_instance WHERE singleton = 1",
         )
@@ -3825,17 +3748,18 @@ async fn initialize_database(
     } else if adopting {
         adopt_template(pool, identity, phase).await?;
     } else if !identity.initialized {
-        *phase = "creating the project database";
+        phase.next("creating the project database");
         #[cfg(all(test, unix))]
         bootstrap_fault::before_project_create().await;
         sqlx::query(BOOTSTRAP_CREATE_DATABASE).execute(pool).await?;
-        *phase = "creating the project identity table";
+        phase.next("creating the project identity table");
         sqlx::query(BOOTSTRAP_CREATE_IDENTITY).execute(pool).await?;
-        *phase = "initializing the project identity";
+        phase.next("initializing the project identity");
         let existing: i64 = sqlx::query_scalar(BOOTSTRAP_COUNT_IDENTITY)
             .fetch_one(pool)
             .await?;
         if existing == 0 {
+            phase.advanced();
             sqlx::query(BOOTSTRAP_INSERT_IDENTITY)
                 .bind(&identity.instance)
                 .bind(&identity.project_scope)
@@ -3852,12 +3776,12 @@ async fn initialize_database(
         );
         let [before, after] = BOOTSTRAP_READER_ACCOUNT;
         let credential_sql = format!("{before}{}{after}", identity.reader_password);
-        *phase = "configuring the private reader account";
+        phase.next("configuring the private reader account");
         sqlx::query(sqlx::AssertSqlSafe(credential_sql))
             .execute(pool)
             .await
             .map_err(|_| anyhow!("configuring private read-only memory account failed"))?;
-        *phase = "granting private reader access";
+        phase.next("granting private reader access");
         sqlx::query(BOOTSTRAP_READER_GRANT).execute(pool).await?;
     }
     if adopting {
@@ -3872,7 +3796,7 @@ async fn initialize_database(
                 "main",
             ),
         ] {
-            *phase = "verifying the adopted project identity";
+            phase.next("verifying the adopted project identity");
             let rows = sqlx::query(query).fetch_all(pool).await?;
             if !identity_rows_are(&rows, &identity.instance, &identity.project_scope)? {
                 return Err(TemplateVerdict::new(format!(
@@ -3884,7 +3808,7 @@ async fn initialize_database(
             }
         }
     }
-    *phase = "verifying the project identity";
+    phase.next("verifying the project identity");
     let row = sqlx::query(
         "SELECT instance_id, project_scope FROM kuru.kuru_instance WHERE singleton = 1",
     )
@@ -3897,7 +3821,7 @@ async fn initialize_database(
         "Dolt bootstrap project identity mismatch"
     );
     if !identity.initialized {
-        *phase = "publishing the initialized identity";
+        phase.next("publishing the initialized identity");
         identity.initialized = true;
         write_record(&directory.join("identity.json"), identity)?;
     }
@@ -3961,9 +3885,9 @@ fn identity_rows_are(rows: &[sqlx::mysql::MySqlRow], instance: &str, scope: &str
 async fn adopt_template(
     pool: &MySqlPool,
     identity: &Identity,
-    phase: &mut &'static str,
+    phase: &mut BootstrapPhase,
 ) -> Result<()> {
-    *phase = "opening the template adoption session";
+    phase.next("opening the template adoption session");
     // The bootstrap pool holds one connection: detach it, so pool queries
     // after adoption open their own session instead of waiting for this one.
     let mut connection = pool.acquire().await?.detach();
@@ -3986,19 +3910,20 @@ const ADOPTED_REFS: [(&str, &str); 2] = [(USAGE_DATABASE, "usage branch"), ("kur
 async fn adopt_on(
     connection: &mut sqlx::MySqlConnection,
     identity: &Identity,
-    phase: &mut &'static str,
+    phase: &mut BootstrapPhase,
 ) -> Result<()> {
     use sqlx::Executor;
     for (database, reference) in ADOPTED_REFS {
-        *phase = if database == USAGE_DATABASE {
+        phase.next(if database == USAGE_DATABASE {
             "verifying the store template placeholder on the usage branch"
         } else {
             "verifying the store template placeholder on main"
-        };
+        });
         // Both names are constants of this module; `USE` takes no parameter.
         connection
             .execute(sqlx::AssertSqlSafe(format!("USE `{database}`")))
             .await?;
+        phase.advanced();
         let changes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dolt_status")
             .fetch_one(&mut *connection)
             .await?;
@@ -4008,6 +3933,7 @@ async fn adopt_on(
             ))
             .into());
         }
+        phase.advanced();
         let rows =
             sqlx::query("SELECT instance_id, project_scope FROM kuru_instance WHERE singleton = 1")
                 .fetch_all(&mut *connection)
@@ -4022,14 +3948,15 @@ async fn adopt_on(
     }
     for (database, reference) in ADOPTED_REFS {
         let usage = database == USAGE_DATABASE;
-        *phase = if usage {
+        phase.next(if usage {
             "adopting the store template on the usage branch"
         } else {
             "adopting the store template on main"
-        };
+        });
         connection
             .execute(sqlx::AssertSqlSafe(format!("USE `{database}`")))
             .await?;
+        phase.advanced();
         #[cfg(all(test, unix))]
         let guard_scope = adoption_fault::guard_scope(usage);
         #[cfg(not(all(test, unix)))]
@@ -4050,11 +3977,13 @@ async fn adopt_on(
             ))
             .into());
         }
+        phase.advanced();
         sqlx::query("CALL DOLT_COMMIT('-am', ?, '--author', ?)")
             .bind(ADOPTION_MESSAGE)
             .bind(crate::store::AUTHOR)
             .fetch_all(&mut *connection)
             .await?;
+        phase.advanced();
         #[cfg(all(test, unix))]
         adoption_fault::reach(if usage {
             adoption_fault::Point::AfterUsageCommit
@@ -4136,6 +4065,7 @@ pub(crate) mod adoption_fault {
     /// records the stage's quiescence itself.
     pub(crate) async fn supervise_once(options: &ServerOptions, fault: Fault) -> Result<Outcome> {
         let request = Request {
+            observe_progress: false,
             expected_instance: None,
             binary: options.binary.clone(),
             directory: fs::canonicalize(&options.directory)?,
@@ -4165,6 +4095,7 @@ pub(crate) mod adoption_fault {
             bail!("in-process memory supervisor did not finish within {bound:?}");
         }
         let outcome = match read.context("in-process supervisor response deadline exceeded")?? {
+            Response::Progress(_) => bail!("unrequested supervisor progress"),
             Response::Ready { .. } => Outcome::Ready,
             Response::Failed(message) => Outcome::Failed(message),
             Response::TemplateRejected(message) => Outcome::TemplateRejected(message),

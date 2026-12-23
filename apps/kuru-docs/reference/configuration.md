@@ -91,24 +91,28 @@ Configure ordered one-shot commands under `hooks.pre_turn`, `hooks.post_turn`, `
 ```toml
 [hooks]
 max_invocations = 256
-max_total_ms = 120000
+max_total_ms = 120000 # optional active-time limit
 max_annotation_bytes = 262144
 
 [[hooks.pre_tool]]
 matcher = { tool = "file_*" }
 command = "/path/to/review-tool"
 args = ["--strict"]
-timeout_ms = 5000
+timeout_ms = 5000 # optional elapsed-time limit
 max_output_bytes = 65536
 ```
 
 On `pre_tool` and `post_tool`, omit `matcher` to run for every tool. A `tool` pattern alone matches non-MCP names. Add an exact server alias to match original MCP names, as in `matcher = { alias = "repo", tool = "search_*" }`. Patterns are case-sensitive and support `*` and `?`. A skipped entry uses no hook budget.
 
-Each event accepts at most 16 commands. An operation allows 1–1,024 hook invocations, 1–600,000 milliseconds of shared active hook time, and 1–1,048,576 annotation bytes. The defaults are shown above. Overlapping commands spend active wall time once, including cleanup. Inference and ordinary tool time do not spend it. Exhaustion blocks a pre hook and reports a post hook failure without changing settled work. A higher configuration layer replaces each event array. An automatic ancestor hook command, matcher, event order, or bound joins the exact-root workspace trust manifest, so changing it requires review again.
+Each event accepts at most 16 commands. By default Kuru stops a hook after five seconds without progress. An operation allows 1–1,024 hook invocations and 1–1,048,576 annotation bytes, with defaults of 256 and 262,144.
+
+The example also sets two optional time limits. `timeout_ms` sets an elapsed-time limit of 1–120,000 milliseconds for the command, including when output keeps arriving. `max_total_ms` caps active hook time for the operation at 1–600,000 milliseconds. Omit it to leave aggregate time uncapped. Overlapping commands spend active wall time once, including cleanup. Inference and ordinary tool time do not spend it. Exhaustion blocks a pre hook and reports a post hook failure without changing settled work.
+
+A higher configuration layer replaces each event array. An automatic ancestor hook command, matcher, event order, or bound joins the exact-root workspace trust manifest, so changing it requires review again.
 
 All five events apply to conversations through `run`, `serve`, or the terminal UI. A standalone dream has real candidate-local `dream_suggest` calls, so only pre/post tool hooks apply there; no user-turn or selected-speaker event is invented. Dream annotations disappear if the candidate is abandoned. `kuru tool` and inspection commands do not run lifecycle hooks. Completed exact turn retries reuse the stored result without running hooks again.
 
-Hook commands receive only their event payload and a finite compatibility environment, but they run with your ordinary filesystem, process, and network authority. They are not sandboxed plugins. A rewrite may change pre-turn input or pre-tool arguments, never the tool itself. The model sees only a rewritten pre-turn input, in that turn and in every later projection of it: later turns' transcript context for every part, resumed sessions, forks and compaction. If an interrupted turn is retried without a rewrite, later projections use the original that the retry sent. The public transcript, session history and session export keep the original. The private records that mark the rewrite are never sent to a provider. A full `kuru memory export` includes those records and the rewritten text, never the original. On Windows, a hook that runs stock PowerShell should set `timeout_ms` to allow for a cold PowerShell start, which can exceed the 5,000 ms default. A Kuru process started by a hook reports its configured hooks as `suppressed` instead of running them. See the [published schema](/configuration.v1.schema.json) and the [tool reference](/reference/tools) for the surrounding permission contract.
+Hook commands receive only their event payload and a finite compatibility environment, but they run with your ordinary filesystem, process, and network authority. They are not sandboxed plugins. A rewrite may change pre-turn input or pre-tool arguments, never the tool itself. The model sees only a rewritten pre-turn input, in that turn and in every later projection of it: later turns' transcript context for every part, resumed sessions, forks and compaction. If an interrupted turn is retried without a rewrite, later projections use the original that the retry sent. The public transcript, session history and session export keep the original. The private records that mark the rewrite are never sent to a provider. A full `kuru memory export` includes those records and the rewritten text, never the original. On Windows, a hook that runs stock PowerShell should set `timeout_ms` to allow for a cold PowerShell start, which can remain silent for more than five seconds. A Kuru process started by a hook reports its configured hooks as `suppressed` instead of running them. See the [published schema](/configuration.v1.schema.json) and the [tool reference](/reference/tools) for the surrounding permission contract.
 
 ## Remembered choices
 
@@ -366,9 +370,19 @@ The project memory service shuts down as soon as all clients have disconnected a
 
 Kuru includes its pinned full-Dolt engine and licenses. First memory use extracts them locally into `tools/dolt` inside the data directory, or the configured `cache_dir`; an empty cache works offline. Existing caches are verified, and corrupt entries fail without automatic repair. The engine cache also holds the store template new projects are created from; data directories that share a `cache_dir` share it, and with `dolt_binary` set new projects are built without it (see [memory](../concepts/memory)).
 
-`offline` remains accepted for compatibility; bundled engine provisioning never uses HTTP. `cache_dir` and `dolt_binary` must be absolute native paths and are not resolved relative to a configuration file. `dolt_binary` is an optional development override and must report the supported exact version. The startup timeout is 1–300 seconds (default 30). When a command starts its project's memory service, the timeout means "no progress for this long", not a limit on the whole start: the command keeps waiting while the service it started makes progress, and gives up only after this many seconds without any. The first period starts when the service is started, and there is no overall cap. A service makes progress when its open begins a new stage or completes a bounded step of work: a stage of the open, an engine start or check it reaches, each 8 MiB of extracting or verifying the bundled engine, or one completed migration step. Time alone, waiting for a lock and retrying never count. Each engine start inside the service is still limited to this many seconds, so a single engine start that takes longer still fails.
+`offline` remains accepted for compatibility; bundled engine provisioning never uses HTTP. `cache_dir` and `dolt_binary` must be absolute native paths and are not resolved relative to a configuration file. `dolt_binary` is an optional development override and must report the supported exact version.
 
-The wait ends with one of four errors, each naming the last stage the service reported, its progress count and the time since its last progress:
+The startup timeout is 1–300 seconds (default 30). A command that starts a
+project's memory service keeps waiting as long as the service makes progress.
+The first interval starts at spawn. Each new stage, each 8 MiB extracted or
+verified and each completed migration step starts a fresh interval. Engine
+startup follows the same rule. Progress includes acquiring the lifecycle
+lease, preparing the store, completing database setup steps and authenticating
+the opening connections. Waiting for a lock, retrying a connection or hearing
+from a server that owns another directory never extends the wait.
+
+If the wait fails, each of the four errors names the last stage reported,
+the progress count and the time since the last progress.
 
 | Error                                            | When                                                                                                                                                                                                          |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -377,7 +391,14 @@ The wait ends with one of four errors, each naming the last stage the service re
 | `memory service ended its open before readiness` | At once when the service ended its open without serving the command and without recording why.                                                                                                                |
 | `memory service open failed before readiness`    | At once when the service reported that its open, or its startup after opening the database, failed, followed by the reason it recorded.                                                                       |
 
-Waiting to become the project's only starter, a command that starts while the previous memory service is still shutting down, and an inspection command waiting for a starting service each stay limited to this timeout from the command's start, whatever progress is made. So when two commands start the same cold project together and its service takes longer than the timeout, the command that started it keeps waiting and attaches, and the other fails with `memory service election deadline exceeded`. Provider network access is independent of these memory settings.
+A command gets one startup interval to become the project's starter. Once
+it wins election it gets a fresh interval to wait for a previous service
+to release ownership. Inspection also gets one fresh interval when it
+first checks the owner lock. Repeated checks never extend the wait. If two
+commands start a cold project together, only the starter can rely on the
+new service's progress. The second command can still fail with
+`memory service election deadline exceeded`.
+Provider network access is independent of these memory settings.
 
 While a command opens memory, it shows one plain sentence on standard error about
 what Kuru is doing. On a terminal the sentence is rewritten in place and erased

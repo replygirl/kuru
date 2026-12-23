@@ -8,6 +8,7 @@ use sqlx::{Column, Connection, Executor, MySqlConnection, Row, SqlSafeStr, State
 
 use crate::{
     backup::{BackupCancellation, BackupRef, BackupRefKind, BackupWorkingSet},
+    pool::Observed,
     server::Server,
 };
 
@@ -211,21 +212,21 @@ async fn select(
     expected_head: &str,
 ) -> Result<()> {
     let database = format!("kuru/{reference}");
-    connection
+    Observed(connection)
         .execute(sqlx::AssertSqlSafe(format!(
             "USE {}",
             identifier(&database)?
         )))
         .await?;
     let found: Option<String> = sqlx::query_scalar("SELECT DATABASE()")
-        .fetch_one(&mut *connection)
+        .fetch_one(Observed(connection))
         .await?;
     ensure!(
         found.as_deref() == Some(database.as_str()),
         "native image reader selected a different revision"
     );
     let resolved: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
-        .fetch_one(&mut *connection)
+        .fetch_one(Observed(connection))
         .await?;
     ensure!(
         resolved == expected_head,
@@ -237,7 +238,7 @@ async fn select(
 async fn root(connection: &mut MySqlConnection, selector: &str) -> Result<String> {
     let root: String = sqlx::query_scalar("SELECT DOLT_HASHOF_DB(?)")
         .bind(selector)
-        .fetch_one(connection)
+        .fetch_one(Observed(connection))
         .await?;
     ensure!(
         crate::backup::noms_hash(&root),
@@ -265,7 +266,7 @@ fn selector(value: &str) -> Result<&str> {
 async fn tables(connection: &mut MySqlConnection, selected: &str) -> Result<Vec<String>> {
     let query = sqlx::AssertSqlSafe(format!("SHOW TABLES AS OF '{}'", selector(selected)?));
     sqlx::query_scalar(query)
-        .fetch_all(connection)
+        .fetch_all(Observed(connection))
         .await
         .map_err(Into::into)
 }
@@ -276,7 +277,7 @@ async fn schema(connection: &mut MySqlConnection, table: &str, selected: &str) -
         identifier(table)?,
         selector(selected)?
     ));
-    let row = sqlx::query(query).fetch_one(connection).await?;
+    let row = sqlx::query(query).fetch_one(Observed(connection)).await?;
     Ok(row.try_get(1)?)
 }
 
@@ -286,7 +287,7 @@ async fn projection(
     selected: &str,
 ) -> Result<String> {
     let source = format!("{} AS OF '{}'", identifier(table)?, selector(selected)?);
-    let description = connection
+    let description = Observed(connection)
         .prepare(sqlx::AssertSqlSafe(format!("SELECT * FROM {source} LIMIT 0")).into_sql_str())
         .await?;
     let columns = description
@@ -308,7 +309,7 @@ async fn read_root(
 ) -> Result<()> {
     for table in tables {
         let query = projection(connection, table, selected).await?;
-        let mut rows = sqlx::query(sqlx::AssertSqlSafe(query)).fetch(&mut *connection);
+        let mut rows = sqlx::query(sqlx::AssertSqlSafe(query)).fetch(Observed(connection));
         while let Some(row) = rows.try_next().await? {
             ensure!(!cancellation.is_cancelled(), "backup validation cancelled");
             // Server-side digests force native values to be read without
@@ -332,7 +333,7 @@ async fn fingerprints(
     selected: &str,
 ) -> Result<Vec<Vec<Option<String>>>> {
     let query = projection(connection, table, selected).await?;
-    let mut rows = sqlx::query(sqlx::AssertSqlSafe(query)).fetch(connection);
+    let mut rows = sqlx::query(sqlx::AssertSqlSafe(query)).fetch(Observed(connection));
     let mut values = Vec::new();
     while let Some(row) = rows.try_next().await? {
         ensure!(

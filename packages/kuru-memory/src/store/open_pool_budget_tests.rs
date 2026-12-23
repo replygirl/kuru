@@ -162,11 +162,10 @@ async fn contended_acquire_outlives_the_slow_threshold_within_its_statement_budg
 }
 
 /// The cold stage's one engine start is the first Dolt start of a fresh
-/// open. Its main pool continues that start's deadline. A post-open pool's
+/// open. Its main pool receives the same silence window. A post-open pool's
 /// creation is bounded by its creation budget, not a shorter window.
 #[tokio::test]
-async fn stage_pool_uses_remaining_startup_budget_and_post_open_pools_are_statement_bounded()
--> Result<()> {
+async fn stage_pool_uses_startup_window_and_post_open_pools_are_statement_bounded() -> Result<()> {
     // Past the opening floor, well inside the startup budget.
     let beyond_ordinary = crate::server::OPENING_POOL_FLOOR * 3 / 2;
 
@@ -246,7 +245,7 @@ async fn stage_pool_uses_remaining_startup_budget_and_post_open_pools_are_statem
     store.close().await?;
     outcome?;
 
-    // Past the whole startup budget, the same pool fails with its own bound.
+    // A complete window without progress still fails this pool.
     let mut options = crate::test_support::warmed_open_options(
         root.path().join("past-budget"),
         format!("project/{}", "2".repeat(64)),
@@ -365,17 +364,13 @@ async fn retained_open_pools_acquire_under_their_statement_budget() -> Result<()
     outcome
 }
 
-/// One write budget, taken as soon as a receipt-bearing write holds the
-/// store's write lock, bounds the reads before its pending record as well as
-/// its acquisition and apply. With every permit held, the write's first read
+/// With every permit held, the write's first read
 /// waits past its slow-acquire record; a test acquisition queues behind it;
 /// one released session serves that read and then the queued acquisition, so
 /// the write's next acquisition (a second read, or the write's own) waits
-/// past its own record. That record's window (what was left of its budget when
-/// it began) is what the first read left of the one write budget, at most
-/// `QUERY_TIMEOUT` less the slow-acquire threshold, never a fresh statement
-/// budget, and the write is still before its pending record. Every wait is an event; the test adds no timer.
-async fn reads_before_a_write_spend_its_one_budget<'s>(
+/// past its own record. That next checkout must still have the interval
+/// that the first read spent waiting. No pending write exists yet.
+async fn completed_read_renews_checkout_wait<'s>(
     store: &'s MemoryStore,
     what: &str,
     mut write: Work<'s>,
@@ -428,9 +423,8 @@ async fn reads_before_a_write_spend_its_one_budget<'s>(
             format!("{what}'s next acquisition recorded no statement budget: {windows:?}")
         })?;
         ensure!(
-            window <= QUERY_TIMEOUT.saturating_sub(crate::pool::SLOW_ACQUIRE_THRESHOLD),
-            "{what}'s next acquisition began with {window:?} of its budget left, not what \
-             its first read left of one write budget (records: {windows:?})"
+            window > QUERY_TIMEOUT.saturating_sub(crate::pool::SLOW_ACQUIRE_THRESHOLD),
+            "{what}'s next checkout lost the wait spent on its first read: {windows:?}"
         );
         ensure!(
             store
@@ -456,12 +450,12 @@ async fn reads_before_a_write_spend_its_one_budget<'s>(
 }
 
 #[tokio::test]
-async fn receipt_check_and_mutation_spend_one_write_budget() -> Result<()> {
+async fn receipt_check_renews_the_mutation_checkout_wait() -> Result<()> {
     let store = MemoryStore::temporary().await?;
     let receipted =
         store.with_logical_receipt(Uuid::new_v4(), "state.put_many", b"one write budget");
     let outcome = async {
-        reads_before_a_write_spend_its_one_budget(
+        completed_read_renews_checkout_wait(
             &store,
             "a receipt-bearing mutation",
             Box::pin(receipted.put("pool.budget.one_write", &serde_json::json!(1))),
@@ -480,7 +474,7 @@ async fn receipt_check_and_mutation_spend_one_write_budget() -> Result<()> {
 }
 
 #[tokio::test]
-async fn receipt_check_and_session_lifecycle_write_spend_one_write_budget() -> Result<()> {
+async fn receipt_check_renews_the_session_lifecycle_checkout_wait() -> Result<()> {
     let store = MemoryStore::temporary().await?;
     let receipted = store.with_logical_receipt(
         Uuid::new_v4(),
@@ -488,7 +482,7 @@ async fn receipt_check_and_session_lifecycle_write_spend_one_write_budget() -> R
         b"one session lifecycle budget",
     );
     let outcome = async {
-        reads_before_a_write_spend_its_one_budget(
+        completed_read_renews_checkout_wait(
             &store,
             "a receipt-bearing session lifecycle write",
             Box::pin(async {
@@ -515,9 +509,9 @@ async fn receipt_check_and_session_lifecycle_write_spend_one_write_budget() -> R
 }
 
 #[tokio::test]
-async fn candidate_reads_and_creation_spend_one_write_budget() -> Result<()> {
+async fn candidate_reads_renew_the_creation_checkout_wait() -> Result<()> {
     let store = MemoryStore::temporary().await?;
-    let outcome = reads_before_a_write_spend_its_one_budget(
+    let outcome = completed_read_renews_checkout_wait(
         &store,
         "a candidate creation",
         Box::pin(async { store.begin_candidate("one budget").await.map(drop) }),

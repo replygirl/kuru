@@ -134,6 +134,12 @@ fn estimate_native_input(
 #[async_trait]
 pub trait Provider: Send + Sync {
     async fn models(&self) -> Result<Vec<ModelInfo>>;
+    /// Bind a private handoff to this login, without transferring credentials.
+    /// Environment and demo routes have no persistent login session.
+    fn login_binding(&self) -> Option<[u8; 32]> {
+        None
+    }
+
     /// Measure the request that this connector would dispatch without sending
     /// it. Provider-private continuation state remains inside the connector.
     /// Implementations MUST preserve whole-message prefix monotonicity: when
@@ -1222,6 +1228,16 @@ fn usage(value: &Value) -> Usage {
 
 #[async_trait]
 impl Provider for ResponsesProvider {
+    fn login_binding(&self) -> Option<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        let Authentication::Subscription { initial, .. } = &self.auth else {
+            return None;
+        };
+        // Match same_session: credential rotation is fine, another login is not.
+        let identity = json!([initial.account_id(), initial.session_id()]);
+        Some(Sha256::digest(identity.to_string().as_bytes()).into())
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         let budget = OperationBudget::new();
         let operation = self.operation(true);
