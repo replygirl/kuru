@@ -450,10 +450,18 @@ fn unconfirmed_git_files_cannot_reach_another_project() -> Result<()> {
 fn physical_substitutions_cannot_retarget_a_session() -> Result<()> {
     for what in ["record", "checkout", "workspace", "projection"] {
         let repo = Fixture::new()?;
-        let workspace = repo.checkout.join("path");
-        let projection = repo.project.join("path");
-        fs::create_dir(&workspace)?;
-        fs::create_dir(&projection)?;
+        // Windows cannot rename an ancestor of an open directory. For
+        // checkout replacement retain the checkout itself as the workspace.
+        // Keep both subdirectory identities open for the other substitutions.
+        let (workspace, projection) = if what == "checkout" {
+            (repo.checkout.clone(), repo.project.clone())
+        } else {
+            let workspace = repo.checkout.join("path");
+            let projection = repo.project.join("path");
+            fs::create_dir(&workspace)?;
+            fs::create_dir(&projection)?;
+            (workspace, projection)
+        };
         let before = Project::resolve(&workspace)?;
         let origin = before.origin();
         let replace = match what {
@@ -463,11 +471,12 @@ fn physical_substitutions_cannot_retarget_a_session() -> Result<()> {
             _ => &projection,
         };
         let moved = replace.with_extension("saved");
-        fs::rename(replace, &moved)?;
+        fs::rename(replace, &moved).with_context(|| format!("move original {what}"))?;
         fs::create_dir(replace)?;
         for child in fs::read_dir(&moved)? {
             let child = child?;
-            fs::rename(child.path(), replace.join(child.file_name()))?;
+            fs::rename(child.path(), replace.join(child.file_name()))
+                .with_context(|| format!("restore {what} contents"))?;
         }
         let after = Project::resolve(&workspace)?;
         assert!(after.is_linked(), "{what}");
