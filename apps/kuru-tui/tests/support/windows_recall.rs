@@ -88,6 +88,45 @@ fn draft_frame(terminal: &mut Terminal, cursor_after: &str, labels: &[&str]) -> 
     }
 }
 
+fn exercise_word_editing(terminal: &mut Terminal) -> Result<()> {
+    let ctrl = Modifiers::CONTROL;
+    terminal.committed_text("alpha beta tail")?;
+    terminal.composer("alpha beta tail")?;
+    terminal.committed_key(Key::Left, ctrl)?;
+    terminal.composer("alpha beta ")?;
+    terminal.committed_key(Key::Left, ctrl)?;
+    terminal.composer("alpha ")?;
+    terminal.committed_key(Key::Right, ctrl | Modifiers::SHIFT)?;
+    draft_frame(terminal, "alpha beta", &["Selection"])?;
+    terminal.committed_text("word")?;
+    draft_frame(terminal, "alpha word", &["alpha word tail"])?;
+    terminal.committed_key(Key::Char('z'), ctrl)?;
+    draft_frame(terminal, "alpha beta", &["Selection", "alpha beta tail"])?;
+    terminal.committed_key(Key::Char('y'), ctrl)?;
+    draft_frame(terminal, "alpha word", &["alpha word tail"])?;
+    terminal.committed_key(Key::Backspace, ctrl)?;
+    draft_frame(terminal, "alpha ", &["alpha  tail"])?;
+    terminal.committed_key(Key::Char('z'), ctrl)?;
+    terminal.composer("alpha word")?;
+    terminal.committed_key(Key::Char('b'), Modifiers::ALT)?;
+    terminal.composer("alpha ")?;
+    terminal.committed_key(Key::Delete, ctrl)?;
+    draft_frame(terminal, "alpha ", &["alpha  tail"])?;
+    terminal.committed_key(Key::Char('z'), ctrl)?;
+    draft_frame(terminal, "alpha ", &["alpha word tail"])?;
+    terminal.committed_key(Key::Char('f'), Modifiers::ALT)?;
+    terminal.composer("alpha word")?;
+    terminal.committed_key(Key::End, ctrl)?;
+    terminal.composer("alpha word tail")?;
+    terminal.committed_key(Key::Home, ctrl | Modifiers::SHIFT)?;
+    // Ctrl+Shift+Home leaves the selected text in place. Bind the native
+    // cursor to its start before deleting it and checking the placeholder.
+    terminal.text(&["Selection", "alpha word tail"], READY)?;
+    terminal.composer_projection("", "alpha word tail")?;
+    terminal.committed_key(Key::Backspace, Modifiers::NONE)?;
+    terminal.composer("")
+}
+
 fn settled_turn(terminal: &mut Terminal, count: usize) -> Result<()> {
     // The count comes from the refreshed durable runtime projection. A final
     // answer can appear in provisional preview before the turn is settled.
@@ -110,6 +149,7 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             )?;
             terminal.resize(30, columns)?;
             terminal.frame_text(&["↵ send"], sandbox.startup)?;
+            exercise_word_editing(&mut terminal)?;
             let oldest = "recall oldest 猫";
             let newest = "recall newest 日本語";
             for (index, prompt) in [oldest, newest].into_iter().enumerate() {

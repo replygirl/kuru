@@ -97,8 +97,8 @@ newlines needed to restore them. Review prompts take priority over queue keys.
 
 A successful result, including a limited answer, starts the next entry.
 Each goes through the usual history, command, instruction and permission
-checks. Local help, status, configuration, roster and cost views and
-`/quit` run immediately. Picker and session commands leave the draft in
+checks. Local help, status, configuration, roster and cost views, `/copy`
+and `/quit` run immediately. Picker and session commands leave the draft in
 place with an explanation. Other commands wait, so a queued model,
 effort or mode change applies to later turns. Cancellation, failure, a
 session change or a picker opening returns messages ahead of the draft

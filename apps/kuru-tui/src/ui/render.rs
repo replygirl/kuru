@@ -13,7 +13,9 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{Picker, View, editor_layout, pointer::Targets, scene, theme, transcript::Origin};
+use super::{
+    Picker, View, editor_height, editor_layout, pointer::Targets, scene, theme, transcript::Origin,
+};
 use theme::{Role, Theme};
 
 mod cards;
@@ -280,15 +282,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         return;
     }
     let control_rows = dock_control_rows(view, area.width);
-    let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
-    let input_rows = editor_layout(
-        &projected_input,
-        projected_cursor,
-        usize::from(area.width.saturating_sub(6)).max(1),
-    )
-    .0
-    .len()
-    .clamp(2, 5) as u16;
+    let input_rows = editor_height(view, area.width);
     let dock_height = (input_rows + control_rows + 2).min(area.height.saturating_sub(3));
     let preview_height = if view.preview.is_some() {
         6.min(area.height.saturating_sub(dock_height + 5))
@@ -352,15 +346,7 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
         return;
     }
     let control_rows = dock_control_rows(view, size.width);
-    let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
-    let input_rows = editor_layout(
-        &projected_input,
-        projected_cursor,
-        usize::from(size.width.saturating_sub(6)).max(1),
-    )
-    .0
-    .len()
-    .clamp(2, 5) as u16;
+    let input_rows = editor_height(view, size.width);
     let dock_height = (input_rows + control_rows + 2).min(size.height.saturating_sub(3));
     let preview_height = if view.preview.is_some() {
         6.min(size.height.saturating_sub(dock_height + 5))
@@ -612,22 +598,11 @@ fn safe_preview_line(text: &str) -> String {
 }
 
 fn draw_tiny(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
-    let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
-    let (lines, x, y) = editor_layout(&projected_input, projected_cursor, usize::from(area.width));
-    let scroll = y.saturating_sub(usize::from(area.height.saturating_sub(1)));
+    let (lines, x, y, scroll) =
+        editor_layout(view, usize::from(area.width), usize::from(area.height));
     targets.input = area;
     targets.scroll = scroll;
-    frame.render_widget(
-        Paragraph::new(
-            lines
-                .iter()
-                .skip(scroll)
-                .take(usize::from(area.height))
-                .cloned()
-                .collect::<Vec<_>>(),
-        ),
-        area,
-    );
+    frame.render_widget(Paragraph::new(lines), area);
     frame.set_cursor_position((
         area.x + (x as u16).min(area.width - 1),
         area.y + ((y - scroll) as u16).min(area.height - 1),
@@ -1893,9 +1868,8 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut T
         Paragraph::new("›").style(bold(theme, accent)),
         Rect::new(inner.x, input.y, 1, 1),
     );
-    let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
-    let (lines, x, y) = editor_layout(&projected_input, projected_cursor, usize::from(input.width));
-    let scroll = y.saturating_sub(usize::from(input.height.saturating_sub(1)));
+    let (lines, x, y, scroll) =
+        editor_layout(view, usize::from(input.width), usize::from(input.height));
     targets.input = input;
     targets.scroll = scroll;
     if view.input.is_empty() {
@@ -1909,17 +1883,7 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut T
             input,
         );
     } else {
-        frame.render_widget(
-            Paragraph::new(
-                lines
-                    .iter()
-                    .skip(scroll)
-                    .take(usize::from(input.height))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
-            input,
-        );
+        frame.render_widget(Paragraph::new(lines), input);
     }
     if view.picker.is_none() {
         frame.set_cursor_position((
@@ -1970,6 +1934,15 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         };
         let hint = format!(" {current}/{}  {keys}", list.hits.len());
         frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
+        return;
+    }
+    if view.draft_selection().is_some() && !view.transcript_navigation.selection.keyboard {
+        let hint = if area.width >= 56 {
+            "  Selection · Alt+Y copy · Ctrl+X cut · Esc clear"
+        } else {
+            "  Alt+Y copy · Ctrl+X cut · Esc clear"
+        };
+        frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
     }
     let selection = &view.transcript_navigation.selection;

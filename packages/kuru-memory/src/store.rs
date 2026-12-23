@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub(crate) mod backup_validation;
 mod candidate_reconciliation;
+pub(crate) mod composer;
 mod public_transcript_proof;
 mod session_claims;
 mod session_queries;

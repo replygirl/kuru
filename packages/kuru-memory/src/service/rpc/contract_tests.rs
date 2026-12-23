@@ -234,6 +234,9 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             after_exclusive: 0,
             limit: 1,
         },
+        ViewOperation::ComposerHistory {
+            session_id: "session".into(),
+        },
         ViewOperation::SessionCatalogPage {
             lifecycle_state: Some(crate::SessionLifecycleState::Active),
             cursor: Some(crate::SessionCatalogCursor {
@@ -653,6 +656,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.history_window", false, None),
     ("view.session_history_window", false, None),
     ("view.session_history_window_after", false, None),
+    ("view.composer_history", false, None),
     ("view.session_catalog_page", false, None),
     ("view.session_catalog_record", false, None),
     ("view.create_session", true, Some("view.create_session")),

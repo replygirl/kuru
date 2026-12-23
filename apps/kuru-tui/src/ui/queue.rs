@@ -72,6 +72,7 @@ impl View {
             return None;
         }
         self.command_completion = None;
+        self.edits = Default::default();
         let text = std::mem::take(&mut self.input);
         let cursor = std::mem::take(&mut self.cursor);
         let chips = std::mem::take(&mut self.paste_chips);
@@ -115,6 +116,7 @@ impl View {
             std::mem::swap(&mut self.paste_chips, &mut chips);
         }
         self.input = text;
+        self.edits = Default::default();
         self.cursor = cursor;
         self.mentions = None;
         self.command_completion = None;

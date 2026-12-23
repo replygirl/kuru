@@ -1423,6 +1423,7 @@ mod tests {
                 let writing = async {
                     writer.append_session_message(&actor, "writer", &Message::text("user", "captured private history")).await?;
                     sibling.append_session_message(&actor, "sibling", &Message::text("user", "captured sibling private history")).await?;
+                    writer.append_composer_prompt("writer", "captured literal prompt").await?;
                     writer.usage_ledger()?.mark_new_session("captured-usage").await?;
                     let before = writer.revision().await?;
                     let usage = inspection.server_for_teardown().pool("kuru_usage_v1").await?;
@@ -1436,6 +1437,7 @@ mod tests {
                         writer.append_session_message(&actor, "writer", &after_cut_message),
                         sibling.append_session_message(&actor, "sibling", &sibling_after_cut),
                     )?;
+                    writer.append_composer_prompt("writer", "prompt after captured cut").await?;
                     writer.usage_ledger()?.mark_new_session("after-cut-usage").await?;
                     let after_cut = writer.revision().await?;
                     ensure!(after_cut != before, "writer ACK did not commit while completed cut was held");
@@ -1475,6 +1477,8 @@ mod tests {
                 let offline = crate::store::MemoryStore::open(target_options).await?;
                 test_support::closing::register(offline.server_for_teardown());
                 restored = Some(offline.clone());
+                let prompts = offline.composer_history("writer").await?;
+                ensure!(prompts.prompts.len() == 1 && prompts.prompts[0].text == "captured literal prompt", "remapped restore did not retain the exact composer history cut");
                 let history = offline.session_history_window(&actor, "writer", 8).await?;
                 ensure!(history.total_rows == 1 && history.messages[0].plain_text() == Some("captured private history"), "offline restore included later writer history or lost the captured private row");
                 let sibling_history = offline.session_history_window(&actor, "sibling", 8).await?;

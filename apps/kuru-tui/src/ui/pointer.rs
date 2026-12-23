@@ -3,7 +3,7 @@
 
 use ratatui::layout::{Position, Rect};
 
-use super::{View, editor_cells};
+use super::{View, editor_byte_at};
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct Targets {
@@ -35,16 +35,17 @@ impl View {
             let x = usize::from(column - targets.input.x);
             let y = targets.scroll + usize::from(row - targets.input.y);
             let (projected, _) = self.paste_chips.project(&self.input, self.cursor);
-            let byte = editor_cells(&projected, usize::from(targets.input.width))
-                .find(|cell| {
-                    cell.y > y || (cell.y == y && (cell.display.is_empty() || cell.end > x))
-                })
-                .map_or(projected.len(), |cell| cell.index);
+            let byte = editor_byte_at(&projected, usize::from(targets.input.width), x, y)
+                .unwrap_or(projected.len());
+            self.edits.deselect();
             self.cursor = self.paste_chips.original_cursor(&self.input, byte);
             self.mentions = None;
             self.refresh_palette();
             self.transcript_navigation.end_selection();
             return true;
+        }
+        if self.mentions.is_some() || self.palette().is_some() {
+            return false;
         }
         if let Some((_, id)) = targets.cards.iter().find(|(area, _)| area.contains(point))
             && self
@@ -68,6 +69,7 @@ impl View {
                 .iter()
                 .find(|item| item.projection == *projection && item.selectable())
         {
+            self.edits.deselect();
             self.transcript_navigation
                 .select_message(item.id.clone(), false);
             return true;

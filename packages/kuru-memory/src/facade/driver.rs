@@ -937,6 +937,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn composer_prompts_keep_their_drivers_and_separate_private_rows() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            use super::super::managed_coverage_contract_tests::checked_owner_case;
+
+            checked_owner_case(
+                "managed composer prompts",
+                async |memory, reader, project, claims| {
+                    for id in ["first", "second"] {
+                        memory.create_session(id, Mode::Ifs, id).await?;
+                    }
+                    let (first, owner) = memory.bind_project_driver(project).await?;
+                    claims
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push((first.clone(), owner.clone()));
+                    owner.select(target(memory, "first").await?).await?;
+                    let (second, peer) = memory.bind_project_driver(project).await?;
+                    claims
+                        .0
+                        .lock()
+                        .unwrap()
+                        .push((second.clone(), peer.clone()));
+                    peer.select(target(memory, "second").await?).await?;
+                    let literal = "/original \r\n 猫 e\u{301} 👩‍💻 ";
+                    tokio::try_join!(
+                        first.append_composer_prompt("first", literal),
+                        second.append_composer_prompt("second", "another prompt"),
+                    )?;
+                    first
+                        .append_session_message("actor", "first", &Message::text("user", "private"))
+                        .await?;
+                    let revision = memory.revision().await?;
+                    ensure!(
+                        first
+                            .append_composer_prompt("second", "forged")
+                            .await
+                            .is_err()
+                    );
+                    ensure!(
+                        reader
+                            .append_composer_prompt("second", "read only")
+                            .await
+                            .is_err()
+                    );
+                    for (session, own, other) in [
+                        ("first", literal, "another prompt"),
+                        ("second", "another prompt", literal),
+                    ] {
+                        let history = reader.composer_history(session).await?;
+                        ensure!(!history.limited && history.prompts.len() == 2);
+                        ensure!(history.prompts[0].session_id == session);
+                        ensure!(history.prompts[0].text == own && history.prompts[1].text == other);
+                    }
+                    ensure!(memory.revision().await? == revision);
+                    Ok(())
+                },
+            )
+            .await
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn rejected_managed_switch_recovery_reattaches_the_exact_old_claim() -> Result<()> {
         kuru_memory::test_support::closing(async {
             use super::super::managed_coverage_contract_tests::checked_owner_case;
