@@ -1743,6 +1743,12 @@ async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures
         "bin/mise",
         r#"#!/bin/sh
 echo "invoke $*"
+# A spawned headless command reads stdin until EOF. It must never
+# receive the selector's unprocessed filters, even in the first batch.
+if IFS= read -r unexpected; then
+    echo "test received another filter on stdin: $unexpected" >&2
+    exit 24
+fi
 case "$OUTCOME" in
   fail) exit 23 ;;
   late) case "$*" in *case_085_*) exit 27 ;; esac
