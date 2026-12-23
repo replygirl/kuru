@@ -104,7 +104,12 @@ fn cancelled_post_tool_hook() -> LifecycleHooks {
 }
 
 #[cfg(unix)]
-fn assert_cancelled_post_tool(project: &TempDir, events: &[crate::Event], call_id: &str) {
+fn assert_interrupted_post_tool(
+    project: &TempDir,
+    events: &[crate::Event],
+    call_id: &str,
+    expected: &str,
+) {
     let request: Value = serde_json::from_slice(
         &std::fs::read(project.path().join("cancelled-post-tool.json"))
             .expect("post-tool hook did not run after cancelled settlement"),
@@ -112,8 +117,11 @@ fn assert_cancelled_post_tool(project: &TempDir, events: &[crate::Event], call_i
     .unwrap();
     assert_eq!(request["event"], "post_tool");
     assert_eq!(request["call_id"], call_id);
-    assert_eq!(request["payload"]["is_error"], true);
-    assert_eq!(request["payload"]["result"], "ERROR: turn cancelled");
+    assert_eq!(
+        request["payload"]["is_error"],
+        expected.starts_with("ERROR: ")
+    );
+    assert_eq!(request["payload"]["result"], expected);
     assert_eq!(
         events
             .iter()
@@ -758,7 +766,24 @@ async fn accepted_cognitive_writes_reconcile_before_cancellation_stops_peer_work
         assert!(turn_was_cancelled(&result.unwrap_err()));
         let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
         #[cfg(unix)]
-        assert_cancelled_post_tool(&project, &events, "accepted-state");
+        assert_interrupted_post_tool(&project, &events, "accepted-state", "modeled state updated");
+        let settled: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                crate::Event::ToolSettled { observation, .. } => {
+                    Some((observation.call_id.as_str(), observation.outcome))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            settled,
+            [
+                ("accepted-note", crate::ToolOutcome::Ok),
+                ("accepted-state", crate::ToolOutcome::Ok),
+                ("blocked-peer", crate::ToolOutcome::NotStarted),
+            ]
+        );
         assert_eq!(harness.topology.states[&target].activation, 0.75);
         let cards = harness.tool_card_feed().snapshot().0;
         assert!(cards.iter().any(|card| card.name == "state_report"));
@@ -824,24 +849,48 @@ async fn accepted_cognitive_writes_reconcile_before_cancellation_stops_peer_work
     .await
 }
 
-#[cfg(unix)]
+async fn assert_unknown_receipt(harness: &Harness, actor: &str, id: &str) {
+    let messages = harness.memory_for(actor).await.unwrap();
+    let results: Vec<_> = messages
+        .iter()
+        .filter(|message| message.role == "tool")
+        .map(|message| crate::test_receipt(message).unwrap())
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["call_id"], id);
+    assert_eq!(results[0]["is_error"], true);
+    assert!(
+        results[0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("outcome unknown")
+    );
+}
+
 #[tokio::test]
 async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() {
     kuru_memory::test_support::closing(async {
+        #[cfg(unix)]
         use kuru_platform::unix::snapshot;
+        #[cfg(unix)]
         use nix::{errno::Errno, sys::signal, unistd::Pid};
 
+        #[cfg(unix)]
+        let command = "printf 'CARD_SAFE sk-proj-abcdefgh01234567'; printf '%s' \"$$\" > shell-owner.pid; exec /bin/sleep 120";
+        #[cfg(windows)]
+        let command = "$handle = [IO.File]::Open((Join-Path (Get-Location) 'shell-owner.lock'), 'Create','ReadWrite','None'); [Console]::WriteLine('CARD_SAFE sk-proj-abcdefgh01234567'); [IO.File]::WriteAllText((Join-Path (Get-Location) 'shell-owner.pid'), [string]$PID); Start-Sleep -Seconds 120";
         let (provider, _unused_receipt) = OneToolProvider::new(call(
             "held-shell",
             "shell",
             json!({
-                "command":"printf 'CARD_SAFE sk-proj-abcdefgh01234567'; printf '%s' \"$$\" > shell-owner.pid; exec /bin/sleep 120",
+                "command":command,
                 "timeout_ms":120000
             }),
         ));
         let (project, mut harness) = fixture(
             Config {
                 allow_shell: true,
+                #[cfg(unix)]
                 hooks: cancelled_post_tool_hook(),
                 ..config(Mode::Freudian)
             },
@@ -857,10 +906,13 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
         let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
         // The join also encloses the cancelled post-tool hook's run and the host's
         // quiesce bound.
+        #[cfg(unix)]
         let gap = crate::progress_wait::dream_gap_bound(
             &cancelled_post_tool_hook().post_tool[0],
             watch.hooks.quiesce_bound(),
         );
+        #[cfg(windows)]
+        let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
         let mut task = tokio::spawn(async move {
             let result = harness
                 .run_controlled(
@@ -873,7 +925,7 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
             (harness, result, target)
         });
         let pid_path = project.path().join("shell-owner.pid");
-        let pid = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        let pid = tokio::time::timeout(crate::tests::turn_admission_deadline(), async {
             loop {
                 if let Ok(value) = std::fs::read_to_string(&pid_path)
                     && let Ok(pid) = value.parse::<i32>()
@@ -887,6 +939,8 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
         })
         .await
         .expect("shell never published its admitted process identity");
+        #[cfg(windows)]
+        assert!(pid > 0 && std::fs::File::open(project.path().join("shell-owner.lock")).is_err());
         let admitted_card = cards.snapshot().0.into_iter().find(|card| card.call_id == "held-shell").expect("real shell has no admitted card");
         assert_eq!(admitted_card.session_id, session_id);
         assert_eq!(admitted_card.turn_id, "owned-shell");
@@ -910,7 +964,7 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
                 .filter(|event| {
                     matches!(event, crate::Event::ToolSettled { observation, .. }
                     if observation.call_id == "held-shell"
-                        && observation.outcome == crate::ToolOutcome::Cancelled
+                        && observation.outcome == crate::ToolOutcome::Unknown
                         && observation.result_sha256.is_none())
                 })
                 .count(),
@@ -925,9 +979,12 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
             1,
             "no second settlement can be hidden behind a different outcome"
         );
-        assert_cancelled_post_tool(&project, &events, "held-shell");
+        #[cfg(unix)]
+        assert_interrupted_post_tool(&project, &events, "held-shell",
+            "ERROR: tool outcome unknown after dispatch, check effects before retrying: turn cancelled");
+        assert_unknown_receipt(&harness, &target, "held-shell").await;
         let settled_card = cards.snapshot().0.into_iter().find(|card| card.id == admitted_card.id).expect("cancelled card disappeared");
-        assert_eq!(settled_card.state, crate::ToolCardState::Settled(crate::ToolOutcome::Cancelled));
+        assert_eq!(settled_card.state, crate::ToolCardState::Settled(crate::ToolOutcome::Unknown));
         assert!(settled_card.output.is_none() && settled_card.progress.is_none());
         assert!(settled_card.stdout.as_deref().is_some_and(|text| text.contains("CARD_SAFE") && !text.contains("sk-proj-")));
         let before_retry = cards.snapshot().0.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
@@ -949,6 +1006,9 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
                 "owned shell cleanup exceeded shutdown_guard() (MCP cleanup plus one statement)",
             )
             .unwrap();
+        #[cfg(windows)]
+        std::fs::File::open(project.path().join("shell-owner.lock")).expect("owned shell retained the exclusive fixture handle");
+        #[cfg(unix)]
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match signal::kill(Pid::from_raw(pid), None) {
@@ -1135,6 +1195,16 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
         )
         .await;
         assert!(turn_was_cancelled(&result.unwrap_err()));
+        assert_unknown_receipt(&harness, &target, "accepted-mcp-call").await;
+        assert!(
+            harness
+                .tool_card_feed()
+                .snapshot()
+                .0
+                .iter()
+                .any(|card| card.call_id == "accepted-mcp-call"
+                    && card.state == crate::ToolCardState::Settled(crate::ToolOutcome::Unknown))
+        );
         let retry = harness
             .run_controlled(
                 "send one MCP mutation",
@@ -1338,7 +1408,7 @@ async fn cancelled_admitted_peer_consultation_is_not_replayed() {
             "the initial cognitive result must not settle before consultation completes"
         );
         #[cfg(unix)]
-        assert_cancelled_post_tool(&project, &events, "accepted-peer");
+        assert_interrupted_post_tool(&project, &events, "accepted-peer", "ERROR: turn cancelled");
         let retry = harness
             .run_controlled(
                 "consult one peer",

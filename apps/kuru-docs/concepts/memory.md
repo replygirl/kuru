@@ -42,6 +42,11 @@ Changing frameworks selects a different topology. It does not give the new pool 
 
 ## Local storage
 
+Commands open on the same project can share its private memory service.
+When the last client disconnects, the service finishes any work it already
+accepted and shuts down with its Dolt engine. A later command can reopen the
+project and use the saved sessions.
+
 Kuru stores durable state in a separate Dolt database for each project:
 
 ```text

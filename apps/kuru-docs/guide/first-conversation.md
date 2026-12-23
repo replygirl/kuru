@@ -17,7 +17,7 @@ kuru -C /path/to/project --provider demo
 
 ## Meet the pool
 
-The welcome portrait shows the selected framework. Type a prompt and press <kbd>Enter</kbd>. Kuru runs a bounded turn through its peers and returns a response under the selected speaking identity.
+The welcome portrait shows the selected framework. Type a prompt and press <kbd>Enter</kbd> (↵ in the toolbar). Kuru runs a bounded turn through its peers and returns a response under the selected speaking identity.
 
 Try `/parts` to inspect the active peers and relationships. The starting IFS pool includes Self, two managers, two firefighters, and two exiles. Each role offers a different tendency; Self has no supervisory authority over the others.
 
@@ -63,6 +63,27 @@ Type in a picker to filter, use the arrow keys to move, and press <kbd>Enter</kb
 
 Use <kbd>Alt</kbd>+<kbd>Enter</kbd> for a newline. <kbd>Page Up</kbd>, <kbd>Page Down</kbd> and the mouse wheel read the public transcript, fetching older pages as needed. <kbd>Ctrl</kbd>+<kbd>F</kbd> finds literal, case-sensitive text beyond the viewport; <kbd>Enter</kbd> visits the next match and <kbd>Escape</kbd> restores your previous reading position without changing the draft. During work, <kbd>Escape</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> cancels the operation. While idle, <kbd>Ctrl</kbd>+<kbd>C</kbd> quits.
 
+Type `/mod` to see matching commands and their arguments. Use the arrow keys to
+highlight `/mode`, then press <kbd>Tab</kbd> to fill it. Add a space to see the
+available modes. Choosing a value fills just that word. Press <kbd>Enter</kbd>
+to submit, or <kbd>Escape</kbd> to close suggestions and keep editing. While
+work is running, the first Escape closes the list and a second cancels the work.
+
+While Kuru works, press <kbd>F9</kbd> or <kbd>Enter</kbd> to queue a
+follow-up. The row above the controls shows the waiting messages in order.
+Use <kbd>Alt</kbd>+<kbd>J</kbd> or <kbd>Alt</kbd>+<kbd>K</kbd> to select
+one, then <kbd>Alt</kbd>+<kbd>D</kbd> to discard it or
+<kbd>Alt</kbd>+<kbd>E</kbd> to put it before your draft for editing.
+Send the edit again to put it at the end.
+
+Each answer starts the next entry, even if a limit cut the answer short.
+Commands such as `/model NAME` wait their turn. Local information and
+`/quit` are immediate, and session changes and pickers need an idle
+terminal. Answer review prompts before queueing. If you cancel, work fails,
+the session changes or a picker opens, waiting messages return to your
+draft and withdrawn commands appear separately. Quitting discards unsent
+entries. See [terminal keys](../reference/commands.md#terminal-keys).
+
 The composer moves by grapheme, so combining marks and joined emoji stay
 together. At the top or bottom line, <kbd>Up</kbd> and <kbd>Down</kbd> browse
 submitted prompts from this session. <kbd>Ctrl</kbd>+<kbd>R</kbd> searches those
@@ -72,7 +93,7 @@ temporary in-memory state, separate from the saved conversation.
 On Unix terminals that send bracketed-paste events, large or multiline pastes appear as compact chips while the provider still
 receives the exact pasted text. Put the cursor on a chip and press
 <kbd>Ctrl</kbd>+<kbd>G</kbd> to expand or compact it, or <kbd>Ctrl</kbd>+<kbd>X</kbd>
-to remove only that pasted span. Drafts are limited to 128 KiB; a paste that
+to remove only that pasted span. The draft and queue share 128 KiB. A paste that
 would exceed the limit is rejected as a whole.
 
 Windows currently receives pasted input as individual console keystrokes. It
@@ -102,8 +123,9 @@ kuru --allow-write --allow-shell
 Shell commands use your account's process permissions, including access beyond the project. [Tools and permissions](/reference/tools) explains these boundaries and configured MCP tools.
 
 Tool calls appear as collapsed cards beneath their submitted prompt. Press
-<kbd>F6</kbd> to select a card and <kbd>F7</kbd> to expand or collapse it; your
-unsent draft stays in place. Shell previews are partial until the call settles.
+<kbd>F6</kbd> to select a card and <kbd>F7</kbd> to expand or collapse it.
+<kbd>F8</kbd> stops a selected running parallel read while the rest of the turn
+continues. Your unsent draft stays in place. Shell previews are partial until the call settles.
 File changes can show the checked recorded diff, even if the workspace has
 changed since the write. Private peer and cognitive arguments and results stay
 withheld. Card details are temporary; resumed history does not reconstruct
