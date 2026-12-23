@@ -543,7 +543,7 @@ async fn session_commands_switch_and_export_without_provider_dispatch() {
         .unwrap();
         assert!(matches!(
             boundaries,
-            DispatchOutcome::SessionBoundaries { session_id, boundaries, next: None }
+            DispatchOutcome::SessionBoundaries { session_id, boundaries, next: None, .. }
                 if session_id == original
                     && boundaries.iter().any(|boundary| boundary.node_id == node)
         ));

@@ -45,6 +45,9 @@ completion won the race with cancellation. An external action may already
 have begun.
 
 Protocol errors, malformed responses, excessive payloads, and timeouts become visible call errors.
+Outbound HTTP stops after ten seconds of stalled connection setup or
+60 seconds without a response read. Each new response frame renews the
+read window.
 
 ## Current scope
 

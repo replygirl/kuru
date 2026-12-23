@@ -577,9 +577,12 @@ semantics MUST remain unchanged.
 
 ### Requirement: Alias-local MCP availability
 
-MCP discovery SHALL validate and publish each configured server alias as one complete unit. A start, initialization, catalog transport, pagination, size, or schema failure MUST mark only that alias unavailable, omit all of its tools from the returned catalog, and report a fixed alias-specific status while built-in tools and completely validated healthy aliases remain usable. Previously known routes for an unavailable alias MUST reject without dispatch until a later explicit catalog operation completely validates and republishes that alias.
+MCP discovery SHALL validate and publish each configured server alias as one complete unit. Initialization, every catalog page, tool calls, close, and alias-state publication MUST be serialized as logical operations per alias without serializing independent aliases. A failed or cancelled call MUST NOT be automatically resent. A session-bound HTTP 404 MAY restore availability only through fresh, completely validated discovery.
 
-Initialization, every catalog page, tool calls, close, and alias-state publication MUST be serialized as logical operations per alias without serializing independent aliases. A call transport or protocol failure after possible dispatch, including caller cancellation, MUST make that alias unavailable and MUST NOT automatically resend the call. An MCP `isError=true` response MUST remain a projected application result and MUST NOT degrade a healthy session.
+#### Scenario: Alias discovery or dispatch fails
+
+- **WHEN** an alias encounters a start, initialization, catalog transport, pagination, size or schema failure or a call transport or protocol failure after possible dispatch, including caller cancellation
+- **THEN** Kuru MUST mark only that alias unavailable, omit its live tools, report fixed alias-specific status and reject use of its previous routes until a complete catalog operation validates and republishes that alias
 
 #### Scenario: One failed alias does not abort the turn
 
@@ -593,24 +596,44 @@ Initialization, every catalog page, tool calls, close, and alias-state publicati
 
 #### Scenario: Ambiguous call is not replayed
 
-- **WHEN** a server receives a tool call and the response fails or the caller disappears before completion
+- **WHEN** a server receives a tool call and the response fails without recoverable session expiration or the caller disappears before completion
 - **THEN** Kuru sends that call at most once, marks the alias unavailable, and rejects another call on its prior route without network or stdin dispatch until explicit successful rediscovery
 
 #### Scenario: Application error keeps the alias healthy
 
 - **WHEN** a server completes a tool call with `isError=true`
-- **THEN** Kuru returns its recognizable-secret-projected useful content and later calls may use the same healthy session
+- **THEN** Kuru MUST keep the session healthy and return its recognizable-secret-projected useful content and later calls may use the same healthy session
+
+#### Scenario: Expired listing or call
+
+- **WHEN** a request carrying an MCP session ID receives HTTP 404
+- **THEN** Kuru abandons that ID, initializes at most one fresh session without it and restarts the entire filtered listing before publishing routes. A failed call stays failed and later calls can use only newly validated routes.
+
+#### Scenario: Replacement session refused
+
+- **WHEN** initialization or listing fails during session replacement
+- **THEN** the alias stays unavailable, the previous routes cannot dispatch and other aliases remain usable
 
 ### Requirement: Owned MCP stderr diagnostics
 
-A configured stdio MCP session MUST keep one independent connector owner for the native child tree, stdin, stdout, stderr, retained workspace capability, request framing, and bounded cleanup. The owner MUST revalidate the original retained workspace immediately before process creation, continuously drain stderr until EOF or cleanup, and survive loss of a request future or its parent asynchronous runtime. Unix cleanup MUST consume group and root signal authority before exact root reap and perform no destructive numeric signal afterward; Windows cleanup MUST retain Job ownership through tree quiescence. Shutdown MUST reject new sessions before attempting every existing client within one aggregate bound, and any unconfirmed result MUST leave the independent owner retaining authority until later confirmation.
+A configured stdio MCP session MUST keep one independent connector owner for the native child tree, stdin, stdout, stderr, retained workspace capability, request framing and bounded cleanup. Shutdown MUST close admission, attempt clients concurrently and follow observable progress through confirmation or an explicit unconfirmed result. The independent owner MUST retain authority after caller loss or unconfirmed cleanup until checked settlement.
 
-Recognizable-secret scanning MUST occur on stderr byte chunks before bounded retention. Only a bounded, terminal-escaped human diagnostic tail with saturating byte-count and truncation metadata MAY reach direct CLI stderr. Runtime events, tool errors, provider prompts, memory, serialization, and ordinary error chains MUST contain fixed Kuru-owned status metadata and MUST NOT contain captured stderr, command, arguments, environment, endpoint, response, or raw process error text.
+#### Scenario: Native session startup and loss
+
+- **WHEN** a configured stdio server starts
+- **THEN** the owner revalidates the original retained workspace immediately before process creation, continuously drains stderr until EOF or cleanup and survives loss of a request future or its parent asynchronous runtime
+
+#### Scenario: Native closure evidence
+
+- **WHEN** the owner closes a stdio transport
+- **THEN** Unix consumes group and root signal authority before exact root reap and performs no destructive numeric signal afterward
+- **AND** Windows retains Job ownership through tree quiescence
 
 #### Scenario: Stderr is drained and projected before retention
 
 - **WHEN** a stdio server emits more than the diagnostic limit including a recognizable fake credential split across read boundaries, invalid UTF-8, and terminal controls
 - **THEN** the server does not block, the human diagnostic is bounded and escaped with the credential replaced, and no raw captured byte reaches runtime metadata, prompts, memory, errors, or debug formatting
+- **AND** Recognizable-secret scanning MUST occur on stderr byte chunks before bounded retention. Only a bounded, terminal-escaped human diagnostic tail with saturating byte-count and truncation metadata MAY reach direct CLI stderr. Runtime events, tool errors, provider prompts, memory, serialization, and ordinary error chains MUST contain fixed Kuru-owned status metadata and MUST NOT contain captured stderr, command, arguments, environment, endpoint, response, or raw process error text.
 
 #### Scenario: Owner survives caller and runtime loss
 
@@ -620,7 +643,17 @@ Recognizable-secret scanning MUST occur on stderr byte chunks before bounded ret
 #### Scenario: Shutdown closes admission once
 
 - **WHEN** shutdown races starting, active, and idle aliases
-- **THEN** no new alias is admitted after closure, every already-admitted client receives a cleanup attempt, successful shutdown confirms their cleanup, and the aggregate wait is bounded once rather than once per configured server
+- **THEN** no new alias is admitted after closure, every already-admitted client receives a cleanup attempt, successful shutdown confirms their cleanup, and stalled handoffs are bounded concurrently without summing per-server waits
+
+#### Scenario: Active cleanup outlives a previous limit
+
+- **WHEN** a close advances through lock acquisition, transport closure, bounded pipe progress or shrinking native membership
+- **THEN** Kuru recognizes those transitions and waits for the owner or the checked HTTP close response
+
+#### Scenario: No progress toward settlement
+
+- **WHEN** cleanup remains stalled, including repeated unchanged observations or pipe output beyond the progress bound
+- **THEN** Kuru stops waiting for that phase, confirms independent cleanup or reports uncertainty, and never replays the request
 
 ### Requirement: Turn cancellation stops dispatch admission
 
@@ -989,3 +1022,41 @@ Kuru SHALL serialize sign-out with credential publication and attempt exactly on
 #### Scenario: Local failure
 - **WHEN** the connector cannot establish local sign-out
 - **THEN** the command reports failure without claiming the local grant is gone or exposing its contents.
+
+### Requirement: Request-scoped MCP event stream recovery
+
+Kuru SHALL accept empty priming events and resume an interrupted Streamable HTTP response by GET to the same endpoint with the latest committed `Last-Event-ID`, authorization, static, session and version headers. Kuru MUST NOT follow redirects, repeat the originating POST or increase the response byte limit across reconnects. Retry waits MUST honor server milliseconds, remain cancellable and stop after three consecutive GETs without cursor progress.
+
+#### Scenario: Primed tool response disconnects
+
+- **WHEN** a server disconnects after a completed event ID and before the matching response
+- **THEN** Kuru waits only the requested retry interval, resumes with the committed cursor, answers server requests as before, and returns the matching result after exactly one tool POST
+
+#### Scenario: Cursor cannot advance
+
+- **WHEN** the stream ends without a usable cursor, exhausts resume attempts, exceeds the shared byte limit or is cancelled
+- **THEN** recovery ends with no further request and no replay of the originating operation
+
+#### Scenario: The endpoint replays earlier events
+
+- **WHEN** a resumed body ends at a cursor already used for this response, even after several intermediate events
+- **THEN** Kuru counts that GET toward the stall limit and resets the count only for a previously unused resume cursor
+
+### Requirement: Progress-aware outbound protocol I/O
+
+MCP and outbound A2A requests SHALL end on completion, failure, cancellation or lost progress. Kuru MUST detect stalled setup, response reads and MCP pipe writes without imposing a total request time. Existing request identities, byte limits, alias isolation, cancellation and uncertainty rules MUST survive every wait.
+
+#### Scenario: Response exceeds the silence interval in total
+
+- **WHEN** HTTP body chunks or parts of a stdio frame arrive with each gap inside the inactivity allowance
+- **THEN** Kuru accepts the bounded response even after the previous total limit
+
+#### Scenario: An operation stalls
+
+- **WHEN** dispatch or response data stops progressing
+- **THEN** Kuru ends the stalled operation without treating an unconfirmed effect as absent or replaying its dispatch
+
+#### Scenario: A server reports progress without completing
+
+- **WHEN** an MCP peer keeps sending side messages without a matching result
+- **THEN** the exchange remains bounded by the protocol's existing response bytes or side-message count and can still be cancelled
