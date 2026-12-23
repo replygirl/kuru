@@ -165,6 +165,7 @@ fn command_text(outcome: DispatchOutcome) -> String {
         | DispatchOutcome::Shell(_)
         | DispatchOutcome::Session { .. }
         | DispatchOutcome::Sessions(_)
+        | DispatchOutcome::Workspace(_)
         | DispatchOutcome::SessionBoundaries { .. }
         | DispatchOutcome::Turn(_) => {
             panic!("expected command feedback")
@@ -258,6 +259,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
+            | DispatchOutcome::Workspace(_)
             | DispatchOutcome::SessionBoundaries { .. } => {
                 panic!("ordinary input did not run a turn")
             }
@@ -287,6 +289,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
+            | DispatchOutcome::Workspace(_)
             | DispatchOutcome::SessionBoundaries { .. } => {
                 panic!("retry did not return a turn")
             }

@@ -3139,22 +3139,6 @@ async fn aborting_a_turn_cancels_provider_work_and_releases_the_pool_permit() {
     .await
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn distinct_non_utf8_project_paths_cannot_share_memory_namespaces() {
-    kuru_memory::test_support::closing(async {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
-        let first = PathBuf::from(OsString::from_vec(vec![b'/', b'a', 0xff]));
-        let second = PathBuf::from(OsString::from_vec(vec![b'/', b'a', 0xfe]));
-        assert_eq!(first.to_string_lossy(), second.to_string_lossy());
-        assert_ne!(
-            crate::engine::path_hash(&first),
-            crate::engine::path_hash(&second)
-        );
-    })
-    .await
-}
-
 #[tokio::test]
 async fn one_rejected_model_does_not_discard_other_peers_dream_summaries() {
     kuru_memory::test_support::closing(async {

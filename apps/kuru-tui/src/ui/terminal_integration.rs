@@ -210,6 +210,9 @@ pub(super) struct Signals<'a> {
     pub(super) session: Option<&'a mut super::TerminalSession>,
     pub(super) private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     pub(super) accounts: Option<crate::authentication::session::Terminal>,
+    pub(super) switches: Option<&'a mut super::WorkspaceSwitch>,
+    pub(super) directory: Option<String>,
+    pub(super) separate: Option<super::MemoryNotice>,
     pub(super) clipboard: bool,
 }
 

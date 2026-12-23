@@ -183,6 +183,9 @@ pub struct OpenOptions {
     /// Recovery of an existing client must never initialize a replacement
     /// store. Checked while holding the stable startup lock, before creation.
     pub(crate) expected_instance: Option<String>,
+    /// Validate the released schema as found. This mode is private to
+    /// inspection and backup of an earlier, separate worktree store.
+    preserve_schema: bool,
     #[cfg(test)]
     migration_hooks: Option<Arc<migrations::MigrationRunnerHooks>>,
     #[cfg(test)]
@@ -282,6 +285,7 @@ impl OpenOptions {
             legacy_close_pause: None,
             starter_token: None,
             expected_instance: None,
+            preserve_schema: false,
             #[cfg(test)]
             migration_hooks: None,
             #[cfg(test)]
@@ -1977,17 +1981,19 @@ impl MemoryStore {
         }
     }
 
-    pub(crate) fn backup_source(&self, project: &Path) -> Result<crate::backup::BackupSource> {
+    pub(crate) async fn backup_source(
+        &self,
+        project: &Path,
+    ) -> Result<crate::backup::BackupSource> {
         self.readable()?;
         ensure!(
             self.branch == "main",
             "backup requires the owner's main view"
         );
-        ensure!(
-            crate::service::canonical_project_scope(project)? == self.shared.project_scope,
-            "backup source is not this store's canonical project"
-        );
-        self.backup_source_identity(crate::service::project_path_bytes(project))
+        let resolved = crate::service::ensure_project_scope(project, &self.shared.project_scope)
+            .await
+            .context("backup source is not this store's canonical project")?;
+        self.backup_source_identity(crate::service::project_path_bytes(resolved.memory_path()))
     }
 
     /// The service supplies only its authenticated canonical path bytes. They
@@ -2213,6 +2219,15 @@ impl MemoryStore {
         Self::open_inner(options, None, None, None, &mut progress).await
     }
 
+    pub(crate) async fn open_preserved(mut options: OpenOptions) -> Result<Self> {
+        ensure!(
+            options.expected_instance.is_some(),
+            "separate store identity required"
+        );
+        options.preserve_schema = true;
+        Self::open(options).await
+    }
+
     /// Open memory and return bounded, optional observations of startup work.
     ///
     /// The returned future owns the ordinary open operation. Dropping the
@@ -2305,7 +2320,7 @@ impl MemoryStore {
         progress.report(MemoryOpenStage::PreparingDatabase);
         if !Self::exists(&options.data_dir, &options.project_scope)? {
             ensure!(
-                !options.read_only,
+                !options.read_only && !options.preserve_schema,
                 "project memory has not been migrated or initialized; open Kuru normally first"
             );
             // The early guard ran before the lock; this backstop covers a
@@ -2456,7 +2471,8 @@ impl MemoryStore {
         let inspected = async {
             let found = migrations::version(&pool).await?;
             check_project_version(found)?;
-            if options.read_only && found < migrations::CURRENT_VERSION {
+            if options.read_only && !options.preserve_schema && found < migrations::CURRENT_VERSION
+            {
                 migrations::validate_supported(&pool).await?;
             }
             let usage = usage_ledger::preflight(&server, &pool).await?;
@@ -2468,7 +2484,8 @@ impl MemoryStore {
             Err(error) => return Err(close_failed_open(&server, error).await),
         };
         progress.milestone(open_timeline::Event::VersionRead);
-        if options.read_only && found < migrations::CURRENT_VERSION {
+        let needs_upgrade = !options.preserve_schema && found < migrations::CURRENT_VERSION;
+        if options.read_only && needs_upgrade {
             let error = anyhow::anyhow!(
                 "memory schema version {found} requires writable upgrade to {}",
                 migrations::CURRENT_VERSION
@@ -2478,7 +2495,7 @@ impl MemoryStore {
             drop(lock);
             return Err(error);
         }
-        let (server, pool) = if found < migrations::CURRENT_VERSION {
+        let (server, pool) = if needs_upgrade {
             drop(usage.take());
             progress.report(MemoryOpenStage::UpgradingDatabase);
             open_timeline::stamp(open_timeline::Event::MigrateStart);
@@ -2506,7 +2523,9 @@ impl MemoryStore {
         } else {
             (server, pool)
         };
-        let validated = if options.read_only {
+        let validated = if options.preserve_schema {
+            migrations::validate_backup_main(&pool).await.map(|_| ())
+        } else if options.read_only {
             migrations::validate_inspection(&pool).await
         } else {
             #[cfg(test)]
@@ -2557,7 +2576,7 @@ impl MemoryStore {
             session_caller: None,
             public_transcript_proof: Default::default(),
         };
-        if !options.read_only {
+        if !options.read_only && !options.preserve_schema {
             // The recovery worker closes its server before reporting failure.
             run_candidate_recovery_worker(&store).await?;
             progress.milestone(open_timeline::Event::CandidateRecovery);
@@ -2568,10 +2587,12 @@ impl MemoryStore {
                 let closed = store.shared.server.close().await;
                 return Err(with_close_failure(error, closed));
             }
-        } else {
+        } else if options.read_only {
             let lock: File = store.shared.server.take_reap_guard();
             drop(lock);
         }
+        // The private native copy owner keeps its startup lock on the
+        // server through reap, including when its caller goes away.
         // Open-sequence pools, including recovery and the usage ledger above,
         // used this server's startup silence interval. Later pools are created
         // under the ordinary statement silence interval.

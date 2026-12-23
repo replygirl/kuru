@@ -3305,6 +3305,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn separate_worktree_store_keeps_its_released_catalog_and_revision() -> Result<()> {
+        crate::test_support::closing(async {
+            let root = crate::test_support::tempdir()?.with_depth_budget(10);
+            let main = root.path().join("main");
+            std::fs::create_dir(&main)?;
+            let main = main.canonicalize()?;
+            let checkout = crate::test_support::linked_checkout(&main)?;
+            let options = crate::test_support::warmed_open_options(
+                root.path().join("private"), checkout.separate_scope()?,
+            ).await?;
+            let directory = crate::store::project_directory(&options.data_dir, &options.project_scope)?;
+            ensure!(crate::project::Project::resolve(&main)?.separate_scope().is_err());
+            ensure!(crate::MemoryStore::inspect_separate_store(options.clone(), &checkout).await.is_err());
+            ensure!(!directory.exists());
+
+            super::super::tests::released_v1(&options).await?;
+            let server = super::super::tests::released_server(&options).await?;
+            crate::test_support::closing::register(server.clone());
+            let pool = server.pool("main").await?;
+            upgrade_with(RELEASED_V10_REGISTRY, &server, &pool, &MigrationRunnerHooks::none()).await?;
+            bounded_query(sqlx::query(
+                "INSERT INTO session_catalog (session_id, mode, label, \
+                 created_order, updated_order, lifecycle_generation, \
+                 lifecycle_state, record_format) VALUES \
+                 ('separate','ifs','before linking',1,2,1,'active','session_catalog.v1')"
+            ).execute(pool.as_ref())).await?;
+            commit_fixture(&pool, "Keep the original checkout session").await?;
+            let original = durable_snapshot(&pool).await?;
+            server.close().await?;
+
+            let mut wrong = options.clone();
+            wrong.project_scope = checkout.scope();
+            ensure!(crate::MemoryStore::inspect_separate_store(wrong, &checkout).await.is_err());
+            let reader = crate::MemoryStore::inspect_separate_store(options.clone(), &checkout).await?;
+            let status = reader.status().await?;
+            ensure!(status.read_only && status.revision == original.head && status.project == options.project_scope);
+            ensure!(reader.put("refuse", &json!(true)).await.is_err());
+            ensure!(reader.bind_project_driver(checkout.workspace()).await.is_err());
+            let record = reader.session_catalog_record("separate").await?.context("missing old session")?;
+            ensure!(record.label == "before linking" && record.workspace_origin.is_none());
+            let export = reader.begin_active_export().await?;
+            ensure!(export.provenance().schema_version == 10 && export.provenance().session_catalog_count == 1);
+            let mut cursor = None;
+            let mut records = Vec::new();
+            loop {
+                let page = export.page(cursor).await?;
+                records.extend(page.records);
+                cursor = page.next;
+                if cursor.is_none() { break; }
+            }
+            ensure!(records.iter().any(|row| matches!(row, crate::StorageRecord::SessionCatalog { record: got } if got == &record)));
+            drop(export);
+            reader.close().await?;
+
+            let image = root.path().join("separate-image");
+            let capture = async |cancellation: &crate::BackupCancellation| {
+                crate::MemoryStore::backup_separate_store(
+                    options.clone(), crate::project::Project::resolve(checkout.workspace())?, &image, cancellation,
+                ).await
+            };
+            let owner = crate::service::ServiceLock::try_acquire(
+                &options.data_dir, &options.project_scope, crate::service::ServiceLockKind::Owner,
+            )?.context("acquire separate owner")?;
+            ensure!(capture(&crate::BackupCancellation::default()).await.is_err());
+            owner.release()?;
+            let cancelled = crate::BackupCancellation::default();
+            cancelled.cancel();
+            ensure!(capture(&cancelled).await.is_err() && !image.exists());
+            let cancel = crate::BackupCancellation::default();
+            let captured = capture(&cancel).await?;
+            ensure!(captured.schema_version == 10);
+            let verified = crate::MemoryStore::verify_backup(options.clone(), &image, &cancel).await?;
+            ensure!(verified == captured);
+            let manifest = crate::backup::CheckedBackup::read(&image)?.manifest;
+            ensure!(manifest.source_storage_scope == options.project_scope);
+            ensure!(manifest.source_project_path == crate::service::project_path_bytes(checkout.workspace()));
+            ensure!(Some(manifest.source_store_instance) ==
+                crate::MemoryStore::separate_store_instance(&options.data_dir, &checkout)?);
+
+            let unchanged = super::super::tests::released_server(&options).await?;
+            crate::test_support::closing::register(unchanged.clone());
+            let final_pool = unchanged.pool("main").await?;
+            ensure!(version(&final_pool).await? == 10);
+            ensure!(durable_snapshot(&final_pool).await? == original);
+            unchanged.close().await
+        }).await
+    }
+
+    #[tokio::test]
     async fn session_workspace_upgrade_preserves_historical_catalog_and_interrupted_ddl()
     -> Result<()> {
         crate::test_support::closing(async {

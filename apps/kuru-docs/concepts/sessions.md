@@ -14,7 +14,36 @@ kuru --continue
 ```
 
 Session listing does not create a session. Resuming restores the chosen transcript and its framework, even when a different `--mode` was supplied. It does not change the remembered framework for future fresh conversations.
-`--continue` chooses the latest nonremoved session by durable catalog order. A fresh process asks again for session-only tool permissions.
+`--continue` chooses the latest nonremoved session started in the directory
+you opened. It uses durable catalog order. If there is no match, use
+`kuru sessions` to see the project's other sessions. A fresh process asks
+again for session-only tool permissions.
+
+### Sessions in Git worktrees
+
+[Linked worktrees share memory](./memory.md#project-scope). Each session
+keeps its own checkout for tools, configuration, instructions, workspace
+trust, permission grants and file checkpoints. Earlier sessions without a
+recorded checkout belong to the project's original directory.
+
+The session list and picker name each checkout. A moved checkout keeps
+its sessions when its physical identity and Git records still match. If
+the checkout is unavailable, you can still export the conversation or
+fork it into the directory you opened. Kuru refuses to resume it on
+different files.
+
+When you resume from another checkout, Kuru shows where tools will run.
+It checks the destination's configuration and trust separately. Explicit
+command-line settings still apply. A one-time trust choice stays with
+its original directory. Before a headless resume, review any destination
+claims with `kuru -C DESTINATION trust approve`.
+
+If a switch fails, the terminal keeps your original session. When it
+succeeds, unsent text returns to the draft and queued commands stay
+withdrawn.
+
+If your worktree has [earlier separate memory](./memory.md#earlier-worktree-stores),
+use `kuru sessions --separate-store DIRECTORY` to list that catalog.
 
 ## Manage and export sessions
 

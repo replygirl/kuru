@@ -536,8 +536,8 @@ interrupted.
 | `--mode NAME`            | Choose `ifs`, `polyvagal`, `freudian` or `jungian`. Case is ignored.                             |
 | `--model ID`             | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
 | `--effort LEVEL`         | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
-| `--resume ID`            | Resume a saved conversation                                                                      |
-| `--continue`             | Select the latest nonremoved saved conversation by durable catalog order                         |
+| `--resume ID`            | Resume a saved conversation in its own checkout                                                  |
+| `--continue`             | Select the latest nonremoved conversation started in this directory                              |
 | `--allow-write`          | Permit built-in file mutation tools                                                              |
 | `--allow-shell`          | Permit shell processes with your account's authority                                             |
 | `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting                       |
@@ -547,12 +547,14 @@ interrupted.
 Global options can be used alongside subcommands. Choose at most one of
 `--continue` and `--resume`, including when they appear on opposite sides of
 a command. Use `kuru COMMAND --help` for command-specific arguments.
+See [sessions in Git worktrees](../concepts/sessions.md#sessions-in-git-worktrees)
+for trust and tool behavior when switching checkouts.
 
 `--turn-id` belongs only to `run`. Use 1–128 UTF-8 bytes with nonblank text
 and no control characters. Kuru checks the ID before opening memory, without
 trimming or shortening it. Retry with the same ID and exact input in the
 original session. Select `--resume SESSION_ID`
-or use `--continue` if that session is still the latest. Output format can
+or use `--continue` if that session is still the latest in this directory. Output format can
 change. The workspace, session and local credential checks still apply. A
 completed retry returns the stored result without model discovery, inference,
 tool execution or exit dreaming. A changed request conflicts, and Kuru refuses
@@ -609,6 +611,12 @@ rewrite history outside Kuru's managed store, and is not secure erasure. After
 memory removal it removes the selected bounded diagnostics ring. If an earlier
 purge recorded incomplete work, rerun the same command; it only resumes the
 recorded remaining identities.
+
+Use `kuru memory --separate-store DIRECTORY` before `status`, `history`,
+`export`, `backup` or `purge` to select a linked checkout's
+[earlier memory](../concepts/memory.md#earlier-worktree-stores).
+`kuru sessions --separate-store DIRECTORY` lists its catalog and accepts
+the `export` subcommand. No session can write to that separate store.
 
 `kuru memory export [--format json|markdown] [--output PATH]` is provider-free
 inspection of the current committed `main` snapshot. Its JSON manifest includes

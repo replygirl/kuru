@@ -39,9 +39,52 @@ A relationship can become the voice you are talking to. Use `/focus NAME_OR_ID` 
 
 ## Project scope
 
-Histories persist across sessions within their project and framework scope. Project identity comes from the canonical directory path: opening the same directory through a symlink uses the same project. Another directory has a separate scope.
+Histories persist across sessions within their project and framework scope.
+Opening the same directory through a symlink uses the same project. The
+memory service groups confirmed linked Git worktrees with their main
+checkout. A subdirectory maps to the same relative path there, even if it
+exists on only one branch. A bare repository serves as its own project root.
+Separate clones and submodules keep their own memory. File permissions stay
+with each session's workspace.
+
+Kuru checks both sides of a worktree link without running Git. If the
+repository does not confirm the checkout, Kuru warns you before using an
+independent store. Memory commands name the project directory on standard
+error. Removing a worktree leaves the project's history intact. Running
+`kuru memory purge --yes` in a linked worktree removes the whole project's
+memory across all its worktrees.
 
 Changing frameworks selects a different topology. It does not give the new pool unrestricted access to other identities' private histories. Jungian Collective memory is also project-scoped.
+
+### Earlier worktree stores
+
+Kuru tells you once if a linked checkout already has its own memory.
+Conversations use shared project memory. The earlier data and revisions
+stay separate.
+
+Inside the original worktree, use `.` to select the earlier store. For
+another worktree, use an absolute directory or a path below `-C`. Kuru
+refuses parent components (`..`).
+
+```sh
+kuru memory --separate-store . status
+kuru memory --separate-store . history
+kuru sessions --separate-store .
+kuru sessions --separate-store . export SESSION_ID --output conversation.md
+kuru memory --separate-store . export --output earlier.json
+kuru memory --separate-store . backup /private/backups/earlier
+kuru memory verify /private/backups/earlier
+```
+
+These commands leave the original schema in place. The catalog includes
+removed sessions. To continue that history, [restore the verified
+backup](#migration-and-backups) into a fresh project with `--remap-project`.
+Kuru cannot merge two stores.
+
+To remove **only the earlier store**, use
+`kuru memory --separate-store . purge --yes`. Without the selector, purge
+removes the shared project's memory. Finish any inspection or backup
+before moving or deleting the linked checkout.
 
 ## Local storage
 

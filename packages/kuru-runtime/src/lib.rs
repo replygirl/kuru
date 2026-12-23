@@ -20,8 +20,8 @@ pub use engine::{
     CancellationToken, ControlledTurnOutput, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
     INTERRUPTION_TEXT, InputOutcome, InputTicket, NotesView, ResponseOutcome, Session,
-    SessionSummary, Topology, TurnInbox, TurnInputMismatch, TurnOutput, UserShellEvidence,
-    forget_note, project_scope, read_notes, turn_was_cancelled,
+    SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
+    UserShellEvidence, WorkspaceStatus, forget_note, project_scope, read_notes, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, StateReport,

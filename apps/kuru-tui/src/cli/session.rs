@@ -1,0 +1,344 @@
+//! A session owns its execution workspace. Only explicit invocation choices
+//! and the checked project service can cross a worktree boundary.
+
+use super::*;
+use crate::{authentication::session::Terminal, memory_notice::MemoryNotice};
+use kuru_memory::SessionCatalogRecord;
+use kuru_runtime::ControlledTurnOutput;
+
+#[derive(Clone)]
+pub(super) struct Sources {
+    user: Option<PathBuf>,
+    user_prompt_root: Option<PathBuf>,
+    managed: Option<PathBuf>,
+}
+
+impl Sources {
+    pub(super) fn new(user: Option<PathBuf>) -> Self {
+        Self {
+            user,
+            managed: std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from),
+            user_prompt_root: std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .or_else(native_config_directory)
+                .map(|path| path.join("kuru")),
+        }
+    }
+
+    pub(super) async fn capture(
+        &self,
+        cli: &Cli,
+        root: &Arc<Directory>,
+        exclusion: &Arc<DirectoryExclusion>,
+    ) -> Result<ConfigSnapshot> {
+        let local = discovered_local(root, exclusion).await?;
+        let sources = self.clone();
+        let config = cli.config.clone();
+        let overrides = invocation_overrides(cli);
+        let root = root.clone();
+        let exclusion = exclusion.clone();
+        let snapshot = tokio::task::spawn_blocking(move || -> Result<_> {
+            let snapshot = ConfigSnapshot::parse_with_sources_excluding(
+                sources.user.as_deref(),
+                sources.user_prompt_root.as_deref(),
+                root.path(),
+                local
+                    .as_ref()
+                    .map(|(path, content)| (path.as_path(), content.as_str())),
+                config.as_deref(),
+                sources.managed.as_deref(),
+                &crate::commands::built_in_names(),
+                overrides,
+                exclusion,
+            )?;
+            root.revalidate()
+                .context("workspace changed while configuration was being reviewed")?;
+            Ok(snapshot)
+        })
+        .await??;
+        for notice in snapshot.instruction_notices() {
+            eprintln!("{notice}");
+        }
+        for notice in snapshot.prompt_catalog().notices() {
+            eprintln!("{notice}");
+        }
+        Ok(snapshot)
+    }
+}
+
+/// The project is resolved from its own Git metadata. A catalog path only
+/// supplies constraints for that lookup and never a trusted execution path.
+#[derive(Debug)]
+pub(crate) struct Destination {
+    project: Project,
+    selected: SessionCatalogRecord,
+}
+
+impl Destination {
+    pub(crate) async fn lookup(
+        memory: &MemoryStore,
+        current: &Project,
+        session: &str,
+    ) -> Result<Option<Box<Self>>> {
+        let selected = Harness::resumable_catalog(memory, current.workspace(), session).await?;
+        if memory.session_in_workspace(current, &selected)? {
+            return Ok(None);
+        }
+        Self::resolve(memory, current, selected).await.map(Some)
+    }
+
+    pub(crate) async fn resolve(
+        memory: &MemoryStore,
+        current: &Project,
+        selected: SessionCatalogRecord,
+    ) -> Result<Box<Self>> {
+        let memory = memory.clone();
+        let current = current.clone();
+        tokio::task::spawn_blocking(move || {
+            let project = memory.session_workspace(&current, &selected)
+                .context("This session's checkout is unavailable. Export the session or fork it into this directory.")?;
+            Ok(Box::new(Self { project, selected }))
+        }).await?
+    }
+}
+
+pub(crate) struct Launcher {
+    pub(super) metrics: kuru_runtime::OperationMetrics,
+    pub(super) cli: Cli,
+    pub(super) sources: Sources,
+    pub(super) data: Arc<Directory>,
+    pub(super) exclusion: Arc<DirectoryExclusion>,
+}
+
+pub(super) struct Workspace {
+    pub project: Project,
+    pub snapshot: ConfigSnapshot,
+    pub config: Config,
+    pub preferences: ProjectPreferences,
+    pub memory: MemoryStore,
+}
+
+pub(crate) struct Ready {
+    pub(super) memory: MemoryStore,
+    pub(super) login_provider: Arc<dyn Provider>,
+    pub(super) root: Arc<Directory>,
+    pub(super) harness: Harness,
+    pub(super) controls: Option<Controls>,
+    pub(super) stored: Option<Result<ControlledTurnOutput>>,
+}
+
+pub(crate) struct Controls {
+    pub models: Vec<ModelInfo>,
+    pub registry: commands::Registry,
+    pub projection: Option<kuru_core::ConfigDisplayProjection>,
+    pub accounts: Option<Terminal>,
+    pub notice: Option<MemoryNotice>,
+    pub separate: Option<MemoryNotice>,
+    pub directory: Option<String>,
+}
+
+impl Ready {
+    /// The previous session could not finish a prepared exchange.
+    pub(super) async fn cancel<T>(mut self, error: anyhow::Error) -> Result<T> {
+        let result = finish(
+            Err(error),
+            self.harness.shutdown(false).await,
+            "new session",
+        );
+        finish(result, self.memory.close().await, "new workspace")
+    }
+}
+
+impl Launcher {
+    async fn check_destination(&self, project: &Project) -> Result<()> {
+        let data = self.data.clone();
+        let exclusion = self.exclusion.clone();
+        let project = project.clone();
+        tokio::task::spawn_blocking(move || {
+            project.revalidate()?;
+            exclusion.verify_directory(&data)?;
+            check_state_path(data.path(), &project.workspace_root(), Some(&exclusion))
+        })
+        .await?
+    }
+
+    /// Stage another, independent driver on the same live memory service.
+    /// No work on the old driver is cancelled or released during this step.
+    pub(crate) async fn transfer(
+        &self,
+        current: &MemoryStore,
+        destination: Destination,
+    ) -> Result<Box<Ready>> {
+        let Destination { project, selected } = destination;
+        self.check_destination(&project).await?;
+        let scope = project.scope();
+        let instance = current.store_instance(&scope)?;
+        let generation = current.handoff_generation()?;
+        let root = project.workspace_root();
+        let data = self.data.path();
+        writeln!(
+            io::stderr().lock(),
+            "Resuming in {:?}. Tools use this directory.",
+            root.path()
+        )?;
+        let snapshot = self
+            .sources
+            .capture(&self.cli, &root, &self.exclusion)
+            .await?;
+        project.revalidate_async().await?;
+        preflight_workspace(&self.cli, &root, data, &snapshot, Some(&project)).await?;
+        self.check_destination(&project).await?;
+        let mut options = MemoryOptions::new(data.to_owned(), scope.clone());
+        options.config = snapshot.memory_config().clone();
+        let memory = MemoryStore::attach_for_handoff(
+            options,
+            project.workspace().to_owned(),
+            kuru_platform::running_executable()?,
+            generation,
+        )
+        .await?;
+        let outcome = async {
+            ensure!(
+                memory.store_instance(&scope)? == instance,
+                "the selected project store changed during resume"
+            );
+            let preferences = Harness::load_preferences(&memory, project.workspace()).await?;
+            let config = snapshot.finalize(&preferences)?;
+            let target = Workspace {
+                project,
+                snapshot,
+                config,
+                preferences,
+                memory: memory.clone(),
+            };
+            self.start(target, Some(&selected.session_id), Some(&selected), false)
+                .await
+        }
+        .await;
+        match outcome {
+            Ok(ready) => Ok(ready),
+            Err(error) => finish(Err(error), memory.close().await, "new workspace"),
+        }
+    }
+
+    pub(super) async fn start(
+        &self,
+        workspace: Workspace,
+        resume: Option<&str>,
+        expected: Option<&SessionCatalogRecord>,
+        cold: bool,
+    ) -> Result<Box<Ready>> {
+        let Workspace {
+            project,
+            snapshot,
+            mut config,
+            preferences,
+            memory,
+        } = workspace;
+        project.revalidate_async().await?;
+        let root = project.workspace_root();
+        let scope = project.scope();
+        let cli = &self.cli;
+        let interactive = cli.command.is_none();
+        let admission = Harness::admit_session(memory.clone(), root.path(), resume).await?;
+        let setup = async {
+            ensure!(
+                expected.is_none_or(|selected| admission.matches_session(selected)),
+                "the selected session changed during workspace review. Open the session list again."
+            );
+            project.revalidate_async().await?;
+            // Only explicit IDs in the selected session can have a prior
+            // outcome. A refusal is just as final as a completed result.
+            let stored = match &cli.command {
+                Some(Command::Run {
+                    prompt: Some(prompt),
+                    turn_id: Some(id),
+                    ..
+                }) if resume.is_some() => admission.stored_local_turn(prompt, id).await.transpose(),
+                _ => None,
+            };
+            let launch = crate::authentication::session::Launch {
+                data: self.data.clone(),
+                exclusion: self.exclusion.clone(),
+                memory: &memory,
+                scope: &scope,
+                cold: cold && resume.is_none(),
+                interactive,
+                retry: stored.is_some(),
+            };
+            let (provider, models, accounts) = launch.prepare(&mut config).await?;
+            project.revalidate_async().await?;
+            let notice = MemoryNotice::pending(memory.clone()).await?;
+            let separate = MemoryNotice::separate(&memory, &project, self.data.path()).await?;
+            if matches!(
+                cli.command,
+                Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+            ) {
+                for message in notice.iter().chain(&separate) {
+                    message.announce().await?;
+                }
+            }
+            let controls = if interactive {
+                Some(Controls {
+                    models,
+                    accounts,
+                    notice,
+                    separate,
+                    directory: expected.map(|_| format!("Tools use {:?}", root.path())),
+                    registry: commands::Registry::from_catalog(snapshot.prompt_catalog()),
+                    projection: Some(snapshot.display_projection(
+                        &preferences,
+                        ConfigDisplayBounds {
+                            max_layers: 32,
+                            max_rows: 64,
+                            max_value_bytes: 384,
+                            max_total_bytes: 48 * 1024,
+                        },
+                    )?),
+                })
+            } else {
+                None
+            };
+            let prompt_gate = Arc::new(crate::instruction_gate::NestedInstructionGate::new(
+                root.clone(),
+                self.data.path().to_owned(),
+                snapshot.clone(),
+                expected.is_none() && cli.trust_workspace_once,
+            ));
+            let has_skills = snapshot.prompt_catalog().skills().next().is_some();
+            let tools = permission_host(
+                self.exclusion.clone(),
+                root.clone(),
+                &config,
+                &snapshot,
+                true,
+            )?
+            .with_instruction_gate(prompt_gate.clone())
+            .with_skill_gate(prompt_gate, has_skills);
+            Ok::<_, anyhow::Error>((provider, tools, stored, controls))
+        }
+        .await;
+        let (provider, tools, stored, controls) = match setup {
+            Ok(setup) => setup,
+            Err(error) => return finish(Err(error), admission.close().await, "session admission"),
+        };
+        let mut harness = Harness::with_admission_and_instructions(
+            config,
+            root.path(),
+            snapshot.instructions().to_owned(),
+            admission,
+            provider.clone(),
+            tools,
+        )
+        .await?;
+        harness.continue_metrics(&self.metrics);
+        Ok(Box::new(Ready {
+            memory,
+            root,
+            login_provider: provider,
+            harness,
+            controls,
+            stored,
+        }))
+    }
+}

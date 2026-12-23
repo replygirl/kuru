@@ -32,19 +32,45 @@ fn fixture_command(root: &Path, mut command: Command, git: bool) -> Result<()> {
         );
     if !git {
         command.env("KURU_TEST_WORKTREE_CHILD", "1");
+        #[cfg(feature = "test-support")]
+        {
+            use kuru_memory::test_support;
+            command.envs(test_support::spawn_ledger::forwarded());
+            command.envs(test_support::lifecycle_trace::forwarded());
+            for key in ["KURU_DOLT_CACHE", "KURU_TEST_SUPERVISOR_PREPARED"] {
+                if let Some(value) = env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+        }
     }
-    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LLVM_PROFILE_FILE"] {
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LLVM_PROFILE_FILE",
+    ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
     }
     let mut child = command.spawn()?;
     let start = Instant::now();
+    let limit = Duration::from_secs(30);
+    #[cfg(feature = "test-support")]
+    let limit = if git {
+        limit
+    } else {
+        kuru_memory::test_support::engine_warm_up_bound()
+            + kuru_memory::test_support::fixture_deadline(2, 1)
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if start.elapsed() >= Duration::from_secs(30) {
+        if start.elapsed() >= limit {
             child.kill()?;
             child.wait()?;
             anyhow::bail!("fixture timed out: {command:?}");
@@ -76,6 +102,11 @@ fn real_git_links_move_and_delete() -> Result<()> {
             outside.scope(),
             Project::resolve(&root.join("main"))?.scope()
         );
+        #[cfg(feature = "test-support")]
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(managed_worktrees(&root, &outside))?;
         return outside.revalidate();
     }
 
@@ -167,6 +198,147 @@ fn real_git_links_move_and_delete() -> Result<()> {
     assert!(main.locate(&origin).is_err());
     assert!(inside.locate(&origin).is_err());
     Ok(())
+}
+
+#[cfg(feature = "test-support")]
+async fn managed_worktrees(root: &Path, outside: &Project) -> Result<()> {
+    use kuru_memory::{
+        MemoryStore, SessionDriverRefusal, SessionDriverRejected, SessionDriverTarget, test_support,
+    };
+
+    let main = Project::resolve(&root.join("main"))?;
+    let inside = Project::resolve(&root.join("main/inside"))?;
+    let retained = outside.workspace_root();
+    let selected = Project::from_root(retained.clone()).await?;
+    assert!(std::sync::Arc::ptr_eq(
+        &retained,
+        &selected.workspace_root()
+    ));
+    assert!(outside.origin().matches(&selected));
+    let state = test_support::tempdir()?;
+    let options =
+        test_support::warmed_open_options(state.path().join("data"), main.scope()).await?;
+    let open = |project: &Project| {
+        MemoryStore::open_managed_observed(
+            options.clone(),
+            project.workspace().to_owned(),
+            options.supervisor.clone().unwrap(),
+        )
+        .1
+    };
+    let notes = format!("{}/ifs/identity/planner/notes", main.scope());
+    let result = async {
+        let copied = Project::resolve(&root.join("copy"))?;
+        ensure!(open(&copied).await.is_err());
+        ensure!(!MemoryStore::exists(&options.data_dir, &main.scope())?);
+        let (first, second) = tokio::try_join!(open(outside), open(&inside))?;
+        let generation = first.handoff_generation()?.to_owned();
+        ensure!(second.handoff_generation()? == generation);
+        let (left, a) = first.bind_project_driver(outside.workspace()).await?;
+        // A second admission may use the first connection's project,
+        // but must retain the second driver's own workspace.
+        let (right, b) = first.bind_project_driver(inside.workspace()).await?;
+        for (memory, driver, workspace, id) in [
+            (&left, &a, outside, "outside"),
+            (&right, &b, &inside, "inside"),
+        ] {
+            driver
+                .select(SessionDriverTarget::Absent(id.into()))
+                .await?;
+            memory
+                .create_session_at(workspace, id, kuru_core::Mode::Ifs, id)
+                .await?;
+        }
+        ensure!(second.live_session_drivers().await?.len() == 2);
+        let retained = b.proof()?;
+        let error = b
+            .select(SessionDriverTarget::Absent("outside".into()))
+            .await
+            .unwrap_err();
+        ensure!(matches!(
+            error.downcast_ref::<SessionDriverRejected>(),
+            Some(SessionDriverRejected(SessionDriverRefusal::Draining { .. }))
+        ));
+        let other = second.session_catalog_record("outside").await?.unwrap();
+        ensure!(!second.session_in_workspace(&inside, &other)?);
+        ensure!(second.session_workspace(&main, &other)?.workspace() == outside.workspace());
+        ensure!(
+            b.select(SessionDriverTarget::Catalog(Box::new(other)))
+                .await
+                .is_err()
+        );
+        let git = inside.workspace().join(".git");
+        let saved = fs::read(&git)?;
+        fs::write(&git, "gitdir: missing\n")?;
+        let refused = b
+            .select(SessionDriverTarget::Absent("changed".into()))
+            .await;
+        fs::write(&git, saved)?;
+        ensure!(refused.is_err() && b.proof()? == retained && retained.is_some());
+        left.append(&notes, "remember", "one project").await?;
+        let observed = right.notes(&notes, 2).await?;
+        ensure!(observed.len() == 1 && observed[0].content == "one project");
+        ensure!(
+            second
+                .notes(&format!("{}/ifs/identity/peer/notes", main.scope()), 2)
+                .await?
+                .is_empty()
+        );
+        a.close().await?;
+        b.close().await?;
+        left.close().await?;
+        right.close().await?;
+        first.close().await?;
+        second.close().await?;
+        test_support::await_managed_quiescence(&options).await?;
+
+        let fresh = open(&main).await?;
+        ensure!(fresh.handoff_generation()? != generation);
+        ensure!(fresh.notes(&notes, 2).await? == observed);
+        fresh.close().await
+    }
+    .await;
+    let quiet = test_support::await_managed_quiescence(&options).await;
+    state.release(result.and(quiet))?;
+
+    branch_only_workspaces(outside, &inside, &main).await
+}
+
+#[cfg(feature = "test-support")]
+async fn branch_only_workspaces(outside: &Project, inside: &Project, main: &Project) -> Result<()> {
+    use kuru_memory::{MemoryStore, test_support};
+
+    let state = test_support::tempdir()?;
+    let suffix = "branch-only";
+    for checkout in [outside, inside] {
+        fs::create_dir(checkout.workspace().join(suffix))?;
+    }
+    let one = Project::resolve(&outside.workspace().join(suffix))?;
+    let two = Project::resolve(&inside.workspace().join(suffix))?;
+    let options = test_support::warmed_open_options(state.path().join("data"), one.scope()).await?;
+    let select = |project: &Project| {
+        MemoryStore::open_managed_observed(
+            options.clone(),
+            project.workspace().to_owned(),
+            options.supervisor.clone().unwrap(),
+        )
+        .1
+    };
+    let result = async {
+        let first = select(&one).await?;
+        let second = select(&two).await?;
+        ensure!(first.handoff_generation()? == second.handoff_generation()?);
+        ensure!(!main.workspace().join(suffix).exists());
+        first.append("notes", "remember", "retained").await?;
+        first.close().await?;
+        drop(one);
+        fs::remove_dir(outside.workspace().join(suffix))?;
+        ensure!(second.notes("notes", 1).await?[0].content == "retained");
+        second.close().await
+    }
+    .await;
+    let quiet = test_support::await_managed_quiescence(&options).await;
+    state.release(result.and(quiet))
 }
 
 struct Fixture {

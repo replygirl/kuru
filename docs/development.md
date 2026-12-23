@@ -1592,7 +1592,12 @@ the outcome of a write.
 
 The same audit moved permission-store reads and writes, instruction and
 credential capture, backup image hashing and diagnostic ring writes off
-interactive paths. Standalone startup, export and exclusive maintenance
+interactive paths. Git worktree discovery and revalidation also use
+awaited workers. Keep the reviewed directory handle through configuration,
+destination approval and tool setup. A session switch keeps the original
+driver until the new workspace and exact catalog row are ready.
+
+Standalone startup, export and exclusive maintenance
 retain checks with their lifecycle owners. Private IPC and process launches
 revalidate their retained directories at the handoff. Terminal frames stay
 with the terminal owner.

@@ -1973,6 +1973,18 @@ fn load_identity(directory: &Path, project_scope: &str) -> Result<Option<Identit
     Ok(identity)
 }
 
+/// A hint captured before startup. Always repeat under the startup lock
+/// before opening a named, existing store.
+pub(crate) fn existing_instance(directory: &Path, project_scope: &str) -> Result<String> {
+    let identity = load_identity(directory, project_scope)?
+        .context("the previous memory store is absent; this client cannot initialize it")?;
+    ensure!(
+        identity.initialized,
+        "memory store identity is not initialized"
+    );
+    Ok(identity.instance)
+}
+
 /// The caller holds the store's startup lock through this check and open.
 /// Missing or replaced identity is refusal, never permission to create it.
 pub(crate) fn require_existing_instance(
@@ -1984,10 +1996,8 @@ pub(crate) fn require_existing_instance(
         Uuid::parse_str(expected)?.to_string() == expected,
         "invalid expected memory instance"
     );
-    let identity = load_identity(directory, project_scope)?
-        .context("the previous memory store is absent; this client cannot initialize it")?;
     ensure!(
-        identity.instance == expected && identity.initialized,
+        existing_instance(directory, project_scope)? == expected,
         "memory store identity changed; this client cannot open a replacement"
     );
     Ok(())

@@ -109,6 +109,24 @@ pub struct InstructionPrompt {
 
 type SavedDraft = (String, usize, composer::PasteChips);
 
+/// A cross-worktree selection changes every workspace-bound part of the
+/// terminal. Only unsent user input follows the session across that boundary.
+pub(crate) struct WorkspaceSwitch {
+    launcher: crate::cli::session::Launcher,
+    pub(crate) next: Option<Box<crate::cli::session::Ready>>,
+    carry: Option<queue::WorkspaceDraft>,
+}
+
+impl WorkspaceSwitch {
+    pub(crate) fn new(launcher: crate::cli::session::Launcher) -> Self {
+        Self {
+            launcher,
+            next: None,
+            carry: None,
+        }
+    }
+}
+
 use history::Recall;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -238,17 +256,25 @@ fn session_picker_label(session: &SessionSummary) -> String {
     } else {
         &session.catalog.label
     };
-    format!(
-        "{} · {}{} · {}",
-        session.id,
-        state,
-        if session.catalog.fork_provenance.is_some() {
-            " fork"
-        } else {
-            ""
-        },
-        label
-    )
+    let location = match session.workspace.status {
+        kuru_runtime::WorkspaceStatus::Available => "",
+        kuru_runtime::WorkspaceStatus::Moved => "moved ",
+        kuru_runtime::WorkspaceStatus::Unavailable => "unavailable ",
+    };
+    let checkout = session.workspace.checkout.escape_debug().to_string();
+    let fork = if session.catalog.fork_provenance.is_some() {
+        " fork"
+    } else {
+        ""
+    };
+    // Keep the running shell's destination or a location warning visible
+    // before a long title. Saved sessions need their names at 80 columns.
+    let id = &session.id;
+    if session.live_driver.is_some() || !location.is_empty() {
+        format!("{id} · {state}{fork} · {location}{checkout} · {label}")
+    } else {
+        format!("{id} · {state}{fork} · {label} · {checkout}")
+    }
 }
 
 #[derive(Debug)]
@@ -261,6 +287,7 @@ pub(crate) enum DispatchOutcome {
         notice: String,
     },
     Sessions(Vec<SessionSummary>),
+    Workspace(Box<crate::cli::session::Destination>),
     SessionBoundaries {
         session_id: String,
         boundaries: Vec<SessionBoundary>,
@@ -277,7 +304,10 @@ impl DispatchOutcome {
             Self::Command(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
-            Self::Session { .. } | Self::Sessions(_) | Self::SessionBoundaries { .. } => false,
+            Self::Session { .. }
+            | Self::Sessions(_)
+            | Self::SessionBoundaries { .. }
+            | Self::Workspace(_) => false,
         }
     }
 }
@@ -2461,25 +2491,45 @@ pub(crate) async fn run_with_notice_and_commands(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
 ) -> Result<()> {
-    run_with_notice_commands_and_config(harness, models, notice, registry, None, None, None).await
+    run_session(
+        harness,
+        crate::cli::session::Controls {
+            models,
+            notice,
+            registry,
+            projection: None,
+            accounts: None,
+            directory: None,
+            separate: None,
+        },
+        None,
+        None,
+    )
+    .await
 }
 
-pub(crate) async fn run_with_notice_commands_and_config(
+pub(crate) async fn run_session(
     harness: Harness,
-    models: Vec<ModelInfo>,
-    notice: Option<MemoryNotice>,
-    registry: commands::Registry,
-    config_projection: Option<ConfigDisplayProjection>,
-    accounts: Option<crate::authentication::session::Terminal>,
+    controls: crate::cli::session::Controls,
+    switches: Option<&mut WorkspaceSwitch>,
     exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
+    let crate::cli::session::Controls {
+        models,
+        notice,
+        registry,
+        projection: config_projection,
+        accounts,
+        directory,
+        separate,
+    } = controls;
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "interactive mode requires a terminal; use kuru run PROMPT"
     );
     let mut guard = TerminalSession::enter(&mut io::stdout())?;
     let color_depth = ColorDepth::from_environment();
-    let signals = terminal_integration::Signals::interactive(
+    let mut signals = terminal_integration::Signals::interactive(
         &mut guard,
         color_depth,
         harness.config.ui.notifications,
@@ -2489,6 +2539,9 @@ pub(crate) async fn run_with_notice_commands_and_config(
         io::stdout(),
         color_depth == ColorDepth::Ansi16,
     )))?;
+    signals.switches = switches;
+    signals.directory = directory;
+    signals.separate = separate;
     let result = run_loop_with_stream_and_notice(
         &mut terminal,
         harness,
@@ -3034,6 +3087,9 @@ async fn apply_completion(
         });
     }
     match message {
+        Ok(DispatchOutcome::Workspace(_)) => {
+            view.notify("Use kuru --resume SESSION to open this workspace.");
+        }
         Ok(DispatchOutcome::Account(feedback)) => {
             view.account_feedback(feedback);
             view.status = "Ready".into();
@@ -3260,6 +3316,22 @@ where
     let initial = project_initial_view(&harness).await?;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
+    if let Some(directory) = terminal_signals.directory.take() {
+        view.transcript.push(("kuru".into(), directory));
+        view.show_scene = false;
+    }
+    if let Some(separate) = &terminal_signals.separate {
+        view.transcript
+            .push(("kuru".into(), separate.text().to_owned()));
+        view.show_scene = false;
+    }
+    if let Some(draft) = terminal_signals
+        .switches
+        .as_deref_mut()
+        .and_then(|s| s.carry.take())
+    {
+        view.restore_workspace_draft(draft);
+    }
     let account = terminal_signals.accounts.take().map(|terminal| {
         view.account_feedback(terminal.notice);
         terminal.account
@@ -3408,6 +3480,9 @@ where
                     if let Some(account) = &account {
                         account.opened(harness.lock().await.memory()).await?;
                     }
+                }
+                if let Some(separate) = terminal_signals.separate.take() {
+                    separate.record().await?;
                 }
                 // A captured native console answer can be ready immediately.
                 // Paint it even if animation and all input sources are idle.
@@ -3609,7 +3684,7 @@ where
                     input_open = false;
                     anyhow::bail!("terminal input closed");
                 }
-                Wake::Completion(Some(completion)) => {
+                Wake::Completion(Some(mut completion)) => {
                     scheduler.served(WakeSource::Completion);
                     if completion.0 == generation {
                         public_source = crate::public_transcript::Source::capture(&*harness.lock().await);
@@ -3623,6 +3698,35 @@ where
                         cancellation = None;
                         preview_fence.clear();
                         preview_paint.clear();
+                    }
+                    if completion.0 == generation && !quit_pending
+                        && terminal_signals.switches.is_some()
+                        && let Ok(DispatchOutcome::Workspace(destination)) = completion.1
+                    {
+                        // Workspace preflight reads a normal terminal. Stop the raw
+                        // input reader before offering any new trust decision.
+                        drop(input);
+                        terminal.show_cursor().context("release terminal cursor")?;
+                        terminal_signals.suspend()?;
+                        let switch = terminal_signals.switches.as_deref_mut().context("workspace switch unavailable")?;
+                        let source = harness.lock().await.memory().clone();
+                        match Box::pin(switch.launcher.transfer(&source, *destination)).await {
+                            Ok(next) => {
+                                switch.next = Some(next);
+                                switch.carry = Some(view.take_workspace_draft());
+                                if let Some(dispatch) = job.take() {
+                                    dispatch.await.context("workspace lookup task failed")?;
+                                }
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                terminal_signals.resume(view.mouse_released)?;
+                                let area = terminal.size().context("size after workspace review")?;
+                                terminal.resize(area.into()).context("redraw after workspace review")?;
+                                input = streams.next().context("resume terminal input")?;
+                                completion.1 = Err(error);
+                            }
+                        }
                     }
                     match apply_completion(
                         completion,
@@ -4042,6 +4146,13 @@ where
     drop(approval_rx);
     drop(pending_instruction);
     drop(instruction_rx);
+    if result.is_ok()
+        && terminal_signals
+            .switches
+            .is_some_and(|switch| switch.next.is_some())
+    {
+        return harness.lock().await.shutdown(false).await;
+    }
     finish_loop(
         result,
         &mut job,
@@ -4379,7 +4490,15 @@ async fn dispatch_controlled_inner(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
             );
-            harness.resume_session(args).await?;
+            if let Some(selected) = harness.resume_or_redirect(args).await? {
+                let destination = crate::cli::session::Destination::resolve(
+                    harness.memory(),
+                    harness.workspace_project(),
+                    selected,
+                )
+                .await?;
+                return Ok(DispatchOutcome::Workspace(destination));
+            }
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
@@ -5503,6 +5622,35 @@ mod tests {
     }
 
     #[test]
+    fn cross_worktree_resume_carries_drafts_without_dispatching_a_queue() {
+        let mut source = fixture();
+        source.begin_operation();
+        let paste = "first\nsecond\nthird\n猫";
+        for draft in [paste, "/model later"] {
+            source.paste(draft);
+            assert!(source.key(key(KeyCode::F(9))).is_none());
+        }
+        source.insert("unfinished");
+        let mut target = fixture();
+        target.restore_workspace_draft(source.take_workspace_draft());
+        assert_eq!(target.input, format!("{paste}\nunfinished"));
+        assert!(
+            target
+                .paste_chips
+                .project(&target.input, target.cursor)
+                .0
+                .contains("[paste")
+        );
+        assert_eq!(
+            target.transcript.last().unwrap().1,
+            "Withdrawn commands (not run)\n/model later"
+        );
+        assert!(target.next_queued_input().is_none());
+        target.insert("!");
+        assert_eq!(target.input, format!("{paste}!\nunfinished"));
+    }
+
+    #[test]
     fn queue_controls_preserve_live_drafts_and_recover_commands_separately() {
         let mut view = fixture();
         view.begin_operation();
@@ -5928,6 +6076,11 @@ mod tests {
         head: Option<&str>,
     ) -> SessionSummary {
         SessionSummary {
+            workspace: kuru_runtime::SessionWorkspace {
+                directory: "/workspace/demo".into(),
+                checkout: "demo".into(),
+                status: kuru_runtime::WorkspaceStatus::Available,
+            },
             live_driver: None,
             live_presence_known: true,
             id: id.into(),
@@ -5949,6 +6102,55 @@ mod tests {
                 record_format: kuru_memory::SESSION_CATALOG_RECORD_FORMAT.into(),
             },
         }
+    }
+
+    #[test]
+    fn session_picker_names_checked_moved_and_missing_workspaces() {
+        let mut view = fixture();
+        let mut moved = session_summary("left", SessionLifecycleState::Active, None);
+        moved.workspace.checkout = "枝 left".into();
+        moved.workspace.status = kuru_runtime::WorkspaceStatus::Moved;
+        let mut removed = session_summary("right", SessionLifecycleState::Active, None);
+        removed.workspace.checkout = "old\nname".into();
+        removed.workspace.status = kuru_runtime::WorkspaceStatus::Unavailable;
+        let id = uuid::Uuid::nil().to_string();
+        let mut live = session_summary(&id, SessionLifecycleState::Active, None);
+        live.catalog.label = "long session title ".repeat(4);
+        live.workspace.checkout = "project with spaces".into();
+        live.live_driver = Some(kuru_memory::LiveSessionDriver {
+            proof: kuru_memory::SessionDriverProof {
+                session_id: id,
+                claim_id: uuid::Uuid::from_u128(1),
+                service_generation: "generation".into(),
+            },
+            age_millis: 0,
+            reserved: false,
+        });
+        view.sessions = vec![
+            session_summary("root", SessionLifecycleState::Active, None),
+            live,
+            moved,
+            removed,
+        ];
+        view.open_picker(Picker::Sessions);
+        // The test backend reserves one extra cell for the wide character.
+        let frame = rendered(&view)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for label in [
+            "active · label-root · demo",
+            "live · project with spaces",
+            "moved 枝 left · label-left",
+            "unavailable old\\nname · label-right",
+        ] {
+            assert!(frame.contains(label), "missing {label} in {frame}");
+        }
+        view.query = "old".into();
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/resume right")
+        );
     }
 
     #[test]
