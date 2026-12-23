@@ -34,7 +34,7 @@ mod windows_shell;
 mod test_support;
 
 pub use a2a::a2a_send;
-pub use auth::{AuthManager, AuthStatus, BrowserLogin, DeviceLogin};
+pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{
     CheckpointDiff, CheckpointDiffReader, CheckpointState, CheckpointStore, CheckpointSummary,
@@ -85,7 +85,8 @@ pub use tool_output::is_permission_denied;
 pub use tools::ParallelReadTestGate;
 pub use tools::{
     ActorToolOutcome, MentionListing, MentionSource, ParallelReadAdmission,
-    ParallelReadCancellation, PreparedRead, ToolCatalog, ToolHost, ToolInvocationContext,
+    ParallelReadCancellation, ParallelReadCancelled, PreparedRead, ToolCatalog, ToolHost,
+    ToolInvocationContext,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.
