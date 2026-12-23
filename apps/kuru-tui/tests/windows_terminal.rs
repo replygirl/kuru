@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "support/batch_wave.rs"]
+mod batch_wave;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/notice_https.rs"]
@@ -265,6 +267,68 @@ impl Sandbox {
         );
         Ok(String::from_utf8(output.stdout)?)
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation()
+-> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let cache = std::path::absolute(kuru_memory::test_support::warmed_cache_dir().await?)?;
+    let sandbox = Sandbox::with_cache(&cache)?;
+    let outcome = (|| {
+        let mut environment = sandbox.environment.clone();
+        environment.insert("KURU_REDUCED_MOTION".into(), "1".into());
+        // The child opens its temporary store without reading the CLI config.
+        // Keep the shared template out of the sandbox's isolated TEMP.
+        environment.insert(
+            "KURU_DOLT_CACHE".into(),
+            cache
+                .to_str()
+                .context("non-Unicode test cache path")?
+                .into(),
+        );
+        // Use the ordinary supervisor snapshot only when the parent does.
+        if let Ok(value) = std::env::var("KURU_TEST_SUPERVISOR_PREPARED") {
+            environment.insert("KURU_TEST_SUPERVISOR_PREPARED".into(), value);
+        }
+        for (cols, single) in [(80, false), (120, true)] {
+            let mut terminal = Terminal::spawn(
+                &sandbox.root.join(format!("batch-wave-{cols}")),
+                json!({"mode":"app","binary":std::env::current_exe()?,"args":batch_wave::CHILD,
+                    "environment":environment,"cwd":sandbox.project}),
+                30,
+                cols,
+            )?;
+            terminal.frame_text(&["enter send"], sandbox.startup)?;
+            terminal.send(b"start the wave\r")?;
+            terminal.frame_text(
+                &[
+                    "web_fetch",
+                    "Pending",
+                    "file_read",
+                    "Complete",
+                    "F8 stop read",
+                ],
+                READY,
+            )?;
+            if single {
+                terminal.send(b"\x1b[17~\x1b[19~")?;
+                terminal.frame_text(&["WAVE_CONTINUED", "Cancelled", "enter send"], READY)?;
+            } else {
+                terminal.send(b"\x1b")?;
+                terminal.frame_text(&["Cancelled", "Complete", "enter send"], READY)?;
+            }
+            batch_wave::check(&terminal.screen(), single)?;
+            terminal.send(b"/quit\r")?;
+            ensure!(terminal.finish(EXIT)?["status"] == 0);
+        }
+        ensure!(
+            !sandbox.root.join("tmp/kuru-dolt-test-cache").try_exists()?,
+            "batch child created a second Dolt cache under TEMP"
+        );
+        Ok(())
+    })();
+    sandbox.release(outcome)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

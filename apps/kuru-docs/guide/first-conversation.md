@@ -109,8 +109,9 @@ kuru --allow-write --allow-shell
 Shell commands use your account's process permissions, including access beyond the project. [Tools and permissions](/reference/tools) explains these boundaries and configured MCP tools.
 
 Tool calls appear as collapsed cards beneath their submitted prompt. Press
-<kbd>F6</kbd> to select a card and <kbd>F7</kbd> to expand or collapse it; your
-unsent draft stays in place. Shell previews are partial until the call settles.
+<kbd>F6</kbd> to select a card and <kbd>F7</kbd> to expand or collapse it.
+<kbd>F8</kbd> stops a selected running parallel read while the rest of the turn
+continues. Your unsent draft stays in place. Shell previews are partial until the call settles.
 File changes can show the checked recorded diff, even if the workspace has
 changed since the write. Private peer and cognitive arguments and results stay
 withheld. Card details are temporary; resumed history does not reconstruct

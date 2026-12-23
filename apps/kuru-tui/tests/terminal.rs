@@ -36,6 +36,8 @@ use sqlx::{
 };
 use tokio::sync::watch;
 
+#[path = "support/batch_wave.rs"]
+mod batch_wave;
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]
@@ -285,6 +287,17 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
                     async move {
                         requests.fetch_add(1, Ordering::SeqCst);
                         let instructions = request["instructions"].as_str().unwrap_or("");
+                        if instructions.contains("Phase: speak and act") && request["input"].to_string().contains("INTERRUPT_BATCH") {
+                            return ([(CONTENT_TYPE, "text/event-stream")], format!("data: {}\n\n", json!({
+                                "type":"response.completed", "response":{
+                                    "id":"headless-batch", "status":"completed", "output":[
+                                        {"type":"function_call","call_id":"done","name":"file_read","arguments":json!({"path":"private-receipt"}).to_string()},
+                                        {"type":"function_call","call_id":"held","name":"shell","arguments":json!({"command":"printf ready > batch-marker; exec /bin/sleep 120", "timeout_ms":120000}).to_string()},
+                                        {"type":"function_call","call_id":"queued","name":"file_read","arguments":json!({"path":"private-receipt"}).to_string()}
+                                    ],"usage":{"input_tokens":8,"output_tokens":8}
+                                }
+                            }))).into_response();
+                        }
                         if instructions.contains("Phase: dream") {
                             // Reaching this request requires an already completed
                             // turn and candidate admission, not a timer guess.
@@ -311,7 +324,7 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             listener.local_addr()?
         ))?;
         let _server = Server(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
-        for case in ["held-output", "broken-output", "exit-dream", "setup-models"] {
+        for case in ["held-output", "broken-output", "exit-dream", "setup-models", "INTERRUPT_BATCH"] {
             release.send_replace(false);
             hold_models.store(case == "setup-models", Ordering::SeqCst);
             let requests_before_case = requests.load(Ordering::SeqCst);
@@ -328,6 +341,10 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             }
             if case == "held-output" {
                 command.arg("--debug");
+            }
+            if case == "INTERRUPT_BATCH" {
+                command.arg("--allow-shell");
+                std::fs::write(sandbox.project.join("private-receipt"), "PRIVATE_TOOL_RESULT")?;
             }
             command.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture")
                 .args(["run",case,"--turn-id",case,"--json"]);
@@ -350,7 +367,17 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             let mut prefix = Vec::new();
             let mut session = None;
             let outcome = async {
-                if case == "setup-models" {
+                if case == "INTERRUPT_BATCH" {
+                    let deadline = Instant::now() + sandbox.startup_timeout + READY_TIMEOUT;
+                    while !sandbox.project.join("batch-marker").exists() {
+                        ensure!(Instant::now() < deadline && matches!(child.root_state(),RootState::Running | RootState::Interrupted),
+                            "shell did not reach the interruption gate");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    let pid: i32 = std::fs::read_to_string(&pid_file)?.parse()?;
+                    ensure!(pid > 1 && matches!(child.root_state(),RootState::Running));
+                    kill(Pid::from_raw(pid),Signal::SIGINT)?;
+                } else if case == "setup-models" {
                     tokio::time::timeout(sandbox.startup_timeout + READY_TIMEOUT,models_started.notified()).await
                         .context("setup did not enter the held model listing")?;
                     let pid: i32 = std::fs::read_to_string(&pid_file)?.parse()?;
@@ -451,6 +478,18 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             }
             if case == "setup-models" {
                 ensure!(prefix.is_empty(),"unadmitted setup cancellation printed an answer");
+                continue;
+            }
+            if case == "INTERRUPT_BATCH" {
+                let report: Value = serde_json::from_slice(&prefix)?;
+                ensure!(report["status"] == "cancelled" && report.get("text").is_none());
+                let tools = report["tools"].as_array().context("missing interrupted tool statuses")?;
+                ensure!(tools.len() == 3);
+                for (tool, (id, outcome)) in tools.iter().zip([("done", "ok"), ("held", "unknown"), ("queued", "not_started")]) {
+                    ensure!(tool["call_id"] == id && tool["outcome"] == outcome, "unexpected settlement {tool}");
+                    ensure!(tool.get("arguments").is_none() && tool.get("output").is_none());
+                }
+                ensure!(!report.to_string().contains("PRIVATE_TOOL_RESULT"));
                 continue;
             }
             let before_retry = requests.load(Ordering::SeqCst);
@@ -5915,6 +5954,45 @@ async fn real_pty_tool_cards_expand_checked_recorded_diffs_at_120_and_80() -> Re
     .await
 }
 
+#[test]
+fn real_pty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation() -> Result<()> {
+    for (cols, single) in [(80, false), (120, true)] {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args(batch_wave::CHILD)
+            .env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 30, cols)?;
+        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.submit("start the wave")?;
+        terminal.wait_composer_frame(
+            &[
+                "web_fetch",
+                "Pending",
+                "file_read",
+                "Complete",
+                "F8 stop read",
+            ],
+            READY_TIMEOUT,
+        )?;
+        if single {
+            terminal.send(b"\x1b[17~\x1b[19~")?;
+            terminal.wait_composer_frame(
+                &["WAVE_CONTINUED", "Cancelled", "enter send"],
+                READY_TIMEOUT,
+            )?;
+        } else {
+            terminal.send(b"\x1b")?;
+            terminal
+                .wait_composer_frame(&["Cancelled", "Complete", "enter send"], READY_TIMEOUT)?;
+        }
+        batch_wave::check(&terminal.screen(), single)?;
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_pty_tool_cards_keep_safe_partial_preview_after_owned_shell_cancellation() -> Result<()>
 {
@@ -5969,11 +6047,11 @@ async fn real_pty_tool_cards_keep_safe_partial_preview_after_owned_shell_cancell
             READY_TIMEOUT,
         )?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["Cancelled", "CARD_SAFE", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Outcome unknown", "CARD_SAFE", "enter send"], READY_TIMEOUT)?;
         ensure!(!String::from_utf8_lossy(&terminal.output).contains("sk-proj-abcdefgh01234567"));
         ensure!(!terminal.screen().contains("PERMISSION_FINAL"));
         terminal.resize(35, 120)?;
-        terminal.wait_composer_frame(&["Cancelled", "CARD_SAFE", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Outcome unknown", "CARD_SAFE", "enter send"], READY_TIMEOUT)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()

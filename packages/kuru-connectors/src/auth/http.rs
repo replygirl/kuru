@@ -1,4 +1,6 @@
-use super::{AuthManager, CLIENT_ID, now, random, store::Session, validate_secret};
+use super::{
+    AuthManager, CLIENT_ID, ChatGptRevocation, now, random, store::Session, validate_secret,
+};
 use crate::providers::TransportKind;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -122,6 +124,48 @@ fn client_builder(manager: &AuthManager) -> reqwest::ClientBuilder {
         return builder.proxy(reqwest::Proxy::all(proxy).expect("valid test proxy"));
     }
     builder
+}
+
+/// One native grant request. Never expose a body, error or redirect supplied by the issuer.
+pub(super) async fn revoke(manager: &AuthManager, refresh_token: &str) -> ChatGptRevocation {
+    let Ok(client) = client_builder(manager)
+        .retry(reqwest::retry::never())
+        .build()
+    else {
+        return ChatGptRevocation::Unknown;
+    };
+    let Ok(mut response) = client
+        .post(format!("{}/oauth/revoke", manager.inner.issuer))
+        .header("originator", "kuru")
+        .json(&json!({"token": refresh_token, "token_type_hint": "refresh_token", "client_id": CLIENT_ID}))
+        .send()
+        .await
+    else {
+        return ChatGptRevocation::Unknown;
+    };
+    // Even a successful status can precede a broken response. Drain without
+    // retaining issuer-controlled text, which may echo the token.
+    let mut remaining = crate::MAX_BYTES;
+    if response
+        .content_length()
+        .is_some_and(|n| n > remaining as u64)
+    {
+        return ChatGptRevocation::Unknown;
+    }
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= remaining => remaining -= chunk.len(),
+            Ok(None) => break,
+            _ => return ChatGptRevocation::Unknown,
+        }
+    }
+    match response.status() {
+        StatusCode::OK | StatusCode::NO_CONTENT => ChatGptRevocation::Acknowledged,
+        StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            ChatGptRevocation::Refused
+        }
+        _ => ChatGptRevocation::Unknown,
+    }
 }
 
 pub(super) struct PreparedRefresh {
