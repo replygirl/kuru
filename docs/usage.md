@@ -454,6 +454,13 @@ bytes causes undo to conflict instead of overwriting it.
 
 ## Authentication and service commands
 
+`kuru doctor` checks local evidence. Add `--online` to request a model
+listing from the selected, authorized route and independently check the latest
+release manifest. Doctor sends no prompt, refreshes no credentials and does
+not install anything. Both modes accept `--json`. A new version alone leaves
+the exit code at zero. See the [condition index](../apps/kuru-docs/guide/troubleshooting.md#online-checks)
+for the meaning of `provider_catalog` and `release`.
+
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and

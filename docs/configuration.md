@@ -833,13 +833,13 @@ keeps `.kuru/config.local.toml` personal; a tracked local file is rejected.
 Managed constraints may lock `update.notice = false`; conflicting personal
 values are rejected under the normal managed-policy rules.
 
-Only interactive mode with terminal stderr checks for a newer stable host
-release. Kuru makes a bounded HTTPS GET to
+Automatic notices require interactive mode with terminal stderr.
+Kuru makes a bounded HTTPS GET to
 `https://github.com/replygirl/kuru/releases/latest/download/SHA256SUMS`, with the
 fixed `kuru-update-notice` user agent and no account, project, provider,
 authentication or telemetry data. HTTPS redirects and system proxy settings
 are honored; GitHub and the proxy can observe the connecting IP address.
-The request is bounded to five seconds and the manifest to 64 KiB.
+The request stops after five seconds without a read. The manifest is limited to 64 KiB.
 
 A private `<data-directory>/update/notice.json` stores only bounded version,
 time and fixed outcome facts. Both successful and failed checks are cached for
@@ -853,8 +853,12 @@ or Homebrew when they own the installation.
 
 Notices never install, download a candidate, invoke a provider or change memory.
 They are suppressed for headless `run`, pure inspection, fixed account commands,
-`update`, `serve` and internal modes, and when stderr is not a terminal. There is
-no update-check command.
+`update`, `serve` and internal modes, and when stderr is not a terminal.
+
+`kuru doctor --online` explicitly requests the same manifest regardless of
+the automatic notice preference and leaves the cache untouched. It also
+requests the selected provider's model catalog when credentials and
+applicable workspace approval are present. Plain `kuru doctor` stays offline.
 
 ## Terminal presentation
 

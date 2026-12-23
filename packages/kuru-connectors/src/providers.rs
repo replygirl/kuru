@@ -27,6 +27,8 @@ use crate::{
 };
 
 mod canary;
+mod catalog;
+pub use catalog::{CatalogObservation, observe_responses_catalog, observe_subscription_catalog};
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod sse;
@@ -681,15 +683,7 @@ impl ResponsesProvider {
                 request = request.bearer_auth(key);
             }
             if let Some(current) = &credentials {
-                request = subscription_headers(
-                    request
-                        .header(
-                            reqwest::header::USER_AGENT,
-                            concat!("Kuru/", env!("CARGO_PKG_VERSION")),
-                        )
-                        .header("originator", "kuru"),
-                    current,
-                )?;
+                request = subscription_headers(request, current)?;
             }
             let response = request
                 .send()
@@ -803,6 +797,11 @@ fn subscription_headers(
         "ChatGPT credentials lack account identity"
     );
     Ok(builder
+        .header(
+            reqwest::header::USER_AGENT,
+            concat!("Kuru/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("originator", "kuru")
         .bearer_auth(credentials.bearer())
         .header("ChatGPT-Account-ID", account))
 }
@@ -1206,36 +1205,11 @@ impl Provider for ResponsesProvider {
         let budget = OperationBudget::new(crate::IO_TIMEOUT);
         tokio::time::timeout(crate::IO_TIMEOUT, async {
             let operation = self.operation(true);
-            let mut url = reqwest::Url::parse(&format!("{}/models", self.base))
-                .map_err(|_| diagnostics::invalid_endpoint())?;
-            if self.is_subscription() {
-                url.query_pairs_mut()
-                    .append_pair("client_version", CATALOG_COMPATIBILITY);
-            }
+            let url = catalog::url(&self.base, operation)?;
             let builder = self.client.get(url).timeout(crate::IO_TIMEOUT);
             let value =
                 diagnostics::json(self.send(builder, operation, &budget).await?, operation).await?;
-            if self.is_subscription() {
-                return self.enrich_models(subscription_models(&value)?);
-            }
-            let data = value["data"]
-                .as_array()
-                .context("models response lacks data array")?;
-            data.iter()
-                .map(|model| {
-                    let id = model["id"].as_str().context("model lacks ID")?;
-                    // The public /models API does not advertise reasoning effort. Never
-                    // infer a static effort catalog or filter away future model names.
-                    Ok(ModelInfo {
-                        id: id.into(),
-                        name: id.into(),
-                        efforts: vec![],
-                        default_effort: None,
-                        metadata: advertised_model_metadata(model),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()
-                .and_then(|models| self.enrich_models(models))
+            self.enrich_models(catalog::decode(&value, operation)?)
         })
         .await
         .context("model catalog exceeded 60-second total limit")?

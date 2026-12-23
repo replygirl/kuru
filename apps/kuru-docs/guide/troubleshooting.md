@@ -7,16 +7,16 @@ private paths, memory rows and provider error text.
 
 ## Report states and exit codes
 
-A healthy check passed locally. A route may be unselected or unconfigured.
+A healthy check passed. A route may be unselected or unconfigured.
 An unverified check lacks evidence. A problem needs attention and takes
 precedence over unverified checks.
 
-| Exit code | What to do                                                                                                                              |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | No local action indicated. If a request still fails, [check the selected route](#sign-in-and-models).                                   |
-| `1`       | The workspace or data directory could not be resolved. [Check the launch directory](#configuration-and-workspace-trust).                |
-| `2`       | A check is unverified. Review [trust](#configuration-and-workspace-trust) or [cold memory](#project-memory) before drawing conclusions. |
-| `3`       | A local problem was found. Follow the condition below, correct it and run the check again.                                              |
+| Exit code | What to do                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `0`       | No problem found. An available update alone keeps this exit code.                                                        |
+| `1`       | The workspace or data directory could not be resolved. [Check the launch directory](#configuration-and-workspace-trust). |
+| `2`       | A check is unverified. Review trust, cold memory or the online conditions below.                                         |
+| `3`       | A problem was found. Follow the condition below, correct it and run the check again.                                     |
 
 ## Sign-in and models
 
@@ -34,6 +34,40 @@ precedence over unverified checks.
   then use `kuru models` to fetch its live [catalog](./authentication#discover-models-and-effort).
   Choose an advertised identifier. Avoid switching routes to work around a
   sign-in failure.
+
+## Online checks
+
+Run `kuru doctor --online` to check access to the selected provider's
+model catalog and look for a Kuru update. Add `--json` for stable fields.
+The two requests are independent. A failure in one leaves the other result
+visible. Neither request sends conversation content.
+
+The `provider_catalog` check makes at most one authenticated listing.
+
+- `catalog_accepted` is healthy. Listing succeeded. Use `kuru canary --model MODEL`
+  for a ChatGPT inference check. Doctor never tests inference or tools.
+- `catalog_rejected` is a problem. The provider denied the listing.
+  Check the selected account or API key and its access.
+- `catalog_incompatible` is a problem. Check the configured API base and
+  the provider's model listing format.
+- `catalog_unreachable` is unverified. Check connectivity, rate limits and
+  service status before retrying.
+- `catalog_needs_refresh` is unverified. Use `kuru models` to let the
+  normal route refresh, or sign in again. Doctor leaves credentials unchanged.
+- `catalog_skipped` means no provider request was sent. Demo mode has no
+  catalog to test. Otherwise inspect the route and [workspace trust](#configuration-and-workspace-trust)
+  findings before retrying. Missing credentials can also produce a local problem.
+
+The `release` check reads the latest checksum manifest for this platform.
+
+- `update_current` and `update_available` are healthy. Read
+  `release.installed` and `release.latest`. For a newer version,
+  `release.command` shows the owning manager's command or the updater syntax.
+  Replace `RELEASE_BASE` with the release directory, such as
+  `https://github.com/replygirl/kuru/releases/download/vVERSION`, using
+  the reported version for `VERSION`. Doctor never installs an update.
+- `update_unreachable` and `update_malformed` are unverified. Check
+  connectivity or retry when the manifest lists a valid release for this host.
 
 ## Configuration and workspace trust
 

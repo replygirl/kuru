@@ -96,7 +96,7 @@ impl TransportKind {
 }
 
 #[derive(Debug)]
-struct TransportFailure {
+pub(super) struct TransportFailure {
     operation: Operation,
     kind: TransportKind,
 }

@@ -12,7 +12,7 @@ Built-in file tools and automatic configuration and prompt discovery exclude Kur
 
 The operating system account boundary protects the local data directory. Kuru does not claim encryption at rest or secure deletion. Chat and notes do not expire automatically; exports and backups remain under the user's control. Keep the local data directory private and use the explicit forgetting or confirmed project-purge controls with their documented limits.
 
-The `codex` ChatGPT subscription route and `responses` API-key route remain separate. Kuru does not switch routes after a failure. A doctor status is local: it does not establish that the provider is reachable, that a key is valid, or that a current model is available. Inference requests send their selected content to the configured provider.
+The `codex` ChatGPT subscription route and `responses` API-key route remain separate. Kuru does not switch routes after a failure. Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested. Inference requests send their selected content to the configured provider.
 
 ## Memory ownership and the bundled engine
 
