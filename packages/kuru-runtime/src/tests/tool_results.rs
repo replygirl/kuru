@@ -71,6 +71,9 @@ async fn file_pages_reconstruct_every_line_delivered_to_the_part() -> Result<()>
 async fn small_window_shares_space_across_all_large_results() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let provider = Fake::new(|request| {
+            if request.actor.ends_with("#compact") {
+                return answer(&"rolling-summary.".repeat(32));
+            }
             if !request.instructions.contains("Phase: speak") {
                 return answer("ready");
             }
@@ -132,6 +135,10 @@ async fn small_window_shares_space_across_all_large_results() -> Result<()> {
             .clone();
         let measured = provider.estimate_context(&continuation).await?;
         assert_eq!(measured.budget.window.value, 12_000);
+        let expected = "rolling-summary.".repeat(32);
+        assert!(continuation.messages.iter().any(|message| {
+            message.role == "context_summary" && message.plain_text() == Some(expected.as_str())
+        }));
         measured.ensure_fits()?;
         harness.shutdown(false).await?;
         Ok(())

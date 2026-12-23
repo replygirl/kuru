@@ -167,10 +167,17 @@ async fn unix_update_owned_child_interruption_recovers_checked_checkpoint_eviden
         .await;
         owner.terminate_before_reap();
         let cleanup_deadline = Instant::now() + Duration::from_secs(10);
-        owner
-            .wait_pre_reap(Duration::from_millis(10), cleanup_deadline)
-            .await;
-        let reaped = owner.reap_if_exited();
+        // A poll can wake before the kernel reports the signalled child’s exit.
+        let reaped = loop {
+            match owner.reap_if_exited() {
+                Reap::NotExited | Reap::Interrupted if Instant::now() < cleanup_deadline => {
+                    owner
+                        .wait_pre_reap(Duration::from_millis(10), cleanup_deadline)
+                        .await;
+                }
+                result => break result,
+            }
+        };
         let mut listing = owner.permission_listing(cleanup_deadline);
         let presence = listing.resolve(owner.presence_after_reap()).await;
         drop(stdin);
@@ -185,7 +192,7 @@ async fn unix_update_owned_child_interruption_recovers_checked_checkpoint_eviden
         body?;
         ensure!(
             matches!(reaped, Reap::Reaped(_)),
-            "checkpoint root not reaped: {reaped:?}"
+            "checkpoint {checkpoint} root not reaped: {reaped:?}"
         );
         ensure!(
             matches!(presence, GroupPresence::Absent | GroupPresence::Recycled),

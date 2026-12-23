@@ -862,7 +862,13 @@ impl WorkerSource {
                                 .cancellation
                                 .wait(provider.estimate_context(&next))
                                 .await?;
-                            let budget = ToolResultBudget::share(&required, calls.len());
+                            // Automatic compaction before the continuation can produce a
+                            // new mandatory summary after all receipts have settled.
+                            let summary_growth = compaction_source
+                                .as_ref()
+                                .map_or(0, |_| work.compaction_policy.output_reserve_tokens);
+                            let budget =
+                                ToolResultBudget::share(&required, calls.len(), summary_growth);
                             let marker =
                                 batches.propose(&namespace, &work.invocation, calls, budget)?;
                             work.memory

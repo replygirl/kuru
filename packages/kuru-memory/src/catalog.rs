@@ -1,8 +1,12 @@
 //! Generated from the single measured release manifest at build time.
 pub(crate) const MAX_COMPRESSED: u64 = 64 * 1024 * 1024;
 pub(crate) const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
-pub(crate) const EMBEDDED_ARCHIVE: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/dolt.archive"));
+
+// A slice constant alone can duplicate the full archive across codegen units.
+// Give verification and provisioning one shared allocation.
+static ARCHIVE_BYTES: [u8; BUNDLED_ASSET.compressed_bytes as usize] =
+    *include_bytes!(concat!(env!("OUT_DIR"), "/dolt.archive"));
+pub(crate) const EMBEDDED_ARCHIVE: &[u8] = &ARCHIVE_BYTES;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Asset<'a> {
