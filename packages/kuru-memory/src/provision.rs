@@ -75,6 +75,7 @@ pub(crate) async fn provision_observed(
     config.validate()?;
     if let Some(binary) = &config.dolt_binary {
         checked_regular(binary, true)?;
+        // blocking-review: Resolve the just-checked configured executable before its startup probe.
         let binary = binary
             .canonicalize()
             .context("resolve configured Dolt executable")?;
@@ -149,6 +150,7 @@ async fn provision_with_extractor_observed(
 ) -> Result<PathBuf> {
     let cache = config.cache_dir.as_deref().unwrap_or(default_cache);
     private_directory(cache)?;
+    // blocking-review: Resolve the private cache root alongside setup of its version directory.
     let cache = cache.canonicalize()?;
     let versions = cache.join(DOLT_VERSION);
     private_directory(&versions)?;
@@ -1201,6 +1203,7 @@ async fn activate_staged_with(
         probe,
         lease,
     };
+    // blocking-review: Bind the verified candidate to the activation lease before publication.
     activation.source = match files::directory(candidate) {
         Ok(source) => Some(source),
         Err(error) => {
@@ -1828,6 +1831,7 @@ fn collect_leftover_receipt(receipts: &Directory, name: &str, outcome: &mut Swee
 /// reported to diagnostics without writing anything.
 async fn warm_sweep_if_receipted(cache: PathBuf, versions: PathBuf) {
     let receipts_path = versions.join(LEFTOVER_STAGE_RECEIPTS);
+    // blocking-review: Warm startup uses one receipt probe. Any scan and sweep run on the pool.
     let is_leftovers_dir =
         matches!(fs::symlink_metadata(&receipts_path), Ok(metadata) if metadata.is_dir());
     if !is_leftovers_dir {

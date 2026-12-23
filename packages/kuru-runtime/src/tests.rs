@@ -1972,6 +1972,7 @@ async fn refused_parallel_read_does_not_replay_a_later_accepted_serial_effect() 
         assert!(crate::turn_was_cancelled(&result.unwrap_err()));
         let checkpoint = harness
             .file_checkpoint(&checkpoint)
+            .await
             .unwrap()
             .expect("accepted serial write checkpoint disappeared");
         assert_eq!(checkpoint.state, CheckpointState::Applied);
