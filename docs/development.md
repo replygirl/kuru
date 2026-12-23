@@ -85,6 +85,14 @@ a match arm such as `FileCommand::ReadBack` to a test or helper using
 `.args(["file", "read-back"])`. This checks the literal leading pair on
 one line. Dynamically built arguments and renamed commands can escape it.
 
+A test that drives the compiled program can also refer to an edited
+catalog through its visible text. Within a package, the selector looks
+for matching double-quoted strings from the expanded declaration,
+including deleted labels and neighboring entries that can change search
+results. It compares whole, unescaped strings of at least five bytes
+containing a space or slash. Constructed strings can escape this check.
+Shared labels can match more than one test.
+
 When filtering a changed package, the selector also retains
 tests that reference both the package root and a Rust source tree. This
 covers checks that read source files as data, including fixture cleanup

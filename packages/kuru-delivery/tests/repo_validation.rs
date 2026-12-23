@@ -2147,6 +2147,46 @@ fn touched() { check(2); }
         [format!("run {task} -- -- real_client touched")]
     );
 
+    // The client is driven through a terminal, with no Rust reference
+    // to its catalog. Suggestions depend on all entries, even when the
+    // assertion only names an unchanged sibling.
+    let catalog = r#"pub(crate) const MENU: &[(&str, &str)] = &[
+    ("/list", "List all entries"),
+    ("/open", "Open the file"),
+];
+const SEPARATE: &str = "Unrelated command";
+#[test]
+fn before_text() { expect("Open the file"); }
+#[test]
+fn after_text() { expect("Open the item"); }
+#[test]
+fn adjacent() { expect("List all entries"); }
+#[test]
+fn keypress() { send(b"/list"); }
+#[test]
+fn other_label() { expect("Unrelated command"); }
+#[test]
+fn partial() { expect("Open the"); }
+#[test]
+fn touched() { check(3); }
+"#;
+    repo.write(consumer, catalog);
+    let before = tree().await;
+    let updated = catalog.replacen("Open the file", "Open the item", 1);
+    repo.write(consumer, &updated);
+    // Literal hints alone must not shrink an existing full-owner fallback.
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &updated.replace("check(3)", "check(4)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- adjacent after_text before_text keypress touched"
+        )]
+    );
+
     // Some tests inspect the source tree as data. A fixture path alone
     // does not make a test an inspection of the Rust sources.
     let inspect = r#"#[test]
