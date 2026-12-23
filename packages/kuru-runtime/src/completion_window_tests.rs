@@ -112,6 +112,78 @@ impl ProviderSink for Recording {
     }
 }
 
+struct UsageThenAnswer;
+
+#[async_trait]
+impl Provider for UsageThenAnswer {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+
+    async fn stream(&self, _request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        sink.emit(ProviderEvent::Usage(Usage::default())).await?;
+        tokio::time::sleep(STREAM_IDLE_TIMEOUT / 2).await;
+        sink.emit(completed()).await
+    }
+}
+
+struct SlowAccounting {
+    fail: bool,
+}
+
+impl ProviderSink for SlowAccounting {
+    fn emit<'a>(
+        &'a mut self,
+        event: ProviderEvent,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            if matches!(event, ProviderEvent::Usage(_)) {
+                let budget = STREAM_IDLE_TIMEOUT + Duration::from_secs(1);
+                tokio::time::sleep(budget).await;
+                if self.fail {
+                    return Err(crate::actor::AccountingFailure(
+                        kuru_memory::pool::BudgetElapsed {
+                            budget,
+                            acquire: None,
+                        }
+                        .into(),
+                    )
+                    .into());
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn accounting_wait_does_not_consume_provider_silence_or_mask_an_accounting_failure() {
+    kuru_memory::test_support::closing(async {
+        for call in CALLS {
+            for fail in [false, true] {
+                let start = Instant::now();
+                let result = bounded_completion(
+                    &UsageThenAnswer,
+                    request(),
+                    &mut SlowAccounting { fail },
+                    call,
+                )
+                .await;
+                let observation = STREAM_IDLE_TIMEOUT + Duration::from_secs(1);
+                if fail {
+                    let error = result.unwrap_err();
+                    assert!(error.is::<crate::actor::AccountingFailure>(), "{error:#}");
+                    assert_eq!(start.elapsed(), observation);
+                } else {
+                    assert_eq!(result.unwrap().text_projection(), "answer");
+                    assert_eq!(start.elapsed(), observation + STREAM_IDLE_TIMEOUT / 2);
+                }
+            }
+        }
+    })
+    .await
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stream_delivering_deltas_past_the_previous_flat_bound_completes() {
     kuru_memory::test_support::closing(async {

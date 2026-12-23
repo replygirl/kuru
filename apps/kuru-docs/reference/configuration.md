@@ -232,8 +232,19 @@ session. No external Codex executable or credential-store import is needed.
 | `dream_every`    | Turns between periodic dreams                | `0` disables the periodic trigger         |
 | `dream_on_exit`  | Consolidate at session end                   | Boolean                                   |
 
+`max_parallel` applies separately to each session, even on the same project.
 Fresh permission or instruction decisions remain serial and do not become a
 transferable grant for another call.
+
+If a part or relationship worker crashes or stops making progress, Kuru
+restores the worker for later requests with the same identity and private
+history. Kuru never resends the interrupted request. Waiting for a permit or
+a permission answer does not count as a stall.
+
+The terminal shows the reason and replacement count. Each identity gets
+three replacements while it remains in the running harness. A fourth loss
+leaves that identity active but unavailable. Other peers can still answer.
+Reopening Kuru starts fresh workers without changing membership.
 
 `--no-dream` disables both automatic triggers for one invocation. Explicit dreams are separate. See [sessions and dreaming](/concepts/sessions).
 

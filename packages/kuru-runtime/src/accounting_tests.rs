@@ -2296,19 +2296,16 @@ async fn accepted_compact_checkpoint_lost_reply_reconciles_on_a_successor_withou
                 .await
                 .unwrap();
 
-            let mut stopped = harness.actors.remove(&actor).unwrap();
-            stopped.wait().await;
-            harness.actors.insert(
-                actor.clone(),
-                crate::actor::Actor::spawn(
-                    namespace.clone(),
-                    harness.provider.clone(),
-                    harness.permits.clone(),
-                ),
-            );
-
+            // Exercise owner-loss cleanup with another actor already gone.
+            // The interrupted worker's replacement retains the same ledger.
+            let other = harness.topology.parts[1].id.clone();
+            crate::actor_recovery_tests::stop_worker(&harness.actors[&other].abort_handle()).await;
             harness.reopen_session_after_owner_loss().await.unwrap();
             harness.reconcile().await.unwrap();
+            assert!(harness.actor_lifecycle_events().iter().any(|event| matches!(
+                event, crate::Event::ActorLifecycle { actor, notice }
+                    if actor == &other && notice.action == crate::ActorAction::Recreated
+            )));
             let notices = harness.take_compaction_notices();
             assert_eq!(notices.len(), 1, "exact lost-reply recovery lost its notice");
             let crate::Event::Compaction { actor: noticed_actor, notice } = &notices[0] else { panic!("wrong notice event"); };

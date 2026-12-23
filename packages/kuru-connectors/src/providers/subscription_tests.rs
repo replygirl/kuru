@@ -1542,6 +1542,7 @@ async fn real_idle_stream_is_bounded_and_dropped() {
     )
     .await
     .unwrap_err();
+    assert!(error.is::<crate::ProviderSilence>());
     assert!(error.to_string().contains("idle timeout"));
     tokio::time::timeout(Duration::from_secs(5), server)
         .await

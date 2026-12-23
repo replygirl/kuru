@@ -297,10 +297,15 @@ increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 | Kind       | Public content                                                                                         |
 | ---------- | ------------------------------------------------------------------------------------------------------ |
 | `started`  | Session identity for this one request                                                                  |
-| `status`   | Fixed phase or actual tool started/settled status, without arguments/results                           |
+| `status`   | Turn phase, actor recovery or tool status, without tool arguments or results                           |
 | `snapshot` | Facing text, request round, snapshot sequence and truncation; a replaceable snapshot, not a text delta |
 | `gap`      | Exact broadcast omissions, observed coalescing and separately unknown watch loss                       |
 | `terminal` | Outcome/settlement and completed answer metadata, truncation and exact-retry reuse when available      |
+
+Worker crashes, stalls, replacements and exhausted counts appear on stderr.
+A live `actor-lifecycle` status includes the actor ID, action, reason,
+replacements used and limit. Completed `--json` results retain these events
+in the turn trace. See [worker recovery and limits](configuration.md#budgets-and-dreaming).
 
 Records are bounded to 256 KiB; stream answer text is bounded to 32 KiB and
 reports truncation. Private summaries, peer messages, tool bodies and raw errors
