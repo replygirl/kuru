@@ -82,6 +82,10 @@ pub(crate) struct ProjectedToolError {
 }
 
 impl ProjectedToolError {
+    pub(crate) fn application_json(&self) -> Option<&str> {
+        (self.kind == ToolFailureKind::McpApplication).then_some(self.detail.as_str())
+    }
+
     pub(crate) fn new(kind: ToolFailureKind, detail: String) -> Self {
         Self { kind, detail }
     }

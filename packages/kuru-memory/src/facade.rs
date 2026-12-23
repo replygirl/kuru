@@ -1735,6 +1735,7 @@ impl MemoryStore {
             // Keep this checked directory identity alive while the service
             // closes, so a later quiescence observation cannot bind to a
             // replacement at the same path.
+            // blocking-review: Pin the migration directory before closing its owner for quiescence.
             let checked_directory = crate::files::directory(&quiescence_store).ok();
             #[cfg(test)]
             if let Some(pause) = open_pause {

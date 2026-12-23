@@ -22,6 +22,8 @@ mod batch_wave;
 mod memory;
 #[path = "support/notice_https.rs"]
 mod notice_https;
+#[path = "support/queue.rs"]
+mod queue;
 #[path = "support/windows_terminal.rs"]
 mod terminal;
 #[path = "support/windows_recall.rs"]
@@ -297,7 +299,7 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
                 30,
                 cols,
             )?;
-            terminal.frame_text(&["enter send"], sandbox.startup)?;
+            terminal.frame_text(&["↵ send"], sandbox.startup)?;
             terminal.send(b"start the wave\r")?;
             terminal.frame_text(
                 &[
@@ -311,10 +313,10 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
             )?;
             if single {
                 terminal.send(b"\x1b[17~\x1b[19~")?;
-                terminal.frame_text(&["WAVE_CONTINUED", "Cancelled", "enter send"], READY)?;
+                terminal.frame_text(&["WAVE_CONTINUED", "Cancelled", "↵ send"], READY)?;
             } else {
                 terminal.send(b"\x1b")?;
-                terminal.frame_text(&["Cancelled", "Complete", "enter send"], READY)?;
+                terminal.frame_text(&["Cancelled", "Complete", "↵ send"], READY)?;
             }
             batch_wave::check(&terminal.screen(), single)?;
             terminal.send(b"/quit\r")?;
@@ -348,7 +350,7 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
         "demo",
         &[],
     )?;
-    terminal.text(&["KURU", "enter send"], sandbox.startup)?;
+    terminal.text(&["KURU", "↵ send"], sandbox.startup)?;
     let animated = terminal.output.len();
     // The next ambient frame is due within the frame allowance in `READY`.
     terminal.wait("ambient animation frame", READY, |terminal| {
@@ -385,10 +387,7 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
     terminal.send(b"\x1bOQ")?;
     terminal.text(&["Models", "demo", "Esc back"], READY)?;
     terminal.send(b"\r")?;
-    terminal.text(
-        &["Model: demo", "saved for this project", "enter send"],
-        READY,
-    )?;
+    terminal.text(&["Model: demo", "saved for this project", "↵ send"], READY)?;
     terminal.command("/effort high")?;
     for (keys, label, selection, receipt) in [
         (
@@ -412,7 +411,7 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
             !screen.contains("Esc back")
                 && screen.contains(receipt)
                 && screen.contains("saved for this project")
-                && screen.contains("enter send")
+                && screen.contains("↵ send")
         })?;
     }
     terminal.resize(24, 80)?;
@@ -435,10 +434,7 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
     // Reopening memory is the authoritative persistence check. The storage-free
     // config snapshot intentionally omits project preferences.
     let mut reopened = sandbox.start("reopened", "app", &[], true, "demo", &[])?;
-    reopened.text(
-        &["demo", "Jungian", "default", "enter send"],
-        sandbox.startup,
-    )?;
+    reopened.text(&["demo", "Jungian", "default", "↵ send"], sandbox.startup)?;
     reopened.send(b"reduced draft")?;
     reopened.composer("reduced draft")?;
     reopened.quiet_with_optional_style_reset(
@@ -821,11 +817,16 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             "responses",
             &[("KURU_NATIVE_CONTROL_KEY", "fixture")],
         )?;
-        terminal.frame_text(&["NATIVE-SESSION-ORIGIN", "enter send"], sandbox.startup)?;
+        terminal.frame_text(&["NATIVE-SESSION-ORIGIN", "↵ send"], sandbox.startup)?;
         let submit = |terminal: &mut Terminal, command: &str| -> Result<()> {
-            terminal.frame_text(&["enter send"], READY)?;
+            terminal.frame_text(&["↵ send"], READY)?;
             terminal.committed_text(command)?;
             terminal.composer(command)?;
+            if command.starts_with("/memory-candidate-") {
+                // Deliberately submit the missing argument to the handler.
+                terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
+                terminal.text(&[command, "↵ send"], READY)?;
+            }
             terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)
         };
         for (command, result) in [
@@ -844,7 +845,7 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             ),
         ] {
             submit(&mut terminal, command)?;
-            terminal.frame_text(&[result, "enter send"], READY)?;
+            terminal.frame_text(&[result, "↵ send"], READY)?;
             ensure!(
                 !terminal.screen().contains("Unknown command"),
                 "registered command was not dispatched: {command}"
@@ -857,7 +858,7 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
         )?;
         terminal.text(&["Sessions", "NATIVE-LABEL"], READY)?;
         terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
-        terminal.frame_text(&["enter send"], READY)?;
+        terminal.frame_text(&["↵ send"], READY)?;
         let catalog = cli_action(&["sessions"])?;
         ensure!(
             catalog
@@ -885,7 +886,7 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
                 "current project memory remains",
                 "shared",
                 "NATIVE-SESSION-ORIGIN",
-                "enter send",
+                "↵ send",
             ],
             READY,
         )?;
@@ -905,14 +906,14 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             .context("native child ID missing")?
             .to_owned();
         submit(&mut terminal, "/status")?;
-        terminal.frame_text(&[&format!("Session: {child_id}"), "enter send"], READY)?;
+        terminal.frame_text(&[&format!("Session: {child_id}"), "↵ send"], READY)?;
 
         // The child owns the active claim, so removing its source must preserve
         // the child's public history and refuse a direct resume until restore.
         submit(&mut terminal, &format!("/session-remove {source}"))?;
         terminal.text(&["Sessions", "NATIVE-LABEL", "removed"], READY)?;
         terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
-        terminal.frame_text(&["enter send"], READY)?;
+        terminal.frame_text(&["↵ send"], READY)?;
         ensure!(
             cli_action(&["sessions"])?
                 .as_array()
@@ -922,38 +923,35 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
         );
         submit(&mut terminal, &format!("/resume {source}"))?;
         terminal.frame_text(
-            &[
-                "session is removed; restore it before resuming",
-                "enter send",
-            ],
+            &["session is removed; restore it before resuming", "↵ send"],
             READY,
         )?;
         // Clear only visible history so an earlier child status cannot satisfy
         // this check of the active claim after the refused source resume.
         submit(&mut terminal, "/clear")?;
         terminal.frame_text(
-            &["View cleared · stored history unchanged", "enter send"],
+            &["View cleared · stored history unchanged", "↵ send"],
             READY,
         )?;
         submit(&mut terminal, "/status")?;
-        terminal.frame_text(&[&format!("Session: {child_id}"), "enter send"], READY)?;
+        terminal.frame_text(&[&format!("Session: {child_id}"), "↵ send"], READY)?;
         submit(&mut terminal, &format!("/session-restore {source}"))?;
         terminal.text(&["Sessions", "NATIVE-LABEL"], READY)?;
         terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
-        terminal.frame_text(&["enter send"], READY)?;
+        terminal.frame_text(&["↵ send"], READY)?;
         submit(&mut terminal, "/resume")?;
         terminal.text(&["Sessions", "Native fork"], READY)?;
         terminal.committed_text("NATIVE-LABEL")?;
         terminal.text(&["Sessions", "/ NATIVE-LABEL"], READY)?;
         terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
         terminal.frame_text(
-            &["NATIVE-SESSION-ORIGIN", "Resumed session", "enter send"],
+            &["NATIVE-SESSION-ORIGIN", "Resumed session", "↵ send"],
             READY,
         )?;
         submit(&mut terminal, "/status")?;
-        terminal.frame_text(&[&format!("Session: {source}"), "enter send"], READY)?;
+        terminal.frame_text(&[&format!("Session: {source}"), "↵ send"], READY)?;
         submit(&mut terminal, "/export native-session-export.md")?;
-        terminal.frame_text(&["Exported public session", "enter send"], READY)?;
+        terminal.frame_text(&["Exported public session", "↵ send"], READY)?;
         let exported = std::fs::read_to_string(sandbox.project.join("native-session-export.md"))?;
         ensure!(exported.contains("NATIVE-SESSION-ORIGIN"));
         ensure!(
@@ -981,13 +979,13 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             "responses",
             &[("KURU_NATIVE_CONTROL_KEY", "fixture")],
         )?;
-        reopened.frame_text(&["NATIVE-SESSION-ORIGIN", "enter send"], sandbox.startup)?;
+        reopened.frame_text(&["NATIVE-SESSION-ORIGIN", "↵ send"], sandbox.startup)?;
         submit(&mut reopened, "/status")?;
-        reopened.frame_text(&[&format!("Session: {child_id}"), "enter send"], READY)?;
+        reopened.frame_text(&[&format!("Session: {child_id}"), "↵ send"], READY)?;
         submit(&mut reopened, "/sessions")?;
         reopened.text(&["Sessions", "NATIVE-LABEL", &child_id], READY)?;
         reopened.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
-        reopened.frame_text(&["enter send"], READY)?;
+        reopened.frame_text(&["↵ send"], READY)?;
         let catalog = cli_action(&["sessions"])?;
         ensure!(
             catalog
@@ -1058,17 +1056,17 @@ async fn cancel_provider_work_and_keep_the_next_draft(sandbox: &Sandbox) -> Resu
         "responses",
         &[("KURU_WINDOWS_FIXTURE_KEY", "fixture")],
     )?;
-    terminal.text(&["enter send"], sandbox.startup)?;
+    terminal.text(&["↵ send"], sandbox.startup)?;
     terminal.send(b"Slow native request\r")?;
     terminal.wait("native provider started", READY, |_| {
         started.load(Ordering::SeqCst)
     })?;
     terminal.send(b"Next native thought")?;
     terminal.send(b"\x1b")?;
-    terminal.text(&["Cancelled", "Next native thought", "enter send"], READY)?;
+    terminal.text(&["Cancelled", "Next native thought", "↵ send"], READY)?;
     release.send(true)?;
     terminal.send(b"\r")?;
-    terminal.text(&["FRESH_WINDOWS_RESULT", "enter send"], READY)?;
+    terminal.text(&["FRESH_WINDOWS_RESULT", "↵ send"], READY)?;
     ensure!(
         !String::from_utf8_lossy(&terminal.output).contains("LATE_WINDOWS_RESULT"),
         "cancelled completion reached the native UI"
@@ -1151,7 +1149,7 @@ async fn native_conpty_notice_https_bounds_failure_cache_and_console_restoration
             let mut terminal =
                 native_notice_start(&sandbox, &peer, &format!("notice-{index}"), path)?;
             terminal.resize(30, 80)?;
-            terminal.text(&["enter send"], sandbox.startup)?;
+            terminal.text(&["↵ send"], sandbox.startup)?;
             terminal.wait("native notice cache published", READY, |_| cache.is_file())?;
             let stored = native_notice_cache(&sandbox)?;
             match failure {
@@ -1180,7 +1178,7 @@ async fn native_conpty_notice_https_bounds_failure_cache_and_console_restoration
             // cache entries without sending another release request.
             let mut cached =
                 native_notice_start(&sandbox, &peer, &format!("cached-{index}"), path)?;
-            cached.text(&["enter send"], sandbox.startup)?;
+            cached.text(&["↵ send"], sandbox.startup)?;
             finish_native_notice(&mut cached, failure.is_none())?;
             ensure!(peer.requests().len() == after, "native cache was ignored");
         }
@@ -1216,7 +1214,7 @@ async fn native_conpty_notice_quit_releases_held_https_response_without_cache() 
     let outcome = async {
         let peer = notice_https::NoticeHttps::start(&sandbox.root).await?;
         let mut terminal = native_notice_start(&sandbox, &peer, "notice-held", "/held")?;
-        terminal.text(&["enter send"], sandbox.startup)?;
+        terminal.text(&["↵ send"], sandbox.startup)?;
         tokio::time::timeout(READY, peer.held.notified())
             .await
             .with_context(|| {
@@ -1297,7 +1295,7 @@ async fn native_conpty_permission_choices_preserve_exact_scope_and_revoke_author
                 true, "responses", &[("KURU_NATIVE_PERMISSION_KEY", "fixture")],
             )?;
             terminal.resize(30, if choice % 2 == 0 { 80 } else { 120 })?;
-            terminal.frame_text(&["enter send"], sandbox.startup)?;
+            terminal.frame_text(&["↵ send"], sandbox.startup)?;
             terminal.send(b"Native permission turn")?;
             terminal.composer("Native permission turn")?;
             terminal.send(b"\r")?;
@@ -1305,9 +1303,9 @@ async fn native_conpty_permission_choices_preserve_exact_scope_and_revoke_author
             ensure!(!marker.exists(), "native effect preceded a permission choice");
             terminal.send(&[choice])?;
             terminal.wait("native permission choice settled", READY, |terminal| {
-                !terminal.screen().contains("Permission request") && terminal.screen().contains("NATIVE_PERMISSION_FINAL") && terminal.screen().contains("enter send")
+                !terminal.screen().contains("Permission request") && terminal.screen().contains("NATIVE_PERMISSION_FINAL") && terminal.screen().contains("↵ send")
             })?;
-            terminal.frame_text(&["NATIVE_PERMISSION_FINAL", "enter send"], READY)?;
+            terminal.frame_text(&["NATIVE_PERMISSION_FINAL", "↵ send"], READY)?;
             ensure!(marker.exists() == granted, "unexpected native permission effect");
             if granted { ensure!(std::fs::read(&marker)? == b"approved"); }
             terminal.send(b"/permissions\r")?;
@@ -1318,7 +1316,7 @@ async fn native_conpty_permission_choices_preserve_exact_scope_and_revoke_author
             terminal.frame_text(&["No session or always grants"], READY)?;
             terminal.send(b"\x1b")?;
             terminal.wait("native permission inspector closed", READY, |terminal| !terminal.screen().contains("Permissions · ↑↓ select"))?;
-            terminal.frame_text(&["enter send"], READY)?;
+            terminal.frame_text(&["↵ send"], READY)?;
             if granted { std::fs::remove_file(&marker)?; }
             terminal.send(b"Verify revoked native authority")?;
             terminal.composer("Verify revoked native authority")?;
@@ -1327,9 +1325,9 @@ async fn native_conpty_permission_choices_preserve_exact_scope_and_revoke_author
             ensure!(!marker.exists(), "revoked native grant still authorized the write");
             terminal.send(b"4")?;
             terminal.wait("native repeat denied and settled", READY, |terminal| {
-                !terminal.screen().contains("Permission request") && terminal.screen().contains("enter send")
+                !terminal.screen().contains("Permission request") && terminal.screen().contains("↵ send")
             })?;
-            terminal.frame_text(&["enter send"], READY)?;
+            terminal.frame_text(&["↵ send"], READY)?;
             ensure!(!marker.exists());
             terminal.send(b"/quit\r")?;
             ensure!(terminal.finish(EXIT)?["status"] == 0);

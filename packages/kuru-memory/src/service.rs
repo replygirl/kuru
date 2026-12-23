@@ -2632,6 +2632,7 @@ pub async fn connect_local(
         let _ = data_dir;
         kuru_platform::local_ipc::open_short_directory(unix_socket_locator(scope)?)?
     };
+    // blocking-review: Pin the private endpoint directory for the lifetime of the Windows connect.
     #[cfg(windows)]
     let directory = crate::files::open_directory(
         &EndpointRecord::directory(data_dir, scope)?,
@@ -2650,6 +2651,7 @@ pub async fn connect_local(
     }
     #[cfg(windows)]
     {
+        // blocking-review: Recheck that pin immediately before connecting to the private pipe.
         directory.revalidate()?;
         kuru_platform::windows::pipe::connect(OsStr::new(address), deadline)
             .await

@@ -2,7 +2,7 @@ use super::{MAX_REQUEST, Plan, Request, cancel};
 use crate::cli::finish;
 use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::Directory;
-use std::{io::Write, path::Path};
+use std::{io::Write, path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
@@ -16,11 +16,24 @@ pub(crate) struct Background {
     id: Uuid,
 }
 
+// Both handshakes must check the retained handles. Reopening their path
+// names would lose the identity captured during command admission.
+async fn check_directories(root: &Arc<Directory>, state: &Arc<Directory>) -> Result<()> {
+    let root = root.clone();
+    let state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        root.revalidate()?;
+        state.revalidate()
+    })
+    .await??;
+    Ok(())
+}
+
 impl Plan {
     pub(crate) async fn launch(
         self,
-        root: &Directory,
-        state: &Directory,
+        root: &Arc<Directory>,
+        state: &Arc<Directory>,
         login: Option<[u8; 32]>,
         generation: &str,
     ) -> Result<Background> {
@@ -35,8 +48,7 @@ impl Plan {
             request.len() <= MAX_REQUEST,
             "exit dream handoff exceeds size limit"
         );
-        root.revalidate()?;
-        state.revalidate()?;
+        check_directories(root, state).await?;
         let mut child = spawn(root.path(), state.path()).await?;
         let admission = async {
             #[cfg(unix)]
@@ -56,8 +68,7 @@ impl Plan {
             input.flush().await?;
             let mut bytes = [0; 16];
             output.read_exact(&mut bytes).await?;
-            root.revalidate()?;
-            state.revalidate()?;
+            check_directories(root, state).await?;
             input.write_u8(1).await?;
             input.flush().await?;
             ensure!(

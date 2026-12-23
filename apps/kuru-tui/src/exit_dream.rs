@@ -98,7 +98,7 @@ impl Request {
         self,
         memory: MemoryStore,
         root: Arc<Directory>,
-        state: &Directory,
+        state: &Arc<Directory>,
         exclusion: Arc<DirectoryExclusion>,
     ) -> Result<Harness> {
         let plan = self.plan;
@@ -109,15 +109,21 @@ impl Request {
                 admission.matches_session(&plan.session),
                 "exit dream session changed"
             );
-            root.revalidate()?;
-            state.revalidate()?;
-            let provider = provider_for_private_state(&plan.config, exclusion.clone()).await?;
+            let root = root.clone();
+            let state = state.clone();
+            let config = plan.config.clone();
+            let protected = exclusion.clone();
+            let tools = tokio::task::spawn_blocking(move || {
+                root.revalidate()?;
+                state.revalidate()?;
+                ToolHost::with_retained_root(root, &config)?.with_directory_exclusion(protected)
+            })
+            .await??;
+            let provider = provider_for_private_state(&plan.config, exclusion).await?;
             ensure!(
                 provider.login_binding() == self.login,
                 "exit dream login changed"
             );
-            let tools = ToolHost::with_retained_root(root.clone(), &plan.config)?
-                .with_directory_exclusion(exclusion)?;
             Ok::<_, anyhow::Error>((provider, tools))
         }
         .await;
@@ -156,12 +162,17 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     let request: Request = serde_json::from_slice(&bytes)?;
     request.plan.config.validate()?;
     let data = data.context("missing exit dream state path")?;
-    let (root, state) = request.directories(&std::env::current_dir()?, Path::new(&data))?;
-    let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
-    exclusion.verify_directory(&state)?;
-    crate::trust::check_state_path(state.path(), &root, Some(&exclusion))?;
-    let lease = project_startup_lease(state.path(), root.path())?;
-    let mut options = OpenOptions::new(state.path().to_owned(), project_scope(root.path())?);
+    let (request, root, state, exclusion, lease, mut options) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let (root, state) = request.directories(&std::env::current_dir()?, Path::new(&data))?;
+            let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
+            exclusion.verify_directory(&state)?;
+            crate::trust::check_state_path(state.path(), &root, Some(&exclusion))?;
+            let lease = project_startup_lease(state.path(), root.path())?;
+            let options = OpenOptions::new(state.path().to_owned(), project_scope(root.path())?);
+            Ok((request, root, Arc::new(state), exclusion, lease, options))
+        })
+        .await??;
     options.config = request.plan.config.memory.clone();
     let memory = MemoryStore::attach_for_handoff(
         options,
@@ -239,7 +250,7 @@ mod tests {
                 Privacy::Inherited,
                 NameRetention::Movable,
             )?);
-            let state = Directory::ensure_private(&private.path().join("state"))?;
+            let state = Arc::new(Directory::ensure_private(&private.path().join("state"))?);
             let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
             let memory = {
                 let _spawning = crate::spawn_gate::spawning().await;

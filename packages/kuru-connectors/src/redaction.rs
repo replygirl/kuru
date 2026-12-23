@@ -6,7 +6,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Map, Value, map::Entry};
 
 pub(crate) const MARKER: &str = "[REDACTED:recognized-secret]";
-const TRUNCATED: &str = "[truncated]";
+pub(crate) const TRUNCATED: &str = "[truncated]";
+// Reserve the widest possible counter before streaming forgets the middle.
+const COUNTED_CUT: usize = "[truncated] 18446744073709551615B omitted".len();
 const GROWTH_FACTOR: usize = 6;
 const GROWTH_SLACK: usize = 256;
 
@@ -335,13 +337,21 @@ impl HeadTail {
         }
     }
 
+    fn marker_limit(&self) -> usize {
+        if self.limit >= COUNTED_CUT {
+            COUNTED_CUT
+        } else {
+            TRUNCATED.len()
+        }
+    }
+
     fn prefix_limit(&self) -> usize {
-        self.limit.saturating_sub(TRUNCATED.len()) / 2
+        self.limit.saturating_sub(self.marker_limit()) / 2
     }
 
     fn tail_limit(&self) -> usize {
         self.limit
-            .saturating_sub(TRUNCATED.len())
+            .saturating_sub(self.marker_limit())
             .saturating_sub(self.prefix_limit())
     }
 
@@ -433,12 +443,17 @@ impl HeadTail {
             Self::append_lossy(&mut output, &self.prefix);
             return output;
         }
+        let marker_limit = self.marker_limit();
         let prefix = Self::prefix_without_incomplete_edge(&self.prefix);
         let tail = self.tail.into_iter().collect::<Vec<_>>();
         let tail = Self::tail_without_incomplete_edge(&tail);
-        let mut output = String::with_capacity(prefix.len() + TRUNCATED.len() + tail.len());
+        let mut output = String::with_capacity(prefix.len() + marker_limit + tail.len());
         Self::append_lossy(&mut output, prefix);
         output.push_str(TRUNCATED);
+        if marker_limit == COUNTED_CUT {
+            let omitted = self.written - prefix.len() - tail.len();
+            output.push_str(&format!(" {omitted}B omitted"));
+        }
         Self::append_lossy(&mut output, tail);
         output
     }
@@ -1345,6 +1360,45 @@ pub fn text(input: &str) -> Result<String, ProjectionError> {
         .map_err(|_| ProjectionError::SizeBound)?;
     let mut scanner = Scanner::new();
     scanner.push(input.as_bytes(), &mut output)?;
+    scanner.finish(&mut output)?;
+    String::from_utf8(output).map_err(|_| ProjectionError::SizeBound)
+}
+
+/// Carry only multiline scanner state across a requested line boundary.
+/// Unrelated preceding lines neither allocate projected output nor need
+/// scanning. Keep each suppressed newline as a logical line for paging.
+pub(crate) fn line_page(before: &[&str], selected: &[&str]) -> Result<String, ProjectionError> {
+    let mut scanner = Scanner::new();
+    let mut output = Vec::new();
+    let multiline = |scanner: &Scanner| {
+        matches!(
+            scanner.state,
+            State::PrivateBlock { .. }
+                | State::Assignment {
+                    phase: AssignmentPhase::ContextQuoted { .. },
+                    ..
+                }
+        )
+    };
+    for line in before {
+        if multiline(&scanner)
+            || line.contains("-----BEGIN ")
+            || (line.contains(['\'', '"']) && line.contains(['=', ':']))
+        {
+            scanner.push(line.as_bytes(), &mut output)?;
+            output.clear();
+        }
+    }
+    for line in selected {
+        let start = output.len();
+        if multiline(&scanner) && (start == 0 || !line.ends_with('\n')) {
+            output.extend_from_slice(MARKER.as_bytes());
+        }
+        scanner.push(line.as_bytes(), &mut output)?;
+        if line.ends_with('\n') && !output[start..].ends_with(b"\n") {
+            output.push(b'\n');
+        }
+    }
     scanner.finish(&mut output)?;
     String::from_utf8(output).map_err(|_| ProjectionError::SizeBound)
 }
