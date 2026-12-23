@@ -98,7 +98,7 @@ impl BrowserLogin {
 }
 
 pub(super) async fn browser(manager: AuthManager) -> Result<BrowserLogin> {
-    let revision = manager.inner.store.read()?.map(|record| record.revision);
+    let revision = manager.read_record().await?.map(|record| record.revision);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, manager.inner.callback_port)).await
         .context("cannot bind the local ChatGPT callback; close your other login or use kuru login --device")?;
     let redirect = format!(
@@ -282,7 +282,7 @@ impl DeviceLogin {
 
 pub(super) async fn device(manager: AuthManager) -> Result<DeviceLogin> {
     let started = Instant::now();
-    let revision = manager.inner.store.read()?.map(|record| record.revision);
+    let revision = manager.read_record().await?.map(|record| record.revision);
     let response = http::post_json(
         &manager,
         "/api/accounts/deviceauth/usercode",

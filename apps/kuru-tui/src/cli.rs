@@ -686,59 +686,67 @@ pub(crate) fn invocation_overrides(cli: &Cli) -> InvocationOverrides {
 /// A local file is user authority only when it is demonstrably absent from a
 /// repository index. This query is fixed and read-only; it never invokes shell.
 pub(crate) async fn discovered_local(
-    root: &Directory,
-    exclusion: Option<&DirectoryExclusion>,
+    root: &Arc<Directory>,
+    exclusion: &Arc<DirectoryExclusion>,
 ) -> Result<Option<(PathBuf, String)>> {
-    let local = root.path().join(".kuru/config.local.toml");
-    if let Some(exclusion) = exclusion
-        && exclusion.excludes_path(&local)?
-    {
-        return Ok(None);
-    }
-    let metadata = match std::fs::symlink_metadata(&local) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => bail!("project-local configuration cannot be inspected"),
-    };
-    ensure!(
-        metadata.is_file(),
-        "project-local configuration must be a regular file"
-    );
-    let parent = Directory::open(
-        &root.path().join(".kuru"),
-        Privacy::Inherited,
-        NameRetention::Pinned,
-    )
-    .context("project-local configuration directory is unsafe")?;
-    if let Some(exclusion) = exclusion
-        && (exclusion.excludes_directory(&parent)? || exclusion.excludes_path(&local)?)
-    {
-        return Ok(None);
-    }
-    let mut file = parent
-        .read(OsStr::new("config.local.toml"))
-        .context("project-local configuration file is unsafe")?;
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(256 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .context("project-local configuration cannot be read")?;
-    ensure!(
-        bytes.len() <= 256 * 1024,
-        "project-local configuration exceeds the 256 KiB file limit"
-    );
-    let captured = String::from_utf8(bytes)
-        .map_err(|_| anyhow::anyhow!("project-local configuration is not UTF-8"))?;
-    parent
-        .verify(OsStr::new("config.local.toml"), &file)
-        .context("project-local configuration changed during inspection")?;
-    root.revalidate()
-        .context("workspace changed during local configuration inspection")?;
+    let workspace = root.clone();
+    let exclusion = exclusion.clone();
+    let captured = tokio::task::spawn_blocking(move || -> Result<_> {
+        let local = workspace.path().join(".kuru/config.local.toml");
+        if exclusion.excludes_path(&local)? {
+            return Ok(None);
+        }
+        let metadata = match std::fs::symlink_metadata(&local) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => bail!("project-local configuration cannot be inspected"),
+        };
+        ensure!(
+            metadata.is_file(),
+            "project-local configuration must be a regular file"
+        );
+        let parent = Directory::open(
+            &workspace.path().join(".kuru"),
+            Privacy::Inherited,
+            NameRetention::Pinned,
+        )
+        .context("project-local configuration directory is unsafe")?;
+        if exclusion.excludes_directory(&parent)? || exclusion.excludes_path(&local)? {
+            return Ok(None);
+        }
+        let mut file = parent
+            .read(OsStr::new("config.local.toml"))
+            .context("project-local configuration file is unsafe")?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(256 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .context("project-local configuration cannot be read")?;
+        ensure!(
+            bytes.len() <= 256 * 1024,
+            "project-local configuration exceeds the 256 KiB file limit"
+        );
+        let captured = String::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("project-local configuration is not UTF-8"))?;
+        parent
+            .verify(OsStr::new("config.local.toml"), &file)
+            .context("project-local configuration changed during inspection")?;
+        workspace
+            .revalidate()
+            .context("workspace changed during local configuration inspection")?;
 
-    let repository = root
-        .path()
-        .ancestors()
-        .any(|ancestor| ancestor.join(".git").exists());
+        let repository = workspace
+            .path()
+            .ancestors()
+            .any(|ancestor| ancestor.join(".git").exists());
+
+        Ok(Some((local, captured, parent, file, repository)))
+    })
+    .await
+    .context("project-local configuration worker stopped")??;
+    let Some((local, captured, parent, file, repository)) = captured else {
+        return Ok(None);
+    };
     if repository {
         let mut command = tokio::process::Command::new("git");
         command
@@ -980,11 +988,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         .await;
     }
     let (cwd, requested_data, user) = paths(&cli)?;
+    // blocking-review: Pin the command root before accepting any invocation configuration.
     let root = Arc::new(
         Directory::open(&cwd, Privacy::Inherited, NameRetention::Movable)
             .context("workspace directory could not be retained safely")?,
     );
     let cwd = root.path().to_path_buf();
+    // blocking-review: Capture the excluded state identity alongside the startup workspace.
     let exclusion = Arc::new(
         DirectoryExclusion::new(&requested_data)
             .map_err(|error| data_directory_error(&requested_data, error))?,
@@ -1128,7 +1138,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         }
     }
 
-    let local = discovered_local(&root, Some(&exclusion)).await?;
+    let local = discovered_local(&root, &exclusion).await?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
     let user_prompt_root = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -1153,6 +1163,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     for notice in snapshot.prompt_catalog().notices() {
         eprintln!("{notice}");
     }
+    // blocking-review: Reject workspace replacement before constructing its approval store.
     root.revalidate()
         .context("workspace changed while configuration was being reviewed")?;
     let approval_store = ApprovalStore::new(&data, &root).with_exclusion(Some(&exclusion));
@@ -1172,6 +1183,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 if !yes && !confirm("Approve this complete workspace authority manifest? [y/N] ")? {
                     bail!("workspace approval cancelled");
                 }
+                // blocking-review: Check the confirmed root immediately before writing the approval.
                 root.revalidate()
                     .context("workspace changed before approval was recorded")?;
                 approval_store.approve_command(snapshot.manifest())?;
@@ -1199,6 +1211,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     }
 
     preflight(&cli, &root, &data, &snapshot)?;
+    // blocking-review: Check the exact preflight root before activating reviewed authority.
     root.revalidate()
         .context("workspace changed after trust preflight")?;
 
@@ -1259,13 +1272,24 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
 
     let scope = kuru_runtime::project_scope(&cwd)?;
     let memory_config = snapshot.memory_config().clone();
+    let retain_data = || -> Result<Directory> {
+        // blocking-review: Open the private root at single-command admission and retain it through the operation.
+        let directory = Directory::ensure_private(&data)
+            .map_err(|error| data_directory_error(&requested_data, error))?;
+        // blocking-review: Bind the exclusion to that open handle before admitting memory work.
+        exclusion.verify_directory(&directory)?;
+        Ok(directory)
+    };
     if let Some(Command::Memory {
         command: MemoryCommand::Import { source_scope },
     }) = &cli.command
     {
+        // blocking-review: Explicit import must open existing private state before taking migration authority.
         let retained_data = Directory::open(&data, Privacy::OwnerOnly, NameRetention::Movable)
             .map_err(|error| data_directory_error(&requested_data, error))?;
+        // blocking-review: Match the retained import root to its exclusion before accepting the source.
         exclusion.verify_directory(&retained_data)?;
+        // blocking-review: Keep the workspace identity check adjacent to explicit import admission.
         root.revalidate()
             .context("workspace changed before explicit legacy import")?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
@@ -1301,9 +1325,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
                     async {
-                        let retained_data = Directory::ensure_private(&data)
-                            .map_err(|error| data_directory_error(&requested_data, error))?;
-                        exclusion.verify_directory(&retained_data)?;
+                        let _retained_data = retain_data()?;
                         MemoryStore::verify_backup(options, backup, &cancellation).await
                     },
                     || cancellation.cancel(),
@@ -1321,9 +1343,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
                     async {
-                        let retained_data = Directory::ensure_private(&data)
-                            .map_err(|error| data_directory_error(&requested_data, error))?;
-                        exclusion.verify_directory(&retained_data)?;
+                        let _retained_data = retain_data()?;
                         MemoryStore::restore_backup(
                             options,
                             &cwd,
@@ -1419,17 +1439,16 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         bail!("this project has no memory yet; start a conversation first");
     }
     let legacy_path = data.join("memory.sqlite3");
-    let legacy = match std::fs::symlink_metadata(&legacy_path) {
+    let legacy = match tokio::fs::symlink_metadata(&legacy_path).await {
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error).context("cannot inspect legacy memory"),
     };
     let migrate = legacy && !exists;
     if !purge && (writer || migrate) {
-        let retained_data = Directory::ensure_private(&data)
-            .map_err(|error| data_directory_error(&requested_data, error))?;
-        exclusion.verify_directory(&retained_data)?;
+        let _retained_data = retain_data()?;
         if runtime_owner {
+            // blocking-review: Establish the private lock parent before taking the startup lease.
             Directory::ensure_private(&data.join("locks"))
                 .context("project lock directory must be a private regular directory")?;
         }
@@ -1445,9 +1464,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         None
     };
     if purge {
-        let retained_data = Directory::ensure_private(&data)
-            .map_err(|error| data_directory_error(&requested_data, error))?;
-        exclusion.verify_directory(&retained_data)?;
+        let _retained_data = retain_data()?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config;
         let outcome = MemoryStore::purge(options).await?;
@@ -1757,9 +1774,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             );
             return Ok(());
         }
-        let retained_data = Directory::ensure_private(&data)
-            .map_err(|error| data_directory_error(&requested_data, error))?;
-        exclusion.verify_directory(&retained_data)?;
+        let _retained_data = retain_data()?;
         let memory = match existing_memory {
             Some(memory) => memory,
             None => {
@@ -2710,8 +2725,8 @@ fn update_helper_cache() -> Result<PathBuf> {
 async fn build_windows_source(source: &Path) -> Result<PathBuf> {
     use kuru_delivery::command::{output, rooted};
     use std::time::Duration;
-    let source = source
-        .canonicalize()
+    let source = tokio::fs::canonicalize(source)
+        .await
         .context("source checkout does not exist")?;
     let host = kuru_delivery::archive::host_target()?;
     if let Some(target) = std::env::var_os("CARGO_BUILD_TARGET") {
