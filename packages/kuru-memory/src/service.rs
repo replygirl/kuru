@@ -1800,8 +1800,8 @@ impl FixtureLoggedOwner {
     /// Release the starter's attachment, then await the owner's own exit.
     pub async fn wait_for_exit(mut self) -> Result<()> {
         self.attachment.close();
-        // Its last attachment gone, the owner closes its store and exits; the
-        // product bounds that close by `server::close_budget()`.
+        // The fixture is outside the closing process. Its only progress
+        // observation after the last attachment leaves is the owner's exit.
         let deadline = tokio::time::Instant::now() + crate::server::close_budget();
         loop {
             if let Some(status) = self.process.try_wait()? {

@@ -345,8 +345,11 @@ selected active note retains prior Dolt revisions.
 
 `memory.offline` remains accepted for configuration compatibility; bundled engine
 provisioning always works offline. An explicit `memory.dolt_binary` is an optional
-development override and must report the supported exact version. The authoritative
-engine and platform pins live in `packages/kuru-memory/support/dolt-assets.json`.
+development override and must report the supported exact version. During a fresh
+installation or an override check, Kuru observes bounded output, pipe closure
+and process exit. A silent probe fails and Kuru retains its private files until
+the probe exits. The authoritative engine and platform pins live in
+`packages/kuru-memory/support/dolt-assets.json`.
 Provider access is configured independently; `--provider demo` needs no inference
 service. Build-time preparation is described in
 [development](development.md#bundled-engine-build-inputs).
@@ -812,10 +815,12 @@ Migration, recovery, purge, and other maintenance use explicit quiescence gates
 and hold the lifecycle lock through directory activation, so an active database
 cannot be moved underneath another process. Maintenance waits for election,
 then for the owner to release its lock. Each wait uses the longer of
-`memory.startup_timeout_secs` and the service's own shutdown allowance
+`memory.startup_timeout_secs` and the allowance for an unchanged lock
 (about 32 seconds). A verified acceptance of retirement starts a fresh
 interval to observe actual release. A busy service with active clients
-can refuse maintenance sooner.
+can refuse maintenance sooner. A service that keeps releasing connections
+may still be shutting down when a separate command stops waiting for its
+lock. Let it finish before retrying.
 
 Within Kuru, dropping or explicitly closing a managed memory view releases that
 client attachment; it never abandons a candidate or kills the shared owner. If a
