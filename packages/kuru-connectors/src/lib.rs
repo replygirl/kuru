@@ -12,6 +12,7 @@ mod mcp;
 mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;
+mod native_cleanup;
 pub mod permissions;
 #[cfg(windows)]
 mod process;

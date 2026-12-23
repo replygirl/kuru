@@ -1,6 +1,8 @@
 //! Typed storage operations carried only after an authenticated generation handshake.
 //! A failed response or broken connection is never permission to replay a write.
 
+pub(crate) mod progress;
+
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::{
     InvocationOutcome, InvocationStart, Message, Mode, SessionUsage, UsageObservation,
@@ -192,6 +194,22 @@ pub enum ServiceCall {
         prefix: String,
         cursor: Option<crate::store::StateReadCursor>,
     },
+    StateReadCutCatalog {
+        handle: Uuid,
+        lifecycle_state: Option<crate::SessionLifecycleState>,
+        cursor: Option<crate::SessionCatalogCursor>,
+        limit: usize,
+    },
+    StateReadCutSession {
+        handle: Uuid,
+        session_id: String,
+    },
+    StateReadCutTranscript {
+        handle: Uuid,
+        session_id: String,
+        cursor: Option<crate::PublicTranscriptCursor>,
+        limit: usize,
+    },
     CloseStateReadCut {
         handle: Uuid,
     },
@@ -321,6 +339,9 @@ impl ServiceCall {
             Self::BeginStateReadCut { .. }
             | Self::StateReadCutGet { .. }
             | Self::StateReadCutPage { .. }
+            | Self::StateReadCutCatalog { .. }
+            | Self::StateReadCutSession { .. }
+            | Self::StateReadCutTranscript { .. }
             | Self::CloseStateReadCut { .. } => C::READ,
         }
     }
@@ -660,6 +681,7 @@ pub struct ServiceReply {
     deny_unknown_fields
 )]
 pub enum ServiceResponse {
+    OperationProgress(u64),
     Success(Box<ServiceValue>),
     Rejected(ServiceFault),
 }
@@ -973,8 +995,8 @@ impl SettlementWait {
     }
 }
 
-/// An outcome query's client left while its owner waited for settlement. The
-/// attachment ends without a reply.
+/// A waiting client left or the owner failed to send a progress frame.
+/// Finish settlement, then close the attachment without writing a final reply.
 #[derive(Clone, Copy, Debug)]
 enum OutcomeClientLeft {
     Gone,
@@ -984,7 +1006,7 @@ enum OutcomeClientLeft {
 impl std::fmt::Display for OutcomeClientLeft {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Gone => "outcome query client left during its settlement wait",
+            Self::Gone => "memory service client left while awaiting its outcome",
             Self::ProtocolViolation => {
                 "outcome query client sent data while its reply was outstanding"
             }
@@ -1774,7 +1796,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
 /// Route one current-generation call. Outcome queries are answered here,
 /// before dispatch, and may watch `client` while they wait for settlement.
 #[allow(clippy::too_many_arguments)]
-async fn process<S: AsyncRead + Unpin>(
+async fn process<S: AsyncRead + AsyncWrite + Unpin>(
     client: &mut S,
     authority: &EndpointAuthority,
     store: &MemoryStore,
@@ -2041,6 +2063,15 @@ async fn process<S: AsyncRead + Unpin>(
             )
             .await
         }
+        call if progress::supported(&call) => {
+            progress::serve(
+                client,
+                &authority.service_generation,
+                id,
+                dispatch(store, state, retirement, id, call),
+            )
+            .await
+        }
         call => dispatch(store, state, retirement, id, call).await,
     }
 }
@@ -2178,6 +2209,9 @@ fn unit_receipt_view(call: &ServiceCall, state: &AttachmentState) -> Result<Stri
         ServiceCall::BeginStateReadCut { .. }
         | ServiceCall::StateReadCutGet { .. }
         | ServiceCall::StateReadCutPage { .. }
+        | ServiceCall::StateReadCutCatalog { .. }
+        | ServiceCall::StateReadCutSession { .. }
+        | ServiceCall::StateReadCutTranscript { .. }
         | ServiceCall::CloseStateReadCut { .. } => "main".to_owned(),
     })
 }
@@ -2734,17 +2768,10 @@ pub(super) async fn exchange_attached_for_driver<S: AsyncRead + AsyncWrite + Unp
     call: ServiceCall,
     driver: Option<crate::SessionDriverProof>,
 ) -> Result<ServiceResponse> {
-    let reply_deadline = call.contract().reply.deadline();
     let mut request = ServiceRequest::with_id(&authority.service_generation, id, call);
     request.driver = driver;
     write_frame(stream, &request, OPERATION_FRAME_LIMIT, OPERATION_TIMEOUT).await?;
-    let reply: ServiceReply = read_frame(stream, OPERATION_FRAME_LIMIT, reply_deadline).await?;
-    ensure!(reply.id == request.id, "memory service reply ID changed");
-    ensure!(
-        reply.generation == authority.service_generation,
-        "memory service reply generation changed"
-    );
-    Ok(reply.response)
+    progress::read_reply(stream, &request).await
 }
 
 /// A per-attachment test barrier after a complete request frame, before the
@@ -2791,8 +2818,7 @@ pub(super) async fn exchange_attached_with_id_paused<S: AsyncRead + AsyncWrite +
     // One reply deadline bounds the whole pause, including the frame read. A
     // failed read is held like a reply, so the call still ends only at release.
     let reply = tokio::time::timeout(reply_deadline, async {
-        let reply: Result<ServiceReply> =
-            read_frame(stream, OPERATION_FRAME_LIMIT, reply_deadline).await;
+        let reply = progress::read_reply(stream, &request).await;
         if reply.is_ok() {
             pause.replied.notify_one();
         }
@@ -2801,16 +2827,12 @@ pub(super) async fn exchange_attached_with_id_paused<S: AsyncRead + AsyncWrite +
     })
     .await
     .context("test client reply pause exceeded operation deadline")??;
-    ensure!(reply.id == request.id, "memory service reply ID changed");
-    ensure!(
-        reply.generation == authority.service_generation,
-        "memory service reply generation changed"
-    );
-    Ok(reply.response)
+    Ok(reply)
 }
 
 pub(super) fn resolve_response(response: ServiceResponse) -> Result<ServiceValue> {
     match response {
+        ServiceResponse::OperationProgress(_) => bail!("incomplete memory service reply"),
         ServiceResponse::Rejected(ServiceFault::SessionDriverRejected(reason)) => {
             Err(crate::SessionDriverRejected(reason).into())
         }
@@ -3156,6 +3178,43 @@ async fn dispatch(
                 .get(&handle)
                 .context("state cut does not belong to this attachment")?;
             ServiceValue::StateReadPage(cut.page(&prefix, cursor).await?)
+        }
+        ServiceCall::StateReadCutCatalog {
+            handle,
+            lifecycle_state,
+            cursor,
+            limit,
+        } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::SessionCatalogPage(
+                cut.session_catalog_page(lifecycle_state, cursor.as_ref(), limit)
+                    .await?,
+            )
+        }
+        ServiceCall::StateReadCutSession { handle, session_id } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::SessionCatalogRecord(cut.session_catalog_record(&session_id).await?)
+        }
+        ServiceCall::StateReadCutTranscript {
+            handle,
+            session_id,
+            cursor,
+            limit,
+        } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::PublicTranscriptPage(
+                cut.public_transcript_page(&session_id, cursor.as_ref(), limit)
+                    .await?,
+            )
         }
         ServiceCall::CloseStateReadCut { handle } => {
             let cut = state
