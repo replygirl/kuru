@@ -320,6 +320,12 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     } else {
         rows[3].y.max(rows[4].y.min(area.y + 1))
     };
+    if let Some(text) = view.account.text() {
+        draw_account(frame, view, rows[1], targets, &text);
+        if view.account.reviewing {
+            return;
+        }
+    }
     let covered = draw_palette(frame, view, area, bottom);
     targets.overlay = Rect::new(area.x, bottom - covered, area.width, covered);
     if let Some(picker) = view.picker {
@@ -345,6 +351,47 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     } else if view.permission_rows.is_some() {
         draw_permission_inspector(frame, view, overlay);
     }
+}
+
+fn draw_account(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets, text: &str) {
+    let width = usize::from(area.width.saturating_sub(2)).max(1);
+    let mut lines = Vec::<String>::new();
+    let mut question = 0;
+    for (index, line) in text.lines().enumerate() {
+        let start = lines.len();
+        for cell in super::editor_cells(line, width) {
+            if start + cell.y == lines.len() {
+                lines.push(String::new());
+            }
+            lines[start + cell.y].push_str(cell.display);
+        }
+        if index == 1 {
+            question = lines.len();
+        }
+    }
+    // Authorize a Yes only after the entire destination and choice fit the
+    // completed frame. A pending resize or a clipped panel cannot grant it.
+    if view.account.reviewing {
+        targets.account_review = question > 0 && question + 2 <= usize::from(area.height);
+        if !targets.account_review {
+            lines = vec!["Enlarge window to review sharing. Esc declines.".into()];
+        }
+    }
+    let height = area
+        .height
+        .min(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX));
+    let panel_area = Rect::new(area.x, area.bottom() - height, area.width, height);
+    frame.render_widget(Clear, panel_area);
+    frame.render_widget(
+        Paragraph::new(lines.join("\n"))
+            .block(panel(
+                &view.theme,
+                " ChatGPT ",
+                if view.account.reviewing { AMBER } else { MINT },
+            ))
+            .style(style(&view.theme, TEXT)),
+        panel_area,
+    );
 }
 
 pub(super) fn clamp_scroll(view: &mut View, size: Rect) {

@@ -3,8 +3,8 @@
 Run `kuru --provider demo` to explore the terminal without provider credentials.
 The executable includes the verified Dolt engine, so the first demo conversation
 works offline with an empty cache. See [memory storage](memory.md) for local
-extraction and storage details. Choose the
-default `codex` provider after Kuru's own ChatGPT sign-in with `kuru login`, or
+extraction and storage details. Open `kuru` and use `/login` for the default
+`codex` provider, sign in beforehand with `kuru login`, or
 set `OPENAI_API_KEY` and select `--provider responses --model MODEL_ID`.
 The selected model and effort are visible in the
 composer beside their shortcuts; `kuru models` prints the provider's current catalog.
@@ -40,6 +40,9 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Up / Down in suggestions | Move the highlight without editing |
 | Tab / Shift+Tab | Fill or cycle commands and local argument values |
 | `/help` | Show commands |
+| `/auth` | Check local ChatGPT status and review sharing this project's context |
+| `/login [--device\|--no-browser]` | Sign in to ChatGPT without leaving the session |
+| `/logout` | Sign out of ChatGPT across Kuru processes using this data directory |
 | `/clear` | Clear this terminal's visible conversation while retaining stored history and session identity |
 | `/new` | Start a new public session using the current project memory |
 | `/resume`, `/sessions` | Open the session picker. ↵ resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
@@ -104,8 +107,8 @@ controls. Taking back a message puts it before your draft. Take back a command
 only into an empty draft. Submitting the edit adds it at the end. The queue
 and draft share 128 KiB. Wait for any review prompt to clear before queueing.
 
-`/help`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
-Session changes and other pickers must wait until idle. Other commands join the
+`/help`, `/auth`, `/status`, `/config`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+Session changes, `/login`, `/logout` and other pickers must wait until idle. Other commands join the
 queue. Each result, even a limited answer, starts the next entry with its
 own permission checks. Cancellation, failure, switching sessions or opening
 a session picker restores queued messages above your draft and lists withdrawn
@@ -560,6 +563,33 @@ not install anything. Both modes accept `--json`. A new version alone leaves
 the exit code at zero. See the [condition index](../apps/kuru-docs/guide/troubleshooting.md#online-checks)
 for the meaning of `provider_catalog` and `release`.
 
+When the subscription is signed out, local commands still work. If you
+submit a prompt, type `/login` at the prompt to keep that text while you
+sign in. Use `/login --device` for a device code or `/login --no-browser`
+to open the displayed URL yourself. Esc cancels a pending login. After
+sign-in, press Enter to send your retained draft. Messages submitted during
+sign-in queue automatically. Cancellation, failure or an account change
+returns them unsent. If discovery fails, `/model` retries the subscription
+listing without requiring another login.
+
+Kuru remembers the first ChatGPT destination of a new, empty project. It
+asks before sending existing conversations or project memory to an unknown
+account, including on resume, in a new session, after restore or when an
+older store has no destination record. Check the account, then press Right
+and Enter to approve it for this project. Enter alone or Esc declines.
+The conversation stays readable. Use `/auth` to review again.
+
+An unconfirmed headless run exits with code 3. After any memory startup
+notices, its final stderr line is a JSON object containing
+`error: chatgpt_destination_unconfirmed` and the next step. Open `kuru`
+with the same project and data directory and review the account there.
+Signing in and listing models do not send a conversation.
+
+`/auth` shows local authentication, account, expiry and API-key availability.
+`/logout` takes effect without a confirmation. It leaves Kuru open, reports
+revocation separately and leaves environment keys intact. Keep codes and
+login URLs private. These details appear only in the temporary account panel.
+
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and
@@ -567,8 +597,8 @@ authorization. `auth` prints redacted local authentication status as JSON, and
 remote result separately from local sign-out. These commands manage Kuru's own
 private auth store without a Codex executable or another application's tokens.
 After successful sign-in, Kuru lists available subscription models. A listing
-failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Every ordinary
-startup and `kuru models` fetches the current provider catalog, including newly
+failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Ordinary
+authorized startup and `kuru models` fetch the current provider catalog, including newly
 advertised models; no application update is needed to discover them.
 See [authentication configuration](configuration.md#authentication) for storage
 and API-key provider selection.

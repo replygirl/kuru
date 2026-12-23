@@ -41,6 +41,19 @@ pub enum OutputFormat {
 #[derive(Debug)]
 pub(crate) struct RunExit(pub(crate) i32);
 
+#[derive(Debug)]
+pub(crate) struct DestinationRefusal;
+
+impl std::fmt::Display for DestinationRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The ChatGPT account changed or this project has no record of sharing with it.")
+    }
+}
+
+pub(crate) fn destination_refusal() -> anyhow::Error {
+    anyhow::Error::new(RunExit(3)).context(DestinationRefusal)
+}
+
 impl std::fmt::Display for RunExit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "headless invocation exited with status {}", self.0)

@@ -834,10 +834,22 @@ async fn fresh_native_catalog_listings_keep_new_models_and_unknown_efforts() {
         Reply::json(json!({"models":[{"slug":"gpt-6.1-sol","supported_reasoning_levels":[{"effort":"low"}]}]})),
         Reply::json(json!({"models":[{"slug":"gpt-6.1-sol","supported_reasoning_levels":[{"effort":"future-sol-effort"}]},{"slug":"future-model-2099","supported_reasoning_levels":[{"effort":"future-effort"}],"default_reasoning_level":"future-effort","capabilities":{"future-capability":true}}]})),
     ]).await;
-    let (_provider, manager, _directory) = subscription(&peer).await;
+    let (_provider, manager, directory) = subscription(&peer).await;
+    // Inspect both constructors against the same synthetic session. Only
+    // the explicit loopback issuer may replace the built-in catalog URL.
+    let ordinary = AuthManager::new(
+        directory.path().join("data"),
+        directory.path().join("project"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        native_catalog_provider(&ordinary).await.unwrap().base,
+        SUBSCRIPTION_BASE
+    );
     assert_eq!(
         native_catalog_provider(&manager).await.unwrap().base,
-        SUBSCRIPTION_BASE
+        format!("{}/backend-api/codex", peer.url)
     );
     let first = discover_subscription_models_test(&manager, &peer.url)
         .await
@@ -1339,6 +1351,44 @@ async fn native_failed_events_and_initial_statuses_use_fixed_diagnostics() {
 }
 
 #[tokio::test]
+async fn interactive_subscription_requires_current_login_before_inference() {
+    let peer = Peer::new(vec![
+        Reply::json(json!({"models":[{"slug":"model-future"}]})),
+        message("new session"),
+    ])
+    .await;
+    let (_initial, manager, _directory) = subscription(&peer).await;
+    let session = SubscriptionSession::default();
+    let login = SubscriptionLogin::capture(&manager).await.unwrap().unwrap();
+    assert_eq!(login.account_id(), "account-one");
+    assert_eq!(login.models().await.unwrap()[0].id, "model-future");
+    assert!(session.complete(request()).await.is_err());
+    assert!(session.login_binding().is_none());
+    manager
+        .seed_test_session("access-new", "refresh-new", "account-two")
+        .await
+        .unwrap();
+    assert!(session.bind(Some(login)).await.is_err());
+    assert!(session.check_local_identity().await.is_err());
+    assert_eq!(peer.requests.lock().await.len(), 1);
+    session
+        .bind(SubscriptionLogin::capture(&manager).await.unwrap())
+        .await
+        .unwrap();
+    session.check_local_identity().await.unwrap();
+    session.estimate_context(&request()).await.unwrap();
+    assert_eq!(
+        session.complete(request()).await.unwrap().text_projection(),
+        "new session"
+    );
+    let requests = peer.requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].headers["chatgpt-account-id"], "account-two");
+    session.bind(None).await.unwrap();
+    assert!(session.models().await.is_err());
+}
+
+#[tokio::test]
 async fn replacement_login_rejects_old_provider_before_sending_pending_context() {
     for account in ["account-one", "different-account"] {
         let peer = Peer::new(vec![stream(vec![
@@ -1358,13 +1408,13 @@ async fn replacement_login_rejects_old_provider_before_sending_pending_context()
             .seed_test_session("new-access", "new-refresh", account)
             .await
             .unwrap();
+        let replacement = native_catalog_provider(&manager).await.unwrap();
+        assert_ne!(provider.login_binding(), replacement.login_binding());
         let changed = provider.check_local_identity().await.unwrap_err();
         assert!(
             changed.to_string().contains("session changed"),
             "{changed:#}"
         );
-        let replacement = native_catalog_provider(&manager).await.unwrap();
-        assert_ne!(provider.login_binding(), replacement.login_binding());
         input
             .messages
             .push(Message::tool_result("c1", json!("private-result"), false));
@@ -1728,13 +1778,17 @@ async fn raw_subscription_stream_paused_after_delta(
 
 #[tokio::test]
 async fn subscription_sse_delta_reaches_observer_before_delayed_terminal() {
-    let peer = Peer::new(vec![]).await;
-    let (mut provider, _manager, _directory) = subscription(&peer).await;
     let delta = "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"message-1\",\"output_index\":0,\"content_index\":0,\"delta\":\"visible\"}\n\n".into();
     let terminal = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"message\",\"id\":\"message-1\",\"content\":[{\"type\":\"output_text\",\"text\":\"visible\"}]}]}}\n\n".into();
     let (base, release, server) = raw_subscription_stream_paused_after_delta(delta, terminal).await;
     let _abort = AbortOnDrop(server.abort_handle());
-    provider.base = base;
+    let (_initial, manager, _directory) = subscription_at(&base).await;
+    let provider = SubscriptionSession::default();
+    provider
+        .bind(SubscriptionLogin::capture(&manager).await.unwrap())
+        .await
+        .unwrap();
+    let binding = provider.login_binding().unwrap();
     let (sender, mut observed) = mpsc::channel(8);
     let mut sink = EventSink(sender);
     let mut stream = Box::pin(provider.stream(request(), &mut sink));
@@ -1756,8 +1810,24 @@ async fn subscription_sse_delta_reaches_observer_before_delayed_terminal() {
     .await
     .unwrap();
     assert!(matches!(delta, Some(ProviderEvent::TextDelta { text, .. }) if text == "visible"));
+    manager
+        .seed_test_session("new-access", "new-refresh", "account-one")
+        .await
+        .unwrap();
+    assert!(
+        provider
+            .bind(SubscriptionLogin::capture(&manager).await.unwrap())
+            .await
+            .is_err()
+    );
+    assert_eq!(provider.login_binding(), Some(binding));
     release.send(()).unwrap();
     stream.as_mut().await.unwrap();
+    provider
+        .bind(SubscriptionLogin::capture(&manager).await.unwrap())
+        .await
+        .unwrap();
+    assert_ne!(provider.login_binding(), Some(binding));
     let terminal = [observed.recv().await, observed.recv().await];
     assert!(
         terminal

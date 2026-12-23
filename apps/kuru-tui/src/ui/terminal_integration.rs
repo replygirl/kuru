@@ -209,6 +209,7 @@ pub(super) struct Signals<'a> {
     pub(super) hyperlinks: bool,
     pub(super) session: Option<&'a mut super::TerminalSession>,
     pub(super) private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
+    pub(super) accounts: Option<crate::authentication::session::Terminal>,
     pub(super) clipboard: bool,
 }
 
@@ -218,14 +219,15 @@ impl<'a> Signals<'a> {
         session: &'a mut super::TerminalSession,
         color_depth: super::theme::Depth,
         preference: UiNotifications,
-        private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
+        accounts: Option<crate::authentication::session::Terminal>,
     ) -> Self {
         let term = std::env::var("TERM").ok();
         let program = std::env::var("TERM_PROGRAM").ok();
         let has = |key: &str| std::env::var_os(key).is_some_and(|s| !s.is_empty());
         Self {
+            private_data: accounts.as_ref().map(|terminal| terminal.data.clone()),
+            accounts,
             session: Some(session),
-            private_data,
             notification: notification(preference, term.as_deref(), program.as_deref(), has),
             color_depth,
             clipboard: !matches!(term.as_deref(), Some("linux" | "dumb")),

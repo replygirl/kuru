@@ -171,9 +171,9 @@ Taking back a message puts it ahead of existing text. A command needs an
 empty composer. Submit an edit again to place it last. Queue controls
 pause while an instruction or permission prompt awaits an answer.
 
-- `/help`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+- `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
-- Session commands and other pickers are refused while busy. The draft stays editable.
+- Session commands, `/login`, `/logout` and other pickers are refused while busy. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
 - Other commands and custom prompts wait alongside messages. A queued
   `/model`, `/mode` or `/effort` with a value affects only the entries after it.
@@ -236,6 +236,9 @@ the session and select the saved text.
 | Command                                      | Action                                                                                                           |
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `/help`                                      | Show terminal help                                                                                               |
+| `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)              |
+| `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                         |
+| `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                       |
 | `/clear`                                     | Clear the visible conversation; keep stored turns and the session                                                |
 | `/new`                                       | Start another session using current shared project memory                                                        |
 | `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
@@ -475,10 +478,16 @@ owned cleanup.
 | ----- | -------------------------------------------------------------------------------------- |
 | `0`   | Completed turn and acknowledged final output; nonfatal denied tools can still complete |
 | `2`   | Invalid input/CLI or exact turn ID reused with different input                         |
-| `3`   | Overall typed permission or workspace-trust refusal                                    |
+| `3`   | Overall permission, workspace trust or ChatGPT destination refusal                     |
 | `130` | Controlled cancellation or interruption of held output                                 |
 | `141` | Broken stdout after awaited owned cleanup                                              |
 | `1`   | Other failure, uncertainty or cleanup failure                                          |
+
+For an unconfirmed ChatGPT destination, memory startup notices may appear
+first. The final stderr line is a JSON object with
+`error` set to `chatgpt_destination_unconfirmed`, a message and an action.
+[Review the destination](/guide/authentication#review-a-destination) in
+the terminal before retrying.
 
 An output error does not undo an accepted effect or completed turn. Resume the
 same session with the same `--turn-id` and exact composed input to recover an

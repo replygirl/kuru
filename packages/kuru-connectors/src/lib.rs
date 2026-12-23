@@ -37,7 +37,7 @@ mod windows_shell;
 mod test_support;
 
 pub use a2a::a2a_send;
-pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin};
+pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin, LoginIssue};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{
     CheckpointDiff, CheckpointDiffReader, CheckpointState, CheckpointStore, CheckpointSummary,
@@ -70,10 +70,10 @@ pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
     ContextPrefixEstimate, DemoProvider, Provider, ProviderEvent, ProviderFailureKind,
     ProviderReasoningSummary, ProviderRetryOutcome, ProviderSink, ResponsesProvider,
-    TextDeltaSource, collect_completion, discover_subscription_models,
-    largest_fitting_context_prefix, measure_provider_context, observe_responses_catalog,
-    observe_subscription_catalog, provider, provider_for_private_state, subscription_canary,
-    subscription_canary_with_auth,
+    SubscriptionLogin, SubscriptionSession, TextDeltaSource, collect_completion,
+    discover_subscription_models, largest_fitting_context_prefix, measure_provider_context,
+    observe_responses_catalog, observe_subscription_catalog, provider, provider_for_private_state,
+    subscription_canary, subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{

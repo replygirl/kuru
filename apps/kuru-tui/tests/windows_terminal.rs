@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "support/accounts.rs"]
+mod accounts;
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
 #[path = "support/highlight.rs"]

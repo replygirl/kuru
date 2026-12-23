@@ -65,9 +65,47 @@ each stage it did not reach remains unobserved. It does not use the Responses
 API key route or activate project tools or memory. No live canary is required
 for ordinary use, CI, or release.
 
+## Sign in inside the terminal
+
+Open `kuru` even if you have not signed in yet. Use `/login` for browser
+sign-in, `/login --no-browser` to open the URL yourself, or
+`/login --device` for a device code. Press Esc to cancel pending sign-in.
+Keep the displayed link and code private.
+
+If Kuru holds a draft because you are signed out, type `/login` directly
+after the notice. Your text comes back so you can press Enter to send it.
+Additional messages submitted during login wait in order and return to
+the draft if sign-in fails, you cancel or the account changes. A successful
+login refreshes the subscription model and effort pickers. If discovery
+fails, retry with `/model` while signed in.
+
+`/auth` shows the local account, expiry, authentication and API-key
+availability, even during a turn. Wait until work settles to sign in or
+sign out. Kuru keeps sign-in details in the temporary panel and excludes
+them from session exports and memory.
+
+### Review a destination
+
+Kuru remembers the first account for a new, empty project. Before sending
+existing project memory or conversations to an unfamiliar account, Kuru
+shows the account and asks for permission. Press Right and Enter to approve
+it for this project. Press Enter alone or Esc to decline and keep reading.
+Use `/auth` to revisit the decision.
+
+The decision covers new and resumed sessions in that project. The private
+record stays outside memory backups. A restored project or an older store
+without such a record requires review. Login and model discovery do not
+send project content.
+
+If a script receives `chatgpt_destination_unconfirmed`, open `kuru` in the
+same project with the same data directory, review the destination and then
+retry. A script cannot approve an account change.
+
 ## Sign out
 
-Run `kuru logout` with the same data directory you used to sign in. Kuru waits
+Use `/logout` in the terminal or run `kuru logout` with the same data
+directory you used to sign in. Sign-out needs no confirmation and affects
+other running Kuru processes that share that directory. Kuru waits
 for any refresh in progress, then sends the stored refresh token and client ID
 once to `https://auth.openai.com/oauth/revoke`. This endpoint shares the
 [subscription compatibility](#subscription-compatibility) limits below.
