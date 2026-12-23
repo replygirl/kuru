@@ -1,5 +1,14 @@
 amends "package://github.com/jdx/hk/releases/download/v2.5.0/hk@2.5.0#/Config.pkl"
 
+local rustProjects = List(
+  "apps/kuru-tui", "packages/kuru-archive", "packages/kuru-connectors",
+  "packages/kuru-core", "packages/kuru-delivery", "packages/kuru-memory",
+  "packages/kuru-platform", "packages/kuru-runtime"
+)
+
+local tooling = List("scripts/**", ".github/**", "hk.pkl", "packages/kuru-delivery/**", "**/Cargo.toml", "**/mise.toml", "apps/kuru-docs/package*.json", "AGENTS.md", "CLAUDE.md")
+local managed = List("openspec/schemas/**", "openspec/config.yaml", ".claude/**", ".agents/**", ".codex/**", ".opencode/**", "mise.toml", "mise.lock")
+
 hooks {
   ["pre-commit"] {
     fix = false
@@ -13,7 +22,7 @@ hooks {
         check = "mise run //apps/kuru-docs:format:check"
       }
       ["tooling"] {
-        glob = List("scripts/**", ".github/**", "apps/kuru-docs/**", "packages/kuru-delivery/**", "**/Cargo.toml", "**/mise.toml", "AGENTS.md", "CLAUDE.md")
+        glob = tooling
         check = "mise run lint:tooling"
       }
       ["cospec"] {
@@ -21,7 +30,7 @@ hooks {
         check = "mise run cospec:validate"
       }
       ["cospec-managed"] {
-        glob = List("openspec/schemas/**", ".claude/**", ".agents/**", ".codex/**", ".opencode/**")
+        glob = managed
         check = "mise run cospec:managed:check"
       }
     }
@@ -29,24 +38,30 @@ hooks {
   ["pre-push"] {
     steps {
       ["format"] {
+        glob = List("**/*.rs", "**/*.toml", ".rustfmt.toml", ".taplo.toml")
         check = "mise run format:code"
       }
-      ["lint"] {
-        check = "mise run lint:rust"
-      }
-      ["typecheck"] {
-        check = "mise run typecheck"
+      // The package's all-target Clippy pass also checks Rust types.
+      for (project in rustProjects) {
+        ["lint-\(project.split("/").last)"] {
+          glob = List("\(project)/**", "Cargo.toml", "Cargo.lock", ".cargo/**", "clippy.toml", "rust-toolchain.toml")
+          check = "mise run //\(project):lint"
+        }
       }
       ["tooling"] {
+        glob = tooling
         check = "mise run lint:tooling"
       }
       ["cospec"] {
+        glob = List("openspec/**")
         check = "mise run cospec:validate"
       }
       ["cospec-managed"] {
+        glob = managed
         check = "mise run cospec:managed:check"
       }
       ["docs"] {
+        glob = List("apps/kuru-docs/**", "packages/kuru-delivery/src/docs*", "packages/kuru-delivery/src/docs/**")
         check = "mise run docs:check"
       }
     }

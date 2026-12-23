@@ -45,7 +45,34 @@ to install only those two exact package-owned pins. Communiqué 1.5.0 provides L
 and arm64, macOS arm64 and Windows x86_64 and arm64 binaries, which cover every supported
 platform for the full maintainer gate.
 
-CI runs format, lint, Windows-target lint, typecheck, repository/workflow
+## Change checks
+
+On pull requests the required `ci-gate` runs on Ubuntu against GitHub's proposed
+merge. It verifies the checkout and the PR head, then compares the merge
+tree to its first parent. For a stack, GitHub constructs this parent by
+merging the preceding PRs into the target branch. The diff includes conflict
+resolutions and deletions. Both sides of a move select their own packages.
+Inspect the plan with
+`bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`
+in the merge checkout. The script prints task names without running them.
+
+Every PR checks Cospec and generated files. Rust and TOML edits select code
+formatting. Public docs select the site build and link checks. Workflow and
+script edits select repository tooling and delivery tests. Each changed Rust
+package runs its all-target Clippy and ordinary test tasks, including its
+integration tests. Shared Cargo inputs and the Rust toolchain select all Rust
+packages. Native secret-store tests run in an isolated D-Bus session. The
+separate PR title check and path-filtered engine reproducibility job still run.
+
+Package selection cannot prove that unchanged callers still work. Exercise
+affected callers locally when changing a shared API. For pre-merge platform
+evidence or a new open-time baseline, run the full CI workflow manually on
+the branch. It has no publication step.
+
+## Full CI
+
+Each push to `main` supersedes the preceding full run. Merge groups also run
+the complete suite. CI runs format, lint, Windows-target lint, typecheck, repository/workflow
 tooling, cospec validation, managed-file checks and documentation as separate
 Ubuntu jobs. Native coverage
 runs the same way on Linux x86_64, macOS arm64 and Windows x86_64: per-test
@@ -255,9 +282,9 @@ this step leaves the memory build-script fingerprint dirty after its rejected
 inputs. Each installation job compiles the release executable once; the Windows
 check reuses the source installation's build as its positive control instead of
 rebuilding it. That step needs outbound HTTPS and receives the workflow's read-only
-`GITHUB_TOKEN`, used only to list releases. It runs on pull requests, merge
-groups and `main` pushes; a branch older than the latest published release fails
-it and must be rebased. Linux Clippy does not analyze
+`GITHUB_TOKEN`, used only to list releases. This step runs in full CI.
+A branch older than the latest published release fails it and must be
+updated. Linux Clippy does not analyze
 platform-specific conditional code; the native suites compile and test those
 branches. Linux arm64 additionally builds and packages the native executable and verifies
 the packaged offline runtime; that job restores and saves its own per-target
@@ -1788,8 +1815,8 @@ moves the gated medians), re-derive in the same pull request:
 1. Update the expected engine starts in `ci.yml` to what the change is meant to
    produce, and confirm them from the change's own measured records, never from
    expectation alone.
-2. Take the gate job's records from two pushes of the change, each a distinct
-   commit carrying the new startup path, never a rerun of one job (while the
+2. Dispatch full CI on each of two distinct branch commits carrying the new
+   startup path. Take the gate job's records from both runs (while the
    old budgets fail the job, its uploaded records still carry every
    measurement).
 3. From each run's first series, `main/records.jsonl` (never a second
@@ -2180,11 +2207,14 @@ schemas and harness instructions are updated by cospec, not edited manually.
 After archival, replace any generated purpose placeholders in new durable specs
 with their capability purpose and rerun `mise run cospec:validate`.
 
-hk validates format/tooling/specs before commits, separate concurrent static
-format, lint, typecheck, tooling, cospec, cospec-managed and docs steps before
-pushes, and conventional commit titles. Behavioral tests and coverage with its
-per-OS line gate (above) run in CI, not in hooks; run them locally when a
-change needs them. Hooks are installed by mise's postinstall and `mise run setup`. Fix failed
+hk validates formatting, tooling, specs and conventional commit titles.
+Before a push it matches pushed paths against the format, package lint,
+tooling, Cospec, managed file and public docs steps in `hk.pkl`. Clippy
+already typechecks all targets and features in the selected packages. Full
+CI retains an independent typecheck. Preview a push with
+`mise exec -- hk run pre-push --plan --from-ref <base> --to-ref HEAD`.
+Run relevant behavioral tests locally. Hooks are installed by mise's
+postinstall and `mise run setup`. Fix failed
 checks instead of bypassing hooks.
 
 Git hooks export repository-selection variables, so a subprocess working directory
