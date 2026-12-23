@@ -460,6 +460,14 @@ keeps the original topology bytes unchanged. Malformed input or a conflicting
 destination refuses the whole upgrade. Legacy project-wide focus is not assigned
 to a session. Historical candidates retain their schema.
 
+Schema 11 adds a nullable workspace origin to the session catalog. A checked
+creation or fork records the starting directory and native identity together
+with the new session. A fork keeps the source transcript boundary and records
+its own destination. Later catalog updates preserve the origin. The migration
+leaves earlier sessions and their revision history intact, with no inferred
+directory identity. Export and backup may include local directory names.
+These records grant no access to files or tools.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
@@ -552,7 +560,8 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 10 with their publication records, state versions and split topology storage.
+schema 11 with publication records, state versions, split topology storage and
+support for session workspace identities.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
 record, the database identity record, and the supervisor protocol. An old dream
@@ -644,9 +653,8 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. The release that adds schema 10
-is one of these: the first new project after updating builds the template
-once, running every schema step once.
+old templates stay, as old engine versions do. After the update to schema 11,
+the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 
 A template is built only by the holder of its key's exclusive lock, and is

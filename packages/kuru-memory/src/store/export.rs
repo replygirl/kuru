@@ -564,13 +564,16 @@ async fn context_cursors(
         .collect()
 }
 
-async fn session_catalog(pool: &MemoryPool, after: Option<Vec<u8>>) -> Result<Vec<StorageRecord>> {
+pub(super) async fn session_catalog(
+    pool: &MemoryPool,
+    after: Option<Vec<u8>>,
+) -> Result<Vec<StorageRecord>> {
     let rows = match after {
-        Some(after) => sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog WHERE session_id > ? ORDER BY session_id LIMIT ?")
+        Some(after) => sqlx::query("SELECT session_catalog.* FROM session_catalog WHERE session_id > ? ORDER BY session_id LIMIT ?")
             .bind(after)
             .bind(PAGE_SIZE)
             .fetch_all(pool),
-        None => sqlx::query("SELECT session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format FROM session_catalog ORDER BY session_id LIMIT ?")
+        None => sqlx::query("SELECT session_catalog.* FROM session_catalog ORDER BY session_id LIMIT ?")
             .bind(PAGE_SIZE)
             .fetch_all(pool),
     };

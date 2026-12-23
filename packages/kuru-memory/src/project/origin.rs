@@ -93,6 +93,15 @@ impl Project {
 }
 
 impl WorkspaceOrigin {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.started_in.validate()?;
+        if let Some(link) = &self.link {
+            link.name.validate()?;
+            ensure!(link.depth <= MAX_PATH_UNITS, "invalid worktree depth");
+        }
+        Ok(())
+    }
+
     /// Display only. The checkout may have moved or been deleted.
     pub fn started_in(&self) -> Result<PathBuf> {
         self.started_in.path()
@@ -128,7 +137,29 @@ enum NativePath {
     Windows(Vec<u16>),
 }
 
+// The largest supported native path fits 32,767 UTF-16 units. Keep a
+// consistent bound when a restored record uses another platform's encoding.
+const MAX_PATH_UNITS: usize = 32_767;
+
 impl NativePath {
+    fn validate(&self) -> Result<()> {
+        let valid = match self {
+            Self::Text(text) => {
+                !text.is_empty()
+                    && !text.contains('\0')
+                    && text.encode_utf16().count() <= MAX_PATH_UNITS
+            }
+            Self::Unix(bytes) => {
+                !bytes.is_empty() && !bytes.contains(&0) && bytes.len() <= MAX_PATH_UNITS
+            }
+            Self::Windows(units) => {
+                !units.is_empty() && !units.contains(&0) && units.len() <= MAX_PATH_UNITS
+            }
+        };
+        ensure!(valid, "invalid stored workspace name");
+        Ok(())
+    }
+
     fn new(path: &Path) -> Self {
         if let Some(text) = path.to_str() {
             return Self::Text(text.into());

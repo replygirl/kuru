@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::pool::{MemoryPool, Observed, PooledSession};
+use crate::project::WorkspaceOrigin;
 use anyhow::{Context, Result, bail, ensure};
 use futures::TryStreamExt;
 use kuru_core::{ContentBlock, MemoryConfig, Message, Mode};
@@ -121,6 +122,7 @@ pub const MAX_SESSION_SOURCE_ROWS: usize = 1024;
 pub const MAX_SESSION_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SESSION_LABEL_BYTES: usize = 1024;
 pub const SESSION_CATALOG_RECORD_FORMAT: &str = "session_catalog.v1";
+const SESSION_WORKSPACE_RECORD_FORMAT: &str = "session_catalog.v2";
 pub const SESSION_LIFECYCLE_OUTCOME_FORMAT: &str = "session_lifecycle_outcome.v1";
 pub const PUBLIC_TURN_RECORD_FORMAT: &str = "public_turn.v1";
 pub const LEGACY_PREFIX_RECORD_FORMAT: &str = "legacy_prefix.v1";
@@ -709,6 +711,8 @@ pub struct SessionCatalogRecord {
     pub pending_node_id: Option<String>,
     pub legacy_prefix: Option<LegacyTranscriptPrefix>,
     pub fork_provenance: Option<SessionForkProvenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_origin: Option<Box<WorkspaceOrigin>>,
     pub record_format: String,
 }
 
@@ -3071,11 +3075,23 @@ impl MemoryStore {
         session_read::catalog_record(&self.pool, session_id).await
     }
 
+    #[cfg(test)]
     pub async fn create_session_catalog(
         &self,
         session_id: &str,
         mode: Mode,
         label: &str,
+    ) -> Result<SessionLifecycleOutcome> {
+        self.create_session_catalog_with_origin(session_id, mode, label, None)
+            .await
+    }
+
+    pub(crate) async fn create_session_catalog_with_origin(
+        &self,
+        session_id: &str,
+        mode: Mode,
+        label: &str,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     ) -> Result<SessionLifecycleOutcome> {
         validate_session_lifecycle_input(session_id, None, Some(label))?;
         self.mutate_session_catalog(
@@ -3084,6 +3100,7 @@ impl MemoryStore {
                 session_id: session_id.into(),
                 mode,
                 label: label.into(),
+                workspace_origin,
             },
         )
         .await
@@ -3139,6 +3156,7 @@ impl MemoryStore {
         .await
     }
 
+    #[cfg(test)]
     pub async fn fork_session_catalog(
         &self,
         source_session_id: &str,
@@ -3146,6 +3164,26 @@ impl MemoryStore {
         source_node_id: &str,
         child_session_id: &str,
         label: &str,
+    ) -> Result<SessionLifecycleOutcome> {
+        self.fork_session_catalog_with_origin(
+            source_session_id,
+            expected_source_generation,
+            source_node_id,
+            child_session_id,
+            label,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn fork_session_catalog_with_origin(
+        &self,
+        source_session_id: &str,
+        expected_source_generation: u64,
+        source_node_id: &str,
+        child_session_id: &str,
+        label: &str,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     ) -> Result<SessionLifecycleOutcome> {
         validate_session_fork_input(
             source_session_id,
@@ -3162,6 +3200,7 @@ impl MemoryStore {
                 source_node_id: source_node_id.into(),
                 child_session_id: child_session_id.into(),
                 label: label.into(),
+                workspace_origin,
                 validated: None,
             },
         )
@@ -4729,21 +4768,7 @@ impl MemoryStore {
                 .execute(&mut *transaction)
                 .await?;
         }
-        sqlx::query("INSERT INTO session_catalog (session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .bind(catalog.session_id.as_bytes())
-            .bind(serde_json::to_value(catalog.mode)?.as_str().context("session mode is not a string")?)
-            .bind(&catalog.label)
-            .bind(i64::try_from(catalog.created_order)?)
-            .bind(i64::try_from(catalog.updated_order)?)
-            .bind(i64::try_from(catalog.lifecycle_generation)?)
-            .bind(session_lifecycle_sql(catalog.lifecycle_state))
-            .bind(catalog.head_node_id.as_deref())
-            .bind(catalog.pending_node_id.as_deref())
-            .bind(catalog.legacy_prefix.as_ref().map(serde_json::to_string).transpose()?)
-            .bind(catalog.fork_provenance.as_ref().map(serde_json::to_string).transpose()?)
-            .bind(&catalog.record_format)
-            .execute(&mut *transaction)
-            .await?;
+        insert_session_catalog(&mut transaction, catalog).await?;
         sqlx::query("CALL DOLT_COMMIT('-Am', 'public session fixture', '--author', ?)")
             .bind(AUTHOR)
             .fetch_all(&mut *transaction)
@@ -5106,6 +5131,7 @@ enum SessionLifecycleMutation {
     Create {
         session_id: String,
         mode: Mode,
+        workspace_origin: Option<Box<WorkspaceOrigin>>,
         label: String,
     },
     Rename {
@@ -5127,6 +5153,7 @@ enum SessionLifecycleMutation {
         source_node_id: String,
         child_session_id: String,
         label: String,
+        workspace_origin: Option<Box<WorkspaceOrigin>>,
         validated: Option<Box<ValidatedSessionFork>>,
     },
 }
@@ -5458,6 +5485,30 @@ async fn apply(
     Ok(())
 }
 
+async fn insert_session_catalog(
+    connection: &mut MySqlConnection,
+    catalog: &SessionCatalogRecord,
+) -> Result<()> {
+    validate_session_catalog(catalog)?;
+    sqlx::query("INSERT INTO session_catalog (session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format, workspace_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .bind(catalog.session_id.as_bytes())
+            .bind(serde_json::to_value(catalog.mode)?.as_str().context("session mode is not a string")?)
+            .bind(&catalog.label)
+            .bind(i64::try_from(catalog.created_order)?)
+            .bind(i64::try_from(catalog.updated_order)?)
+            .bind(i64::try_from(catalog.lifecycle_generation)?)
+            .bind(session_lifecycle_sql(catalog.lifecycle_state))
+            .bind(catalog.head_node_id.as_deref())
+            .bind(catalog.pending_node_id.as_deref())
+            .bind(catalog.legacy_prefix.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(catalog.fork_provenance.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(&catalog.record_format)
+            .bind(catalog.workspace_origin.as_ref().map(serde_json::to_string).transpose()?)
+            .execute(Observed(connection))
+            .await?;
+    Ok(())
+}
+
 async fn apply_session_lifecycle(
     connection: &mut MySqlConnection,
     operation: &str,
@@ -5485,6 +5536,7 @@ async fn apply_session_lifecycle(
             session_id,
             mode,
             label,
+            workspace_origin,
         } => {
             if existing.is_some() {
                 return Err(
@@ -5503,24 +5555,10 @@ async fn apply_session_lifecycle(
                 pending_node_id: None,
                 legacy_prefix: None,
                 fork_provenance: None,
-                record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
+                record_format: catalog_format(workspace_origin.as_deref()).into(),
+                workspace_origin,
             };
-            validate_session_catalog(&record)?;
-            let mode = serde_json::to_value(record.mode)?;
-            let mode = mode.as_str().context("session mode is not a string")?;
-            sqlx::query("INSERT INTO session_catalog (session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)")
-                .bind(record.session_id.as_bytes())
-                .bind(mode)
-                .bind(&record.label)
-                .bind(i64::try_from(record.created_order)?)
-                .bind(i64::try_from(record.updated_order)?)
-                .bind(i64::try_from(record.lifecycle_generation)?)
-                .bind(session_lifecycle_sql(record.lifecycle_state))
-                .bind(record.head_node_id.as_deref())
-                .bind(record.pending_node_id.as_deref())
-                .bind(&record.record_format)
-                .execute(Observed(&mut transaction))
-                .await?;
+            insert_session_catalog(&mut transaction, &record).await?;
             record
         }
         SessionLifecycleMutation::Rename {
@@ -5585,6 +5623,7 @@ async fn apply_session_lifecycle(
             source_node_id,
             child_session_id,
             label,
+            workspace_origin,
             validated,
         } => {
             if existing.is_some() {
@@ -5651,23 +5690,10 @@ async fn apply_session_lifecycle(
                 pending_node_id: None,
                 legacy_prefix: current_source.legacy_prefix.clone(),
                 fork_provenance: Some(fork_provenance),
-                record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
+                record_format: catalog_format(workspace_origin.as_deref()).into(),
+                workspace_origin,
             };
-            validate_session_catalog(&record)?;
-            let mode = serde_json::to_value(record.mode)?;
-            let mode = mode.as_str().context("session mode is not a string")?;
-            sqlx::query("INSERT INTO session_catalog (session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format) VALUES (?, ?, ?, ?, ?, 0, 'active', ?, NULL, ?, ?, ?)")
-                .bind(record.session_id.as_bytes())
-                .bind(mode)
-                .bind(&record.label)
-                .bind(i64::try_from(record.created_order)?)
-                .bind(i64::try_from(record.updated_order)?)
-                .bind(record.head_node_id.as_deref())
-                .bind(record.legacy_prefix.as_ref().map(serde_json::to_string).transpose()?)
-                .bind(record.fork_provenance.as_ref().map(serde_json::to_string).transpose()?)
-                .bind(&record.record_format)
-                .execute(Observed(&mut transaction))
-                .await?;
+            insert_session_catalog(&mut transaction, &record).await?;
             record
         }
     };
@@ -6651,11 +6677,22 @@ pub fn public_turn_legacy_continuation_node_id(
         .collect())
 }
 
+fn catalog_format(origin: Option<&WorkspaceOrigin>) -> &'static str {
+    if origin.is_some() {
+        SESSION_WORKSPACE_RECORD_FORMAT
+    } else {
+        SESSION_CATALOG_RECORD_FORMAT
+    }
+}
+
 pub(crate) fn validate_session_catalog(record: &SessionCatalogRecord) -> Result<()> {
     ensure!(
-        record.record_format == SESSION_CATALOG_RECORD_FORMAT,
+        record.record_format == catalog_format(record.workspace_origin.as_deref()),
         "session catalog format is unsupported"
     );
+    if let Some(origin) = &record.workspace_origin {
+        origin.validate()?;
+    }
     session_identity("session identity", &record.session_id, 128)?;
     bounded_session_label("session label", &record.label)?;
     ensure!(
@@ -6976,6 +7013,15 @@ fn session_lifecycle_sql(state: SessionLifecycleState) -> &'static str {
 }
 
 fn decode_session_catalog_row(row: &sqlx::mysql::MySqlRow) -> Result<SessionCatalogRecord> {
+    let workspace_origin = match row.try_get::<Option<String>, _>("workspace_origin") {
+        // Historical schemas predate workspace metadata. Format validation
+        // below still refuses a v2 record with no origin.
+        Err(sqlx::Error::ColumnNotFound(_)) => None,
+        value => value?
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .context("stored session workspace origin is malformed")?,
+    };
     let mode: String = row.try_get("mode")?;
     let lifecycle_state: String = row.try_get("lifecycle_state")?;
     let created_order: i64 = row.try_get("created_order")?;
@@ -7010,6 +7056,7 @@ fn decode_session_catalog_row(row: &sqlx::mysql::MySqlRow) -> Result<SessionCata
             .map(|value| serde_json::from_str(&value))
             .transpose()
             .context("stored session fork provenance is malformed")?,
+        workspace_origin,
         record_format: row.try_get("record_format")?,
     };
     validate_session_catalog(&record)?;
@@ -9190,9 +9237,22 @@ mod tests {
             pending_node_id: Some(pending.node_id.clone()),
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         validate_session_catalog(&catalog)?;
+        let mut located = catalog.clone();
+        let root = tempfile::tempdir()?;
+        let project = crate::project::Project::resolve(&root.path().canonicalize()?)?;
+        located.workspace_origin = Some(Box::new(project.origin()));
+        ensure!(validate_session_catalog(&located).is_err());
+        located.record_format = SESSION_WORKSPACE_RECORD_FORMAT.into();
+        validate_session_catalog(&located)?;
+        let mut invalid_name = serde_json::to_value(&located)?;
+        invalid_name["workspace_origin"]["started_in"]["text"] = json!("malformed\0path");
+        ensure!(validate_session_catalog(&serde_json::from_value(invalid_name)?).is_err());
+        located.workspace_origin = None;
+        ensure!(validate_session_catalog(&located).is_err());
         let mut invalid_catalog = catalog.clone();
         invalid_catalog.head_node_id = invalid_catalog.pending_node_id.clone();
         assert!(validate_session_catalog(&invalid_catalog).is_err());
@@ -9335,6 +9395,7 @@ mod tests {
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         let before = store.revision().await?;
@@ -9480,6 +9541,7 @@ mod tests {
                     pending_node_id: Some(pending.node_id.clone()),
                     legacy_prefix: None,
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 &[first.clone(), second.clone(), pending.clone()],
@@ -9499,6 +9561,7 @@ mod tests {
                     pending_node_id: None,
                     legacy_prefix: None,
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 &[sibling.clone()],
@@ -9582,6 +9645,7 @@ mod tests {
                     pending_node_id: None,
                     legacy_prefix: None,
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 &turns,
@@ -10215,6 +10279,7 @@ mod tests {
                     pending_node_id: None,
                     legacy_prefix: Some(prefix.clone()),
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 &[],
@@ -12324,7 +12389,7 @@ mod tests {
                 (Some(6), false) => "attempt newer than its schema",
                 (Some(7), false) => "attempt newer than its schema",
                 (Some(8), false) => "attempt newer than its schema",
-                (None, true) => "project memory schema version 11",
+                (None, true) => "project memory schema version 12",
                 _ => unreachable!(),
             };
             assert!(rendered.contains(expected), "{case}: {rendered}");
@@ -14821,6 +14886,7 @@ mod tests {
                     pending_node_id: None,
                     legacy_prefix: Some(prefix.clone()),
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 std::slice::from_ref(&turn),
