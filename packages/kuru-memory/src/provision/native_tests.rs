@@ -1388,47 +1388,27 @@ async fn persistent_held_descendant_exhausts_checked_recovery_and_preserves_stag
 }
 
 #[cfg(windows)]
-#[tokio::test]
-async fn cancelling_checked_activation_recovery_drops_stage_before_cache_lock() {
-    let root = crate::test_support::tempdir().unwrap();
-    let cache = root.path().join("cache café 東京");
-    private_directory(&cache).unwrap();
-    let lock = gated_cache_lock(&cache, Duration::from_secs(1))
-        .await
-        .unwrap();
-    let lock_identity = regular_file_info(&lock).unwrap().identity;
-    let stage = PrivateTemp::new(".install-", Some(&cache)).unwrap();
-    let stage_path = stage.path().to_owned();
-    let candidate = stage_path.join("runtime");
-    extract(EMBEDDED_ARCHIVE, &candidate, BUNDLED_ASSET).unwrap();
-    gated_verify_version(
-        &candidate.join(BUNDLED_ASSET.executable_name),
-        &stage_path.join("probe"),
-    )
-    .await
-    .unwrap();
-    // The `runtime` directory handle `files::read` returns is released with
-    // its blocker: under the checked (legacy-disposition) stage removal a
-    // still-open handle keeps `runtime` delete-pending, which the unchecked
-    // POSIX removal this test was written against had bypassed.
-    let blocker = files::read(&candidate.join("LICENSES"), Privacy::OwnerOnly).unwrap();
+async fn cancel_after_checked_no_move(
+    cache: &Path,
+    stage: PrivateTemp,
+    lock: CacheLock,
+    candidate: PathBuf,
+) -> Vec<RetainedStageObservation> {
+    // Release the LICENSES file and its parent handle together. A directory
+    // handle alone can leave runtime delete-pending on Windows.
+    let held = files::read(&candidate.join("LICENSES"), Privacy::OwnerOnly).unwrap();
     let destination = cache.join("active");
     let lock_path = cache.join(".install.lock");
+    let (observer, observed) = observe_retained_stage_reports(cache, &lock_path);
     let abort_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<tokio::task::AbortHandle>));
     let observer_abort_slot = abort_slot.clone();
     let task_destination = destination.clone();
-    // The native move and reconciliation are synchronous and have no product
-    // time bound, and recovery's only await point is its retry-spacing wait,
-    // taken only while the tokio clock is inside the recovery window. Keep the
-    // real probe above, then isolate this cancellation from runner wall-clock
-    // load exactly as `held_descendant_releases_after_checked_no_move_and_activation_recovers`
-    // isolates its retry: a slow first move cannot close the window before the
-    // cancellation reaches that wait. Stage teardown on drop keeps its own
-    // wall-clock bound (`std::time::Instant` in `files.rs`), which pausing
-    // tokio time does not touch.
+    // A slow native move must not close the cancellation window before
+    // the retry-spacing wait. Pausing Tokio leaves the real cleanup bound
+    // in files.rs running on std::time::Instant.
     tokio::time::pause();
     let task = tokio::spawn(async move {
-        let mut blocker = Some(blocker);
+        let mut held = Some(held);
         activate_staged_observed(
             stage,
             lock,
@@ -1436,7 +1416,7 @@ async fn cancelling_checked_activation_recovery_drops_stage_before_cache_lock() 
             &task_destination,
             move |proven_no_move| {
                 if proven_no_move {
-                    drop(blocker.take());
+                    drop(held.take());
                     observer_abort_slot
                         .lock()
                         .unwrap()
@@ -1451,22 +1431,30 @@ async fn cancelling_checked_activation_recovery_drops_stage_before_cache_lock() 
     *abort_slot.lock().unwrap() = Some(task.abort_handle());
     assert!(task.await.unwrap_err().is_cancelled());
     tokio::time::resume();
+    drop(observer);
     assert!(!destination.exists());
+    std::mem::take(&mut *observed.lock().unwrap())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cancelling_checked_activation_recovery_drops_stage_before_cache_lock() {
+    let root = crate::test_support::tempdir().unwrap();
+    let cache = root.path().join("cache café 東京");
+    // Use the same extracted ZIP as the retained-stage case below. Running
+    // an engine from the candidate can leave a second, uncontrolled holder
+    // after the test releases the one that forced the checked no-move.
+    let (stage, lock, lock_identity, candidate) = fixture_activation_stage(&cache).await;
+    let stage_path = stage.path().to_owned();
+    let stage_container = stage_path.parent().unwrap().to_owned();
+    let observed = cancel_after_checked_no_move(&cache, stage, lock, candidate).await;
     assert!(
         !stage_path.exists(),
-        "cancellation drops the private stage before releasing the cache lock"
+        "cancellation drops the private stage before releasing the cache lock: {observed:?}"
     );
-    let contender = open_regular(&lock_path).unwrap();
-    assert_eq!(
-        regular_file_info(&contender).unwrap().identity,
-        lock_identity
-    );
-    {
-        // Held across the actual flock acquisition this assertion proves
-        // succeeds; see `crate::spawn_gate`.
-        let _gate = crate::spawn_gate::locking_async().await;
-        contender.try_lock().unwrap();
-    }
+    assert!(!stage_container.exists(), "{observed:?}");
+    assert!(observed.is_empty(), "{observed:?}");
+    assert_cache_lock_released(&cache.join(".install.lock"), lock_identity).await;
 }
 
 /// A zip-fixture stage under `cache` with its `runtime` candidate extracted,
@@ -1529,50 +1517,8 @@ async fn cancelled_activation_recovery_receipts_a_held_stage_before_releasing_th
         .share_mode(0x3)
         .open(&holder_path)
         .unwrap();
-    let held = files::read(&candidate.join("LICENSES"), Privacy::OwnerOnly).unwrap();
-    let destination = cache.join("active");
     let lock_path = cache.join(".install.lock");
-    let (observer, observed) = observe_retained_stage_reports(&cache, &lock_path);
-    let abort_slot = std::sync::Arc::new(std::sync::Mutex::new(None::<tokio::task::AbortHandle>));
-    let observer_abort_slot = abort_slot.clone();
-    let task_destination = destination.clone();
-    // As in `cancelling_checked_activation_recovery_drops_stage_before_cache_lock`,
-    // the native move and reconciliation are synchronous and have no product
-    // time bound, and recovery's only await point is its retry-spacing wait,
-    // taken only while the tokio clock is inside the recovery window. Keep the
-    // real lock acquisition above, then isolate this cancellation from runner
-    // wall-clock load: a slow first move cannot close the window before the
-    // cancellation reaches that wait. The held stage's bounded teardown on drop
-    // keeps its own wall-clock bound (`std::time::Instant` in `files.rs`),
-    // which pausing tokio time does not touch.
-    tokio::time::pause();
-    let task = tokio::spawn(async move {
-        let mut held = Some(held);
-        activate_staged_observed(
-            stage,
-            lock,
-            &candidate,
-            &task_destination,
-            move |proven_no_move| {
-                if proven_no_move {
-                    drop(held.take());
-                    observer_abort_slot
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .expect("abort handle is installed before the task runs")
-                        .abort();
-                }
-            },
-        )
-        .await
-    });
-    *abort_slot.lock().unwrap() = Some(task.abort_handle());
-    assert!(task.await.unwrap_err().is_cancelled());
-    tokio::time::resume();
-    drop(observer);
-    assert!(!destination.exists());
-    let observed = std::mem::take(&mut *observed.lock().unwrap());
+    let observed = cancel_after_checked_no_move(&cache, stage, lock, candidate).await;
     assert_eq!(observed.len(), 1, "one retention report: {observed:?}");
     assert_eq!(observed[0].stage, stage_container);
     assert_eq!(

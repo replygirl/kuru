@@ -31,6 +31,7 @@ jobs:
       checks: ${{ steps.plan.outputs.checks }}
       batches: ${{ steps.plan.outputs.batches }}
       hosts: ${{ steps.plan.outputs.hosts }}
+      shared: ${{ steps.plan.outputs.shared }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,12 +107,29 @@ jobs:
         run: |
           timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null update
           timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null install -y --no-install-recommends dbus gnome-keyring libsecret-tools
+      - name: Prepare instrumented app builds for shared Cargo changes
+        if: runner.os == 'Linux' && needs.plan.outputs.shared == 'true' && contains(matrix.batch.tests, '//apps/kuru-tui:test')
+        id: instrument
+        run: |
+          mise install aqua:taiki-e/cargo-llvm-cov
+          rustup component add llvm-tools-preview --toolchain 1.99.0
+          cov="$(mise bin-paths aqua:taiki-e/cargo-llvm-cov)/cargo-llvm-cov"
+          "$cov" llvm-cov show-env --sh > "$RUNNER_TEMP/test-profile.sh"
       - name: Test changed packages
         if: matrix.batch.tests != ''
         env:
           TESTS: ${{ matrix.batch.tests }}
+          # Keep Linux app test inputs within the bounded private copy
+          # even without instrumentation. Scope this after cache lookup.
+          CARGO_PROFILE_TEST_DEBUG: ${{ runner.os == 'Linux' && contains(matrix.batch.tests, '//apps/kuru-tui:test') && '0' || 'line-tables-only' }}
           KEYRING: ${{ steps.secrets.outcome }}
+          INSTRUMENT: ${{ steps.instrument.outcome }}
         run: |
+          # Execute the existing selection once, with the Linux coverage
+          # build settings. Only main collects and gates coverage reports.
+          if [[ $INSTRUMENT == success ]]; then
+            source "$RUNNER_TEMP/test-profile.sh"
+          fi
           read -ra tasks <<< "$TESTS"
           runner=()
           if [[ $KEYRING == success ]]; then
