@@ -493,26 +493,13 @@ pub(crate) async fn restore(
             revision,
         };
         checked.verify_unchanged()?;
-        let mut seal = crate::server::Server::quiescence_at(
+        let seal = crate::server::Server::quiescence_at(
             stage.directory.path(),
             runtime.lifecycle_root.as_deref(),
             crate::server::close_budget(),
         )
         .await?;
-        // blocking-review: Check the stopped stage against its seal immediately before publication.
-        stage.directory.revalidate()?;
-        ensure!(
-            seal.directory.identity() == stage.directory.identity(),
-            "restore stopped-stage seal belongs to another directory"
-        );
-        ensure!(
-            !cancellation.is_cancelled(),
-            "restore cancelled before target publication"
-        );
-        // Actual publication is synchronous while the exact stopped stage
-        // and the single maintenance permit are still retained.
-        seal.move_to(&target)?;
-        drop(seal);
+        stage.activate(seal, &target, cancellation)?;
         Ok(result)
     }
     .await;
