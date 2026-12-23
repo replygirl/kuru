@@ -49,6 +49,9 @@ pub use permissions::{
     NativeTool, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
 };
 pub use policy::declaration;
+pub use policy::facing::{
+    Designation, FacingDynamic, FallbackCause, SelectionEvidence, SpeakerEligibility, Voice,
+};
 pub use policy::{
     ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory, FacingDecision,
     FacingInput, FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy,

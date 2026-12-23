@@ -2079,6 +2079,7 @@ fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
     use axum::{
         Json, Router,
         http::header::CONTENT_TYPE,
@@ -2088,10 +2089,13 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
     use std::sync::{Arc, atomic::AtomicBool};
 
     let reported = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let requests = calls.clone();
     let app = Router::new()
         .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }))
         .route("/v1/responses", post(move |Json(request): Json<Value>| {
             let reported = reported.clone();
+            requests.fetch_add(1,Ordering::Relaxed);
             async move {
                 let mut output = vec![json!({
                     "type":"message","content":[{"type":"output_text","text":"Test answer"}]
@@ -2111,7 +2115,6 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
                 ([(CONTENT_TYPE, "text/event-stream")], format!("data: {event}\n\n"))
             }
         }));
-    kuru_memory::test_support::closing(async {
         let env = Sandbox::warmed().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("api_base='http://{}/v1'", listener.local_addr()?);
@@ -2132,7 +2135,7 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
                 ])
                 .output()
         });
-        server.abort();
+
         let output = output?;
         anyhow::ensure!(
             output.status.success(),
@@ -2158,8 +2161,45 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
         let detail: Value = serde_json::from_str(selections[0]["detail"].as_str().unwrap())?;
         assert_eq!(
             detail,
-            json!({"reason":"maximum-activation","activation":0.7})
+            json!({"reason":"maximum-activation","activation":0.7,"evidence":{"dynamic":"peers","rule":"maximum-activation"}})
         );
+        let mut session = None;
+        let mut first = Value::Null;
+        for reused in [false, true] {
+            let before = calls.load(Ordering::Relaxed);
+            let output = tokio::task::block_in_place(|| {
+                let mut command = env.command_for("responses");
+                command.env("OPENAI_API_KEY", "fake-fixture-key")
+                    .args(["-c", &base, "-c", "max_rounds=1", "--model", "fixture"]);
+                if let Some(id) = &session {
+                    command.arg("--resume").arg(id);
+                }
+                command.args(["run","Which peer?", "--turn-id","public-choice", "--output-format", "stream-json"]).output()
+            })?;
+            anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let stream = std::str::from_utf8(&output.stdout)?;
+            for private in ["private fixture note", "reason\":\"maximum-activation", "\"activation\":"] {
+                assert!(!stream.contains(private), "{private}");
+            }
+            let terminal: Value = serde_json::from_str(stream.lines().next_back().unwrap())?;
+            assert_eq!(terminal["kind"], "terminal");
+            let completed = &terminal["detail"];
+            assert_eq!(completed["reused"], reused);
+            let selection = &completed["selection"];
+            uuid::Uuid::parse_str(selection["speaker"].as_str().unwrap())?;
+            assert_eq!(selection["dynamic"], "peers");
+            assert!(selection["rule"].is_string());
+            assert_eq!(selection.as_object().unwrap().len(), 3);
+            if reused {
+                assert_eq!(calls.load(Ordering::Relaxed), before);
+                assert_eq!(selection, &first);
+            } else {
+                assert!(calls.load(Ordering::Relaxed) > before);
+                first = selection.clone();
+                session = Some(completed["session"].as_str().unwrap().to_owned());
+            }
+        }
+        server.abort();
         Ok(())
     })
     .await

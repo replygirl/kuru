@@ -249,6 +249,7 @@ impl FacingPolicy for FocusedRelationship {
     fn choose(&self, _: FacingInput<'_>) -> Result<FacingDecision> {
         Ok(FacingDecision {
             speaker: self.0.clone(),
+            public_rule: "focused-relationship",
             reason: "focused relationship",
         })
     }

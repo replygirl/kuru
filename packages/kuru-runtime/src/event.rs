@@ -352,6 +352,7 @@ pub enum Event {
         actor: String,
         reason: String,
         activation: Option<f64>,
+        evidence: Option<kuru_core::SelectionEvidence>,
     },
     Speaker {
         actor: String,
@@ -588,9 +589,14 @@ impl Event {
                 }
             }
             Self::SpeakerSelection {
-                reason, activation, ..
+                reason,
+                activation,
+                evidence,
+                ..
             } => {
-                if activation.is_some_and(|level| !(0.0..=1.0).contains(&level)) {
+                if activation.is_some_and(|level| !(0.0..=1.0).contains(&level))
+                    || evidence.as_ref().is_some_and(|labels| !labels.valid())
+                {
                     return Self::Withheld {
                         kind: "speaker-selection".into(),
                         actor,
@@ -600,6 +606,7 @@ impl Event {
                     actor,
                     reason: project_detail(reason),
                     activation,
+                    evidence,
                 }
             }
             Self::Speaker { identity_kind, .. } => Self::Speaker {
@@ -708,6 +715,7 @@ impl Event {
                 actor,
                 reason: detail,
                 activation: None,
+                evidence: None,
             },
             "speaker" => Self::Speaker {
                 actor,
@@ -763,15 +771,20 @@ impl Event {
                 #[serde(deny_unknown_fields)]
                 struct Selection {
                     reason: String,
-                    activation: f64,
+                    activation: Option<f64>,
+                    evidence: Option<kuru_core::SelectionEvidence>,
                 }
                 serde_json::from_str::<Selection>(&detail)
                     .ok()
-                    .filter(|value| !value.reason.trim().is_empty())
+                    .filter(|value| {
+                        !value.reason.trim().is_empty()
+                            && (value.activation.is_some() || value.evidence.is_some())
+                    })
                     .map(|value| Self::SpeakerSelection {
                         actor: actor.clone(),
                         reason: value.reason,
-                        activation: Some(value.activation),
+                        activation: value.activation,
+                        evidence: value.evidence,
                     })
                     .unwrap_or_else(|| Self::Withheld { kind, actor })
             }
@@ -866,6 +879,14 @@ impl Serialize for Event {
             // The human-readable detail accessor stays a reason. Structured
             // selection evidence travels inside the existing three-key wire record.
             detail: match self {
+                Self::SpeakerSelection {
+                    reason,
+                    activation,
+                    evidence: Some(evidence),
+                    ..
+                } => wire_json(
+                    &json!({"reason":reason, "activation":activation, "evidence":evidence}),
+                ),
                 Self::SpeakerSelection {
                     reason,
                     activation: Some(level),
@@ -1124,6 +1145,8 @@ mod tests {
         ));
         assert_eq!(serde_json::to_value(&event).unwrap(), record);
         for bad in [
+            json!({"reason":"winner","evidence":{"dynamic":"Private text","rule":"ordinary"}}),
+            json!({"reason":"winner","evidence":{"dynamic":"ok","rule":"ordinary","note":"private"}}),
             json!({"reason":"winner","activation":2}),
             json!({"reason":"winner","activation":0.3,"note":"private"}),
             json!({"activation":0.1}),
@@ -1141,6 +1164,7 @@ mod tests {
             actor: "part".into(),
             reason: "caller-target".into(),
             activation: None,
+            evidence: None,
         }
         .projected();
         let wire = serde_json::to_value(event).unwrap();

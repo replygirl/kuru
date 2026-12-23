@@ -838,12 +838,37 @@ impl View {
                 actor,
                 reason,
                 activation,
+                evidence,
             } => {
-                let detail = match activation {
-                    Some(level) => format!("{reason} · activation {level:.2}"),
-                    None => reason,
+                // Put the decision first. The activity column is only 29 cells.
+                let mut detail = reason;
+                let title = match evidence {
+                    Some(labels) => {
+                        if let Some(cause) = labels.fallback {
+                            let why = match cause {
+                                kuru_core::FallbackCause::Unavailable => "unavailable",
+                                kuru_core::FallbackCause::RequiredDraftFailed => {
+                                    "required draft failed"
+                                }
+                            };
+                            detail = format!("{} · {why}", labels.rule);
+                            format!("{} · fallback", labels.dynamic)
+                        } else {
+                            if labels.rule == detail {
+                                detail.clear();
+                            }
+                            format!("{} · {}", labels.dynamic, labels.rule)
+                        }
+                    }
+                    None => "dynamic unrecorded".into(),
                 };
-                ("speaker-selection".into(), actor, detail)
+                if let Some(level) = activation {
+                    if !detail.is_empty() {
+                        detail.push_str(" · ");
+                    }
+                    detail.push_str(&format!("activation {level:.2}"));
+                }
+                (title, actor, detail)
             }
             Event::Speaker {
                 actor,
@@ -1015,7 +1040,11 @@ impl View {
             .filter(|c| !c.is_control())
             .take(140)
             .collect();
-        self.activity.push(format!("{activity_status} · {detail}"));
+        self.activity.push(if detail.is_empty() {
+            activity_status
+        } else {
+            format!("{activity_status} · {detail}")
+        });
         if self.activity.len() > 100 {
             self.activity.remove(0);
         }
@@ -4817,6 +4846,38 @@ mod tests {
         assert!(view.activity[0].contains("withheld notes by restricted-stage"));
         assert_eq!(view.transcript.len(), 1);
         assert_eq!(view.transcript.iter().next().unwrap().1, "Final answer");
+    }
+
+    #[test]
+    fn speaker_activity_shows_each_rule_once_and_distinguishes_old_records() {
+        let mut view = fixture();
+        let selection = |evidence| Event::SpeakerSelection {
+            actor: "voice".into(),
+            reason: "maximum-activation".into(),
+            activation: Some(0.45),
+            evidence,
+        };
+        view.event(selection(Some(kuru_core::SelectionEvidence {
+            dynamic: "peers".into(),
+            rule: "maximum-activation".into(),
+            fallback: None,
+        })));
+        let line = view.activity.last().unwrap();
+        assert!(line.starts_with("peers · maximum-activation"));
+        assert!(line.ends_with("activation 0.45"));
+        view.show_scene = false;
+        assert!(rendered(&view).contains("peers · maximum-activation"));
+        assert_eq!(line.matches("maximum-activation").count(), 1);
+        view.event(selection(Some(kuru_core::SelectionEvidence {
+            dynamic: "designated".into(),
+            rule: "declared-fallback".into(),
+            fallback: Some(kuru_core::FallbackCause::Unavailable),
+        })));
+        let line = view.activity.last().unwrap();
+        assert!(line.contains("declared-fallback · unavailable"));
+        assert!(rendered(&view).contains("designated · fallback"));
+        view.event(selection(None));
+        assert!(view.activity.last().unwrap().contains("dynamic unrecorded"));
     }
 
     #[test]

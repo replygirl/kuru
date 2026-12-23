@@ -8,6 +8,7 @@ use std::{
 };
 
 pub mod declaration;
+pub mod facing;
 
 const MAX_PROPOSALS: usize = 2;
 pub mod development;
@@ -94,9 +95,20 @@ pub struct FacingInput<'a> {
 pub struct FacingDecision {
     pub speaker: String,
     pub reason: &'static str,
+    /// Bounded label for public status. The reason remains private.
+    pub public_rule: &'static str,
 }
 
 pub trait FacingPolicy: Send + Sync {
+    fn public_id(&self) -> &'static str {
+        "custom"
+    }
+    fn designation(&self) -> Option<&facing::Designation> {
+        None
+    }
+    fn validate(&self) -> Result<()> {
+        Ok(())
+    }
     fn choose(&self, input: FacingInput<'_>) -> Result<FacingDecision>;
 }
 
@@ -183,6 +195,7 @@ pub struct ModeProfile {
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
+    pub eligible: facing::SpeakerEligibility,
     pub activation: crate::ActivationPolicy,
     pub work: crate::WorkPolicy,
     pub visibility: Arc<dyn VisibilityPolicy>,
@@ -198,6 +211,8 @@ impl ModeProfile {
         self.activation.validate()?;
         self.work.validate()?;
         let seeds = self.roles.seeds();
+        self.eligible.validate(&seeds)?;
+        facing::validate_policy(self.facing.as_ref(), &seeds, &self.eligible)?;
         if let Some(fault) = declaration::role_faults(
             &seeds,
             &self.roles.authored_order(),
@@ -384,6 +399,10 @@ pub fn validate_contributions(
 
 pub fn validate_facing(decision: &FacingDecision, live: &BTreeSet<String>) -> Result<()> {
     ensure!(
+        facing::public_label(decision.public_rule),
+        "invalid public facing rule"
+    );
+    ensure!(
         live.contains(&decision.speaker) && !decision.reason.is_empty(),
         "mode selected an inactive speaking identity"
     );
@@ -523,6 +542,7 @@ impl FacingPolicy for ReferenceFacing {
             ensure!(input.live.contains(target), "caller target is inactive");
             return Ok(FacingDecision {
                 speaker: target.into(),
+                public_rule: "caller-target",
                 reason: "caller-target",
             });
         }
@@ -532,6 +552,7 @@ impl FacingPolicy for ReferenceFacing {
         {
             return Ok(FacingDecision {
                 speaker: focus.into(),
+                public_rule: "active-focus",
                 reason: "active-focus",
             });
         }
@@ -553,23 +574,27 @@ impl FacingPolicy for ReferenceFacing {
             {
                 return Ok(FacingDecision {
                     speaker: previous.into(),
+                    public_rule: "previous-completed-speaker",
                     reason: "previous-completed-speaker",
                 });
             }
             if let Some(authored) = input.authored_order.iter().find(|id| tied.contains(id)) {
                 return Ok(FacingDecision {
                     speaker: authored.clone(),
+                    public_rule: "mode-authored-order",
                     reason: "mode-authored-order",
                 });
             }
         }
+        let public_rule = if tied.len() > 1 || maximum.is_none() {
+            "stable-id-order"
+        } else {
+            "maximum-activation"
+        };
         Ok(FacingDecision {
             speaker: (*tied[0]).clone(),
-            reason: if tied.len() > 1 || maximum.is_none() {
-                "stable-id-order"
-            } else {
-                "maximum-activation"
-            },
+            public_rule,
+            reason: public_rule,
         })
     }
 }
