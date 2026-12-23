@@ -98,3 +98,12 @@ The runtime SHALL permit cancellation of one running parallel read without cance
 
 - **WHEN** a user cancels a single running member while its sibling completes
 - **THEN** the member receives an explicit cancellation result, the sibling keeps its actual result and the provider continues with both results in proposal order
+
+### Requirement: Share context across proposed calls
+
+The runtime SHALL size results of a batch against the resolved request budget, accounting for required input and output reserve. Each call MUST have a deterministic allowance independent of completion order and a bounded result under its own identity. The ordinary context preflight SHALL still decide whether mandatory input fits.
+
+#### Scenario: Several oversized results share a small window
+
+- **WHEN** the part requests several large results and the next request has room for required fields and bounded receipts
+- **THEN** all calls have valid results on that continuation without dropping calls, rerunning a tool or spending the output reserve

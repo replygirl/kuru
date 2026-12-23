@@ -36,6 +36,7 @@ use crate::{
 type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
 mod batch_outcomes;
+mod tool_results;
 
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
 /// not strand a checked read's spawn_blocking worker inside the gate, because

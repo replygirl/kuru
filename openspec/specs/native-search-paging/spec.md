@@ -48,6 +48,20 @@ ranges and binary input SHALL fail clearly without partial paging metadata.
 - **THEN** it returns stable logical line units and a next_offset that selects
   the immediately following line on the next call.
 
+### Requirement: Line paging follows actor delivery
+
+A paged `file_read` SHALL deliver only complete lines that fit the part's allowance. It MUST count omitted lines from the delivered end and set `next_offset` to the first undelivered line or null at EOF.
+
+#### Scenario: A selected page exceeds the actor allowance
+
+- **WHEN** the part follows each next offset through ordinary UTF-8 lines
+- **THEN** every projected line, including its original terminator when present, reaches that part exactly once
+
+#### Scenario: The first line exceeds the allowance
+
+- **WHEN** no complete line fits the page
+- **THEN** the offset does not advance and the part receives an explicit omission and a way to read the retained text
+
 ### Requirement: Names-only project listing for the composer
 
 Composer enumeration SHALL stay under the checked tool root and exclude links, protected names, private state and explicit read or list denials. It MUST offer hidden names, respect ignore rules by default and allow a visible toggle for ignored entries. It SHALL run off the rendering path with bounded work and output. Browsing MUST NOT read candidate contents, activate actor instructions, invoke tools, prompt or create permission grants.
