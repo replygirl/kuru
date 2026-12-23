@@ -171,6 +171,8 @@ pub(crate) async fn open_browser(url: &str) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    // Stop watching a silent launcher. A late exit cannot invalidate the
+    // browser callback or end the user's desktop session.
     browser_handoff(child, Duration::from_secs(3)).await
 }
 

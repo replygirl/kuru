@@ -9,6 +9,7 @@ mod progress;
 pub mod server;
 mod tool_batches;
 mod tool_cards;
+mod tool_results;
 mod topology_state;
 
 pub use bus::PeerMessage;
@@ -20,8 +21,8 @@ pub use engine::{
     TurnInputMismatch, TurnOutput, forget_note, project_scope, read_notes, turn_was_cancelled,
 };
 pub use event::{
-    CompactionNotice, Event, HookObservation, StateReport, ToolObservation, ToolOutcome,
-    TurnLimitReason,
+    ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, StateReport,
+    ToolObservation, ToolOutcome, TurnLimitReason,
 };
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use tool_cards::{
@@ -100,6 +101,9 @@ mod accounting_tests;
 
 #[cfg(test)]
 mod completion_window_tests;
+
+#[cfg(test)]
+mod actor_recovery_tests;
 
 #[cfg(test)]
 mod step_timings;
