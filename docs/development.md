@@ -74,9 +74,18 @@ This includes plain and qualified function paths used as the sole argument
 of common Rust adapters on one line, such as `.filter_map(decode)` or
 `.and_then(kuru_core::decode)`. Other function values can escape detection.
 An edit to a field, variant or initializer counts even if the declaration
-header is unchanged. When the owner defines a unique top-level function,
-a receiver call like `items.contains(x)` does not count as a call to that
-free function. When filtering a changed package, the selector also retains
+header is unchanged. A top-level function and an indented method can share
+a name. When an edit identifies a unique declaration in its group, the
+selector follows its callers. A top-level-only edit ignores receiver
+calls like `items.contains(x)`. Indented declarations may also have
+qualified callers. Ambiguous names can still stop an indirect trace.
+
+For CLI subprocess tests, the selector can connect a library call inside
+a match arm such as `FileCommand::ReadBack` to a test or helper using
+`.args(["file", "read-back"])`. This checks the literal leading pair on
+one line. Dynamically built arguments and renamed commands can escape it.
+
+When filtering a changed package, the selector also retains
 tests that reference both the package root and a Rust source tree. This
 covers checks that read source files as data, including fixture cleanup
 checks. These extra matches cannot replace the full-package fallback when

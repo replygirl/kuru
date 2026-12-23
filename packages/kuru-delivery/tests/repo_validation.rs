@@ -2070,6 +2070,83 @@ fn local() { check(1); }
         [format!("run {task} -- -- inferred local")]
     );
 
+    // A bare function name and a method share a spelling. A changed
+    // test must not hide other callers of either declaration.
+    let collisions = r#"pub fn unpack() { check(1); }
+impl Reader {
+    fn unpack(
+        &self,
+    ) { check(2); }
+}
+fn through_path() { crate::unpack(); }
+#[test]
+fn free_case() { through_path(); }
+#[test]
+fn method_case() { reader.unpack(); }
+#[test]
+fn edited_case() { check(3); }
+#[test]
+fn other_case() { check(4); }
+"#;
+    let client = "#[test]\nfn external_case() { kuru_core::unpack(); }\n#[test]\nfn nearby() { check(5); }\n";
+    repo.write(source, collisions);
+    repo.write(consumer, client);
+    let before = tree().await;
+    let mixed = collisions.replace("check(3)", "check(6)");
+    repo.write(source, &mixed.replace("check(1)", "check(7)"));
+    repo.write(consumer, &client.replace("check(5)", "check(8)"));
+    let free = tree().await;
+    assert_eq!(
+        select(&before, &free, "ok", 0).await,
+        [format!("{full} -- -- edited_case free_case")]
+    );
+    assert_eq!(
+        select_for(&before, &free, task, "ok", 0).await,
+        [format!("run {task} -- -- external_case nearby")]
+    );
+    repo.write(source, &mixed.replace("check(2)", "check(9)"));
+    let method = tree().await;
+    let selected = select(&before, &method, "ok", 0).await;
+    assert_eq!(selected.len(), 1);
+    assert!(
+        selected[0].contains("edited_case") && selected[0].contains("method_case"),
+        "{selected:?}"
+    );
+    assert!(!selected[0].contains("other_case"));
+
+    // A subprocess test drives a command by argv, without naming its
+    // implementation. A different variant uses the same dispatcher.
+    let routes = r#"fn dispatch(mode: FileCommand) {
+    match mode {
+        FileCommand::ReadBack {
+            path
+        } => {
+            kuru_core::unpack();
+        }
+        FileCommand::List => list(),
+    }
+}
+fn via_process() { cmd.args(["file", "read-back"]); }
+#[test]
+fn real_client() { via_process(); }
+#[test]
+fn neighbor() { cmd.args(["file", "list"]); }
+#[test]
+fn plain_text() { print("file", "read-back"); }
+#[test]
+fn touched() { check(2); }
+"#;
+    repo.write(source, collisions);
+    repo.write(consumer, routes);
+    let before = tree().await;
+    repo.write(source, &collisions.replace("check(1)", "check(7)"));
+    repo.write(consumer, &routes.replace("check(2)", "check(3)"));
+    let after = tree().await;
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- real_client touched")]
+    );
+
     // Some tests inspect the source tree as data. A fixture path alone
     // does not make a test an inspection of the Rust sources.
     let inspect = r#"#[test]
