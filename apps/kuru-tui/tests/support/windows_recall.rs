@@ -119,7 +119,10 @@ fn exercise_word_editing(terminal: &mut Terminal) -> Result<()> {
     terminal.committed_key(Key::End, ctrl)?;
     terminal.composer("alpha word tail")?;
     terminal.committed_key(Key::Home, ctrl | Modifiers::SHIFT)?;
-    terminal.frame_text(&["Selection"], READY)?;
+    // Ctrl+Shift+Home leaves the selected text in place. Bind the native
+    // cursor to its start before deleting it and checking the placeholder.
+    terminal.text(&["Selection", "alpha word tail"], READY)?;
+    terminal.composer_projection("", "alpha word tail")?;
     terminal.committed_key(Key::Backspace, Modifiers::NONE)?;
     terminal.composer("")
 }
