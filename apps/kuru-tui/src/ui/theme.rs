@@ -1,6 +1,6 @@
 //! One resolved presentation palette per interactive invocation.
 
-use super::syntax::Token;
+use super::{Picker, View, syntax::Token};
 use kuru_core::{UiConfig, UiThemeName};
 use ratatui::style::{Color, Style};
 
@@ -112,27 +112,34 @@ const TOKEN_ROLES: [(Token, &str, Role); 10] = [
 #[derive(Debug, Clone)]
 pub(super) struct Theme {
     depth: Depth,
+    pub(super) automatic: bool,
     colors: [Option<Color>; ROLE_NAMES.len()],
     tokens: [Option<Color>; TOKEN_ROLES.len()],
 }
 
 impl Theme {
     pub(super) fn new(config: &UiConfig, depth: Depth) -> Self {
-        let rgb = match config.theme {
-            UiThemeName::Dark => DARK,
-            UiThemeName::Light => LIGHT,
+        Self::resolve(config, depth, false)
+    }
+
+    pub(super) fn resolve(config: &UiConfig, depth: Depth, light_background: bool) -> Self {
+        let (rgb, indexed, classic) = match config.base_theme() {
+            UiThemeName::HighContrastDark => (CONTRAST_DARK, CONTRAST_DARK_256, CONTRAST_DARK_16),
+            UiThemeName::HighContrastLight => {
+                (CONTRAST_LIGHT, CONTRAST_LIGHT_256, CONTRAST_LIGHT_16)
+            }
+            UiThemeName::Ember => (EMBER, EMBER_256, EMBER_16),
+            UiThemeName::Auto if light_background => (LIGHT, LIGHT_256, LIGHT_16),
+            UiThemeName::Light => (LIGHT, LIGHT_256, LIGHT_16),
+            UiThemeName::Dark | UiThemeName::Auto | UiThemeName::User(_) => {
+                (DARK, DARK_256, DARK_16)
+            }
         };
         let mut colors = match depth {
             Depth::None => [None; ROLE_NAMES.len()],
             Depth::Rgb => rgb.map(|[r, g, b]| Some(Color::Rgb(r, g, b))),
-            Depth::Ansi256 => match config.theme {
-                UiThemeName::Dark => DARK_256.map(|index| Some(Color::Indexed(index))),
-                UiThemeName::Light => LIGHT_256.map(|index| Some(Color::Indexed(index))),
-            },
-            Depth::Ansi16 => match config.theme {
-                UiThemeName::Dark => DARK_16.map(Some),
-                UiThemeName::Light => LIGHT_16.map(Some),
-            },
+            Depth::Ansi256 => indexed.map(|index| Some(Color::Indexed(index))),
+            Depth::Ansi16 => classic.map(Some),
         };
         let resolve = |rgb: [u8; 3]| match depth {
             Depth::None => None,
@@ -142,9 +149,8 @@ impl Theme {
         };
         let custom = |name: &str| {
             config
-                .palette
-                .get(name)
-                .and_then(|value| parse_rgb(value))
+                .color_override(name)
+                .and_then(parse_rgb)
                 .and_then(resolve)
         };
         for (index, name) in ROLE_NAMES.iter().enumerate() {
@@ -172,6 +178,7 @@ impl Theme {
         }
         Self {
             depth,
+            automatic: depth != Depth::None && config.theme == UiThemeName::Auto,
             colors,
             tokens,
         }
@@ -196,6 +203,46 @@ impl Theme {
 
     pub(super) fn background(&self, style: Style, role: Role) -> Style {
         self.color(role).map_or(style, |color| style.bg(color))
+    }
+}
+
+impl View {
+    pub(super) fn theme_command(&mut self, name: &str) {
+        if self.presentation.theme_locked() {
+            self.notify("ui.theme is managed");
+        } else if name.is_empty() {
+            self.open_picker(Picker::Themes);
+        } else {
+            match self.presentation.select_theme(name) {
+                Ok(()) => self.notify(format!("Theme · {name} · for this run")),
+                Err(error) => self.notify(error.to_string()),
+            }
+            self.refresh_theme();
+        }
+    }
+
+    pub(super) fn dismiss_theme_preview(&mut self) {
+        if self.picker == Some(Picker::Themes) {
+            self.picker = None;
+            self.query.clear();
+            self.refresh_theme();
+        }
+    }
+
+    // Preview is disposable. The accepted configuration always remains
+    // available to restore if a modal review needs to take over the screen.
+    pub(super) fn refresh_theme(&mut self) {
+        let mut preview;
+        let config = if self.picker == Some(Picker::Themes)
+            && let Some(name) = self.options().get(self.selected)
+        {
+            preview = self.presentation.clone();
+            let _ = preview.select_theme(name);
+            &preview
+        } else {
+            &self.presentation
+        };
+        self.theme = Theme::resolve(config, self.theme.depth(), self.light_background);
     }
 }
 
@@ -273,6 +320,58 @@ const LIGHT: [[u8; 3]; ROLE_NAMES.len()] = [
     [203, 213, 225],
     [148, 163, 184],
 ];
+const CONTRAST_DARK: [[u8; 3]; ROLE_NAMES.len()] = [
+    [0, 0, 0],
+    [7, 9, 15],
+    [13, 17, 24],
+    [143, 156, 178],
+    [255, 255, 255],
+    [192, 205, 226],
+    [60, 244, 255],
+    [240, 177, 255],
+    [255, 235, 70],
+    [153, 247, 141],
+    [255, 138, 137],
+    [51, 60, 75],
+    [94, 115, 133],
+];
+const CONTRAST_LIGHT: [[u8; 3]; ROLE_NAMES.len()] = [
+    [255, 255, 255],
+    [252, 254, 255],
+    [243, 246, 249],
+    [71, 85, 102],
+    [0, 0, 0],
+    [44, 51, 61],
+    [0, 46, 164],
+    [86, 12, 132],
+    [115, 51, 0],
+    [1, 79, 65],
+    [153, 0, 37],
+    [186, 196, 206],
+    [127, 141, 158],
+];
+const EMBER: [[u8; 3]; ROLE_NAMES.len()] = [
+    [29, 19, 26],
+    [39, 25, 34],
+    [54, 36, 42],
+    [114, 77, 83],
+    [254, 231, 210],
+    [201, 167, 167],
+    [255, 169, 123],
+    [192, 175, 250],
+    [248, 215, 119],
+    [120, 224, 211],
+    [255, 139, 168],
+    [76, 46, 59],
+    [116, 71, 70],
+];
+const CONTRAST_DARK_256: [u8; ROLE_NAMES.len()] = [
+    16, 232, 233, 247, 231, 252, 51, 219, 226, 120, 210, 237, 243,
+];
+const CONTRAST_LIGHT_256: [u8; ROLE_NAMES.len()] =
+    [231, 231, 231, 240, 16, 236, 19, 54, 52, 23, 89, 251, 245];
+const EMBER_256: [u8; ROLE_NAMES.len()] =
+    [233, 234, 235, 95, 224, 181, 216, 183, 222, 80, 211, 238, 95];
 const DARK_256: [u8; ROLE_NAMES.len()] = [
     233, 234, 236, 239, 255, 246, 121, 183, 222, 117, 211, 238, 241,
 ];
@@ -309,6 +408,52 @@ const LIGHT_16: [Color; ROLE_NAMES.len()] = [
     Color::DarkGray,
 ];
 
+const CONTRAST_DARK_16: [Color; ROLE_NAMES.len()] = [
+    Color::Black,
+    Color::Black,
+    Color::Black,
+    Color::Gray,
+    Color::White,
+    Color::Gray,
+    Color::LightCyan,
+    Color::LightMagenta,
+    Color::LightYellow,
+    Color::LightGreen,
+    Color::LightRed,
+    Color::DarkGray,
+    Color::Gray,
+];
+const CONTRAST_LIGHT_16: [Color; ROLE_NAMES.len()] = [
+    Color::White,
+    Color::White,
+    Color::White,
+    Color::DarkGray,
+    Color::Black,
+    Color::DarkGray,
+    Color::Blue,
+    Color::Cyan,
+    Color::Magenta,
+    Color::Green,
+    Color::Red,
+    Color::Gray,
+    Color::DarkGray,
+];
+const EMBER_16: [Color; ROLE_NAMES.len()] = [
+    Color::Black,
+    Color::Black,
+    Color::Black,
+    Color::Gray,
+    Color::White,
+    Color::Gray,
+    Color::LightMagenta,
+    Color::LightGreen,
+    Color::LightYellow,
+    Color::LightCyan,
+    Color::LightRed,
+    Color::DarkGray,
+    Color::Gray,
+];
+
 fn parse_rgb(value: &str) -> Option<[u8; 3]> {
     let hex = value.strip_prefix('#')?;
     Some([
@@ -318,17 +463,20 @@ fn parse_rgb(value: &str) -> Option<[u8; 3]> {
     ])
 }
 
-fn nearest_256(rgb: [u8; 3]) -> u8 {
+fn xterm_rgb(index: u8) -> [u8; 3] {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    if index < 232 {
+        let cube = usize::from(index - 16);
+        [LEVELS[cube / 36], LEVELS[cube / 6 % 6], LEVELS[cube % 6]]
+    } else {
+        [8 + 10 * (index - 232); 3]
+    }
+}
+
+fn nearest_256(rgb: [u8; 3]) -> u8 {
     (16..=255u8)
         .min_by_key(|&index| {
-            let candidate = if index < 232 {
-                let cube = usize::from(index - 16);
-                [LEVELS[cube / 36], LEVELS[cube / 6 % 6], LEVELS[cube % 6]]
-            } else {
-                [8 + 10 * (index - 232); 3]
-            };
-            candidate
+            xterm_rgb(index)
                 .into_iter()
                 .zip(rgb)
                 .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
@@ -405,21 +553,71 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_themes_preserve_readability_on_all_three_surfaces() {
+        fn luminance(rgb: [u8; 3]) -> f64 {
+            let [r, g, b] = rgb.map(|n| {
+                let v = f64::from(n) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        // Classic ANSI slots are terminal-defined. The fixed 256-color
+        // cube and grayscale ramp can be checked against the RGB palettes.
+        for palette in [
+            CONTRAST_DARK,
+            CONTRAST_LIGHT,
+            CONTRAST_DARK_256.map(xterm_rgb),
+            CONTRAST_LIGHT_256.map(xterm_rgb),
+        ] {
+            for background in &palette[..=Role::Raised as usize] {
+                let a = luminance(*background) + 0.05;
+                for foreground in &palette[Role::Text as usize..=Role::Error as usize] {
+                    let b = luminance(*foreground) + 0.05;
+                    assert!(
+                        a.max(b) / a.min(b) >= 7.0,
+                        "{foreground:?} on {background:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn semantic_palettes_keep_shipped_status_distinctions_at_each_depth() {
-        for name in [UiThemeName::Dark, UiThemeName::Light] {
+        for name in UiThemeName::BUILTINS {
             let config = UiConfig {
-                theme: name,
+                theme: name.clone(),
                 ..UiConfig::default()
             };
             for depth in [Depth::Rgb, Depth::Ansi256, Depth::Ansi16] {
                 let palette = Theme::new(&config, depth);
-                let ordinary = palette.color(Role::Text).unwrap();
-                let background = palette.color(Role::Background).unwrap();
-                let status = [Role::Accent, Role::Warning, Role::Error, Role::Info]
-                    .map(|role| palette.color(role).unwrap());
-                assert_ne!(ordinary, background, "{name:?} {depth:?}");
-                assert!(status.iter().all(|color| *color != background));
-                assert_ne!(status[1], status[2], "warning and error collapsed");
+                let status = [
+                    Role::Text,
+                    Role::Accent,
+                    Role::Warning,
+                    Role::Error,
+                    Role::Info,
+                ]
+                .map(|role| palette.color(role).unwrap());
+                for (index, color) in status.iter().enumerate() {
+                    assert!(
+                        !status[..index].contains(color),
+                        "{name:?} {depth:?} {color:?}"
+                    );
+                    for background in [Role::Background, Role::Surface, Role::Raised] {
+                        assert_ne!(
+                            Some(*color),
+                            palette.color(background),
+                            "{name:?} {depth:?} {background:?}"
+                        );
+                    }
+                }
+                let none = Theme::new(&config, Depth::None);
+                assert!(none.colors.iter().chain(&none.tokens).all(Option::is_none));
             }
         }
         let none = Theme::new(&UiConfig::default(), Depth::None);
@@ -435,9 +633,9 @@ mod tests {
 
     #[test]
     fn syntax_roles_inherit_and_can_change_individually_at_every_depth() {
-        for theme in [UiThemeName::Dark, UiThemeName::Light] {
+        for theme in UiThemeName::BUILTINS {
             let config = UiConfig {
-                theme,
+                theme: theme.clone(),
                 ..UiConfig::default()
             };
             for depth in [Depth::Rgb, Depth::Ansi256, Depth::Ansi16] {
@@ -450,7 +648,13 @@ mod tests {
                         continue;
                     }
                     let mut changed = config.clone();
-                    changed.palette.insert(name.into(), "#FFFF00".into());
+                    let value =
+                        if matches!(style.fg, Some(Color::LightYellow | Color::Indexed(226))) {
+                            "#FF00FF"
+                        } else {
+                            "#FFFF00"
+                        };
+                    changed.palette.insert(name.into(), value.into());
                     let override_theme = Theme::new(&changed, depth);
                     assert_ne!(
                         override_theme.code(kind),

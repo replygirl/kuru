@@ -196,6 +196,8 @@ fn finish(terminal: &mut Terminal) -> Result<()> {
 mod mentions;
 #[path = "palette.rs"]
 mod palette;
+#[path = "themes.rs"]
+mod themes;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -> Result<()> {
@@ -276,11 +278,14 @@ async fn queue_reviews_once_for_each_dispatch_even_with_the_same_file_scope() ->
             &mut terminal,
             &["Queued 1", "next write", "remaining draft"],
         )?;
+        themes::preview_ember(&mut terminal)?;
         opening.send(Some("write:first")).unwrap();
         frame(
             &mut terminal,
             &["Permission request", "queued.txt", "Queued 1"],
         )?;
+        ensure!(!terminal.screen().contains("live preview"));
+        ensure!(themes::background(&terminal) == themes::DARK);
         terminal.send(b"\r\x1b[20~\x1bd\x1be1")?;
         let accepted = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
         assert_eq!(std::fs::read_to_string(&file)?, "first");

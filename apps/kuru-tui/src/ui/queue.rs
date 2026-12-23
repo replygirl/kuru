@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use super::{SavedDraft, View, commands::BusyAction, composer};
+use super::{Picker, SavedDraft, View, commands::BusyAction, composer};
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
@@ -126,7 +126,7 @@ impl View {
     /// commands have already refreshed the session, model and review handles.
     pub(super) fn next_queued_input(&mut self) -> Option<String> {
         if self.busy
-            || self.picker.is_some()
+            || self.picker.is_some_and(|picker| picker != Picker::Themes)
             || self.permission_prompt.is_some()
             || self.instruction_prompt.is_some()
             || self.permission_rows.is_some()

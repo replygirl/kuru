@@ -322,8 +322,15 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     };
     let covered = draw_palette(frame, view, area, bottom);
     targets.overlay = Rect::new(area.x, bottom - covered, area.width, covered);
-    if view.picker.is_some() {
-        draw_picker(frame, view, area);
+    if let Some(picker) = view.picker {
+        // Leave the draft, status and provisional response visible so their
+        // colors can be evaluated while previewing, even in a short window.
+        let bounds = if picker == Picker::Themes && rows[1].height >= 11 {
+            rows[1]
+        } else {
+            area
+        };
+        draw_picker(frame, view, bounds);
     }
     let overlay = Rect::new(
         area.x.saturating_add(1),
@@ -2023,6 +2030,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Some(Picker::Models) => ("Models", BLUE),
         Some(Picker::Efforts) => ("Efforts", AMBER),
         Some(Picker::Modes) => ("Modes", LILAC),
+        Some(Picker::Themes) => ("Themes · live preview", MINT),
         Some(Picker::SessionBoundaries) => (
             if view.session_boundaries_next.is_some() {
                 "Settled boundaries · ↵ name fork · PageDown older"
@@ -2077,6 +2085,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 Some(Picker::Models) => label == &view.model,
                 Some(Picker::Efforts) => label == &view.effort,
                 Some(Picker::Modes) => label == &view.mode,
+                Some(Picker::Themes) => label == view.presentation.theme.as_str(),
                 Some(Picker::SessionBoundaries) => false,
                 Some(Picker::Sessions) => label.starts_with(&view.session),
                 None => false,
@@ -2177,7 +2186,9 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             );
         }
     }
-    let guide = if view.picker == Some(Picker::Sessions) {
+    let guide = if view.picker == Some(Picker::Themes) && rows[2].width >= 42 {
+        " ↑↓ preview · ↵ apply for run · Esc back"
+    } else if view.picker == Some(Picker::Sessions) {
         if rows[2].width >= 53 {
             " Del remove · Ctrl+R restore · Ctrl+L rename · Esc back"
         } else {

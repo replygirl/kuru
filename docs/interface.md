@@ -85,8 +85,15 @@ is separate from paste acceptance.
 Pickers filter by typing or paste, mark the current value and scroll the selection
 into view. The framework picker previews geometry before committing a change;
 previews of other modes show their built-in members and are labeled as previews.
-No-match results remain editable. Settings cannot change halfway through active
-work; the status line explains that constraint without losing the draft.
+No-match results remain editable. Model, effort and framework pickers need
+an idle terminal.
+
+F1 or `/theme` previews the highlighted palette across the whole screen.
+Enter keeps it for this run and Escape restores the previous colors. Use
+`/theme NAME` to apply a choice directly. This works during a turn and
+keeps the draft, caret, paste chips and queue intact. A new review closes
+the preview. See [terminal presentation](configuration.md#terminal-presentation)
+for user files, automatic background detection and limited-color fallbacks.
 
 During a turn, compaction or dream, Enter or F9 moves the draft into a
 numbered queue above the model controls. Alt+J and Alt+K select the next
@@ -97,11 +104,11 @@ newlines needed to restore them. Review prompts take priority over queue keys.
 
 A successful result, including a limited answer, starts the next entry.
 Each goes through the usual history, command, instruction and permission
-checks. Local help, status, configuration, roster and cost views, `/copy`
-and `/quit` run immediately. Picker and session commands leave the draft in
+checks. Local help, status, configuration, roster and cost views, `/copy`,
+`/theme` and `/quit` run immediately. Other picker and session commands leave the draft in
 place with an explanation. Other commands wait, so a queued model,
 effort or mode change applies to later turns. Cancellation, failure, a
-session change or a picker opening returns messages ahead of the draft
+session change or a session picker opening returns messages ahead of the draft
 and lists withdrawn commands separately. Quitting reports how many entries
 were unsent. The queue disappears on exit or a crash.
 

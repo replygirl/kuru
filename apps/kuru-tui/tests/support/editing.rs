@@ -60,7 +60,11 @@ fn marked(terminal: &Terminal) -> String {
         .collect()
 }
 
-fn submit_exact(terminal: &mut Terminal, provider: &Provider, expected: &str) -> Result<()> {
+pub(super) fn submit_exact(
+    terminal: &mut Terminal,
+    provider: &Provider,
+    expected: &str,
+) -> Result<()> {
     let start = provider.requests.lock().unwrap().len();
     terminal.send(b"\r")?;
     terminal.wait_composer_frame(&["COMPOSER_FINAL", "1 turns", "↵ send"], READY_TIMEOUT)?;

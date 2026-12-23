@@ -28,6 +28,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Ctrl+O while idle | Edit the whole draft in your external editor and return without submitting |
 | Up at the first row while idle | Browse submitted prompts, with this session first |
 | Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
+| F1 or `/theme [NAME]` | Preview themes or apply a named palette for this run |
 | F2 / F3 / F4 | Select model / effort / framework |
 | F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
 | 1 / 2 / 3 / 4 (or Alt+1–4) | Answer a tool prompt: once / session / always / deny |
@@ -102,11 +103,11 @@ controls. Taking back a message puts it before your draft. Take back a command
 only into an empty draft. Submitting the edit adds it at the end. The queue
 and draft share 128 KiB. Wait for any review prompt to clear before queueing.
 
-`/help`, `/status`, `/config`, `/parts`, `/cost` and `/quit` run immediately.
-Session changes and pickers must wait until idle. Other commands join the
+`/help`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+Session changes and other pickers must wait until idle. Other commands join the
 queue. Each result, even a limited answer, starts the next entry with its
 own permission checks. Cancellation, failure, switching sessions or opening
-a picker restores queued messages above your draft and lists withdrawn
+a session picker restores queued messages above your draft and lists withdrawn
 commands. Quitting drops waiting entries and reports how many were unsent.
 
 Start a draft with `/` to see commands, usage and descriptions. Matching ignores
@@ -301,6 +302,12 @@ Motion stays on by default.
 `KURU_REDUCED_MOTION=1 kuru` is an accessibility startup override that makes
 ornament static. The actual operation timer still updates. No special icon font
 is required.
+
+F1 opens a live theme preview. Use Up or Down, then Enter to apply or
+Escape to go back. This keeps your draft intact and works during a turn.
+`/theme ember` applies a named palette for this run. See
+[terminal presentation](configuration.md#terminal-presentation) to
+choose a default, make your own theme or match your terminal background.
 
 F2, F3 and F4 display the current value beside its shortcut in the composer.
 Pickers accept typed or pasted filters and keep your unsent draft. F4 previews

@@ -32,6 +32,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>F7</kbd>                                                                | Expand or collapse the selected tool card                                       |
 | <kbd>F8</kbd>                                                                | Stop the selected running parallel read and let the rest of the turn continue   |
 | <kbd>Shift</kbd>+<kbd>F7</kbd>                                               | Reveal retained output or read the next checked diff page                       |
+| <kbd>F1</kbd>                                                                | Preview themes, including while work continues                                  |
 | <kbd>F2</kbd>                                                                | Choose a model                                                                  |
 | <kbd>F3</kbd>                                                                | Choose reasoning effort                                                         |
 | <kbd>F4</kbd>                                                                | Choose a framework                                                              |
@@ -149,15 +150,15 @@ Taking back a message puts it ahead of existing text. A command needs an
 empty composer. Submit an edit again to place it last. Queue controls
 pause while an instruction or permission prompt awaits an answer.
 
-- `/help`, `/status`, `/config`, `/copy`, `/parts`, `/cost` and `/quit` run immediately.
+- `/help`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
-- Session commands and pickers are refused while busy. The draft stays editable.
+- Session commands and other pickers are refused while busy. The draft stays editable.
 - Other commands and custom prompts wait alongside messages. A queued
   `/model`, `/mode` or `/effort` with a value affects only the entries after it.
 
 After each result, including a limited answer, Kuru submits the next entry
 with its own permission and instruction checks. Cancellation, failure,
-switching sessions or opening a picker puts waiting messages back in order
+switching sessions or opening a session picker puts waiting messages back in order
 before the current draft and lists withdrawn commands separately. The queue
 is temporary. Quitting reports the unsent count and drops those entries.
 
@@ -242,6 +243,14 @@ the session and select the saved text.
 | `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
 | `/quit`                                      | End the session                                                                                                  |
 | `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                   |
+| `/theme [NAME]`                              | Preview colors or apply a named palette for this run                                                             |
+
+Use <kbd>F1</kbd> or `/theme` to preview the highlighted colors. Type to filter,
+press <kbd>Enter</kbd> to apply or <kbd>Escape</kbd> to restore your colors.
+`/theme high-contrast-light` applies one choice immediately. The picker
+keeps your draft and queue intact. A review prompt closes the preview.
+See [terminal presentation](./configuration#terminal-presentation) for the
+built-in choices, user files and automatic background matching.
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 

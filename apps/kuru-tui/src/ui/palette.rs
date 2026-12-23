@@ -58,6 +58,7 @@ impl View {
         use CommandId::*;
         match super::commands::parse(name).map(|c| c.id) {
             Some(Mode) => self.picker_choices(Picker::Modes),
+            Some(Theme) => self.picker_choices(Picker::Themes),
             Some(Model) => self.picker_choices(Picker::Models),
             Some(Effort) => self.picker_choices(Picker::Efforts),
             Some(Focus | Notes | Memory | Compact) => {

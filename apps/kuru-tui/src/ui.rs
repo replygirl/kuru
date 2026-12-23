@@ -54,6 +54,7 @@ use crate::{
 };
 
 mod ansi16;
+mod background;
 mod composer;
 mod edit;
 mod external_editor;
@@ -109,6 +110,7 @@ use history::Recall;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Picker {
+    Themes,
     Models,
     Efforts,
     Modes,
@@ -352,6 +354,8 @@ pub struct View {
     pub frame: u64,
     pub motion: bool,
     theme: Theme,
+    presentation: UiConfig,
+    light_background: bool,
     hyperlinks: bool,
     pub part_activity: BTreeMap<String, String>,
     pub relationships: Vec<Relationship>,
@@ -465,6 +469,8 @@ impl View {
             frame: 0,
             motion,
             theme: Theme::new(&UiConfig::default(), ColorDepth::Rgb),
+            presentation: UiConfig::default(),
+            light_background: false,
             hyperlinks: false,
             part_activity: BTreeMap::new(),
             relationships: runtime.relationships,
@@ -683,6 +689,7 @@ impl View {
 
     fn picker_choices(&self, picker: Picker) -> Vec<String> {
         match picker {
+            Picker::Themes => self.presentation.theme_names().map(str::to_owned).collect(),
             Picker::Models => self.models.iter().map(|m| m.id.clone()).collect(),
             Picker::Efforts => {
                 let mut efforts = vec!["default".to_owned()];
@@ -719,12 +726,14 @@ impl View {
     }
 
     fn open_picker(&mut self, picker: Picker) {
-        if self.busy {
+        self.dismiss_theme_preview();
+        if self.busy && picker != Picker::Themes {
             self.notify("Finish or cancel the current turn to change settings.");
             return;
         }
         self.query.clear();
         let current = match picker {
+            Picker::Themes => self.presentation.theme.as_str(),
             Picker::Models => &self.model,
             Picker::Efforts => &self.effort,
             Picker::Modes => &self.mode,
@@ -1175,7 +1184,7 @@ impl View {
             }
             return None;
         }
-        if self.picker.is_some() {
+        if let Some(picker) = self.picker {
             let len = self.options().len();
             match key.code {
                 KeyCode::Esc => {
@@ -1193,6 +1202,11 @@ impl View {
                     let value = self.options().get(self.selected).cloned();
                     value.as_ref()?;
                     let command = match self.picker.take() {
+                        Some(Picker::Themes) => {
+                            self.query.clear();
+                            self.theme_command(value.as_deref()?);
+                            return None;
+                        }
                         Some(Picker::Models) => "/model",
                         Some(Picker::Efforts) => "/effort",
                         Some(Picker::Modes) => "/mode",
@@ -1312,6 +1326,9 @@ impl View {
                 }
                 _ => {}
             }
+            if picker == Picker::Themes {
+                self.refresh_theme();
+            }
             return None;
         }
         if key.code == KeyCode::Esc
@@ -1347,6 +1364,20 @@ impl View {
                 }
                 _ => {}
             }
+        }
+        // Preview takes over temporarily without dismissing command or
+        // path suggestions underneath it. Other modal input retains priority.
+        if key.code == KeyCode::F(1)
+            && key.kind == KeyEventKind::Press
+            && key.modifiers.is_empty()
+            && self.permission_prompt.is_none()
+            && self.saved_input.is_none()
+            && self.recall.is_none()
+            && self.transcript_search.is_none()
+            && !self.transcript_navigation.selection.keyboard
+        {
+            self.theme_command("");
+            return None;
         }
         if self.naming_fork.is_none()
             && !self.transcript_navigation.selection.keyboard
@@ -1540,8 +1571,6 @@ impl View {
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.command_completion = None;
-        self.mentions = None;
         if self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
@@ -1556,7 +1585,12 @@ impl View {
                 self.query.push(c);
             }
             self.selected = 0;
+            if self.picker == Some(Picker::Themes) {
+                self.refresh_theme();
+            }
         } else {
+            self.command_completion = None;
+            self.mentions = None;
             if self.recall.as_ref().is_some_and(Recall::searching) {
                 self.notify("Leave prompt search before pasting");
                 return;
@@ -2175,17 +2209,26 @@ pub struct TerminalSession {
     title: terminal_integration::SavedTitle,
     #[cfg(windows)]
     console: kuru_platform::windows::console::ConsoleModeGuard,
+    #[cfg(windows)]
+    background: Option<[u8; 3]>,
 }
 
 impl TerminalSession {
     pub fn enter(output: &mut impl io::Write) -> Result<Self> {
         // The guard precedes raw mode and every escape write: even partial
         // initialization must restore the caller's original native state.
+        #[cfg(windows)]
+        let console = kuru_platform::windows::console::ConsoleModeGuard::capture()?;
         let mut guard = Self {
             restored: false,
             title: terminal_integration::SavedTitle::default(),
             #[cfg(windows)]
-            console: kuru_platform::windows::console::ConsoleModeGuard::capture()?,
+            // The alternate buffer and our first frame can both replace
+            // the original attributes. Keep the caller's colors for F1 too.
+            background: (ColorDepth::from_environment() != ColorDepth::None)
+                .then(|| console.background_rgb().ok()).flatten(),
+            #[cfg(windows)]
+            console,
         };
         guard.activate(output)?;
         Ok(guard)
@@ -3050,8 +3093,10 @@ where
     let initial = project_initial_view(&harness).await?;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
+    let mut background = background::Probe::default();
     view.config_projection = config_projection;
-    view.theme = Theme::new(&harness.config.ui, terminal_signals.color_depth);
+    view.presentation = harness.config.ui.clone();
+    view.theme = Theme::new(&view.presentation, terminal_signals.color_depth);
     view.hyperlinks = terminal_signals.hyperlinks;
     let permission_service = harness.permission_service();
     refresh_permission_state(&permission_service, &mut view)?;
@@ -3180,7 +3225,7 @@ where
                     .draw(|frame| render::draw_with_targets(frame, &view, &mut targets))
                     .map_err(|error| anyhow::anyhow!("terminal draw: {error}"))?;
                 view.targets = targets;
-                dirty = false;
+                dirty = background.after_frame(&mut io::stdout(), terminal_signals.session.as_deref(), &mut view)?;
                 if preview_paint.pending {
                     preview_paint.painted(TokioInstant::now());
                 }
@@ -3189,6 +3234,9 @@ where
                     // only after it completed and before input is admitted.
                     notice.record().await?;
                 }
+                // A captured native console answer can be ready immediately.
+                // Paint it even if animation and all input sources are idle.
+                if dirty { continue; }
             }
 
             // After settlement, the next queued entry precedes any fresh
@@ -3224,6 +3272,7 @@ where
             let wake = match wake {
                 LoopWake::Approval(Some(request)) => {
                     if view.busy && pending_approval.is_none() {
+                        view.dismiss_theme_preview();
                         view.permission_prompt = Some(PermissionPrompt {
                             display: request.display.clone(),
                             whole_tool: request.scope.target().is_none(),
@@ -3240,6 +3289,7 @@ where
                 }
                 LoopWake::Instruction(Some(request)) => {
                     if view.busy && pending_instruction.is_none() {
+                        view.dismiss_theme_preview();
                         view.instruction_prompt = Some(InstructionPrompt {
                             display: request.display.clone(),
                             persistent_allowed: request.persistent_allowed,
@@ -3352,7 +3402,7 @@ where
                         continue;
                     }
                     let released = view.mouse_released;
-                    let (redraw, command) = view.terminal_event(event);
+                    let (redraw, command) = background.input(&mut view, event);
                     view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
                     if released != view.mouse_released && let Some(session) = terminal_signals.session.as_deref() {
                         session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
@@ -3607,6 +3657,8 @@ where
                             .map(|()| DispatchOutcome::Command(String::new()));
                         let _ = tx.send((generation, result)).await;
                     }));
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Theme) {
+                    view.theme_command(request.args);
                 } else if command_id == Some(CommandId::Copy) {
                     if no_args {
                         view.request_copy(&mut io::stdout(), terminal_signals.clipboard);
@@ -3873,6 +3925,7 @@ async fn dispatch_controlled_inner(
     }
     let args = registered.map_or("", |request| request.args);
     let feedback = match registered.map(|request| request.id) {
+        Some(CommandId::Theme) => anyhow::bail!("/theme requires an interactive terminal"),
         Some(CommandId::Copy) => anyhow::bail!("/copy requires an interactive terminal"),
         Some(CommandId::Config) => anyhow::bail!("/config is a local read-only TUI command"),
         Some(CommandId::Parts) => serde_json::to_string_pretty(&harness.topology)?,
@@ -5875,6 +5928,102 @@ mod tests {
     }
 
     #[test]
+    fn theme_preview_leaves_underlying_command_and_path_choices_alone() {
+        let mut view = fixture();
+        view.paste("/the");
+        assert!(view.palette().is_some());
+        view.key(key(KeyCode::F(1)));
+        view.paste("light");
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Esc));
+        assert!(view.palette().is_some());
+        view.key(key(KeyCode::Tab));
+        assert_eq!(view.input, "/theme");
+        view = fixture();
+        view.key(key(KeyCode::Char('@')));
+        assert!(view.mentions.is_some());
+        view.key(key(KeyCode::F(1)));
+        view.paste("ember");
+        view.key(key(KeyCode::Enter));
+        assert!(view.mentions.is_some());
+        assert_eq!(view.input, "@");
+    }
+
+    #[test]
+    fn theme_preview_preserves_work_selection_and_queued_dispatch() {
+        let mut view = fixture();
+        for command in ["/theme", "/theme high-contrast-light"] {
+            assert_eq!(
+                view.command_registry.while_busy(command),
+                commands::BusyAction::Now
+            );
+        }
+        view.begin_operation();
+        view.active_operation_id = Some("active".into());
+        view.insert("next");
+        assert_eq!(view.submit_input(), None);
+        view.paste("1\n2\n3\n4");
+        view.insert("draft");
+        view.key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        let original = view.paste_chips.project(&view.input, view.cursor);
+        let selected = view.draft_selection().unwrap();
+        let before = view.theme.color(theme::Role::Background);
+        let opened = view.operation_start;
+        view.key(key(KeyCode::F(1)));
+        assert_eq!(view.picker, Some(Picker::Themes));
+        view.key(key(KeyCode::Down));
+        assert_ne!(view.theme.color(theme::Role::Background), before);
+        assert_eq!(view.presentation.theme.as_str(), "dark");
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.theme.color(theme::Role::Background), before);
+        view.theme_command("");
+        view.paste("contrast-light");
+        assert_eq!(view.options(), ["high-contrast-light"]);
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.presentation.theme.as_str(), "high-contrast-light");
+        view.theme_command("unknown-theme");
+        assert!(view.notice.as_ref().unwrap().contains("unknown-theme"));
+        assert_eq!(view.presentation.theme.as_str(), "high-contrast-light");
+        assert_eq!(view.operation_start, opened);
+        assert_eq!(view.active_operation_id.as_deref(), Some("active"));
+        assert_eq!(view.draft_selection(), Some(selected));
+        assert_eq!(view.paste_chips.project(&view.input, view.cursor), original);
+        view.theme_command("");
+        view.key(key(KeyCode::Up));
+        assert_eq!(view.next_queued_input(), None);
+        view.busy = false;
+        assert_eq!(view.next_queued_input().as_deref(), Some("next"));
+        assert_eq!(view.picker, Some(Picker::Themes));
+        view.dismiss_theme_preview();
+        assert!(view.picker.is_none());
+        assert_eq!(
+            view.theme.color(theme::Role::Background),
+            Some(ratatui::style::Color::Rgb(255, 255, 255))
+        );
+        assert_eq!(view.paste_chips.project(&view.input, view.cursor), original);
+        view.presentation = UiConfig::default();
+        view.theme_command("auto");
+        assert!(view.theme.automatic);
+        view.theme = Theme::new(&view.presentation, ColorDepth::None);
+        assert!(!view.theme.automatic);
+    }
+
+    fn theme_cases() -> impl Iterator<Item = (kuru_core::UiThemeName, ColorDepth)> {
+        kuru_core::UiThemeName::BUILTINS
+            .into_iter()
+            .flat_map(|name| {
+                [
+                    ColorDepth::Rgb,
+                    ColorDepth::Ansi256,
+                    ColorDepth::Ansi16,
+                    ColorDepth::None,
+                ]
+                .into_iter()
+                .map(move |depth| (name.clone(), depth))
+            })
+    }
+
+    #[test]
     fn theme_palettes_preserve_error_card_and_scene_text_at_practical_widths() {
         let mut view = fixture();
         view.motion = false;
@@ -5890,16 +6039,10 @@ mod tests {
             view.show_scene = scene;
             for width in [80, 120] {
                 let mut baseline = None;
-                for (name, depth) in [
-                    (kuru_core::UiThemeName::Dark, ColorDepth::Rgb),
-                    (kuru_core::UiThemeName::Light, ColorDepth::Rgb),
-                    (kuru_core::UiThemeName::Dark, ColorDepth::Ansi256),
-                    (kuru_core::UiThemeName::Light, ColorDepth::Ansi16),
-                    (kuru_core::UiThemeName::Dark, ColorDepth::None),
-                ] {
+                for (name, depth) in theme_cases() {
                     view.theme = Theme::new(
                         &UiConfig {
-                            theme: name,
+                            theme: name.clone(),
                             ..UiConfig::default()
                         },
                         depth,
@@ -5963,16 +6106,10 @@ mod tests {
 
         for width in [80, 120] {
             let mut baseline = None;
-            for (name, depth) in [
-                (kuru_core::UiThemeName::Dark, ColorDepth::Rgb),
-                (kuru_core::UiThemeName::Light, ColorDepth::Rgb),
-                (kuru_core::UiThemeName::Dark, ColorDepth::Ansi256),
-                (kuru_core::UiThemeName::Light, ColorDepth::Ansi16),
-                (kuru_core::UiThemeName::Dark, ColorDepth::None),
-            ] {
+            for (name, depth) in theme_cases() {
                 view.theme = Theme::new(
                     &UiConfig {
-                        theme: name,
+                        theme: name.clone(),
                         ..UiConfig::default()
                     },
                     depth,
