@@ -248,6 +248,12 @@ will try again on a later start." when the stage is receipted, otherwise the
 not-retried notice quoted below. A service started on behalf of a command has no
 terminal and reports none.
 
+The client and owner each report their own private protocol version. If Kuru
+reports an incompatible memory service after an upgrade, finish the other
+project sessions with the matching executable and let the previous owner
+exit, then reopen the project. This check takes place before a session claim.
+It requires no edits to project data, service records or locks.
+
 Writable runtime commands attach to the private project memory service with
 independent session driver claims. Attachments do not own the service process
 and an inspection handle cannot stop it. A client can leave without affecting
