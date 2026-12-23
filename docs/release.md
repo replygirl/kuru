@@ -484,6 +484,10 @@ gets no new "protocol is incompatible" refusal.
 - An updated client that spawns a pre-token executable (a downgrade under a
   running client) passes the tenth service argument, which the old owner rejects;
   the client reports that the memory service exited before readiness.
+- A starter from before the lifetime pipe can still launch an updated owner.
+  The owner uses its startup silence check if the starter disappears before
+  attaching. A downgrade while the starter runs can leave an older executable
+  that rejects the new internal `--watch-starter` argument before readiness.
 - The owner's open activity record is format 2 only, carrying its progress
   count and, on a failing open, the failing mark and reason; neither version
   reads the other's format. A client from before the progress-bounded readiness

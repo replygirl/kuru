@@ -65,10 +65,28 @@ pub(crate) fn spawn_lock() -> MutexGuard<'static, ()> {
 /// give a parent group owner authority to terminate the independent service.
 /// Standard input/output are null, and stderr is null or a caller-owned file.
 /// No child waiting or caller callback runs under the spawn lock.
-pub fn spawn_independent(mut command: Command, stderr: Option<std::fs::File>) -> io::Result<Child> {
+pub fn spawn_independent(command: Command, stderr: Option<std::fs::File>) -> io::Result<Child> {
+    spawn_service(command, Stdio::null(), stderr)
+}
+
+/// As [`spawn_independent`], with a private lifetime pipe on standard input.
+/// The caller closes the child's stdin writer independently of waiting for
+/// the child. Unrelated owned children cannot inherit the writer.
+pub fn spawn_independent_with_stdin(
+    command: Command,
+    stderr: Option<std::fs::File>,
+) -> io::Result<Child> {
+    spawn_service(command, Stdio::piped(), stderr)
+}
+
+fn spawn_service(
+    mut command: Command,
+    stdin: Stdio,
+    stderr: Option<std::fs::File>,
+) -> io::Result<Child> {
     let spawning = spawn_lock();
     command.process_group(0);
-    command.stdin(Stdio::null());
+    command.stdin(stdin);
     command.stdout(Stdio::null());
     command.stderr(stderr.map_or_else(Stdio::null, Stdio::from));
     let child = command.spawn();
@@ -2909,6 +2927,28 @@ mod tests {
         assert!(second.unwrap().success());
         assert_eq!(first_event, Ok(Ok(Second::Blocked)));
         assert_eq!(eof.unwrap(), 0);
+    }
+
+    #[test]
+    fn independent_starter_pipe_closes_while_an_unrelated_child_lives() {
+        let mut owner = spawn_independent_with_stdin(Command::new("/bin/cat"), None).unwrap();
+        let mut other = spawn_piped(Command::new("/bin/cat")).unwrap();
+        assert!(owner.try_wait().unwrap().is_none());
+        drop(owner.stdin.take().unwrap());
+        let (exit, observed) = std::sync::mpsc::channel();
+        let reaper = thread::spawn(move || {
+            let _ = exit.send(owner.wait());
+        });
+        // A leaked writer would keep the first cat waiting until this
+        // separately launched child exited. Always close and reap both.
+        let status = observed.recv_timeout(Duration::from_secs(5));
+        let still_live = other.try_wait();
+        drop(other.stdin.take());
+        let other_status = other.wait();
+        reaper.join().unwrap();
+        assert!(status.unwrap().unwrap().success());
+        assert!(still_live.unwrap().is_none());
+        assert!(other_status.unwrap().success());
     }
 
     #[test]
