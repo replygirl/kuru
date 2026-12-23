@@ -37,9 +37,11 @@ elif changed Cargo.toml Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml'; 
     dependency_owners=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" --cargo)
     if [[ -z $dependency_owners ]]; then shared=true; fi
 fi
+reach=
 consumers=
 if ! "$shared"; then
-    consumers=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" | cut -d' ' -f1 | sort -u)
+    reach=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head")
+    consumers=$(cut -d' ' -f1 <<< "$reach" | sort -u)
 fi
 for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     project=${manifest%/Cargo.toml}
@@ -66,16 +68,40 @@ if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed '
 fi
 printf 'hosts=%s\n' "$hosts"
 printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
-# Eight full suites exceeded one Windows job. Distribute the selected
-# owners round-robin, with one worker even for a static-only change.
-workers=$(( (${#tests[@]} + 3) / 4 ))
+# The cross-crate walk already counts links to individual tests. A
+# selection of 200 names can occupy 15-25 minutes on its own on Windows.
+# Provision a separate worker for that package, even when there are only
+# two or three owners. This estimate never changes which tests execute.
+small=()
+large=()
+for ((i=0; i<${#tests[@]}; i++)); do
+    task=${tests[i]}
+    project=${task#//}
+    project=${project%:test}
+    if "$shared" || grep -Fxq "$project" <<< "$dependency_owners"; then
+        # Full Cargo fallback. Estimate using the proposed tree's test
+        # declarations, including platform-specific ones.
+        status=0
+        count=$(git grep -h -E '^[[:space:]]*#\[(tokio::)?test(\(|\])' "$head" -- "$project/*.rs" | wc -l) || status=$?
+        if ((status > 1)); then exit "$status"; fi
+    else
+        count=$(awk -v p="$project" '$1 == p { n++ } END { print n+0 }' <<< "$reach")
+    fi
+    if ((count >= 200)); then large+=("$task"); else small+=("$task"); fi
+done
+groups=$(( (${#small[@]} + 3) / 4 ))
+workers=$(( groups + ${#large[@]} ))
 if ((workers == 0)); then workers=1; fi
 printf 'batches=['
 for ((i=0; i<workers; i++)); do
     batch=()
-    for ((j=i; j<${#tests[@]}; j+=workers)); do
-        batch+=("${tests[j]}")
-    done
+    if ((i < groups)); then
+        for ((j=i; j<${#small[@]}; j+=groups)); do
+            batch+=("${small[j]}")
+        done
+    elif ((i - groups < ${#large[@]})); then
+        batch+=("${large[i-groups]}")
+    fi
     if ((i)); then printf ','; fi
     # Only the validated task addresses above enter this string.
     printf '{"id":%d,"tests":"%s"}' "$((i+1))" "${batch[*]-}"

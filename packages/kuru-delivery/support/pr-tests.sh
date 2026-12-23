@@ -54,7 +54,9 @@ filters=()
 bytes=0
 run_batch() {
     printf 'Testing %s with filters %s\n' "$project" "${filters[*]}"
-    mise run "$task" -- -- "${filters[@]}" 2>&1 | tee -a "$output"
+    # The loop's stdin holds the remaining filters. A child that reads
+    # piped input must see EOF and cannot consume a later batch.
+    mise run "$task" -- -- "${filters[@]}" </dev/null 2>&1 | tee -a "$output"
 }
 while IFS= read -r name; do
     if (( bytes + ${#name} > limit )); then
