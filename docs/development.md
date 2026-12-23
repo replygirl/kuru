@@ -83,6 +83,16 @@ selector follows its callers. A top-level-only edit ignores receiver
 calls like `items.contains(x)`. Indented declarations may also have
 qualified callers. Ambiguous names can still stop an indirect trace.
 
+A derived CLI parser can inspect a complete command tree without naming
+each subcommand. The selector follows a changed Rust type through named
+fields of structs and enum variants to calls such as `Cli::command()` or
+`Cli::try_parse_from(...)`. It follows generic arguments like `Option<T>`
+on the same line as the field. An ordinary reference to the enclosing type
+alone does not count as a command-tree read. Aliases, generated fields,
+tuple variants and multiline type paths can escape detection. The extra
+links can only widen an existing local filter. An empty local filter still
+runs the whole package.
+
 For CLI subprocess tests, the selector can connect a library call inside
 a match arm such as `FileCommand::ReadBack` to a test or helper using
 `.args(["file", "read-back"])`. This checks the literal leading pair on

@@ -89,6 +89,29 @@ function callback(rest,    id) {
     sub(/[^A-Za-z0-9_].*/, "", id)
     reference(id, 0)
 }
+# Derives can observe an entire struct or enum through a single reference
+# to its outer type. Follow types in named fields, including generic arguments.
+function field_types(line,    id, child) {
+    if (match(line, /^(pub(\([^)]*\))? +)?(enum|struct) +[A-Za-z_][A-Za-z0-9_]*.*[{] *$/)) {
+        sub(/^(pub(\([^)]*\))? +)?(enum|struct) +/, "", line)
+        sub(/[^A-Za-z0-9_].*/, "", line)
+        container = owner SUBSEP line
+    } else if (line ~ /^[^ ]/) {
+        container = ""
+    } else if (container && sub(/^ +(pub(\([^)]*\))? +)?[a-z_][A-Za-z0-9_]* *: +/, "", line)) {
+        sub(/\/\/.*/, "", line)
+        while (match(line, /[A-Za-z_][A-Za-z0-9_]*/)) {
+            id = substr(line, RSTART, RLENGTH)
+            line = substr(line, RSTART + RLENGTH)
+            if (id !~ /^[A-Z]/) continue
+            child = owner SUBSEP id
+            # Keep containment separate from ordinary calls. A function
+            # reading an unrelated field does not inspect this type's tree.
+            member[child] = 1
+            edge("~" child, "~" container, 0)
+        }
+    }
+}
 function scan(line, edited,    id, token, rest, receiver) {
     if (line ~ /^ *#\[(tokio::)?test(\(|\])/) {
         reset_scope()
@@ -149,6 +172,8 @@ function scan(line, edited,    id, token, rest, receiver) {
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
             reference(token, receiver)
+            if (rest ~ /^::(command|command_for_update|try_parse_from|parse_from) *[(]/)
+                edge("~" owner SUBSEP token, name, 0)
             if (receiver && token ~ /^(map|filter_map|flat_map|map_err|filter|find|find_map|any|all|and_then|or_else|for_each|position|take_while|skip_while)$/)
                 callback(rest)
         }
@@ -160,6 +185,7 @@ function scan(line, edited,    id, token, rest, receiver) {
                  (line ~ /fn .*{.*} *$/))) reset_scope()
 }
 FNR == 1 {
+    container = ""
     reset_scope()
     removed = 0
     n = split(FILENAME, path, "/")
@@ -179,6 +205,7 @@ manifest {
     next
 }
 !diff {
+    if (container || !name) field_types($0)
     scan($0, 0)
     next
 }
@@ -199,9 +226,8 @@ manifest {
     next
 }
 /^[+ ]/ { scan(substr($0, 2), substr($0, 1, 1) == "+") }
-END {
-    if (!workspace) for (old in previous) if (!(old in tests)) exit
-    for (head = 1; head <= tail; ++head) {
+function walk(head,    symbol, pair, count, j, refs, crates, imported) {
+    for (; head <= tail; ++head) {
         symbol = queue[head]
         split(symbol, pair, SUBSEP)
         if (symbol in tests) {
@@ -226,9 +252,20 @@ END {
             count = split(users[pair[1]], crates, " ")
             for (j = 1; j <= count; ++j) {
                 imported = crates[j] SUBSEP pair[2]
-                if (imported in callers) mark(imported)
+                if (imported in callers || imported in member) mark(imported)
             }
         }
+    }
+}
+END {
+    if (!workspace) for (old in previous) if (!(old in tests)) exit
+    walk(1)
+    # An empty local result requests the whole package. Only widen a filter
+    # after the ordinary caller walk actually found a test.
+    if (filtered || workspace) {
+        first = tail + 1
+        for (child in member) if (child in affected) mark("~" child)
+        walk(first)
     }
     # Only add wire assertions. Keep an empty local selection empty so
     # pr-tests still runs the full owner when ordinary tracing failed.
