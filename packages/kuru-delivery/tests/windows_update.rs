@@ -20,10 +20,9 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// These fixtures drive the trusted helper's handoff, whose longest product
-/// path is the updating parent's serial waits on it, including the 120 s
-/// verify-and-copy publication: each pipe, checkpoint, exit and close here
-/// waits for its event within that series (`launch_budget.rs`).
+/// Use the previous-release launch backstop for fixture pipes, checkpoints,
+/// exits and closes. The current product renews its publication silence
+/// interval as verified copy work advances.
 const TIMEOUT: Duration = launch_budget::update_handoff();
 
 #[path = "support/launch_budget.rs"]

@@ -53,6 +53,8 @@ pub mod unix_source;
 pub mod unix_update;
 #[cfg(windows)]
 pub mod update;
+#[cfg(any(windows, all(test, feature = "tooling")))]
+mod update_channel;
 // The Windows handoff's waits; public only to the maintainer fixtures that
 // bound a previous updater's launch by them.
 #[cfg(feature = "tooling")]
