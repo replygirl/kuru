@@ -2132,6 +2132,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     notice,
                     registry,
                     Some(config_projection),
+                    Some(retained_data.clone()),
                     exit_sender,
                 )
                 .await;

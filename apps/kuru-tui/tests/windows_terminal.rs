@@ -338,6 +338,88 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_external_editor_releases_and_reclaims_the_console() -> Result<()> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let _serial = SERIAL.lock().await;
+    let sandbox = Sandbox::warmed().await?;
+    let fixture = std::path::Path::new(env!("CARGO_BIN_EXE_kuru-terminal-windows-fixture"));
+    let visual = format!(r#""{}" "two words""#, fixture.display());
+    let sequence = sandbox.root.join("editor-sequence");
+    std::fs::write(&sequence, "")?;
+    let mut terminal = sandbox.start(
+        "editor",
+        "app",
+        &[],
+        true,
+        "demo",
+        &[
+            (
+                "KURU_TEST_EDITOR",
+                sequence.to_str().context("fixture path")?,
+            ),
+            ("VISUAL", &visual),
+            ("EDITOR", "no-such-editor.exe"),
+        ],
+    )?;
+    terminal.frame_text(&["↵ send"], sandbox.startup)?;
+    mouse::toggle_capture(&mut terminal)?;
+    terminal.frame_text(&["Mouse released"], READY)?;
+    let released = terminal.input_mode()?;
+    terminal.send(b"original")?;
+    terminal.composer("original")?;
+    // The restored main screen may show earlier editor launches.
+    for (marker, action) in [
+        ("x", b"fail\r".as_slice()),
+        ("xx", b"\x03"),
+        ("xxx", b"write\r"),
+    ] {
+        terminal.committed_key(KeyCode::Char('o'), KeyModifiers::CONTROL)?;
+        terminal.text(&[&format!("EDITOR_READY_{marker}")], READY)?;
+        terminal.send(action)?;
+        if action.starts_with(b"write") {
+            terminal.text(&["VISUAL · draft updated", "new first", "0 turns"], READY)?;
+            terminal.composer("edited second")?;
+        } else {
+            terminal.text(&["Editor failed or interrupted"], READY)?;
+            terminal.composer("original")?;
+        }
+        ensure!(terminal.input_mode()? == released);
+        for entry in std::fs::read_dir(&sandbox.data)? {
+            ensure!(!entry?.file_name().to_string_lossy().starts_with("draft-"));
+        }
+    }
+    terminal.send(b" OK")?;
+    terminal.composer("edited second OK")?;
+    terminal.send(b"\x03")?;
+    assert_eq!(terminal.finish(EXIT)?["status"], 0);
+
+    // Put a verified private fixture image at the default executable name.
+    // Native CI should never open an actual GUI on its service desktop.
+    let bin = sandbox.root.join("editor-bin");
+    let copy =
+        kuru_delivery::signing::prepare(fixture, kuru_delivery::archive::host_target()?, &bin)?;
+    std::fs::rename(copy, bin.join("notepad.exe"))?;
+    let path = format!("{};{}", bin.display(), sandbox.environment["PATH"]);
+    let mut fallback = sandbox.start(
+        "default-editor",
+        "app",
+        &[],
+        true,
+        "demo",
+        &[("KURU_TEST_EDITOR", "1"), ("PATH", &path)],
+    )?;
+    fallback.frame_text(&["↵ send"], sandbox.startup)?;
+    fallback.send(b"default")?;
+    fallback.composer("default")?;
+    fallback.committed_key(KeyCode::Char('o'), KeyModifiers::CONTROL)?;
+    fallback.text(&["Notepad · draft updated"], READY)?;
+    fallback.composer("fallback")?;
+    fallback.send(b"\x03")?;
+    assert_eq!(fallback.finish(EXIT)?["status"], 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> Result<()> {
     let _serial = SERIAL.lock().await;
     let sandbox = Sandbox::warmed().await?;

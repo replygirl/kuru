@@ -89,6 +89,15 @@ impl ConsoleModeGuard {
         self.original
     }
 
+    pub(super) fn discard_input(&self) -> io::Result<()> {
+        use windows_sys::Win32::System::Console::FlushConsoleInputBuffer;
+        // SAFETY: this is the retained input buffer after the attached Job exited.
+        if unsafe { FlushConsoleInputBuffer(self.input.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub fn current(&self) -> io::Result<ConsoleModes> {
         Ok(ConsoleModes {
             input: mode(&self.input)?,

@@ -63,6 +63,7 @@ unicode-segmentation.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
+shell-words.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

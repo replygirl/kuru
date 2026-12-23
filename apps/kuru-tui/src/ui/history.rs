@@ -134,7 +134,7 @@ impl View {
             if recall.current().is_none() {
                 (self.input, self.cursor, self.paste_chips) = recall.saved;
             } else {
-                self.remember_recall(recall.saved);
+                self.remember_draft(recall.saved);
             }
         }
     }

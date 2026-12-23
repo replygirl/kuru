@@ -22,6 +22,29 @@ async fn main() -> anyhow::Result<()> {
         time::Duration,
     };
 
+    if let Some(sequence) = std::env::var_os("KURU_TEST_EDITOR") {
+        use std::io::{IsTerminal, Write};
+        let mut args = std::env::args_os().skip(1);
+        let draft = args.next_back().context("editor draft missing")?;
+        ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
+        let text = std::fs::read_to_string(&draft)?;
+        if args.next().is_some_and(|arg| arg == "two words") {
+            ensure!(text == "original");
+            let marker = std::fs::read_to_string(&sequence)? + "x";
+            std::fs::write(sequence, &marker)?;
+            println!("EDITOR_READY_{marker}");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            std::fs::write(draft, "new first\r\nedited second")?;
+            ensure!(line.trim() == "write", "editor requested failure");
+        } else {
+            ensure!(text == "default");
+            std::fs::write(draft, "fallback")?;
+        }
+        return Ok(());
+    }
+
     fn publish(path: &Path, value: &serde_json::Value) -> anyhow::Result<()> {
         let temporary = path.with_extension("pending");
         std::fs::write(&temporary, serde_json::to_vec(value)?)?;
@@ -156,6 +179,13 @@ async fn main() -> anyhow::Result<()> {
             return Ok(0);
         }
         ensure!(plan.mode == "app", "unknown terminal fixture mode");
+        // The observer shares the console too. Keep it alive for the
+        // editor interrupt, without changing the child process's handler.
+        let _interrupt = plan
+            .environment
+            .contains_key("KURU_TEST_EDITOR")
+            .then(tokio::signal::windows::ctrl_c)
+            .transpose()?;
         let mut spec = NativeSpawnSpec::new(plan.binary, plan.cwd);
         spec.lifetime = kuru_platform::windows::process::Lifetime::FixtureBreakawayJob;
         spec.args = plan.args.into_iter().map(Into::into).collect();

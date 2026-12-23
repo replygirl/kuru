@@ -42,6 +42,8 @@ mod batch_wave;
 mod editing;
 #[path = "support/exit_dream.rs"]
 mod exit_dream;
+#[path = "support/external_editor.rs"]
+mod external_editor;
 #[path = "support/headless.rs"]
 mod headless;
 #[path = "support/highlight.rs"]

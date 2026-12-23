@@ -41,6 +41,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod attached;
+pub use attached::run_attached;
 pub mod snapshot;
 
 /// Orders every platform spawn's descriptor creation against every other

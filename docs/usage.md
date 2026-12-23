@@ -25,6 +25,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Shift with movement | Select draft text across wrapped rows and lines |
 | Alt+Y / Ctrl+X with selected text | Copy / cut to the terminal clipboard |
 | Ctrl+Z / Ctrl+Y | Undo / redo grouped draft edits |
+| Ctrl+O while idle | Edit the whole draft in your external editor and return without submitting |
 | Up at the first row while idle | Browse submitted prompts, with this session first |
 | Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
 | F2 / F3 / F4 | Select model / effort / framework |
@@ -154,6 +155,25 @@ selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
 
 ## Edit and recall prompts
+
+Press Ctrl+O in an idle composer to edit the full draft, including text
+inside compact paste chips. Save and exit to return. Review the draft and
+press Enter to send it, or Ctrl+Z to undo the import.
+
+Kuru uses `VISUAL`, then `EDITOR`, from the environment that started the
+app. Set either to a program name or absolute path with optional arguments.
+Quote paths containing spaces. For an editor that otherwise returns
+immediately, use its wait option, for example `VISUAL="code --wait"`.
+With neither variable set, Kuru names and opens Notepad on Windows or
+`nano` or `vi` on Unix. Project settings cannot select this program.
+The editor process must stay open until you finish. If a Windows launcher
+hands the file to an existing app and exits, use a command that waits.
+
+Kuru stages a private file outside project file tools. Use a trusted
+foreground editor. It runs as you and may keep its own history or backups.
+Save as UTF-8 within the 128 KiB composer limit. Both LF and Windows CRLF
+line endings are preserved. A launch failure,
+interruption, nonzero exit or invalid save keeps the original draft.
 
 Typing, pasting or deleting replaces the highlighted selection. A compact paste
 expands before an edit, cut or copy changes or sends its hidden contents.
