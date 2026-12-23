@@ -299,19 +299,24 @@ invalid. Unmatched entries start no process, consume no hook budget and
 produce no observation. Remaining entries keep their configured ordinals.
 Changing an effective repository matcher requires workspace review again.
 
-Each event accepts at most 16 commands. A command accepts at most 64 arguments;
-its timeout is 1–120,000 milliseconds and its stdout limit is 1–262,144 bytes.
-The defaults are 5,000 milliseconds and 65,536 bytes. A request is at most
+Each event accepts at most 16 commands. A command accepts at most 64 arguments
+and a stdout limit of 1–262,144 bytes (default 65,536). A request is at most
 256 KiB, stderr capture is at most 64 KiB, and one annotation is at most 16 KiB.
-Each conversation or standalone dream operation also permits 1–1,024 hook
-invocations (default 256), 1–600,000 milliseconds of shared active hook time
-(default 120,000), and 1–1,048,576 aggregate annotation bytes (default 262,144).
-Overlapping commands consume the shared wall-time budget once; time spent in
-provider inference or ordinary tools does not consume it. Cleanup after timeout
-or cancellation still holds the owned hook process and consumes active time.
-Exhausted pre or speaker budgets prevent dispatch; exhausted post or annotation
-budgets record a separate failure and leave settled work unchanged. A
-higher-priority configuration layer replaces an
+
+By default a hook can run while it exchanges bounded request or response bytes.
+Five seconds without progress causes a failure. Set `timeout_ms` (1–120,000)
+for an elapsed-time limit on the command, even if it is producing output.
+Explicitly setting 5,000 therefore has a different effect from omitting it.
+This distinction participates in workspace review.
+
+Each conversation or standalone dream operation permits 1–1,024 hook invocations
+(default 256) and 1–1,048,576 aggregate annotation bytes (default 262,144).
+There is no aggregate time limit unless you set `hooks.max_total_ms`
+(1–600,000). This optional budget counts active hook time, including cleanup,
+once across overlapping commands. Provider inference and ordinary tool time
+do not consume it. Exhausted pre or speaker budgets prevent dispatch.
+Exhausted post or annotation budgets record a separate failure and leave
+settled work unchanged. A higher-priority configuration layer replaces an
 event's complete command array in normal TOML layering order.
 
 Commands run in declaration order. `pre_turn` may allow, deny, or rewrite the
@@ -379,12 +384,12 @@ after one request, bounds and drains output, and owns the child process tree
 through success, failure, timeout, cancellation, or caller loss. A turn, a dream,
 and tool-host shutdown wait for owned hook trees to be reaped, including trees
 whose callers were cancelled, before they return and before the project writer
-lease can be released. Cleanup that cannot be confirmed is reported. After a
-hook's own process exits, Kuru drains its output only until the hook deadline. A
-descendant that left the owned process group while holding the output open
-fails the hook instead of delaying the turn. This is not an
-OS sandbox: an approved command runs with the user's filesystem, process, and
-network authority. Hook protocol handling never invokes another lifecycle hook.
+lease can be released. Kuru reports a stalled launch or cleanup and retains
+ownership until it can confirm settlement. After a hook exits, Kuru requires
+complete output within any configured deadline. A pipe held open without
+progress for five seconds fails the hook. Kuru does not sandbox hook commands.
+An approved command runs with the user's filesystem, process, and network authority.
+Hook protocol handling never invokes another lifecycle hook.
 A Kuru run started by an owned hook command keeps ordinary trust, admission,
 provider, and tool checks but suppresses lifecycle-hook dispatch for that nested
 process, preventing the hook chain from starting itself again. Owned hook
@@ -400,10 +405,10 @@ hook that explicitly runs the system's stock Windows PowerShell
 that edition reconstructs its standard module paths. Hooks do not receive the
 built-in shell tool's `$PSHOME` module bootstrap, which is specific to that
 tool. A cold stock PowerShell 5.1 start, such as the first hook after sign-in or
-on a fresh profile, can exceed the 5,000-millisecond default. Set `timeout_ms`
+on a fresh profile, can exceed five seconds of silence. Set `timeout_ms`
 on each Windows hook that runs stock PowerShell to allow for its cold start (up
-to the 120,000-millisecond maximum), and keep the operation's `max_total_ms`
-large enough for the hooks it runs.
+to the 120,000-millisecond maximum). If you set `max_total_ms`, allow enough
+active time for all hooks in the operation.
 See [hook protocol](protocols.md#lifecycle-hook-protocol) for the exact request
 and decision shapes.
 
@@ -579,9 +584,11 @@ surfaces provider validation errors; it does not select an arbitrary audio or
 embedding model from that catalog.
 
 `max_rounds` is 1–64, `max_tool_calls` 1–1024 and `max_parallel` 1–64.
-`max_parallel` bounds both peer work and concurrently running independent native
-read calls; permission or instruction decisions can still force a call onto the
-serial foreground path.
+`max_parallel` applies separately in each session. It bounds both peer work and
+concurrently running independent native reads. Permission or instruction
+decisions can still force a call onto the serial foreground path. Waiting for
+a permit or a permission answer does not consume the
+[worker replacement allowance](architecture.md#peer-and-relationship-state).
 `max_parts` must fit the built-in topology and cannot exceed 128.
 `dream_every = 0` disables periodic dreaming; explicit and session-end dreaming
 remain separate. Set `dream_on_exit = false` to disable exit dreaming.
@@ -761,19 +768,17 @@ same stored history. Existing files may keep `memory.service_idle_timeout_secs`
 (integer 0–300, default 30). Kuru still validates the key for compatibility.
 Its value has no effect on shutdown.
 
-The startup timeout is 1–300 seconds (default 30). When a command starts its
-project's memory service, the timeout means "no progress for this long", not a
-limit on the whole start: the command keeps waiting while the service it started
-makes progress, and gives up only after this many seconds without any. The
-first period starts when the service is started, and there is no overall cap. A
-service makes progress when its open begins a new stage or completes a bounded
-step of work: a stage of the open, an engine start or check it reaches, each
-8 MiB of extracting or verifying the bundled engine, or one completed migration
-step. Time alone, waiting for a lock and retrying never count. Each engine start
-inside the service is still limited to this many seconds, so a single engine
-start that takes longer still fails. The wait ends with one of four errors, each
-naming the last stage the service reported, its progress count and the time
-since its last progress:
+The startup timeout is 1–300 seconds (default 30). A command that starts a
+project's memory service keeps waiting as long as the service makes progress.
+The first interval starts at spawn. Each new stage, each 8 MiB extracted or
+verified and each completed migration step starts a fresh interval. Engine
+startup follows the same rule. Progress includes acquiring the lifecycle
+lease, preparing the store, completing database setup steps and authenticating
+the opening connections. Waiting for a lock, retrying a connection or hearing
+from a server that owns another directory never extends the wait.
+
+If the wait fails, each of the four errors names the last stage reported,
+the progress count and the time since the last progress.
 
 - `memory service readiness deadline exceeded` after the timeout passed with no
   progress; it also reports how the wait was split: election, owner probe, spawn
@@ -787,16 +792,19 @@ since its last progress:
   reported that its open, or its startup after opening the database, failed,
   followed by the reason it recorded.
 
-Waiting to become the project's only starter, a command that starts while the
-previous memory service is still shutting down, and an inspection command
-waiting for a starting service each stay limited to this timeout from the
-command's start, whatever progress is made. So when two commands start the same
-cold project together and its service takes longer than the timeout, the
-command that started it keeps waiting and attaches, and the other fails with
-`memory service election deadline exceeded`. A service whose starting command never
-attaches exits by itself once this timeout has passed since its endpoint was
-published, when no client is attached. See [memory storage](memory.md) for
-migration, revision inspection and backups, or
+A command gets one startup interval to become the project's starter. Once
+it wins election it gets a fresh interval to wait for a previous service
+to release ownership. Inspection also gets one fresh interval when it
+first checks the owner lock. Repeated checks never extend the wait. If two
+commands start a cold project together, only the starter can rely on the
+new service's progress. The second command can still fail with
+`memory service election deadline exceeded`.
+
+If the starting command leaves before attaching, its private pipe closes.
+The service retires after the last client leaves and accepted work finishes.
+If the starter stalls or predates the pipe, the service detects silence
+from endpoint publication. See [memory storage](memory.md) for migration,
+revision inspection and backups, or
 [development](development.md#bundled-engine-build-inputs) for build-input settings.
 
 Writes and shell execution require an effective allow rule, the corresponding

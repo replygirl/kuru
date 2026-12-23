@@ -72,7 +72,7 @@ pub(super) async fn page_bounds(
             ensure!(
                 crate::pool::within(
                     QUERY_TIMEOUT,
-                    sqlx::query(INVALID_STATE).fetch_optional(&mut *conn)
+                    sqlx::query(INVALID_STATE).fetch_optional(Observed(conn))
                 )
                 .await
                 .context("session catalog lifecycle check deadline exceeded")??
@@ -82,7 +82,7 @@ pub(super) async fn page_bounds(
             sqlx::query_scalar(COUNT_ALL)
         }
     };
-    let total = crate::pool::within(QUERY_TIMEOUT, count.fetch_one(&mut *conn))
+    let total = crate::pool::within(QUERY_TIMEOUT, count.fetch_one(Observed(conn)))
         .await
         .context("session catalog count deadline exceeded")??;
     let mut floor = i64::MIN;
@@ -93,7 +93,7 @@ pub(super) async fn page_bounds(
                 .bind(before)
                 .bind(rows - 1);
             if let Some(order) =
-                crate::pool::within(QUERY_TIMEOUT, query.fetch_optional(&mut *conn))
+                crate::pool::within(QUERY_TIMEOUT, query.fetch_optional(Observed(conn)))
                     .await
                     .context("session catalog page boundary deadline exceeded")??
             {

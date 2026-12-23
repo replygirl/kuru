@@ -138,21 +138,24 @@ call reaching the runtime carries a name, a call ID and complete arguments: one
 whose name or call ID was never announced, or whose arguments never settled as
 valid JSON, fails the turn instead of dispatching.
 
-Responses completions have a 600-second total operation budget while model
-catalog requests remain bounded to 60 seconds. Within that budget a completion
-may stay silent for at most 300 seconds: the stream fails when no wire chunk
-arrives for that long, and the runtime fails the turn or context compaction
-model call when no provider event reaches it for that long. A completion that
-keeps streaming may therefore run until the 600-second budget ends it. The
-silence budget is a product choice, not a server guarantee: the Responses
-streaming reference documents no keepalive or bound between events, and
-reasoning can precede the next event by minutes, so Kuru adopts the 300-second
-default SSE idle timeout documented for OpenAI's own Responses client. SSE
-keeps at most 2 MiB of its retained response; deltas and framing also have
-finite wire and parser limits. A truncated, oversized, or failed stream is an
-error and is not replayed after partial output. A successful terminal settles
-the request without waiting for EOF; conflicting terminal frames already
-buffered are rejected.
+Kuru sets no total time limit on a progressing model stream or inbound A2A
+turn. A Responses request has up to 600 seconds to start, including any retries
+and credential rotation. That deadline ends on successful response headers.
+Model catalog requests keep a separate 60-second deadline.
+
+The Responses reader fails after 300 seconds without a wire chunk. The runtime
+also fails a turn or context compaction model call after 300 seconds without a
+provider event, excluding time it spends handling the event, such as recording
+usage. Each event restarts that window. Kuru follows the default SSE idle
+timeout documented for OpenAI's own Responses client. The streaming protocol
+provides no guarantee about the interval between events.
+
+The existing call, token and cost budgets still apply. SSE keeps at most 2 MiB
+of its retained response. Deltas and framing also have finite wire and parser
+limits. A truncated, oversized, or failed stream is an error and is never
+replayed after partial output. A successful terminal settles the request
+without waiting for EOF. Conflicting terminal frames already buffered are
+rejected.
 
 The live preview is separate from semantic events, the turn journal and saved
 conversation. Only the selected speaking request exposes text and visible
@@ -160,7 +163,7 @@ summaries, including when a relationship is the speaker. Private deliberation,
 consultations, dreams, tool fragments and raw or encrypted reasoning do not
 appear there. Visible summaries are transient and are not newly saved for replay.
 
-Within that same deadline, Kuru may retry an explicitly rejected provider
+Within the startup or catalog deadline, Kuru may retry an explicitly rejected provider
 response only for HTTP 429, 500, or 503, with at most three provider sends and
 two delays. One operation makes at most four application HTTP sends in total,
 including at most one subscription credential rotation. Fallback delays use
@@ -171,7 +174,7 @@ operation deadline. A valid value that does not fit those bounds prevents a
 retry instead of being clamped. API quota and billing responses remain terminal.
 
 For provider failures, Kuru reads at most 8 KiB of a failed HTTP body for up to
-two seconds, within the existing catalog or completion budget. Known API
+two seconds, within the existing catalog or startup budget. Known API
 statuses and supported provider codes can produce a fixed diagnostic such as a
 model-access, quota, rate-limit, or service failure; unknown response details
 fall back to a fixed status or stream failure. After a response or stream is
@@ -210,7 +213,7 @@ conversation is not evidence of live OpenAI authentication or inference.
 | `file_write` | `path`, `content` | Requires an effective allow decision or approval |
 | `file_edit` | `path`, `hunks` (`before`, `old`, `after`, `replacement`) | Uses the exact-file `file_write` permission; every hunk must match uniquely |
 | `file_delete` | `path` | Requires an effective allow decision or approval |
-| `shell` | `command` | Requires an effective allow decision or approval |
+| `shell` | `command`, optional `timeout_ms` | Requires an effective allow decision or approval |
 
 Paths are relative to the opened project capability. Absolute paths, parent
 traversal and symlinks are rejected; capability-relative filesystem operations
@@ -219,29 +222,35 @@ provide containment beyond string-prefix checks. Sensitive directories such as
 files are protected. Instruction files may be read but are protected from
 mutation. Built-in UTF-8 file reads and shell streams retain a marked 2 MiB
 head-and-tail excerpt after credential projection; shell stdout and stderr keep
-independent budgets. MCP protocol records remain hard-bounded at 2 MiB. Shell
-execution defaults to a 30-second timeout; an optional `timeout_ms` argument
-accepts 1–120000 milliseconds. On Unix,
+independent budgets. MCP protocol records remain hard-bounded at 2 MiB.
+
+By default the shell stops after 30 seconds without progress from acceptance.
+Each stream can renew that interval with its first 2 MiB of bytes and once
+at EOF. Root exit and shrinking Windows Job membership also count. Further
+output still drains into the bounded excerpt. Set `timeout_ms` (1–120,000)
+for a total time limit from acceptance, including startup.
+
+On Unix,
 a registered owner retains the standard root, its fresh process group,
 both pipes, and the checked workspace capability through cleanup. It signals the
 remaining original group before reaping that root. While the root remains
 unreaped, cleanup can inspect original-group membership and repeat a signal
-after a fresh ownership check under the same cleanup deadline. After root
+after a fresh ownership check. After root
 reap, observation is read-only. It then confirms group absence
 before reporting normal completion. A timeout, cancellation, pipe/output
-failure, or shutdown keeps its primary error; if bounded confirmation remains
-unavailable, Kuru reports that state while the owner remains retained for later
-observation. Selected execution/startup timeouts may be followed by one
-five-second cleanup-confirmation allowance; a delayed startup caller returns at
-that deadline plus the allowance, and host shutdown shares one five-second
-window across registered shells. This does not control processes that leave the
-original group. Unix built-in shell ownership is process-wide bounded: at most
+failure, or shutdown keeps its primary error. Kuru follows each owner's cleanup
+through root exit, shrinking membership and confirmed absence. A stalled handoff
+or cleanup stage reports uncertainty after five seconds without progress.
+The independent owner remains responsible for cleanup. A delayed worker
+checks for cancellation again before launch. Processes that leave the
+original group are outside this control. At most
 16 shell workers or unconfirmed retained process groups are admitted at once,
 and capacity exhaustion is rejected immediately. An unconfirmed owner keeps its
 slot until cleanup confirms root reap and process-group absence; retained
 observations back off from 100 milliseconds to a one-second maximum without
 abandoning ownership or using stale-PID signaling.
-Windows retains its existing Job-based cleanup.
+Windows requires the retained Job to become empty and outstanding pipe I/O
+to finish cancellation.
 
 Confirmed hook completion releases its execution-budget lease and worker
 registration before returning. Confirmed shell completion also releases its
@@ -571,9 +580,13 @@ project session. Repeating the same ID and exact request returns the stored answ
 without another model or tool call. Reusing it with changed text or target fails,
 and an interrupted request that may have dispatched external work must use a new
 ID. The same ID remains independent in another session. IDs contain 1–256 bytes.
-Ingress allows a turn up to 10 minutes. On timeout it signals cancellation and
-allows up to 35 more seconds for accepted memory work and the answer race to
-settle; that allowance does not prove cleanup of an owned subprocess.
+
+An accepted turn runs until it finishes, fails or is cancelled. Disconnecting
+while queued withdraws just that request. Disconnecting during a turn cancels
+it, and stopping the service cancels pending requests. Kuru keeps the harness
+until the active turn settles, including cleanup and any answer committed
+before cancellation. Cancellation cannot undo an external action that may
+already have begun.
 
 Internal actors use typed peer envelopes and Tokio mailboxes. They do not issue
 loopback HTTP calls to each other. A2A at the external boundary preserves peer

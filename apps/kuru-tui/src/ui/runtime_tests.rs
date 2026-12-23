@@ -123,8 +123,7 @@ impl CapturingProvider {
     async fn wait_for_request(&self) {
         let notified = self.started.notified();
         if self.requests.lock().unwrap().is_empty() {
-            // The provider request is a step of the submitted turn, inside the
-            // runtime's whole-turn budget.
+            // The provider request is a step of the scripted turn.
             tokio::time::timeout(TURN_BUDGET, notified)
                 .await
                 .expect("provider did not receive the TUI turn");
@@ -637,7 +636,7 @@ impl BlockingProvider {
         if self.started.load(Ordering::SeqCst) > 0 {
             return Ok(());
         }
-        // The provider starts inside the submitted turn, within its budget.
+        // Bound the fixture's wait for its provider to start.
         tokio::time::timeout(TURN_BUDGET, notified)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "provider did not start"))?;
@@ -965,6 +964,7 @@ async fn first_run_indicator_is_drawn_before_input_then_recorded_outside_the_tra
                 crate::commands::Registry::default(),
                 None,
                 Default::default(),
+                None,
             )
             .await
         });
@@ -1112,6 +1112,7 @@ async fn failed_initial_tui_draw_never_marks_the_notice_shown() {
             crate::commands::Registry::default(),
             None,
             Default::default(),
+            None,
         )
         .await
         .unwrap_err();
@@ -1157,6 +1158,7 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
                 crate::commands::Registry::default(),
                 None,
                 Default::default(),
+                None,
             )
             .await
         });
@@ -1192,8 +1194,7 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
         }));
 
         drop(input_tx);
-        // Input closure cancels the turn, which settles within the runtime's
-        // post-cancel allowance; the store is Local (`MemoryStore::open`), whose
+        // Input closure cancels the turn. The local store's
         // shutdown reconciles make no statement, so no reply deadline is added.
         let error = tokio::time::timeout(TURN_SETTLEMENT, loop_task)
             .await
@@ -1255,6 +1256,53 @@ async fn real_loop_eof_read_and_draw_failures_abort_the_owned_provider_before_re
                 dropped >= started,
                 "{expected} returned before every active provider future dropped: started={started}, dropped={dropped}"
             );
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn queue_stops_when_real_session_selection_or_a_picker_settles() {
+    kuru_memory::test_support::closing(async {
+        for command in ["/new", "/sessions"] {
+            let (_project, mut harness, models) = fixture().await;
+            let mut events = harness.subscribe();
+            let initial = project_initial_view(&harness).await.unwrap();
+            let old_session = initial.session.clone();
+            let mut view = View::from_initial(initial, models.clone());
+            view.begin_operation();
+            // Hold the real completion before delivery to the event loop.
+            let result = dispatch(&mut harness, &models, command).await.unwrap();
+            for text in ["waiting", "/model other", "next"] {
+                view.paste(text);
+                assert!(view.submit_input().is_none());
+            }
+            view.paste("draft");
+            assert_eq!(view.queue.len(), 3);
+            let harness = Arc::new(tokio::sync::Mutex::new(harness));
+            let mut job = None;
+            apply_completion(
+                (1, Ok(result)),
+                1,
+                &mut events,
+                &mut view,
+                &harness,
+                &mut job,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(view.input, "waiting\nnext\ndraft");
+            assert_eq!(view.queue.len(), 0);
+            assert!(view.next_queued_input().is_none());
+            assert_eq!(view.model, "demo");
+            assert_eq!(
+                view.transcript.last().unwrap().1,
+                "Withdrawn commands (not run)\n/model other"
+            );
+            assert_eq!(view.session != old_session, command == "/new");
+            assert_eq!(view.picker.is_some(), command == "/sessions");
+            assert_eq!(harness.lock().await.session.turns, 0);
         }
     })
     .await

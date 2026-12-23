@@ -35,6 +35,7 @@ use crate::{
 
 type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
+mod a2a_lifetime;
 mod batch_outcomes;
 mod tool_results;
 
@@ -59,15 +60,11 @@ pub(crate) fn turn_admission_deadline() -> Duration {
     Duration::from_secs(MemoryConfig::default().startup_timeout_secs)
 }
 
-/// What the runtime allows a turn after its cancellation, for accepted memory
-/// work and the answer race to settle: 35 s (src/server.rs:197;
-/// docs/protocols.md, "allows up to 35 more seconds").
+/// Test-only backstop for fixtures waiting for cancellation settlement.
 pub(crate) const TURN_SETTLEMENT: Duration = Duration::from_secs(35);
 
-/// The runtime's whole-turn budget: a turn may run for 600 s (`run_controlled`
-/// under `tokio::time::timeout(Duration::from_secs(600), ..)`, src/server.rs:190;
-/// docs/protocols.md, "up to 10 minutes"), then `TURN_SETTLEMENT`. Restated
-/// because the runtime keeps both values inline, as kuru-tui's test support does.
+/// Test-only backstop for existing bounded fixtures. A progressing turn
+/// in the application has no fixed elapsed-time limit.
 pub(crate) const TURN_BUDGET: Duration = Duration::from_secs(600).saturating_add(TURN_SETTLEMENT);
 
 /// The connectors' I/O bound for one MCP RPC and for the MCP host's concurrent

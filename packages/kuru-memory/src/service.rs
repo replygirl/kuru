@@ -15,23 +15,31 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kuru_platform::fs::{Directory, NameRetention, Privacy, Publication, PublicationPhase};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use crate::open_timeline;
 use crate::progress::{MemoryOpenStage, ProgressReporter};
 
 pub(crate) mod activity;
+mod frame;
 pub(crate) mod rpc;
+use frame::FrameWait;
+pub use frame::{read_frame, write_frame};
 pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, ServiceValue};
 
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-pub const PROTOCOL_MINOR: u16 = 1;
+// Negotiate SQL progress outside history before accepting mutations.
+pub const PROTOCOL_MINOR: u16 = 2;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
+/// Silence establishing a connection or providing a complete private proof.
+/// Partial unauthenticated bytes cannot extend the replacement handshake
+/// beyond the abandoned connection's protection interval (see `rpc`).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const WATCH_STARTER: &str = "--watch-starter";
 /// Longest single accept wait before the serve loop re-verifies its owner
 /// lock, while attachments are live or while a new owner awaits its starter.
 const OWNER_LOCK_RECHECK_INTERVAL: Duration = Duration::from_secs(35);
@@ -163,8 +171,34 @@ pub async fn service_entry(arguments: impl IntoIterator<Item = OsString>) -> Res
         return stand_in_owner(&PathBuf::from(release)).await;
     }
     crate::open_timeline::install_from_env();
+    let mut arguments = arguments.into_iter().collect::<Vec<_>>();
+    let watch = arguments.last().is_some_and(|last| last == WATCH_STARTER);
+    if watch {
+        arguments.pop();
+    }
     let (project, options) = parse_service_arguments(arguments)?;
-    ServiceOwner::open(options, &project).await?.serve().await
+    let departed = Arc::new(tokio::sync::Notify::new());
+    if watch {
+        ensure!(
+            options.starter_token.is_some(),
+            "missing lifetime pipe starter"
+        );
+        // Only a private lifetime pipe is read. The starter sends no data.
+        // EOF (also a broken pipe on Windows) is a sticky departure signal.
+        // A stalled starter must not pin the runtime's blocking pool on exit.
+        let signal = departed.clone();
+        std::thread::Builder::new()
+            .name("kuru-starter".into())
+            .spawn(move || {
+                let _ = io::stdin().read_exact(&mut [0]);
+                signal.notify_one();
+            })
+            .context("observe memory starter pipe")?;
+    }
+    let owner = ServiceOwner::open(options, &project).await?;
+    let mut knobs = owner.knobs();
+    knobs.starter_departed = departed;
+    owner.serve_knobs(knobs).await
 }
 
 fn parse_service_arguments(
@@ -506,6 +540,10 @@ impl AttachmentFactory {
 
     pub(crate) fn store_instance(&self) -> &str {
         &self.authority.store_instance
+    }
+
+    pub(crate) fn generation(&self) -> &str {
+        &self.authority.service_generation
     }
 
     pub(crate) async fn connect(&self) -> Result<ServiceAttachment> {
@@ -952,9 +990,9 @@ fn owner_timeline_text(
 
 /// Attach to a valid owner, or elect and start one while retaining a distinct
 /// start lock through readiness or the end of the readiness wait. Election
-/// and the wait for a previous owner stay bounded by one
-/// `startup_timeout_secs` from `started`; the wait for the spawned owner is
-/// bounded by that owner's progress. Endpoint readiness is the authenticated private handshake;
+/// and the wait for a previous owner each have a startup silence interval.
+/// After spawning, only that owner's verified activity can extend the wait.
+/// Endpoint readiness is the authenticated private handshake;
 /// the child holds the owner lock before publishing it. `progress` receives
 /// only the stages this client observes or forwards from its own owner.
 pub(crate) async fn attach_or_start_observed(
@@ -997,8 +1035,7 @@ pub(crate) async fn attach_or_start_observed(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let attached =
-        attach_or_spawn_elected(options, project, executable, started, deadline, progress).await;
+    let attached = attach_or_spawn_elected(options, project, executable, started, progress).await;
     // Released explicitly on every path: a sibling's child between fork and
     // exec may hold a duplicate of this lock's description.
     let released = start.release();
@@ -1014,10 +1051,10 @@ async fn attach_or_spawn_elected(
     project: &Path,
     executable: &Path,
     started: tokio::time::Instant,
-    deadline: tokio::time::Instant,
     progress: &mut ProgressReporter,
 ) -> Result<ServiceAttachment> {
     let elected = tokio::time::Instant::now();
+    let deadline = elected + Duration::from_secs(options.config.startup_timeout_secs);
     if let Some(attached) = try_attach(&options.data_dir, &options.project_scope, project)
         .await
         .context("attach after acquiring memory service start election")?
@@ -1249,8 +1286,9 @@ pub(crate) async fn attach_existing_observed(
 ) -> Result<Option<ServiceAttachment>> {
     ensure_project_scope(project, &options.project_scope)?;
     options.config.validate()?;
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_secs(options.config.startup_timeout_secs);
+    let window = Duration::from_secs(options.config.startup_timeout_secs);
+    let mut deadline = tokio::time::Instant::now() + window;
+    let mut waiting_for_owner = false;
     loop {
         if let Some(attachment) =
             try_attach(&options.data_dir, &options.project_scope, project).await?
@@ -1276,9 +1314,13 @@ pub(crate) async fn attach_existing_observed(
             if owner_free? {
                 return Ok(None);
             }
-            // Another process holds owner authority. A busy start lock is an
-            // election in progress instead, and is not reported as a wait.
-            progress.report(MemoryOpenStage::WaitingForProjectOwnership);
+            // The first verified transition from election to a held owner
+            // earns a fresh wait. Releasing and probing again cannot.
+            if !waiting_for_owner {
+                waiting_for_owner = true;
+                deadline = tokio::time::Instant::now() + window;
+                progress.report(MemoryOpenStage::WaitingForProjectOwnership);
+            }
         }
         ensure!(
             tokio::time::Instant::now() < deadline,
@@ -1316,6 +1358,15 @@ pub(crate) async fn inspect_existing(
         options.read_only,
         "memory inspection requires read-only options"
     );
+    attach_published(options, project).await
+}
+
+/// One authenticated probe. A handoff must not start or wait for a
+/// successor if the issuing client's owner disappeared between processes.
+pub(crate) async fn attach_published(
+    options: &crate::store::OpenOptions,
+    project: &Path,
+) -> Result<Option<ServiceAttachment>> {
     ensure_project_scope(project, &options.project_scope)?;
     options.config.validate()?;
     try_attach(&options.data_dir, &options.project_scope, project).await
@@ -1558,8 +1609,13 @@ async fn spawn_service(
     // `crate::spawn_gate`.
     #[cfg(test)]
     let _creation = crate::spawn_gate::child_creation().await;
-    let child = kuru_platform::unix::spawn_independent(command, stderr)
-        .context("start project memory service")?;
+    let child = if starter_token.is_some() {
+        command.arg(WATCH_STARTER);
+        kuru_platform::unix::spawn_independent_with_stdin(command, stderr)
+    } else {
+        kuru_platform::unix::spawn_independent(command, stderr)
+    }
+    .context("start project memory service")?;
     // Test-support only: the owner leaves this process group, so a coverage
     // partition names the test behind it if it outlives that test.
     #[cfg(any(test, feature = "test-support"))]
@@ -1582,6 +1638,10 @@ async fn spawn_service(
     use kuru_platform::windows::process::{Console, Lifetime, NativeSpawnSpec, Stdio};
     let mut command = NativeSpawnSpec::new(executable.to_owned(), project.to_owned());
     command.args = service_arguments(options, project, starter_token);
+    if starter_token.is_some() {
+        command.args.push(WATCH_STARTER.into());
+        command.stdin = Stdio::Pipe;
+    }
     command.lifetime = Lifetime::IndependentService;
     command.console = Console::PrivateHidden;
     command.stderr = stderr.map_or(Stdio::Null, |file| Stdio::Handle(file.into()));
@@ -1682,10 +1742,22 @@ impl ServiceProcess {
     fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         self.0.as_mut().expect("retained service child").try_wait()
     }
+
+    fn release_starter(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            #[cfg(unix)]
+            drop(child.stdin.take());
+            #[cfg(windows)]
+            drop(child.take_stdin());
+        }
+    }
 }
 
 impl Drop for ServiceProcess {
     fn drop(&mut self) {
+        // Reaping can outlive this startup and any number of other clients.
+        // Never give the reaper the writer the owner is waiting on.
+        self.release_starter();
         let Some(mut child) = self.0.take() else {
             return;
         };
@@ -1728,8 +1800,8 @@ impl FixtureLoggedOwner {
     /// Release the starter's attachment, then await the owner's own exit.
     pub async fn wait_for_exit(mut self) -> Result<()> {
         self.attachment.close();
-        // Its last attachment gone, the owner closes its store and exits; the
-        // product bounds that close by `server::close_budget()`.
+        // The fixture is outside the closing process. Its only progress
+        // observation after the last attachment leaves is the owner's exit.
         let deadline = tokio::time::Instant::now() + crate::server::close_budget();
         loop {
             if let Some(status) = self.process.try_wait()? {
@@ -1863,8 +1935,10 @@ pub(crate) enum Admission {
 /// starter token; in-process tests choose their own through `serve_with`.
 pub(crate) struct ServeKnobs {
     pub(crate) admission: Admission,
-    /// How long after endpoint publication an owner not yet reached keeps
-    /// waiting for its starter once empty. `None`: without bound.
+    /// Only the elected starter's private writer can signal departure.
+    pub(crate) starter_departed: Arc<tokio::sync::Notify>,
+    /// Silence since endpoint publication when no starter authenticates or
+    /// closes its pipe. Also covers legacy starts without a lifetime channel.
     pub(crate) first_attachment: Option<Duration>,
     /// Longest single accept wait before the owner lock is re-verified.
     pub(crate) recheck: Duration,
@@ -1891,6 +1965,7 @@ impl ServeKnobs {
     pub(crate) fn never_reached() -> Self {
         Self {
             admission: Admission::Never,
+            starter_departed: Arc::default(),
             first_attachment: None,
             recheck: OWNER_LOCK_RECHECK_INTERVAL,
             observer: None,
@@ -2143,6 +2218,7 @@ impl ServiceOwner {
             admission: self
                 .starter_token
                 .map_or(Admission::AnyAttachment, Admission::Starter),
+            starter_departed: Arc::default(),
             first_attachment: Some(self.startup_timeout),
             recheck: OWNER_LOCK_RECHECK_INTERVAL,
             #[cfg(test)]
@@ -2258,6 +2334,9 @@ impl ServiceOwner {
                 };
                 tokio::select! {
                     biased;
+                    // This branch is reachable only with no attachment tasks.
+                    // An existing peer or accepted operation outlives the starter.
+                    () = knobs.starter_departed.notified() => break,
                     accepted = self.accept_once(knobs, accept_within) => match accepted {
                         Ok(stream) => {
                             if self.attach(stream, &mut attachments, &frame_budget, retirement) {
@@ -2870,21 +2949,10 @@ impl std::fmt::Display for MaintenanceTrace {
     }
 }
 
-/// How long a maintenance permit acquisition waits for the start and owner
-/// locks: the longer of the owner's own close budget
-/// ([`crate::server::close_budget`]) and `memory.startup_timeout_secs`.
-///
-/// Each lock may be held by an owner or starter that is starting or by one
-/// that is closing. The start lock's holder is a starter, bounded by its
-/// startup, or another maintenance acquisition waiting out an owner's close
-/// (or doing its maintenance, which this deadline bounds as before).
-/// The owner lock's holder is an owner still opening (bounded by its
-/// startup), serving (decided by its busy replies, not by this deadline) or
-/// closing on its own or at a retirement request (bounded by its close
-/// budget). Neither figure alone bounds both, so a maintenance caller that
-/// meets an owner's close does not fail while that close is still within the
-/// budget the owner itself allows, and a configured startup timeout longer
-/// than the close budget still bounds the wait behind a starting owner.
+/// Silence while waiting to gain election, reach an owner, or observe
+/// release after accepted retirement. A stalled starter or a stalled close
+/// can hold either lock. Give each transition at least the owner's own
+/// close allowance. Elapsed time never grants permission to proceed.
 pub(crate) fn maintenance_deadline(options: &crate::store::OpenOptions) -> Duration {
     crate::server::close_budget().max(Duration::from_secs(options.config.startup_timeout_secs))
 }
@@ -2897,8 +2965,7 @@ pub(crate) async fn acquire_maintenance_permit(
 
 /// [`acquire_maintenance_permit`], recording each step in `trace`.
 ///
-/// One deadline, counted from the acquisition's start, bounds the start-lock
-/// wait, the owner's reply and the owner-lock wait: [`maintenance_deadline`].
+/// Only verified election and accepted retirement restart the wait.
 pub(crate) async fn acquire_maintenance_permit_traced(
     options: &crate::store::OpenOptions,
     trace: &MaintenanceTrace,
@@ -2915,7 +2982,8 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         &options.data_dir,
         &options.project_scope,
     )?;
-    let deadline = tokio::time::Instant::now() + maintenance_deadline(options);
+    let window = maintenance_deadline(options);
+    let deadline = tokio::time::Instant::now() + window;
     trace.wait_for(MaintenancePhase::StartLock);
     let start = loop {
         if let Some(lock) = ServiceLock::try_acquire(
@@ -2931,6 +2999,7 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    let mut deadline = tokio::time::Instant::now() + window;
     let mut retirement_requested = false;
     let mut busy_observations = 0;
     trace.wait_for(MaintenancePhase::OwnerLock);
@@ -2942,13 +3011,13 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         )? {
             break lock;
         }
-        if !retirement_requested {
+        if !retirement_requested && tokio::time::Instant::now() < deadline {
             trace.enter(MaintenancePhase::Requesting);
-            let reply = tokio::time::timeout_at(deadline, request_idle_retirement(options))
+            // Connect, authentication and the typed request each detect a
+            // silent peer. A partial exchange is never retirement approval.
+            let reply = request_idle_retirement(options)
                 .await
-                .with_context(|| {
-                    format!("memory maintenance owner-response deadline exceeded; {trace}")
-                })??;
+                .with_context(|| format!("memory maintenance owner-response failed; {trace}"))?;
             trace.record(reply);
             trace.enter(if reply == RetirementReply::Accepted {
                 MaintenancePhase::AwaitingRetirement
@@ -2956,7 +3025,10 @@ pub(crate) async fn acquire_maintenance_permit_traced(
                 MaintenancePhase::OwnerLock
             });
             match reply {
-                RetirementReply::Accepted => retirement_requested = true,
+                RetirementReply::Accepted => {
+                    retirement_requested = true;
+                    deadline = tokio::time::Instant::now() + window;
+                }
                 RetirementReply::Busy => {
                     busy_observations += 1;
                     if busy_observations >= 10 {
@@ -3509,7 +3581,7 @@ pub(crate) async fn accept_handshake_identified<S: AsyncRead + AsyncWrite + Unpi
     stream: &mut S,
     authority: &EndpointAuthority,
 ) -> Result<std::result::Result<ClientHello, HandshakeRejection>> {
-    let hello: ClientHello = read_frame(stream, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+    let hello: ClientHello = FrameWait::proof().read(stream, HANDSHAKE_LIMIT).await?;
     let decision = authority.verify(&hello);
     let reply = match decision {
         Ok(()) => HandshakeReply::Accepted {
@@ -3518,7 +3590,9 @@ pub(crate) async fn accept_handshake_identified<S: AsyncRead + AsyncWrite + Unpi
         },
         Err(reason) => HandshakeReply::Rejected { reason },
     };
-    write_frame(stream, &reply, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+    FrameWait::proof()
+        .write(stream, &reply, HANDSHAKE_LIMIT)
+        .await?;
     Ok(decision.map(|()| hello))
 }
 
@@ -3554,8 +3628,10 @@ async fn connect_handshake_identified<S: AsyncRead + AsyncWrite + Unpin>(
     let mut hello = authority.hello();
     hello.starter_token = starter_token.map(|token| token.to_string());
     hello.client_id = client_id;
-    write_frame(stream, &hello, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
-    let reply: HandshakeReply = read_frame(stream, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+    FrameWait::proof()
+        .write(stream, &hello, HANDSHAKE_LIMIT)
+        .await?;
+    let reply: HandshakeReply = FrameWait::proof().read(stream, HANDSHAKE_LIMIT).await?;
     match reply {
         HandshakeReply::Accepted {
             version,
@@ -3602,52 +3678,6 @@ fn same_secret(left: &[u8], right: &[u8]) -> bool {
         );
     }
     different == 0
-}
-
-/// Encode one bounded JSON frame. A failed or cancelled write makes this
-/// connection unusable; callers must close it instead of replaying blindly.
-pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    value: &T,
-    limit: usize,
-    deadline: Duration,
-) -> Result<()> {
-    let payload = serde_json::to_vec(value).context("encode memory service frame")?;
-    ensure!(
-        !payload.is_empty() && payload.len() <= limit && payload.len() <= u32::MAX as usize,
-        "memory service frame exceeds its limit"
-    );
-    let length = u32::try_from(payload.len())?.to_be_bytes();
-    tokio::time::timeout(deadline, async {
-        writer.write_all(&length).await?;
-        writer.write_all(&payload).await?;
-        writer.flush().await
-    })
-    .await
-    .context("memory service frame write deadline exceeded")?
-    .context("write memory service frame")
-}
-
-/// Decode one bounded JSON frame without allocating the announced payload
-/// until its length has passed the fixed caller-supplied limit.
-pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
-    reader: &mut R,
-    limit: usize,
-    deadline: Duration,
-) -> Result<T> {
-    tokio::time::timeout(deadline, async {
-        let mut header = [0u8; 4];
-        reader.read_exact(&mut header).await?;
-        let length = u32::from_be_bytes(header) as usize;
-        if length == 0 || length > limit {
-            bail!("memory service frame exceeds its limit");
-        }
-        let mut payload = vec![0; length];
-        reader.read_exact(&mut payload).await?;
-        serde_json::from_slice(&payload).context("decode memory service frame")
-    })
-    .await
-    .context("memory service frame read deadline exceeded")?
 }
 
 /// Project identity uses native encoded bytes so non-UTF-8 Unix paths are not
@@ -3697,15 +3727,17 @@ mod tests {
     use super::*;
     use crate::test_support::{await_owner_release, expect_events, next_event, observed};
     use std::io::{Seek, SeekFrom, Write};
-    use tokio::io::duplex;
+    use tokio::io::{AsyncWriteExt, duplex};
+
+    mod exchange;
 
     const FIXTURE_DIAGNOSTIC_TAIL_BYTES: u64 = 4 * 1024;
 
     /// An owner-side step of one write request that a test awaits: its
     /// receipt registration precedes its write, its settlement pause follows
     /// it, and its serving task ends after it (or at once on an abort or a
-    /// departed client). The write spends at most its write budget
-    /// (`QUERY_TIMEOUT`, taken by `write_deadline`).
+    /// departed client). The fixture allows one statement interval per
+    /// observed step.
     const OWNER_STEP_WITHIN: Duration = crate::store::QUERY_TIMEOUT;
 
     /// A failed start hands its owner's stderr, collected privately for its
@@ -5459,7 +5491,7 @@ mod tests {
     async fn readiness_deadline_names_the_owner_event_it_was_held_at() -> Result<()> {
         crate::test_support::warm_runtime_cache().await?;
         let root = crate::test_support::tempdir()?;
-        let (project, scope, data, mut options) = owner_fixture(root.path())?;
+        let (project, _, _, mut options) = owner_fixture(root.path())?;
         let executable = options
             .supervisor
             .clone()
@@ -5470,10 +5502,6 @@ mod tests {
         let holds = root.path().join("holds");
         std::fs::create_dir(&holds)?;
         let held = EventHold::create(&holds, "create-start")?;
-        // Released ahead, so the owner passes it at once and only signals
-        // that its endpoint is published.
-        let published = EventHold::create(&holds, "endpoint-published")?;
-        published.release()?;
         let environment = vec![
             (OsString::from(open_timeline::ENV), OsString::from("1")),
             (
@@ -5575,15 +5603,13 @@ mod tests {
         let attachment = outcome.ok();
         let deadline = crate::test_support::fixture_deadline(1, 0);
         let cleanup = tokio::time::timeout(deadline, async {
+            // The failed starter has closed its private writer. The hold
+            // proves this owner already owns the lock. Wait for its release
+            // directly, since an empty owner may retire before a new attach.
+            drop(attachment);
             if reached.is_ok() {
-                // The owner signals this hold only after publishing its
-                // endpoint; its starter attaches so it closes at once.
-                let bound = crate::test_support::fresh_open_budget();
-                tokio::task::spawn_blocking(published.entered_waiter(bound)?).await??;
-                drop(attach_raw(&data, &scope, Some(token)).await?);
                 await_owner_release(&options).await?;
             }
-            drop(attachment);
             crate::test_support::await_managed_quiescence(&options).await
         })
         .await
@@ -5620,8 +5646,6 @@ mod tests {
         std::fs::create_dir(&holds)?;
         let copied = Arc::new(EventHold::create(&holds, "copy-end")?);
         let spawned = EventHold::create(&holds, "supervisor-spawned")?;
-        let published = EventHold::create(&holds, "endpoint-published")?;
-        published.release()?;
         let environment = vec![
             (OsString::from(open_timeline::ENV), OsString::from("1")),
             (
@@ -5786,13 +5810,13 @@ mod tests {
         let attachment = outcome.ok();
         let deadline = crate::test_support::fixture_deadline(1, 0);
         let cleanup = tokio::time::timeout(deadline, async {
+            // The failed starter has closed its private writer. The hold
+            // proves this owner already owns the lock. Wait for its release
+            // directly, since an empty owner may retire before a new attach.
+            drop(attachment);
             if reached.is_ok() {
-                let bound = crate::test_support::fresh_open_budget();
-                tokio::task::spawn_blocking(published.entered_waiter(bound)?).await??;
-                drop(attach_raw(&data, &scope, Some(token)).await?);
                 await_owner_release(&options).await?;
             }
-            drop(attachment);
             crate::test_support::await_managed_quiescence(&options).await
         })
         .await
@@ -5975,13 +5999,23 @@ mod tests {
         options.config.startup_timeout_secs = 1;
         let owner = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Owner)?
             .context("fixture did not acquire service owner lock")?;
-        let bound = maintenance_deadline(&options) + Duration::from_secs(2);
+        let start = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Start)?
+            .context("fixture did not acquire service election lock")?;
+        let held = maintenance_deadline(&options) / 2;
+        let bound = held + maintenance_deadline(&options) + Duration::from_secs(2);
         // A bare owner lock publishes no endpoint, so every retirement request
         // is a record read with no socket; paused time elapses the deadline.
         tokio::time::pause();
         let started = tokio::time::Instant::now();
-        let error = tokio::time::timeout(bound, crate::MemoryStore::purge(options))
-            .await
+        let (released, result) = tokio::join!(
+            async {
+                tokio::time::sleep(held).await;
+                start.release()
+            },
+            tokio::time::timeout(bound, crate::MemoryStore::purge(options))
+        );
+        released?;
+        let error = result
             .context("purge did not respect its owner deadline")?
             .expect_err("purge must not run while the service owns the store");
         let waited = started.elapsed();
@@ -5991,7 +6025,7 @@ mod tests {
             "purge did not explain the live owner: {error:#}"
         );
         ensure!(
-            waited >= crate::server::close_budget(),
+            waited >= held + crate::server::close_budget(),
             "purge gave up after {waited:?}, inside the owner's close budget"
         );
         ensure!(
@@ -7764,9 +7798,7 @@ mod tests {
             self.client.is_finished() || self.server.is_finished()
         }
 
-        /// One request round trip, which its client bounds by its reply
-        /// deadline (`OPERATION_TIMEOUT`): a write's budget and an outcome
-        /// handler's budget both fit inside it.
+        /// The fixture allows one reply interval per short round trip.
         async fn finish(mut self) -> Result<rpc::ServiceResponse> {
             let (client, server) = tokio::time::timeout(rpc::OPERATION_TIMEOUT, async {
                 tokio::join!(&mut self.client, &mut self.server)
@@ -7919,9 +7951,7 @@ mod tests {
         }
     }
 
-    /// Settlement wait events come from an outcome handler, which answers
-    /// within its handler budget of its entry, so every event precedes its
-    /// client's reply deadline (`OPERATION_TIMEOUT`).
+    /// Each fixture event should arrive within one silent reply interval.
     async fn next_wait_event(
         events: &mut tokio::sync::mpsc::UnboundedReceiver<rpc::WaitEvent>,
     ) -> Result<rpc::WaitEvent> {
@@ -8827,8 +8857,7 @@ mod tests {
                 .await;
             };
             ensure!(sibling.generation() == generation);
-            // The owner commits the accepted write within its write budget
-            // (`QUERY_TIMEOUT`, taken by `write_deadline`).
+            // Allow one statement interval to observe this fixture's commit.
             tokio::time::timeout(crate::store::QUERY_TIMEOUT, async {
                 loop {
                     let ServiceValue::HistoryWindow(window) = sibling
@@ -9298,10 +9327,8 @@ mod tests {
                     transition: CandidateTransitionKind::Promote,
                     branch: branch.clone(), base: base.clone(), target: target.clone(),
                 };
-                // No inner bound: each query answers within its handler budget,
-                // but an accepted promotion is a multi-step candidate operation
-                // with no single product budget and may answer `InFlight` more
-                // than once, so the enclosing `FixtureDeadline` bounds the poll.
+                // An accepted promotion may answer `InFlight` more than
+                // once. The enclosing `FixtureDeadline` bounds the poll.
                 async {
                     loop {
                         let mut observer = attach_existing(&options, &project).await?
@@ -10255,6 +10282,101 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn losing_the_starter_pipe_retires_only_an_empty_native_owner() -> Result<()> {
+        crate::test_support::warm_runtime_cache().await?;
+        // Fresh owner without a client, then a reopen with a live peer.
+        let deadline = crate::test_support::fixture_deadline(1, 1);
+        tokio::time::timeout(deadline, async {
+            let root = tempfile::tempdir()?;
+            let (project, scope, data, mut options) = owner_fixture(root.path())?;
+            options.config.startup_timeout_secs = 300;
+            let executable = crate::store::test_supervisor()?;
+            let _gate = crate::spawn_gate::spawning().await;
+            for with_peer in [false, true] {
+                let mut starter = ServiceProcess::new(
+                    spawn_service(
+                        &options,
+                        &project,
+                        &executable,
+                        None,
+                        Some(uuid::Uuid::new_v4()),
+                    )
+                    .await?,
+                );
+                let generation = loop {
+                    if let Some(record) = EndpointRecord::read(&data, &scope)? {
+                        break record.authority.service_generation;
+                    }
+                    if let Some(status) = starter.try_wait()? {
+                        bail!("owner exited before publication: {status}");
+                    }
+                    tokio::time::sleep(READINESS_POLL_INTERVAL).await;
+                };
+                let peer = if with_peer {
+                    Some(
+                        try_attach(&data, &scope, &project)
+                            .await?
+                            .context("missing peer")?,
+                    )
+                } else {
+                    None
+                };
+                // No client ever presents the token. Drop the real retained
+                // starter, including its writer, exactly as on cancellation.
+                drop(starter);
+                if let Some(mut peer) = peer {
+                    ensure!(peer.generation() == generation);
+                    let reply = peer
+                        .call(ServiceCall::HistoryWindow {
+                            namespace: "surviving-peer".into(),
+                            limit: 1,
+                        })
+                        .await?;
+                    ensure!(matches!(reply, ServiceValue::HistoryWindow(_)));
+                    ensure!(!owner_lock_free(&options)?);
+                    peer.close();
+                }
+                // Await the lock release within the real close budget. The
+                // 300-second silence fallback cannot make this test pass.
+                tokio::time::timeout(crate::server::close_budget(), await_owner_release(&options))
+                    .await
+                    .context("the closed starter pipe did not retire its empty owner")??;
+                ensure!(EndpointRecord::read(&data, &scope)?.is_none());
+                ensure!(lifecycle_lease_free(&options)?);
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .context("starter pipe release failed to retire its empty owner")?
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn handed_off_owner_exits_with_the_starter_pipe_open() -> Result<()> {
+        crate::test_support::warm_runtime_cache().await?;
+        let deadline = crate::test_support::fixture_deadline(1, 0);
+        tokio::time::timeout(deadline, async {
+            let root = tempfile::tempdir()?;
+            let (project, _, _, options) = owner_fixture(root.path())?;
+            let _gate = crate::spawn_gate::spawning().await;
+            let owner = spawn_logged_owner_fixture(
+                &options,
+                &project,
+                &crate::store::test_supervisor()?,
+                tempfile::tempfile_in(root.path())?,
+            )
+            .await?;
+            // The fixture closes the authenticated attachment, then observes
+            // actual exit by try_wait while retaining the private writer.
+            owner.wait_for_exit().await?;
+            ensure!(owner_lock_free(&options)? && lifecycle_lease_free(&options)?);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("a live starter pipe prevented shutdown after handoff")?
+    }
+
     // T3
     #[tokio::test]
     async fn owner_whose_starter_never_attaches_exits_cleanly() -> Result<()> {
@@ -10911,10 +11033,8 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let message = format!("{error:#}");
-        // The deadline falls either between requests or inside one.
         ensure!(
-            message.contains("memory service owner is still active")
-                || message.contains("memory maintenance owner-response deadline exceeded"),
+            message.contains("memory service owner is still active"),
             "maintenance did not report the live owner at its deadline: {message}"
         );
         ensure!(

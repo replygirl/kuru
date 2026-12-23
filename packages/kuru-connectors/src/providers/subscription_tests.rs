@@ -1116,6 +1116,9 @@ async fn rejected_subscription_rotates_once_without_changing_account_or_route() 
     assert_eq!(sent[2].headers["chatgpt-account-id"], "account-one");
     assert_eq!(sent[0].body, sent[2].body);
     drop(sent);
+    let after_refresh = native_catalog_provider(&manager).await.unwrap();
+    assert!(provider.login_binding().is_some());
+    assert_eq!(provider.login_binding(), after_refresh.login_binding());
     assert_eq!(
         manager
             .credentials(AuthRoute::Chatgpt)
@@ -1353,6 +1356,8 @@ async fn replacement_login_rejects_old_provider_before_sending_pending_context()
             .seed_test_session("new-access", "new-refresh", account)
             .await
             .unwrap();
+        let replacement = native_catalog_provider(&manager).await.unwrap();
+        assert_ne!(provider.login_binding(), replacement.login_binding());
         input
             .messages
             .push(Message::tool_result("c1", json!("private-result"), false));
@@ -1495,16 +1500,14 @@ async fn cancelled_partial_stream_closes_socket_and_releases_same_actor() {
         async move { provider.complete(request()).await }
     });
     let _first_abort = AbortOnDrop(first.abort_handle());
-    // The server signals after the product's POST, which is sent inside the
-    // stream's total timer, `completion_timeout` (`COMPLETION_TIMEOUT` for the
-    // subscription route, providers.rs:545-551,1110-1117).
-    tokio::time::timeout(provider.completion_timeout, started)
+    // The server signals after receiving the POST.
+    tokio::time::timeout(COMPLETION_TIMEOUT, started)
         .await
         .unwrap()
         .unwrap();
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
-    let result = tokio::time::timeout(provider.completion_timeout, provider.complete(request()))
+    let result = tokio::time::timeout(COMPLETION_TIMEOUT, provider.complete(request()))
         .await
         .unwrap()
         .unwrap();
@@ -1517,6 +1520,74 @@ async fn cancelled_partial_stream_closes_socket_and_releases_same_actor() {
         peer.requests.lock().await.is_empty(),
         "cancellation attempted token refresh"
     );
+}
+
+#[tokio::test]
+async fn progressing_http_stream_outlasts_startup_on_both_routes() {
+    use tokio::io::AsyncWriteExt;
+
+    let peer = Peer::new(vec![]).await;
+    let (subscription, _manager, _directory) = subscription(&peer).await;
+    let api = ResponsesProvider::new(&peer.url, "").unwrap();
+    for mut provider in [api, subscription] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        provider.base = format!("http://{}", listener.local_addr().unwrap());
+        let (release, mut released) = mpsc::channel(1);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
+            let delta = "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"m\",\"output_index\":0,\"content_index\":0,\"delta\":\"x\"}\n\n";
+            for _ in 0..5 {
+                socket
+                    .write_all(format!("{:x}\r\n{delta}\r\n", delta.len()).as_bytes())
+                    .await
+                    .unwrap();
+                released.recv().await.unwrap();
+            }
+            let terminal = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"output\":[{\"type\":\"message\",\"id\":\"m\",\"content\":[{\"type\":\"output_text\",\"text\":\"xxxxx\"}]}]}}\n\n";
+            socket
+                .write_all(format!("{:x}\r\n{terminal}\r\n0\r\n\r\n", terminal.len()).as_bytes())
+                .await
+                .unwrap();
+        });
+        let _abort = AbortOnDrop(server.abort_handle());
+        let (sender, mut observed) = mpsc::channel(8);
+        let mut sink = EventSink(sender);
+        let started = tokio::time::Instant::now();
+        let mut stream = Box::pin(collect_completion(&provider, request(), Some(&mut sink)));
+        for index in 0..=5 {
+            let event = tokio::time::timeout(crate::STREAM_IDLE_TIMEOUT, async {
+                tokio::select! {
+                    event = observed.recv() => event.unwrap(),
+                    result = &mut stream => panic!("settled before event {index}: {result:?}"),
+                }
+            })
+            .await
+            .unwrap();
+            if index == 0 {
+                assert!(matches!(event, ProviderEvent::ContextMeasured(_)));
+                continue;
+            }
+            assert!(matches!(event, ProviderEvent::TextDelta { text, .. } if text == "x"));
+            // Advance only between acknowledged chunks. Leave time running
+            // during real I/O so Tokio cannot auto-advance past a network read.
+            tokio::time::pause();
+            tokio::time::advance(crate::STREAM_IDLE_TIMEOUT / 2).await;
+            tokio::time::resume();
+            release.send(()).await.unwrap();
+        }
+        assert!(started.elapsed() > Duration::from_secs(600));
+        let completion = tokio::time::timeout(crate::STREAM_IDLE_TIMEOUT, stream)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(completion.text_projection(), "xxxxx");
+        tokio::time::timeout(crate::STREAM_IDLE_TIMEOUT, server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1542,6 +1613,7 @@ async fn real_idle_stream_is_bounded_and_dropped() {
     )
     .await
     .unwrap_err();
+    assert!(error.is::<crate::ProviderSilence>());
     assert!(error.to_string().contains("idle timeout"));
     tokio::time::timeout(Duration::from_secs(5), server)
         .await
@@ -1570,8 +1642,7 @@ async fn raw_subscription_stream_with_chunks(
     let content_type = content_type
         .map(|value| format!("Content-Type: {value}\r\n"))
         .unwrap_or_default();
-    // The client paces this fixture inside its stream timer and drops the
-    // connection by `COMPLETION_TIMEOUT` (providers.rs:545-551,1110-1117).
+    // Bound the fixture independently of the client stream.
     let task = tokio::spawn(async move {
         tokio::time::timeout(COMPLETION_TIMEOUT, async {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -1606,9 +1677,7 @@ async fn raw_subscription_stream_paused_after_delta(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (release, released) = oneshot::channel();
-    // The client paces each phase inside its stream timer and drops the
-    // connection by `COMPLETION_TIMEOUT` (providers.rs:545-551,1110-1117).
-    // The hold between the phases is the test's own and ends on its release.
+    // Bound each fixture phase separately from the test-controlled hold.
     let task = tokio::spawn(async move {
         let mut socket = tokio::time::timeout(COMPLETION_TIMEOUT, async {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -1661,12 +1730,8 @@ async fn subscription_sse_delta_reaches_observer_before_delayed_terminal() {
     provider.base = base;
     let (sender, mut observed) = mpsc::channel(8);
     let mut sink = EventSink(sender);
-    // Both events are emitted inside the stream's total timer,
-    // `completion_timeout` (providers.rs:1110-1117), which encloses the chunk
-    // waits under `STREAM_IDLE_TIMEOUT` (providers.rs:1235-1237).
-    let completion_timeout = provider.completion_timeout;
     let mut stream = Box::pin(provider.stream(request(), &mut sink));
-    let first = tokio::time::timeout(completion_timeout, async {
+    let first = tokio::time::timeout(COMPLETION_TIMEOUT, async {
         tokio::select! {
             event = observed.recv() => event,
             result = &mut stream => panic!("stream settled before a delta: {result:?}"),
@@ -1675,7 +1740,7 @@ async fn subscription_sse_delta_reaches_observer_before_delayed_terminal() {
     .await
     .unwrap();
     assert!(matches!(first, Some(ProviderEvent::ContextMeasured(_))));
-    let delta = tokio::time::timeout(completion_timeout, async {
+    let delta = tokio::time::timeout(COMPLETION_TIMEOUT, async {
         tokio::select! {
             event = observed.recv() => event,
             result = &mut stream => panic!("stream settled before a delta: {result:?}"),
@@ -1707,7 +1772,7 @@ async fn fragmented_discarded_subscription_sse_does_not_exhaust_retained_output_
     let (base, server) = raw_subscription_stream_with_chunks(body, None, 1024).await;
     let _abort = AbortOnDrop(server.abort_handle());
     provider.base = base;
-    let result = tokio::time::timeout(provider.completion_timeout, provider.complete(request()))
+    let result = tokio::time::timeout(COMPLETION_TIMEOUT, provider.complete(request()))
         .await
         .unwrap()
         .unwrap();
@@ -1730,7 +1795,7 @@ async fn missing_content_type_accepts_fragmented_subscription_sse() {
     let (base, server) = raw_subscription_stream(body, None).await;
     let _abort = AbortOnDrop(server.abort_handle());
     provider.base = base;
-    let result = tokio::time::timeout(provider.completion_timeout, provider.complete(request()))
+    let result = tokio::time::timeout(COMPLETION_TIMEOUT, provider.complete(request()))
         .await
         .unwrap()
         .unwrap();
@@ -1779,7 +1844,7 @@ async fn missing_content_type_still_rejects_malformed_and_truncated_streams() {
         let (base, server) = raw_subscription_stream(body, content_type).await;
         let _abort = AbortOnDrop(server.abort_handle());
         provider.base = base;
-        let error = tokio::time::timeout(provider.completion_timeout, provider.complete(request()))
+        let error = tokio::time::timeout(COMPLETION_TIMEOUT, provider.complete(request()))
             .await
             .unwrap()
             .unwrap_err();

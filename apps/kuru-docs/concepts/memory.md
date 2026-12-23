@@ -47,6 +47,10 @@ When the last client disconnects, the service finishes any work it already
 accepted and shuts down with its Dolt engine. A later command can reopen the
 project and use the saved sessions.
 
+If the command that started the service exits before connecting, the
+service still finishes work for any other clients. As soon as it has no
+clients or outstanding work, it closes.
+
 Kuru stores durable state in a separate Dolt database for each project:
 
 ```text
@@ -305,6 +309,10 @@ sessions continue writing, and `kuru memory verify PATH` to check it through an
 independent native restore. Images retain revision history, candidates, sessions,
 private memory and usage, so keep them private. They exclude credentials, trust
 grants, live claims, service endpoints and runtime caches.
+
+Large backups can run longer than four hours while work advances. If a
+connection drops and the destination exists, use `kuru memory verify PATH`
+to check whether the backup was published successfully.
 
 `kuru --data-dir NEW_DIRECTORY memory restore PATH` requires an absent target.
 Restoring from another canonical workspace also requires `--remap-project`.

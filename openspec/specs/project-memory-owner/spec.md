@@ -7,9 +7,19 @@ Define the private per-project storage owner, authenticated local attachments, b
 
 ### Requirement: One project owner controls the live engine
 
-Kuru SHALL elect at most one writable memory service for a canonical project and store. The starter SHALL retain a separate election lock through authenticated readiness or the end of its readiness wait; the child SHALL retain owner authority before opening storage and through Dolt reap. Neither a stale endpoint nor a numeric PID SHALL authorize replacing or killing a live owner. Election, the wait for a previous owner to close, and a read-only inspection's wait for a booting owner SHALL each remain bounded by one `startup_timeout_secs` from the command's start; only the elected starter's wait for the owner it spawned is bounded by that owner's progress, as "Readiness wait bounded by owner progress" states.
+Kuru SHALL elect at most one writable memory service per canonical project and store. The starter MUST retain its election lock through authenticated readiness or the end of its readiness wait. The child MUST retain owner authority before opening storage and through Dolt reap. A stale endpoint, numeric PID or elapsed time MUST NOT authorize replacing or killing a live owner.
 
-On Windows, an independent-service launch MUST first request Job breakaway. If and only if that exact create attempt fails with access denied and the current process is confirmed to belong to a Job, Kuru MAY recreate the mutable launch state and retry once without breakaway. The contained owner MUST remain independent of the starter process handle while remaining subject to the inherited nonpermitting Job. Kuru MUST NOT retry another create error, add a new owned Job, expand ordinary owned-process breakaway, or claim survival after the inherited Job closes.
+#### Scenario: Election followed by a held owner lock
+- **WHEN** a starter or read-only inspection first acquires the election lock and encounters an active owner
+- **THEN** it gets one fresh `startup_timeout_secs` interval for the owner. Repeated acquisition during inspection, a failed attach and unverified activity never extend it. The election wait itself has one such interval from command start. Only the elected starter observes its own spawned owner's progress.
+
+#### Scenario: Maintenance crosses ownership phases
+- **WHEN** maintenance wins election or the verified owner accepts retirement
+- **THEN** each transition starts one fresh wait of the longer of the startup interval and the close allowance. A busy owner, missing endpoint, peer closure or unchanged lock never renews that wait. Only the verified locks allow maintenance.
+
+#### Scenario: Windows service launch
+- **WHEN** an independent service is launched on Windows
+- **THEN** it first requests Job breakaway. Only access denied on that create with confirmed membership in a Job permits recreating mutable launch state and retrying once without breakaway. The contained owner stays independent of the starter handle and subject to that Job. Kuru cannot retry another create error, add an owned Job, expand ordinary process breakaway or claim survival after inherited Job closure.
 
 #### Scenario: Two cold starters
 - **WHEN** two independent processes start storage clients for the same cold canonical project at once and the elected owner is ready within `startup_timeout_secs` of the second client's start
@@ -51,16 +61,32 @@ The owner SHALL expose only enumerated storage operations over bounded request a
 - **WHEN** two authenticated clients append typed messages concurrently
 - **THEN** both committed messages remain readable from one owner without a general SQL execution endpoint
 
+#### Scenario: Advancing authenticated transfer
+- **WHEN** a client and owner exchange a bounded operation frame in several reads or writes
+- **THEN** transferring bytes keeps the frame alive. The size check precedes allocation and memory admission remains bounded. Silence, closed peers and invalid messages cannot dispatch incomplete requests or prove an uncertain write.
+
+#### Scenario: An untrusted peer delays authentication
+- **WHEN** a connection provides only part of a private handshake proof
+- **THEN** partial proof grants no authority or additional authentication interval. A cancelled writable exchange can retain its old connection while a replacement authenticates to the same owner.
+
+#### Scenario: Advancing managed storage operation
+- **WHEN** an authenticated typed operation completes several SQL steps, including steps in its owned write worker
+- **THEN** the owner may send coalesced increasing counts for that request and generation. No other task, unchanged poll or elapsed interval can advance the count. The client may wait across repeated intervals and still needs a final result or existing receipt proof.
+
+#### Scenario: Service cannot interpret operation progress
+- **WHEN** a client and owner differ on support for progress outside the public history calls
+- **THEN** the private protocol rejects the mismatch before any operation can dispatch
+
 ### Requirement: Attachment-bound idle cleanup
 
-The owner SHALL retain the engine while any authenticated attachment remains or any accepted operation is unsettled. A newly started owner SHALL NOT retire for lack of attachments until the client that started it has attached, bounded by the startup budget measured from endpoint publication; it SHALL serve other clients meanwhile, and if its starter has not attached by then it SHALL retire once no attachment remains. After its starter has attached, once the last attachment has released and accepted work has settled, the owner SHALL begin shutdown immediately, with no idle interval. It SHALL stop accepting and retire its endpoint, then retire its activity record, then close the store and reap Dolt, and only then release its owner lock; an owner whose loop fails before its starter has attached orders its record's failing mark and retirement as the tagged open activity record requires. Because no idle interval remains, a command that follows another pays a fresh owner start: measured on a macOS arm64 release build (10 samples; Ubuntu figure pending from CI), the median reopen right after a close was 1.207 s, a reopen after the predecessor had fully exited took 1.050 s median (the whole command: process start, owner spawn, existing-project open and demo turn), and the median close was 71 ms. A running writable client SHALL keep at least one authenticated attachment across a cancelled or failed request, without resending that request, except in three cases: the owner itself closes that client's only connection; the owner refuses the replacement connection and then ends the abandoned connection at its operation timeout before the client's next request; or the cancelled request is dropped outside an async runtime, so no replacement is opened. In those cases the owner MAY retire, and the client's next request SHALL fail with a truthful connect error and SHALL NOT be retried to hide it.
+The owner SHALL retain the engine through every attachment and accepted operation. Once empty, it SHALL close immediately after authenticated handoff, starter departure or starter silence. It SHALL stop accepting and retire the endpoint and activity record, close the store and reap Dolt before releasing the owner lock. Pre-handoff failure SHALL follow the tagged activity record failure ordering.
 
 #### Scenario: Last client disconnects
 - **WHEN** the last attached client disconnects after the starter has attached and no accepted operation remains
 - **THEN** the owner begins shutdown without waiting, retires its endpoint, and releases its owner lock only after owned Dolt cleanup
 
 #### Scenario: Owner starts before its starter attaches
-- **WHEN** a new owner has published its endpoint and another client attaches and detaches before the starter
+- **WHEN** a new owner has published its endpoint and another client attaches and detaches while the starter is still waiting
 - **THEN** the owner keeps serving until its starter attaches within the startup budget, and the starter attaches to that same generation
 
 #### Scenario: Client work outlasts other clients
@@ -69,11 +95,27 @@ The owner SHALL retain the engine while any authenticated attachment remains or 
 
 #### Scenario: Cancelled call on a running client
 - **WHEN** a running writable client's request is cancelled and it was that client's only connection
-- **THEN** the owner remains for that client and its next request succeeds on the same generation
+- **THEN** a running writable client keeps at least one authenticated attachment across the cancellation or request failure, without resending, so its next request succeeds on the same generation unless it loses its only attachment as described below
 
 #### Scenario: Activity record retired before the store closes
-- **WHEN** an owner begins shutdown after its starter has attached, after its startup budget has passed, or on a failure it could not mark
+- **WHEN** an owner begins shutdown after its starter has attached, after starter departure or silence, or on a failure it could not mark
 - **THEN** the record is retired by rename then removal, after the endpoint retires and before the store closes, only while the owner still holds its owner lock, and the name is free for a successor at once.
+
+#### Scenario: Starter leaves before attaching
+- **WHEN** the elected starter exits or closes its private lifetime pipe before presenting its token
+- **THEN** the owner retires once empty, without waiting for the startup window, cutting off a peer or using the pipe as proof of attachment.
+
+#### Scenario: Unreached owner lacks a departure signal
+- **WHEN** a legacy starter has no lifetime channel or a live starter stalls before attaching
+- **THEN** the owner waits at most the startup silence budget measured from publication before retiring once empty. Unrelated clients cannot renew this wait.
+
+#### Scenario: A running client loses its only attachment
+- **WHEN** the owner closes that connection, refuses a replacement and ends the abandoned connection at its operation timeout before the next request, or the cancelled request is dropped outside an async runtime with no replacement
+- **THEN** the owner MAY retire. The next request SHALL report a truthful connection error without retrying to hide it.
+
+#### Scenario: Sequential reopen cost
+- **WHEN** a new command starts after immediate owner retirement
+- **THEN** it pays for a fresh start. In the retirement baseline on macOS arm64 release builds (10 samples, Ubuntu figure pending CI), median whole-command reopen including existing-project open and demo turn took 1.207 s immediately after close and 1.050 s after predecessor exit. Median close took 71 ms.
 
 ### Requirement: Tagged open activity record
 
@@ -161,14 +203,19 @@ Only when the environment variable `KURU_OPEN_TIMELINE` is exactly `1` in the me
 
 ### Requirement: Readiness wait bounded by owner progress
 
-By the maintainer's ruling of 2026-10-02, no readiness wait SHALL abandon an owner that is still making progress. This supersedes the earlier rule that the open activity record never changes the meaning of `startup_timeout_secs`: for the elected starter's wait for the owner it spawned, `startup_timeout_secs` SHALL mean "no progress for this long", while its value, documented range and parse are unchanged. After spawning its owner, the starter SHALL wait for that owner's authenticated readiness while the owner's own tagged record changes. It SHALL take the time of progress from its own monotonic clock at the poll that first observes a record whose stages, progress count or failing mark differ from the last record it read; a missing, foreign, unreadable or unchanged record SHALL move nothing. The first window SHALL start when the owner is spawned. The wait SHALL fail with a typed error, whose leading texts are distinct and none a prefix of another:
+Under the maintainer's 2026-10-02 ruling, the elected starter MUST await its own owner's authenticated readiness while that owner's tagged activity advances. From spawn, `startup_timeout_secs` SHALL limit silence, including during individual engine starts. Its value, range and parse stay unchanged. The starter MUST NOT cap total time, retry the start, kill, replace or signal the owner.
 
-- `memory service readiness deadline exceeded` after `startup_timeout_secs` with no change, naming the last stage seen, the advances seen and the time since the last change, followed by the client phase split;
-- `memory service exited before readiness` at once when its owner has exited, naming the exit status and the last stage seen;
-- `memory service ended its open before readiness` at once when a record it has read is no longer present before it has attached, naming the last stage seen;
-- `memory service open failed before readiness` at once when the record it reads is marked failing, naming the recorded reason and the last stage seen.
+#### Scenario: Only own progress renews readiness
+- **WHEN** the starter polls during an open
+- **THEN** it uses its own monotonic time at the first observation of changed stages, progress count or failing mark. A missing, foreign, unreadable or unchanged record never renews the wait.
 
-Stage names SHALL be the record's stage names; no path, tag or token SHALL appear in the progress part of the error. Each engine start SHALL remain bounded by the owner's own deadline, so a single engine start longer than `startup_timeout_secs` still fails. The wait SHALL have no overall cap, SHALL NOT retry, and SHALL NOT kill, replace or signal its owner.
+#### Scenario: Distinct readiness failures
+- **WHEN** the starter returns one of the four readiness failures below
+- **THEN** it reports a typed error with a distinct leading text that is no prefix of another, uses the record's stage names and excludes paths, tags and tokens from progress details. Silence reports the advances and time since the last change followed by the client phase split.
+
+#### Scenario: A progressing engine takes several windows
+- **WHEN** an owned Dolt start passes its previous total interval while securing the lease, verifying the data directory and completing bootstrap work
+- **THEN** completed steps advance only this open's count and allow startup to finish. A poll, timer, foreign listener or repeated attempt cannot renew the wait.
 
 #### Scenario: Advancing owner is waited for
 - **WHEN** the owner's record changes at least once in every `startup_timeout_secs` window and the owner becomes ready several windows after spawn

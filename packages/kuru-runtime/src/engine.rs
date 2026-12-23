@@ -42,17 +42,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use tokio::sync::Notify;
-use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
+use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
 pub use crate::event::StateReport;
 use crate::{
-    actor::{Actor, ActorCommand, PublicInputOverride, Work},
+    actor::{Actor, PublicInputOverride, Work},
     bus::PeerMessage,
     context_compaction::CompactionNotices,
-    event::{Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
+    event::{ActorNotice, Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
     tool_batches::ToolBatches,
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
@@ -60,8 +60,6 @@ use crate::{
     topology_state::{self, MembershipRecord, ReportInventory},
 };
 
-const SHUTDOWN_DREAM_TIMEOUT: Duration = Duration::from_secs(30);
-const ABORTED_TURN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long metadata lookups use the fallback catalog after a failed provider
 /// listing before one of them lists again. Each attempt is itself bounded by
 /// the connector's HTTP timeout.
@@ -623,7 +621,7 @@ pub struct Harness {
     aborted_turn: Arc<Mutex<Option<AbortedTurn>>>,
     active_turn: Arc<AtomicBool>,
     deferred_topology_refresh: Arc<AtomicBool>,
-    trace: Vec<Event>,
+    trace: Mutex<Vec<Event>>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
     pub(crate) pending_candidate_resolution: PendingCandidateResolution,
@@ -754,6 +752,11 @@ pub struct HarnessAdmission {
 }
 
 impl HarnessAdmission {
+    /// Compare the exact catalog target already selected under this driver.
+    pub fn matches_session(&self, expected: &SessionCatalogRecord) -> bool {
+        matches!(&self.target, SessionDriverTarget::Catalog(row) if row.as_ref() == expected)
+    }
+
     /// End setup that failed before construction; await the concrete presence
     /// close rather than relying on a later database cleanup to discover EOF.
     pub async fn close(self) -> Result<()> {
@@ -1095,7 +1098,7 @@ impl Harness {
             aborted_turn: Arc::new(Mutex::new(None)),
             active_turn: Arc::new(AtomicBool::new(false)),
             deferred_topology_refresh: Arc::new(AtomicBool::new(false)),
-            trace: vec![],
+            trace: Mutex::default(),
             pending_publication: None,
             pending_candidate: None,
             pending_candidate_resolution: PendingCandidateResolution::AutomaticCleanup,
@@ -1145,15 +1148,26 @@ impl Harness {
 
     /// Settlements from the most recent controlled turn, including failed
     /// operations without a TurnOutput. This is independent of live feed lag.
-    pub fn settled_tools(&self) -> impl Iterator<Item = (&str, &ToolObservation)> {
-        self.trace.iter().filter_map(|event| match event {
-            Event::ToolSettled { actor, observation } => Some((actor.as_str(), observation)),
-            _ => None,
-        })
+    /// An exclusive borrow lets the collector inspect the trace without
+    /// cloning tool output or extending a mutex guard into the caller.
+    pub fn settled_tools(&mut self) -> impl Iterator<Item = (&str, &ToolObservation)> {
+        self.trace
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|event| match event {
+                Event::ToolSettled { actor, observation } => Some((actor.as_str(), observation)),
+                _ => None,
+            })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    /// A read-only source of project names, available while a turn owns the harness.
+    pub fn mention_source(&self) -> kuru_connectors::MentionSource {
+        self.tools.mention_source()
     }
 
     /// Shared checked grants for foreground inspection and revocation. This
@@ -1359,6 +1373,31 @@ impl Harness {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some_and(|retry_at| std::time::Instant::now() < retry_at)
     }
+
+    /// Capture the precise session and active instructions before relinquishing
+    /// its driver. A successor must independently claim this unchanged target.
+    pub async fn exit_dream_target(&self) -> Result<Option<(SessionCatalogRecord, String)>> {
+        if !self.exit_dream_enabled() {
+            return Ok(None);
+        }
+        let session = self
+            .memory
+            .session_catalog_record(&self.session.id)
+            .await?
+            .context("exit dream session is absent from the catalog")?;
+        ensure!(
+            session.lifecycle_state == SessionLifecycleState::Active
+                && session.lifecycle_generation == self.session.lifecycle_generation
+                && session.mode == self.session.mode,
+            "exit dream session changed before handoff"
+        );
+        Ok(Some((session, self.instructions.clone())))
+    }
+
+    fn exit_dream_enabled(&self) -> bool {
+        self.config.dream_on_exit && self.session.turns > 0
+    }
+
     pub async fn shutdown(&mut self, dream: bool) -> Result<()> {
         let cancellation = CancellationToken::new();
         self.shutdown_controlled(dream, &cancellation).await
@@ -1372,30 +1411,19 @@ impl Harness {
     ) -> Result<()> {
         let result = async {
             self.reconcile().await?;
-            if dream
-                && self.config.dream_on_exit
-                && self.session.turns > 0
-                && !cancellation.is_cancelled()
-            {
-                match tokio::time::timeout(
-                    SHUTDOWN_DREAM_TIMEOUT,
-                    self.dream_controlled(cancellation),
-                )
-                .await
-                {
-                    Ok(result) => result?,
-                    Err(_) => {
-                        cancellation.cancel();
-                        bail!("shutdown dream exceeded 30 seconds");
-                    }
-                };
+            if dream && self.exit_dream_enabled() && !cancellation.is_cancelled() {
+                // Keep the actor and candidate futures off the much smaller
+                // foreground shutdown path, including every disabled exit.
+                Box::pin(self.dream_at_exit(cancellation)).await?;
             }
             Ok::<_, anyhow::Error>(())
         }
         .await;
         let mut actors = std::mem::take(&mut self.actors);
-        for actor in actors.values() {
-            actor.abort();
+        for (id, actor) in &mut actors {
+            if let Some(notice) = actor.abort() {
+                self.actor_notice(id, notice);
+            }
         }
         for actor in actors.values_mut() {
             actor.wait().await;
@@ -2123,7 +2151,7 @@ impl Harness {
                     .context("completed turn journal lacks its response event")?
                     .clone();
                 let _ = self.events.send(response.clone());
-                self.trace.push(response);
+                self.trace().push(response);
             }
             return Ok(Some(output));
         }
@@ -2228,10 +2256,47 @@ impl Harness {
         Ok(())
     }
 
-    pub(crate) fn emit_event(&mut self, event: Event) {
+    fn trace(&self) -> std::sync::MutexGuard<'_, Vec<Event>> {
+        self.trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn emit_event(&self, event: Event) {
         let event = event.projected();
+        let mut trace = self.trace();
         let _ = self.events.send(event.clone());
-        self.trace.push(event);
+        trace.push(event);
+    }
+
+    fn actor_notice(&self, id: &str, notice: ActorNotice) {
+        self.emit_event(Event::ActorLifecycle {
+            actor: id.into(),
+            notice,
+        });
+    }
+
+    /// Recovery diagnostics for a one-shot caller, including failed turns
+    /// and shutdown work that did not produce a completed TurnOutput.
+    pub fn actor_lifecycle_events(&self) -> Vec<Event> {
+        self.trace()
+            .iter()
+            .filter(|e| matches!(e, Event::ActorLifecycle { .. }))
+            .cloned()
+            .collect()
+    }
+
+    /// A dropped join cannot cancel accepted file work. Keep the invocation
+    /// lease until its checkpoint and the actor queues have settled. A lost
+    /// worker is observed and recovered by the same mailbox barrier.
+    async fn drain_actors(&self) {
+        self.tools.drain_file_workers().await;
+        join_all(
+            self.actors
+                .iter()
+                .map(|(id, actor)| actor.drain(move |notice| self.actor_notice(id, notice))),
+        )
+        .await;
     }
 
     /// Confirmed compaction metadata survives live activity lag and failed or
@@ -3296,14 +3361,7 @@ impl Harness {
             {
                 aborted.cancellation.cancel();
             }
-            tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT,
-                join_all(self.actors.values().map(Actor::drain)),
-            )
-            .await
-            .context("owner-loss actor cleanup exceeded 30 seconds")?
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
+            self.drain_actors().await;
             self.tools.hook_host().quiesce().await?;
         }
         self.rebind_main_if_retired().await?;
@@ -4500,7 +4558,6 @@ impl Harness {
             actor.namespace() == actor_namespace,
             "actor namespace changed before request"
         );
-        let (reply, rx) = oneshot::channel();
         let metadata = control
             .cancellation
             .wait(self.selected_model_metadata())
@@ -4594,28 +4651,13 @@ impl Harness {
             cancellation: control.cancellation.clone(),
             progress: control.progress,
             span: tracing::info_span!(target: "kuru.actor", "actor", actor = self.actor_correlation(id), operation = "completion"),
-            reply: Some(reply),
             #[cfg(test)]
             step_timings: self.step_timings.clone(),
         };
-        control
-            .cancellation
-            .wait(async {
-                actor
-                    .tx
-                    .send(ActorCommand::Work(Box::new(work)))
-                    .await
-                    .context("actor stopped")?;
-                Ok(())
-            })
+        let completion = actor
+            .dispatch(work, |notice| self.actor_notice(id, notice))
             .await?;
-        #[cfg(test)]
-        self.step_timings
-            .mark(format!("{id}: work sent to its actor"));
-        Ok((
-            rx.await.context("actor response channel closed")??,
-            invocation_id,
-        ))
+        Ok((completion, invocation_id))
     }
 
     pub async fn run(&mut self, prompt: &str) -> Result<TurnOutput> {
@@ -4822,7 +4864,7 @@ impl Harness {
     ) -> Result<ControlledTurnOutput> {
         let driver_work = self.driver_work(cancellation)?;
         self.recover_aborted_turn().await?;
-        self.trace.clear();
+        self.trace().clear();
         let mut guard = TurnDropGuard {
             slot: self.aborted_turn.clone(),
             active: self.active_turn.clone(),
@@ -4872,17 +4914,7 @@ impl Harness {
         // It cannot enqueue more Work; each FIFO acknowledgement follows all
         // already enqueued Work and its complete accounting settlement.
         aborted.cancellation.cancel();
-        // A dropped async join cannot cancel an accepted native file effect.
-        // Its worker retains the invocation lease through its checkpoint.
-        self.tools.drain_file_workers().await;
-        tokio::time::timeout(
-            ABORTED_TURN_DRAIN_TIMEOUT,
-            join_all(self.actors.values().map(Actor::drain)),
-        )
-        .await
-        .context("aborted turn actor cleanup exceeded 30 seconds")?
-        .into_iter()
-        .collect::<Result<Vec<_>>>()?;
+        self.drain_actors().await;
         self.reconcile_with_refresh(false).await?;
         let key = self.turn_journal_key(&aborted.turn_id);
         let stored = self.memory.get(&key).await?;
@@ -5293,6 +5325,11 @@ impl Harness {
                             actor: id.clone(),
                             detail: format!("{error:#}"),
                         });
+                        if target.as_ref() == Some(&id)
+                            && error.is::<crate::actor::ActorUnavailable>()
+                        {
+                            return Err(error);
+                        }
                         continue;
                     }
                 };
@@ -5873,7 +5910,7 @@ impl Harness {
             actor: speaker.clone(),
         }
         .projected();
-        let mut events = self.trace.clone();
+        let mut events = self.trace().clone();
         events.push(response.clone());
         let output = TurnOutput {
             session: session.id.clone(),
@@ -5941,7 +5978,7 @@ impl Harness {
         self.deferred_topology_refresh
             .store(true, Ordering::Release);
         let _ = self.events.send(response.clone());
-        self.trace.push(response);
+        self.trace().push(response);
         progress_turn.finish();
         // The answer and its journal are durable before an observer can run.
         // Post-turn outcomes are separate live observations; exact replay uses
@@ -6002,7 +6039,14 @@ impl Harness {
         target: Option<&str>,
         drafts: &BTreeMap<String, String>,
     ) -> Result<(String, &'static str)> {
-        let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
+        // Preserve the focus and its topology even when this harness has
+        // exhausted the focused worker. Another healthy peer can still answer.
+        let live = self
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.available())
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
         let drafted = drafts.keys().cloned().collect::<BTreeSet<_>>();
         let activation = self
             .topology
@@ -9146,7 +9190,7 @@ mod publication_tests {
             let mut retained = None;
             let mut paused_selection = None;
             let outcome = std::panic::AssertUnwindSafe(tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT.saturating_mul(4), async {
+                kuru_memory::test_support::fixture_deadline(1, 0), async {
                 let memory = MemoryStore::open_managed_observed(
                     options.clone(), project.clone(), executable,
                 ).1.await?;
@@ -9278,7 +9322,7 @@ mod publication_tests {
             let mut opened = Vec::new();
             let mut retained = None;
             let outcome = std::panic::AssertUnwindSafe(tokio::time::timeout(
-                ABORTED_TURN_DRAIN_TIMEOUT.saturating_mul(4), async {
+                kuru_memory::test_support::fixture_deadline(1, 1), async {
                 let memory = MemoryStore::open_managed_observed(
                     options.clone(), project.clone(), executable.clone(),
                 ).1.await?;
@@ -9417,10 +9461,32 @@ mod publication_tests {
                     result = &mut operation => panic!("held provider completed early: {result:?}"),
                 }
             }
-            // The future is dropped while actual provider work is held. The
-            // selection call must settle that work and its old journal before
-            // publishing a different private session.
-            let next = harness.new_session().await.unwrap();
+            // Keep one FIFO barrier pending across the former drain limit.
+            // Selection has already requested cancellation when we advance.
+            let held = tokio::time::timeout(
+                crate::tests::turn_admission_deadline(),
+                harness.actors.values().next().unwrap().hold_mailbox(),
+            )
+            .await
+            .expect("could not hold a live actor mailbox before the session switch");
+            let driver = harness.driver.clone();
+            let next = {
+                let selection = harness.new_session();
+                tokio::pin!(selection);
+                tokio::time::pause();
+                let pending = futures::poll!(selection.as_mut()).is_pending();
+                tokio::time::advance(Duration::from_secs(31)).await;
+                let still_pending = futures::poll!(selection.as_mut()).is_pending();
+                tokio::time::resume();
+                assert!(pending && still_pending);
+                assert!(cancellation.is_cancelled());
+                assert_eq!(driver.proof().unwrap().unwrap().session_id, original);
+                drop(held);
+                tokio::time::timeout(crate::tests::turn_admission_deadline(), selection)
+                    .await
+                    .expect("selection stalled after releasing the actor barrier")
+                    .unwrap()
+            };
             assert_ne!(next, original);
             assert_eq!(harness.session.id, next);
             assert!(cancellation.is_cancelled());

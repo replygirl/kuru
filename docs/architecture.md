@@ -108,6 +108,20 @@ available by the session. Other actors' private histories are not combined in
 its prompt. The shared user conversation is a separate namespace. Model
 reports of feelings or intentions are recorded as modeled state.
 
+Each active part or relationship has a replaceable worker. If its mailbox
+closes or a typed provider or memory deadline reports lost progress, the
+runtime joins that worker before reusing the same namespace, provider and
+session permits. A live worker acknowledges cleanup in mailbox order. Joining
+an ended worker satisfies the same barrier. The failed operation is never
+redispatched, so an admitted invocation can retain incomplete usage. Accepted
+memory writes still follow their original reconciliation path.
+
+The count follows a continuously registered actor in the running harness.
+Three replacements are available. A further loss leaves that identity active
+but unavailable, including for automatic selection under a temporary focus.
+Other peers can still answer. Recovery changes neither role coverage nor the
+private history available to another session.
+
 Membership and relationships are shared within a project and framework. Each
 identity has its own modeled-state row; the last accepted report for that
 identity wins without rewriting other reports. Focus belongs to its session.
@@ -148,7 +162,10 @@ handler recovery resolves them.
 
 A checked native session lease remains held through admitted work and locally
 owned cleanup, including after presence EOF or memory-owner restart. An old
-driver therefore cannot overlap a replacement while draining. Ownership loss
+driver therefore cannot overlap a replacement while draining. After a dropped
+turn or lost owner, session recovery waits for each actor to finish earlier
+work and settle its accounting. Provider and memory operations retain their
+own silence checks. Ownership loss
 cancels further dispatch and requires explicit checked existing-store admission
 before private context resumes. This provides local exclusion, not rollback of
 accepted external effects. Presence and final-client retirement follow actual
@@ -197,8 +214,9 @@ Each dream runs on a candidate branch, including its actor histories, summaries,
 tool receipts and proposed membership. The candidate's coherent membership is
 read before proposal inference; its writes do not change session focus or live
 modeled-state reports. The project service serializes dream writers through its
-owned lease, including inference and recovery; ordinary memory writes do not hold
-that lease. If live memory advances, the runtime reconciles the exact captured
+owned lease, including inference and recovery. A competing dream waits for
+release, cancellation or an acquisition error with no overall time limit.
+Ordinary memory writes remain available. If live memory advances, the runtime reconciles the exact captured
 live revision into the private candidate before checked fast-forward promotion.
 An independently advanced membership token conflicts when the dream also changed
 that membership, even if the resulting row values are identical. Reports, session

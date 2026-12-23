@@ -759,7 +759,10 @@ fn every_operation_contract_decides_receipt_and_reply_budget() -> Result<()> {
         );
     }
     assert_eq!(ReplyBudget::Operation.deadline(), OPERATION_TIMEOUT);
-    assert_eq!(ReplyBudget::Backup.deadline(), crate::backup::SQL_TIMEOUT);
+    assert_eq!(
+        ReplyBudget::Backup.deadline(),
+        crate::backup::BACKUP_IDLE + OPERATION_TIMEOUT
+    );
     for (typed, _) in TYPED_PROOFS {
         ensure!(
             calls.iter().any(|(label, _)| label == typed),

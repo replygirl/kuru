@@ -87,14 +87,60 @@ impl std::fmt::Display for PipeFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Activity;
     use tokio::io::AsyncWriteExt;
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_observes_real_pipe_progress_and_then_expires_on_silence() {
+        let window = super::super::VERSION_TIMEOUT;
+        let (ticks, advances) = crate::progress::OpenTicks::new();
+        let activity = Activity::new(Some(ticks));
+        let facts = PipeFacts::default();
+        let (mut write, read) = tokio::io::duplex(64);
+        let output = super::super::bounded_output(read, &facts, &activity);
+        let observed = activity.observe(window, output);
+        tokio::pin!(observed);
+        assert!(futures::poll!(&mut observed).is_pending());
+        for chunk in [b"dolt ".as_slice(), b"version ", b"2.3.5"] {
+            tokio::time::advance(window * 3 / 4).await;
+            write.write_all(chunk).await.unwrap();
+            assert!(futures::poll!(&mut observed).is_pending());
+        }
+        tokio::time::advance(window * 3 / 4).await;
+        drop(write);
+        assert_eq!(observed.await.unwrap().unwrap(), b"dolt version 2.3.5");
+        assert_eq!(advances.borrow().count, 4, "three reads plus EOF");
+
+        let (mut write, read) = tokio::io::duplex(64);
+        let facts = PipeFacts::default();
+        write.write_all(b"partial").await.unwrap();
+        let output = super::super::bounded_output(read, &facts, &activity);
+        let observed = activity.observe(window, output);
+        tokio::pin!(observed);
+        assert!(futures::poll!(&mut observed).is_pending());
+        for _ in 0..3 {
+            tokio::time::advance(window / 4).await;
+            assert!(futures::poll!(&mut observed).is_pending());
+        }
+        tokio::time::advance(window / 4).await;
+        assert!(matches!(
+            futures::poll!(&mut observed),
+            std::task::Poll::Ready(Err(_))
+        ));
+        assert_eq!(
+            advances.borrow().count,
+            5,
+            "polling did not advance the open"
+        );
+    }
 
     #[tokio::test]
     async fn probe_pipe_facts_distinguish_partial_eof_and_bounded_refusal() {
         let (mut write, read) = tokio::io::duplex(8192);
         write.write_all(b"body").await.unwrap();
         let facts = PipeFacts::default();
-        let drain = super::super::bounded_output(read, &facts);
+        let activity = Activity::new(None);
+        let drain = super::super::bounded_output(read, &facts, &activity);
         tokio::pin!(drain);
         assert!(futures::poll!(&mut drain).is_pending());
         assert_eq!(facts.to_string(), "bytes=4 eof=false");
@@ -108,7 +154,7 @@ mod tests {
             .await
             .unwrap();
         let facts = PipeFacts::default();
-        let error = super::super::bounded_output(read, &facts)
+        let error = super::super::bounded_output(read, &facts, &activity)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "Dolt version output exceeded its limit");

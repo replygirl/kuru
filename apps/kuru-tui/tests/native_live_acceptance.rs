@@ -227,7 +227,7 @@ fn hook(script: &str) -> HookCommand {
     HookCommand {
         command: "/bin/sh".into(),
         args: vec!["-c".into(), script.into()],
-        timeout_ms: 2_000,
+        timeout_ms: Some(2_000),
         max_output_bytes: 1024,
         matcher: None,
     }
@@ -589,7 +589,7 @@ fn native_live_acceptance() -> Result<()> {
         DEADLINE,
         |terminal| Ok(String::from_utf8_lossy(&terminal.output).contains("LIVE_REPLAY_READY")),
     )?;
-    terminal.wait_composer_frame(&["SYNTHETIC_ACCEPTED", "enter send"], DEADLINE)?;
+    terminal.wait_composer_frame(&["SYNTHETIC_ACCEPTED", "↵ send"], DEADLINE)?;
     terminal.send(b"/quit\r")?;
     terminal.wait_exit(DEADLINE)?;
     terminal.assert_restored()?;
