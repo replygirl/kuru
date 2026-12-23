@@ -60,12 +60,13 @@ impl View {
             .map(|card| {
                 let anchor = self
                     .transcript
+                    .items
                     .iter()
-                    .zip(&self.transcript.items)
-                    .find(|((role, _), item)| {
-                        role == "user" && item.turn_key.as_deref() == Some(card.turn_key.as_str())
+                    .find(|item| {
+                        item.origin == super::transcript::Origin::Person
+                            && item.turn_key.as_deref() == Some(card.turn_key.as_str())
                     })
-                    .map(|(_, item)| item.id.clone());
+                    .map(|item| item.id.clone());
                 if let Some(old) = self.tool_cards.iter().find(|old| old.card.id == card.id) {
                     if Arc::ptr_eq(&old.card, &card) && old.anchor == anchor {
                         return old.clone();

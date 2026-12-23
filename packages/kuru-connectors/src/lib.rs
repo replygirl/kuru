@@ -34,7 +34,7 @@ mod windows_shell;
 mod test_support;
 
 pub use a2a::a2a_send;
-pub use auth::{AuthManager, AuthStatus, BrowserLogin, DeviceLogin};
+pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{
     CheckpointDiff, CheckpointDiffReader, CheckpointState, CheckpointStore, CheckpointSummary,
