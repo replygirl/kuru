@@ -37,6 +37,8 @@ use crate::{
 // JSON can escape a valid 16 MiB typed message by up to six times. Keep the
 // frame bounded while leaving the existing message limit representable.
 pub(crate) const OPERATION_FRAME_LIMIT: usize = 100 * 1024 * 1024;
+/// Silence while admitting or transferring a bounded frame, or waiting for
+/// the owner's next checked response. Idle presence has no operation timer.
 pub(crate) const OPERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 pub(super) const FRAME_BUDGET_MIB: usize = 128;
 const MIB: usize = 1024 * 1024;
@@ -1641,28 +1643,24 @@ async fn read_next<R: AsyncRead + Unpin>(
     if reader.read(&mut first).await? == 0 {
         return Ok(None);
     }
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        let mut rest = [0u8; 3];
-        reader.read_exact(&mut rest).await?;
-        let length = u32::from_be_bytes([first[0], rest[0], rest[1], rest[2]]) as usize;
-        ensure!(
-            length > 0 && length <= OPERATION_FRAME_LIMIT,
-            "memory service frame exceeds its limit"
-        );
-        let units = u32::try_from(length.div_ceil(MIB))?;
-        let bytes = budget
-            .acquire_many_owned(units)
-            .await
-            .context("memory service frame budget closed")?;
-        let mut payload = vec![0; length];
-        reader.read_exact(&mut payload).await?;
-        let request = serde_json::from_slice::<ServiceRequest>(&payload)
-            .context("decode typed memory service request")?;
-        Ok::<_, anyhow::Error>((request, bytes))
-    })
-    .await
-    .context("memory service request frame deadline exceeded")?
-    .map(Some)
+    let transfer = super::FrameWait::Transfer(OPERATION_TIMEOUT);
+    let mut header = [first[0], 0, 0, 0];
+    transfer.read_exact(reader, &mut header[1..]).await?;
+    let length = u32::from_be_bytes(header) as usize;
+    ensure!(
+        length > 0 && length <= OPERATION_FRAME_LIMIT,
+        "memory service frame exceeds its limit"
+    );
+    let units = u32::try_from(length.div_ceil(MIB))?;
+    let bytes = tokio::time::timeout(OPERATION_TIMEOUT, budget.acquire_many_owned(units))
+        .await
+        .context("memory service request frame deadline exceeded")?
+        .context("memory service frame budget closed")?;
+    let mut payload = vec![0; length];
+    transfer.read_exact(reader, &mut payload).await?;
+    let request = serde_json::from_slice::<ServiceRequest>(&payload)
+        .context("decode typed memory service request")?;
+    Ok(Some((request, bytes)))
 }
 
 async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
@@ -3537,6 +3535,9 @@ async fn dispatch_ledger(store: &MemoryStore, operation: LedgerOperation) -> Res
 
 #[cfg(test)]
 mod contract_tests;
+
+#[cfg(test)]
+mod frame_tests;
 
 #[cfg(test)]
 mod tests {

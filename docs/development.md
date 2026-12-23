@@ -642,9 +642,8 @@ and written only on evidence this process observed itself:
   make it refuse, until one deadline carried across those retries: the
   product's own maintenance request budget (`service::maintenance_deadline`,
   the longer of `memory.startup_timeout_secs`, 30 s by default, and the close
-  budget below, 32 s) from its first request, the same budget each
-  maintenance attempt enforces on its start-lock wait, owner response and
-  owner-lock wait. It covers an owner that
+  budget below, 32 s) from its first request. The fixture keeps a single
+  backstop across its requests. It covers an owner that
   has not shown it is closing (a client still attached, the start lock held,
   or no reply yet);
   no fixture-only bound applies. A request that finds no live endpoint while
@@ -685,10 +684,11 @@ and written only on evidence this process observed itself:
   whose best-effort record write failed, publishes no record, so its open
   reads as a close (only in-process test owners are untokened). No
   close step is stamped, so which close step is slow is not known. The
-  product's own maintenance permit acquisition waits, from its start, for the
-  longer of that close budget and `startup_timeout_secs` on its start-lock
-  wait, owner response and owner-lock wait, so it does not fail behind an
-  owner whose close is still within the budget that owner allows itself.
+  product's maintenance permit acquisition allows the longer of the close
+  allowance and `startup_timeout_secs` for each unchanged authority wait.
+  Acquiring the election lock and receiving an accepted retirement each
+  restart that interval once. A partial exchange, busy response or missing
+  endpoint cannot restart it. The private transport detects a silent peer.
 - `test_support::await_store_quiescence(&directory, lifecycle_root)` does the
   same for one store whose engine ran in another process, such as a spawned
   `kuru` executable.
@@ -1683,13 +1683,14 @@ the gate a failed open is also a violation, reported after the series
 completes. Only an infrastructure failure, such as a process that has not
 retired after 62 s (polled every 100 ms), stops the series early with a
 non-zero exit (a stopped series is not gated), and that process is never
-killed. That bound is the owner's longest retirement path: the startup timeout
-it waits for a starter that never attaches, or one in-flight memory statement
-(30 s either way), then its owned server close (32 s). Each measured command is
-bounded by the first launch's store creation at every one of its own bounds
-(310 s, the first-project fresh-open budget with three engine starts) plus one
-memory request reply (35 s), 345 s; past it the command is stopped and its run
-recorded as timed out. These bounds restate kuru-memory and kuru-core values,
+killed. The measurement reserves a silence interval for a stalled starter or
+one in-flight memory statement (30 s either way), then one owned server close
+(32 s). A departed starter closes its pipe, allowing an empty owner to retire
+immediately. The command backstop combines the first-project fresh-open
+allowance (310 s with three engine starts) and one memory reply interval
+(35 s). Past 345 s the harness stops the command and records a timeout.
+These measurement limits are independent of continued startup and transfer
+progress in Kuru. They restate kuru-memory and kuru-core values,
 since the delivery tool does not depend on them, and a unit test pins each
 restated value to its source. The sampling period and the retirement
 poll belong to this unshipped measurement tool; they are stated in every summary
@@ -2446,6 +2447,15 @@ final reply. Only a strictly increasing count of completed steps for the
 same request and owner generation renews the silence window. Sampling by
 itself cannot extend it. The service settles accepted work even if writing
 progress fails. A progress frame carries no authority to infer an outcome.
+
+The private transport separately checks silence within an authenticated
+frame. Once its first byte arrives, reads and writes can continue while
+bytes move. Admission to the shared 128 MiB request allowance and flushing
+the last write each have their own stall check. The 100 MiB frame cap
+still applies before allocation. An idle connection has no next-request
+timer. The compact 16 KiB authentication frames require a complete proof
+within each 5 s handshake interval so a replacement for a cancelled call
+can authenticate within the original connection's protection interval.
 
 Every remote cut has a dedicated read-only attachment. Candidate selection
 checks the exact captured open ref and head; it cannot transfer candidate write

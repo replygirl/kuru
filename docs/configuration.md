@@ -755,18 +755,19 @@ the progress count and the time since the last progress.
   reported that its open, or its startup after opening the database, failed,
   followed by the reason it recorded.
 
-Waiting to become the project's only starter, a command that starts while the
-previous memory service is still shutting down, and an inspection command
-waiting for a starting service each stay limited to this timeout from the
-command's start, whatever progress is made. So when two commands start the same
-cold project together and its service takes longer than the timeout, the
-command that started it keeps waiting and attaches, and the other fails with
-`memory service election deadline exceeded`. If the starting command leaves
-before attaching, its private pipe closes and the service retires when the
-last other client and any accepted work finish. If the starter stalls or
-predates the pipe, the service detects silence from endpoint publication.
-See [memory storage](memory.md) for
-migration, revision inspection and backups, or
+A command gets one startup interval to become the project's starter. Once
+it wins election it gets a fresh interval to wait for a previous service
+to release ownership. Inspection also gets one fresh interval when it
+first checks the owner lock. Repeated checks never extend the wait. If two
+commands start a cold project together, only the starter can rely on the
+new service's progress. The second command can still fail with
+`memory service election deadline exceeded`.
+
+If the starting command leaves before attaching, its private pipe closes.
+The service retires after the last client leaves and accepted work finishes.
+If the starter stalls or predates the pipe, the service detects silence
+from endpoint publication. See [memory storage](memory.md) for migration,
+revision inspection and backups, or
 [development](development.md#bundled-engine-build-inputs) for build-input settings.
 
 Writes and shell execution require an effective allow rule, the corresponding

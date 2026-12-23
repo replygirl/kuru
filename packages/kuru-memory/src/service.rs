@@ -15,15 +15,18 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kuru_platform::fs::{Directory, NameRetention, Privacy, Publication, PublicationPhase};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use crate::open_timeline;
 use crate::progress::{MemoryOpenStage, ProgressReporter};
 
 pub(crate) mod activity;
+mod frame;
 pub(crate) mod rpc;
+use frame::FrameWait;
+pub use frame::{read_frame, write_frame};
 pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, ServiceValue};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
@@ -31,6 +34,9 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 // Older owners reject the new client before a mutating frame.
 pub const PROTOCOL_MINOR: u16 = 14;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
+/// Silence establishing a connection or providing a complete private proof.
+/// Partial unauthenticated bytes cannot extend the replacement handshake
+/// beyond the abandoned connection's protection interval (see `rpc`).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const WATCH_STARTER: &str = "--watch-starter";
 /// Longest single accept wait before the serve loop re-verifies its owner
@@ -983,9 +989,9 @@ fn owner_timeline_text(
 
 /// Attach to a valid owner, or elect and start one while retaining a distinct
 /// start lock through readiness or the end of the readiness wait. Election
-/// and the wait for a previous owner stay bounded by one
-/// `startup_timeout_secs` from `started`; the wait for the spawned owner is
-/// bounded by that owner's progress. Endpoint readiness is the authenticated private handshake;
+/// and the wait for a previous owner each have a startup silence interval.
+/// After spawning, only that owner's verified activity can extend the wait.
+/// Endpoint readiness is the authenticated private handshake;
 /// the child holds the owner lock before publishing it. `progress` receives
 /// only the stages this client observes or forwards from its own owner.
 pub(crate) async fn attach_or_start_observed(
@@ -1028,8 +1034,7 @@ pub(crate) async fn attach_or_start_observed(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    let attached =
-        attach_or_spawn_elected(options, project, executable, started, deadline, progress).await;
+    let attached = attach_or_spawn_elected(options, project, executable, started, progress).await;
     // Released explicitly on every path: a sibling's child between fork and
     // exec may hold a duplicate of this lock's description.
     let released = start.release();
@@ -1045,10 +1050,10 @@ async fn attach_or_spawn_elected(
     project: &Path,
     executable: &Path,
     started: tokio::time::Instant,
-    deadline: tokio::time::Instant,
     progress: &mut ProgressReporter,
 ) -> Result<ServiceAttachment> {
     let elected = tokio::time::Instant::now();
+    let deadline = elected + Duration::from_secs(options.config.startup_timeout_secs);
     if let Some(attached) = try_attach(&options.data_dir, &options.project_scope, project)
         .await
         .context("attach after acquiring memory service start election")?
@@ -1280,8 +1285,9 @@ pub(crate) async fn attach_existing_observed(
 ) -> Result<Option<ServiceAttachment>> {
     ensure_project_scope(project, &options.project_scope)?;
     options.config.validate()?;
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_secs(options.config.startup_timeout_secs);
+    let window = Duration::from_secs(options.config.startup_timeout_secs);
+    let mut deadline = tokio::time::Instant::now() + window;
+    let mut waiting_for_owner = false;
     loop {
         if let Some(attachment) =
             try_attach(&options.data_dir, &options.project_scope, project).await?
@@ -1307,9 +1313,13 @@ pub(crate) async fn attach_existing_observed(
             if owner_free? {
                 return Ok(None);
             }
-            // Another process holds owner authority. A busy start lock is an
-            // election in progress instead, and is not reported as a wait.
-            progress.report(MemoryOpenStage::WaitingForProjectOwnership);
+            // The first verified transition from election to a held owner
+            // earns a fresh wait. Releasing and probing again cannot.
+            if !waiting_for_owner {
+                waiting_for_owner = true;
+                deadline = tokio::time::Instant::now() + window;
+                progress.report(MemoryOpenStage::WaitingForProjectOwnership);
+            }
         }
         ensure!(
             tokio::time::Instant::now() < deadline,
@@ -2936,21 +2946,10 @@ impl std::fmt::Display for MaintenanceTrace {
     }
 }
 
-/// How long a maintenance permit acquisition waits for the start and owner
-/// locks: the longer of the owner's own close budget
-/// ([`crate::server::close_budget`]) and `memory.startup_timeout_secs`.
-///
-/// Each lock may be held by an owner or starter that is starting or by one
-/// that is closing. The start lock's holder is a starter, bounded by its
-/// startup, or another maintenance acquisition waiting out an owner's close
-/// (or doing its maintenance, which this deadline bounds as before).
-/// The owner lock's holder is an owner still opening (bounded by its
-/// startup), serving (decided by its busy replies, not by this deadline) or
-/// closing on its own or at a retirement request (bounded by its close
-/// budget). Neither figure alone bounds both, so a maintenance caller that
-/// meets an owner's close does not fail while that close is still within the
-/// budget the owner itself allows, and a configured startup timeout longer
-/// than the close budget still bounds the wait behind a starting owner.
+/// Silence while waiting to gain election, reach an owner, or observe
+/// release after accepted retirement. A stalled starter or a stalled close
+/// can hold either lock. Give each transition at least the owner's own
+/// close allowance. Elapsed time never grants permission to proceed.
 pub(crate) fn maintenance_deadline(options: &crate::store::OpenOptions) -> Duration {
     crate::server::close_budget().max(Duration::from_secs(options.config.startup_timeout_secs))
 }
@@ -2963,8 +2962,7 @@ pub(crate) async fn acquire_maintenance_permit(
 
 /// [`acquire_maintenance_permit`], recording each step in `trace`.
 ///
-/// One deadline, counted from the acquisition's start, bounds the start-lock
-/// wait, the owner's reply and the owner-lock wait: [`maintenance_deadline`].
+/// Only verified election and accepted retirement restart the wait.
 pub(crate) async fn acquire_maintenance_permit_traced(
     options: &crate::store::OpenOptions,
     trace: &MaintenanceTrace,
@@ -2981,7 +2979,8 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         &options.data_dir,
         &options.project_scope,
     )?;
-    let deadline = tokio::time::Instant::now() + maintenance_deadline(options);
+    let window = maintenance_deadline(options);
+    let deadline = tokio::time::Instant::now() + window;
     trace.wait_for(MaintenancePhase::StartLock);
     let start = loop {
         if let Some(lock) = ServiceLock::try_acquire(
@@ -2997,6 +2996,7 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
+    let mut deadline = tokio::time::Instant::now() + window;
     let mut retirement_requested = false;
     let mut busy_observations = 0;
     trace.wait_for(MaintenancePhase::OwnerLock);
@@ -3008,13 +3008,13 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         )? {
             break lock;
         }
-        if !retirement_requested {
+        if !retirement_requested && tokio::time::Instant::now() < deadline {
             trace.enter(MaintenancePhase::Requesting);
-            let reply = tokio::time::timeout_at(deadline, request_idle_retirement(options))
+            // Connect, authentication and the typed request each detect a
+            // silent peer. A partial exchange is never retirement approval.
+            let reply = request_idle_retirement(options)
                 .await
-                .with_context(|| {
-                    format!("memory maintenance owner-response deadline exceeded; {trace}")
-                })??;
+                .with_context(|| format!("memory maintenance owner-response failed; {trace}"))?;
             trace.record(reply);
             trace.enter(if reply == RetirementReply::Accepted {
                 MaintenancePhase::AwaitingRetirement
@@ -3022,7 +3022,10 @@ pub(crate) async fn acquire_maintenance_permit_traced(
                 MaintenancePhase::OwnerLock
             });
             match reply {
-                RetirementReply::Accepted => retirement_requested = true,
+                RetirementReply::Accepted => {
+                    retirement_requested = true;
+                    deadline = tokio::time::Instant::now() + window;
+                }
                 RetirementReply::Busy => {
                     busy_observations += 1;
                     if busy_observations >= 10 {
@@ -3573,7 +3576,7 @@ pub(crate) async fn accept_handshake_identified<S: AsyncRead + AsyncWrite + Unpi
     stream: &mut S,
     authority: &EndpointAuthority,
 ) -> Result<std::result::Result<ClientHello, HandshakeRejection>> {
-    let hello: ClientHello = read_frame(stream, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+    let hello: ClientHello = FrameWait::proof().read(stream, HANDSHAKE_LIMIT).await?;
     let decision = authority.verify(&hello);
     let reply = match decision {
         Ok(()) => HandshakeReply::Accepted {
@@ -3582,7 +3585,9 @@ pub(crate) async fn accept_handshake_identified<S: AsyncRead + AsyncWrite + Unpi
         },
         Err(reason) => HandshakeReply::Rejected { reason },
     };
-    write_frame(stream, &reply, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+    FrameWait::proof()
+        .write(stream, &reply, HANDSHAKE_LIMIT)
+        .await?;
     Ok(decision.map(|()| hello))
 }
 
@@ -3618,8 +3623,10 @@ async fn connect_handshake_identified<S: AsyncRead + AsyncWrite + Unpin>(
     let mut hello = authority.hello();
     hello.starter_token = starter_token.map(|token| token.to_string());
     hello.client_id = client_id;
-    write_frame(stream, &hello, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
-    let reply: HandshakeReply = read_frame(stream, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+    FrameWait::proof()
+        .write(stream, &hello, HANDSHAKE_LIMIT)
+        .await?;
+    let reply: HandshakeReply = FrameWait::proof().read(stream, HANDSHAKE_LIMIT).await?;
     match reply {
         HandshakeReply::Accepted {
             version,
@@ -3666,52 +3673,6 @@ fn same_secret(left: &[u8], right: &[u8]) -> bool {
         );
     }
     different == 0
-}
-
-/// Encode one bounded JSON frame. A failed or cancelled write makes this
-/// connection unusable; callers must close it instead of replaying blindly.
-pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    value: &T,
-    limit: usize,
-    deadline: Duration,
-) -> Result<()> {
-    let payload = serde_json::to_vec(value).context("encode memory service frame")?;
-    ensure!(
-        !payload.is_empty() && payload.len() <= limit && payload.len() <= u32::MAX as usize,
-        "memory service frame exceeds its limit"
-    );
-    let length = u32::try_from(payload.len())?.to_be_bytes();
-    tokio::time::timeout(deadline, async {
-        writer.write_all(&length).await?;
-        writer.write_all(&payload).await?;
-        writer.flush().await
-    })
-    .await
-    .context("memory service frame write deadline exceeded")?
-    .context("write memory service frame")
-}
-
-/// Decode one bounded JSON frame without allocating the announced payload
-/// until its length has passed the fixed caller-supplied limit.
-pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
-    reader: &mut R,
-    limit: usize,
-    deadline: Duration,
-) -> Result<T> {
-    tokio::time::timeout(deadline, async {
-        let mut header = [0u8; 4];
-        reader.read_exact(&mut header).await?;
-        let length = u32::from_be_bytes(header) as usize;
-        if length == 0 || length > limit {
-            bail!("memory service frame exceeds its limit");
-        }
-        let mut payload = vec![0; length];
-        reader.read_exact(&mut payload).await?;
-        serde_json::from_slice(&payload).context("decode memory service frame")
-    })
-    .await
-    .context("memory service frame read deadline exceeded")?
 }
 
 /// Project identity uses native encoded bytes so non-UTF-8 Unix paths are not
@@ -3761,7 +3722,9 @@ mod tests {
     use super::*;
     use crate::test_support::{await_owner_release, expect_events, next_event, observed};
     use std::io::{Seek, SeekFrom, Write};
-    use tokio::io::duplex;
+    use tokio::io::{AsyncWriteExt, duplex};
+
+    mod exchange;
 
     const FIXTURE_DIAGNOSTIC_TAIL_BYTES: u64 = 4 * 1024;
 
@@ -6039,13 +6002,23 @@ mod tests {
         options.config.startup_timeout_secs = 1;
         let owner = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Owner)?
             .context("fixture did not acquire service owner lock")?;
-        let bound = maintenance_deadline(&options) + Duration::from_secs(2);
+        let start = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Start)?
+            .context("fixture did not acquire service election lock")?;
+        let held = maintenance_deadline(&options) / 2;
+        let bound = held + maintenance_deadline(&options) + Duration::from_secs(2);
         // A bare owner lock publishes no endpoint, so every retirement request
         // is a record read with no socket; paused time elapses the deadline.
         tokio::time::pause();
         let started = tokio::time::Instant::now();
-        let error = tokio::time::timeout(bound, crate::MemoryStore::purge(options))
-            .await
+        let (released, result) = tokio::join!(
+            async {
+                tokio::time::sleep(held).await;
+                start.release()
+            },
+            tokio::time::timeout(bound, crate::MemoryStore::purge(options))
+        );
+        released?;
+        let error = result
             .context("purge did not respect its owner deadline")?
             .expect_err("purge must not run while the service owns the store");
         let waited = started.elapsed();
@@ -6055,7 +6028,7 @@ mod tests {
             "purge did not explain the live owner: {error:#}"
         );
         ensure!(
-            waited >= crate::server::close_budget(),
+            waited >= held + crate::server::close_budget(),
             "purge gave up after {waited:?}, inside the owner's close budget"
         );
         ensure!(
@@ -11007,10 +10980,8 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let message = format!("{error:#}");
-        // The deadline falls either between requests or inside one.
         ensure!(
-            message.contains("memory service owner is still active")
-                || message.contains("memory maintenance owner-response deadline exceeded"),
+            message.contains("memory service owner is still active"),
             "maintenance did not report the live owner at its deadline: {message}"
         );
         ensure!(
