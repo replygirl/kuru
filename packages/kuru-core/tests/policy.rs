@@ -163,7 +163,7 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
         );
         assert_eq!(
             choose(None, None, Some(&ids[1])).reason,
-            "previous-completed-speaker"
+            "mode-authored-order"
         );
         assert_eq!(
             choose(None, None, None),

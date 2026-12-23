@@ -2078,6 +2078,87 @@ fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+    use axum::{
+        Json, Router,
+        http::header::CONTENT_TYPE,
+        routing::{get, post},
+    };
+    use serde_json::json;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let reported = Arc::new(AtomicBool::new(false));
+    let app = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }))
+        .route("/v1/responses", post(move |Json(request): Json<Value>| {
+            let reported = reported.clone();
+            async move {
+                let mut output = vec![json!({
+                    "type":"message","content":[{"type":"output_text","text":"Test answer"}]
+                })];
+                if request["instructions"].as_str().is_some_and(|s| s.contains("Phase: deliberate"))
+                    && !reported.swap(true, Ordering::Relaxed)
+                {
+                    output.push(json!({
+                        "type":"function_call","id":"item","call_id":"report","name":"state_report",
+                        "arguments":json!({"activation":0.7,"note":"private fixture note"}).to_string()
+                    }));
+                }
+                let event = json!({"type":"response.completed","response":{
+                    "id":"fixture","status":"completed","output":output,
+                    "usage":{"input_tokens":4,"output_tokens":3}
+                }});
+                ([(CONTENT_TYPE, "text/event-stream")], format!("data: {event}\n\n"))
+            }
+        }));
+        let env = Sandbox::warmed().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("api_base='http://{}/v1'", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let output = tokio::task::block_in_place(|| {
+            env.command_for("responses")
+                .env("OPENAI_API_KEY", "fake-fixture-key")
+                .args([
+                    "-c",
+                    &base,
+                    "-c",
+                    "max_rounds=1",
+                    "--model",
+                    "fixture",
+                    "run",
+                    "Which peer?",
+                    "--json",
+                ])
+                .output()
+        });
+        server.abort();
+        let output = output?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout)?;
+        let selections: Vec<_> = result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "speaker-selection")
+            .collect();
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0]["actor"], result["speaker"]);
+        let detail: Value = serde_json::from_str(selections[0]["detail"].as_str().unwrap())?;
+        assert_eq!(
+            detail,
+            json!({"reason":"maximum-activation","activation":0.7})
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn busy_resume_and_continue_refuse_before_cli_provider_catalog() -> anyhow::Result<()> {
     kuru_memory::test_support::closing(async {
         use axum::{Json, Router, http::{HeaderMap, header::CONTENT_TYPE}, routing::{get, post}};

@@ -7,21 +7,20 @@ Choose a framework with <kbd>F4</kbd>, `/mode`, or `--mode`. The choice is indep
 The four built-in frameworks have reference policies for roles, peer contact,
 turn flow, speaker choice, visibility, and memory. These describe decisions
 while Kuru's runtime keeps control of tool permissions, resource limits, and
-private histories. The current modes keep the same behavior; the contract does
-not add a new mode, composition control, or a supervisor.
+private histories.
 
 <FrameworkPortrait />
 
 ## Who speaks
 
-Kuru chooses a speaking identity from the peers that contributed to the turn.
-An explicitly targeted identity takes priority, followed by an existing active
-runtime focus. Without either, the highest activation narrows the candidates. If
-the previous completed speaker is still among candidates tied at that maximum,
-it continues as the speaker.
+An explicit target takes priority, followed by an active focus. Otherwise,
+Kuru compares activation reports from eligible peers in this turn. A reported
+zero counts. A peer that stayed silent has no score, even when it reported a
+high value earlier. If several peers share the highest score, the previous
+completed speaker continues when it is among them.
 
-Only a tie left after those rules uses the framework's authored part order. The
-first authored choices are:
+When nobody reports, or a tie remains, Kuru follows the framework's authored
+order. Each built-in framework keeps that speaker through the rest of the turn.
 
 | Framework | First authored choice |
 | --------- | --------------------- |

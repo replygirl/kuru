@@ -1,3 +1,5 @@
+mod selection;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -134,6 +136,8 @@ pub struct Session {
     pub label: String,
     #[serde(default)]
     pub last_completed_speaker: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub activation_history: BTreeMap<String, kuru_core::PriorActivation>,
     #[serde(default)]
     pub lifecycle_generation: u64,
     #[serde(default)]
@@ -644,6 +648,7 @@ pub struct Harness {
     pub topology: Topology,
     pub session: Session,
     report_inventory: Option<ReportInventory>,
+    activation: selection::TurnActivation,
     pub(crate) memory: MemoryStore,
     driver: SessionDriver,
     pending_selection: Option<PreparedSessionSelection>,
@@ -1098,6 +1103,7 @@ impl Harness {
                 turns: 0,
                 label: String::new(),
                 last_completed_speaker: None,
+                activation_history: BTreeMap::new(),
                 lifecycle_generation: 0,
                 focus: None,
             },
@@ -1163,6 +1169,7 @@ impl Harness {
             topology,
             session,
             report_inventory: Some(snapshot.inventory),
+            activation: selection::TurnActivation::default(),
             memory,
             driver,
             pending_selection: None,
@@ -1768,6 +1775,7 @@ impl Harness {
             turns: 0,
             label: String::new(),
             last_completed_speaker: None,
+            activation_history: BTreeMap::new(),
             lifecycle_generation: 0,
             focus: None,
         };
@@ -4121,6 +4129,9 @@ impl Harness {
         preferences.mode = Some(mode);
         let update = self.preference_update(&preferences)?;
         let mut session = self.session.clone();
+        if session.mode != mode {
+            session.activation_history.clear();
+        }
         session.mode = mode;
         session.focus = None;
         self.persist_state_with_scope(
@@ -5216,6 +5227,7 @@ impl Harness {
         native_hold: kuru_connectors::InvocationHold,
     ) -> Result<TurnOutput> {
         self.active_turn.store(true, Ordering::Release);
+        self.activation = selection::TurnActivation::default();
         self.reset_context_snapshot();
         self.operation_id = journal.id.clone();
         let progress_turn = ProgressTurn::new(self.progress.clone(), journal.id.clone());
@@ -5525,64 +5537,18 @@ impl Harness {
             !drafts.is_empty(),
             "all peers failed to produce a contribution; inspect provider/model configuration and event errors"
         );
-        let (speaker, selection_reason) = self.choose_speaker(target.as_deref(), &drafts)?;
-        if hook_host.configured(HookEvent::SpeakerSelected) {
-            let run = cancellation
-                .wait(async {
-                    Ok(hook_host
-                        .run_speaker(
-                            &hook_budget,
-                            &journal.id,
-                            &speaker,
-                            Some(turn_id),
-                            &json!({"speaker": speaker, "reason": selection_reason}),
-                        )
-                        .await)
-                })
-                .await?;
-            self.emit_hook_observations(
-                &speaker,
-                &journal.id,
-                Some(turn_id),
-                None,
-                run.observations,
-            );
-            match run.outcome {
-                Ok(SpeakerHookOutcome::Continue) => {}
-                Ok(SpeakerHookOutcome::Stop(reason)) => bail!(reason),
-                Err(_) => bail!("speaker-selected hook failed"),
-            }
-        }
-        let relation = self
-            .topology
-            .relationships
-            .iter()
-            .find(|r| r.id == speaker)
-            .cloned();
-        let contributions =
-            self.profile
-                .flow
-                .shared_contributions(&speaker, relation.as_ref(), &drafts);
-        validate_contributions(&speaker, relation.as_ref(), &drafts, &contributions)?;
-        let shared = contributions
-            .into_iter()
-            .map(|contribution| json!({"sender":contribution.sender,"text":contribution.text}))
-            .collect::<Vec<_>>();
-        self.emit_event(Event::SpeakerSelection {
-            actor: speaker.clone(),
-            reason: selection_reason.into(),
-        });
-        self.emit_event(Event::Speaker {
-            actor: speaker.clone(),
-            identity_kind: relation
-                .as_ref()
-                .map(|r| r.kind.to_string())
-                .unwrap_or_else(|| "part".into()),
-        });
-        let mut inputs = current_request(&format!(
-            "User request: {effective_prompt}\nExplicit contributions to this speaking identity: {}\nRespond directly as the current conversational identity. Use tools to perform requested work when permitted. Do not narrate the whole pool.",
-            serde_json::to_string(&shared)?
-        ));
+        let choice = self.choose_speaker(target.as_deref(), &drafts)?;
+        let (mut speaker, mut relation, request) = self
+            .start_speaking(
+                choice,
+                &drafts,
+                &effective_prompt,
+                (&hook_host, &hook_budget),
+                turn_id,
+                cancellation,
+            )
+            .await?;
+        let mut inputs = current_request(&request);
         let mut tools = cognition_tools();
         let catalog = cancellation
             .wait(self.tools.catalog_with_lifetime(Some(native_hold.clone())))
@@ -5602,6 +5568,30 @@ impl Harness {
         }
         let mut text = String::new();
         for request_index in 0..=self.config.max_tool_calls {
+            if request_index > 0
+                && self.activation.changed
+                && self.profile.activation.passing == kuru_core::SpeakerPassing::AfterReport
+            {
+                cancellation.check()?;
+                let next = self.choose_speaker(target.as_deref(), &drafts)?;
+                if next.decision.speaker != speaker {
+                    // Never pass the previous actor's private receipts or partial answer.
+                    let request;
+                    (speaker, relation, request) = self
+                        .start_speaking(
+                            next,
+                            &drafts,
+                            &effective_prompt,
+                            (&hook_host, &hook_budget),
+                            turn_id,
+                            cancellation,
+                        )
+                        .await?;
+                    inputs = current_request(&request);
+                    text.clear();
+                }
+            }
+            self.activation.changed = false;
             let available = if used < self.config.max_tool_calls {
                 tools.clone()
             } else {
@@ -5993,6 +5983,7 @@ impl Harness {
             session.label = prompt.chars().take(80).collect();
         }
         session.last_completed_speaker = Some(speaker.clone());
+        self.record_activation_history(&mut session, &drafts);
         let mut topology = self.topology.clone();
         if let Some(focus) = &mut topology.focus {
             focus.remaining = focus.remaining.saturating_sub(1);
@@ -6127,72 +6118,6 @@ impl Harness {
             }
         }
         Ok(output)
-    }
-
-    fn choose_speaker(
-        &self,
-        target: Option<&str>,
-        drafts: &BTreeMap<String, String>,
-    ) -> Result<(String, &'static str)> {
-        // Preserve the focus and its topology even when this harness has
-        // exhausted the focused worker. Another healthy peer can still answer.
-        let live = self
-            .actors
-            .iter()
-            .filter(|(_, actor)| actor.available())
-            .map(|(id, _)| id.clone())
-            .collect::<BTreeSet<_>>();
-        let drafted = drafts.keys().cloned().collect::<BTreeSet<_>>();
-        let activation = self
-            .topology
-            .states
-            .iter()
-            .map(|(id, state)| (id.clone(), state.activation))
-            .collect::<BTreeMap<_, _>>();
-        let authored_order = self.profile.roles.authored_order();
-        let decision = self.profile.facing.choose(FacingInput {
-            target,
-            focus: self
-                .topology
-                .focus
-                .as_ref()
-                .map(|focus| (focus.id.as_str(), focus.remaining)),
-            live: &live,
-            drafts: &drafted,
-            activation: &activation,
-            previous_completed: self.session.last_completed_speaker.as_deref(),
-            authored_order: &authored_order,
-        })?;
-        validate_facing(&decision, &live)?;
-        if let Some(target) = target {
-            ensure!(
-                decision.speaker == target,
-                "mode redirected an explicit target"
-            );
-        } else if let Some(focus) = &self.topology.focus
-            && focus.remaining > 0
-            && live.contains(&focus.id)
-        {
-            ensure!(
-                decision.speaker == focus.id,
-                "mode redirected an active focus"
-            );
-        } else {
-            ensure!(
-                drafted.contains(&decision.speaker),
-                "mode selected an undrafted speaker"
-            );
-        }
-        Ok((decision.speaker, decision.reason))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn select_speaker(
-        &self,
-        drafts: &BTreeMap<String, String>,
-    ) -> (String, &'static str) {
-        self.choose_speaker(None, drafts)
-            .expect("valid built-in facing choice")
     }
 
     async fn cognitive_call(
@@ -6370,6 +6295,10 @@ impl Harness {
                     }
                     self.resolve_cognitive_write(error).await?;
                 }
+                self.activation
+                    .reports
+                    .insert(sender.into(), report.activation);
+                self.activation.changed = true;
                 self.emit_event(Event::State {
                     actor: sender.into(),
                     report: report.clone(),
@@ -6605,6 +6534,7 @@ async fn session_from_cut(
         turns,
         label: catalog.label,
         last_completed_speaker,
+        activation_history: BTreeMap::new(),
         lifecycle_generation: catalog.lifecycle_generation,
         focus: None,
     })
