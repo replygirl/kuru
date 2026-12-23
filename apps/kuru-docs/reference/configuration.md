@@ -423,12 +423,38 @@ theme = "light"
 [ui.palette]
 accent = "#0F766E"
 error = "#B91C1C"
+keyword = "#6D28D9"
 ```
 
 Palette overrides accept `#RRGGBB` values for `background`, `surface`, `raised`,
 `border`, `text`, `muted`, `accent`, `secondary`, `warning`, `info`, `error`,
 `scene_ghost`, and `scene_trace`. Unknown roles and malformed values are rejected.
 These leaves follow normal configuration precedence and managed constraints.
+
+[Labelled code fences](/guide/first-conversation#read-formatted-conversations) also accept the
+following optional token overrides. Each inherits the resolved role shown
+here, including any override of that role.
+
+| Token role               | Inherits from |
+| ------------------------ | ------------- |
+| `comment`, `punctuation` | `muted`       |
+| `keyword`                | `secondary`   |
+| `string`                 | `accent`      |
+| `number`                 | `warning`     |
+| `type`, `function`       | `info`        |
+| `variable`               | `text`        |
+| `operator`               | `error`       |
+
+If a token and the raised code background would be identical at the terminal's
+color depth, Kuru uses a visible fallback foreground for that token.
+
+Supported labels include Rust, Python, JavaScript, TypeScript, JSX, TSX, Go,
+Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, SQL, shell, PowerShell, JSON, YAML,
+TOML, HTML, XML, CSS, Markdown, Dockerfile, Makefile and diff. Labels such as
+`rs`, `py`, `ts`, `sh` and `yml` also work. A draft can use an open fence while
+the label remains visible in the retained source. Missing or unknown labels,
+unclosed settled blocks and blocks exceeding 64 KiB or 4 KiB per line use
+the plain code style.
 
 A nonempty `NO_COLOR` disables color regardless of theme. Otherwise Kuru uses
 truecolor when advertised by `COLORTERM`, 256 colors for a compatible `TERM`,

@@ -19,6 +19,10 @@ under the MIT License. Its embedded `o200k_base.tiktoken` asset matches the
 and carries OpenAI's MIT notice. The MIT terms below apply to these components
 as well as to ripgrep's MIT-licensed option.
 
+Kuru's checked snapshot comparisons use [similar 3.3.0](https://docs.rs/crate/similar/3.3.0)
+under the [Apache License, Version 2.0](./SIMILAR-LICENSE-APACHE).
+This copy matches the pinned source distribution's [LICENSE](https://docs.rs/crate/similar/3.3.0/source/LICENSE).
+
 ## MIT License
 
 Copyright (c) 2017 Andrew Gallant
