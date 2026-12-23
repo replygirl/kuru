@@ -115,7 +115,7 @@ mod public_test_support;
 #[cfg(test)]
 mod reasoning_summary_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod hook_tests;
 
 #[cfg(test)]

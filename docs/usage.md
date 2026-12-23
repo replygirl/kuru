@@ -376,7 +376,8 @@ bytes causes undo to conflict instead of overwriting it.
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and
-`logout` clears Kuru's ChatGPT credentials. These commands manage Kuru's own
+`logout` requests revocation of the stored ChatGPT grant and reports the
+remote result separately from local sign-out. These commands manage Kuru's own
 private auth store without a Codex executable or another application's tokens.
 After successful sign-in, Kuru lists available subscription models. A listing
 failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Every ordinary

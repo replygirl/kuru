@@ -525,6 +525,7 @@ mod tests {
                 args: vec![],
                 timeout_ms: 1,
                 max_output_bytes: 1,
+                matcher: None,
             }],
             ..kuru_core::LifecycleHooks::default()
         };
@@ -545,6 +546,7 @@ mod tests {
             args: vec![],
             timeout_ms,
             max_output_bytes: 1,
+            matcher: None,
         };
         let quiesce = Duration::from_secs(10);
         let memory = crate::tests::turn_admission_deadline();

@@ -155,6 +155,7 @@ pub enum Command {
         #[arg(long, conflicts_with = "device")]
         no_browser: bool,
     },
+    /// Request revocation of Kuru's ChatGPT grant and sign out locally.
     Logout,
     /// Show authentication status without displaying tokens.
     Auth,
