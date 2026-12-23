@@ -2585,8 +2585,12 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains("on:\n  pull_request:\n\n"));
     assert!(pr.contains("  ci-gate:\n    runs-on: ubuntu-latest"));
     assert!(pr.contains("persist-credentials: false"));
-    assert!(pr.contains("test \"$(git rev-parse HEAD^1)\" = \"$BASE\""));
-    assert!(pr.contains("test \"$(git rev-parse HEAD^2)\" = \"$HEAD_SHA\""));
+    // The first parent can be a temporary merge of earlier stack members.
+    // Anchor selection to the checked-out proposal and submitted head.
+    assert!(pr.contains("test \"$(git rev-parse --verify HEAD)\" = \"$GITHUB_SHA\""));
+    assert!(pr.contains("test \"$(git rev-parse --verify HEAD^2)\" = \"$HEAD_SHA\""));
+    assert!(pr.contains("pr-checks.sh HEAD^1 HEAD"));
+    assert!(!pr.contains("github.event.pull_request.base.sha"));
     assert!(!pr.contains("continue-on-error:"));
     assert!(!pr.contains("native-tests.yml"));
     // One install job serves every OS; no Windows-only install job remains.
