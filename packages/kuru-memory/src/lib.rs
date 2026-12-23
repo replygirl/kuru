@@ -35,7 +35,7 @@ pub use store::{
     ContextSummaryConfirmation, ContextSummaryCursor, ContextSummaryItem, ContextSummaryRecord,
     ContextSummaryStale, ContextSummaryWindow, ExportProvenance, FORK_PROVENANCE_RECORD_FORMAT,
     HistoryWindow, LEGACY_PREFIX_RECORD_FORMAT, LegacySessionTurnResume, LegacyTranscriptPrefix,
-    LiveSessionDriver, MAX_SESSION_LABEL_BYTES, MemoryStatus, OpenOptions,
+    LiveSessionDriver, MAX_SESSION_LABEL_BYTES, MAX_SESSION_SOURCE_ROWS, MemoryStatus, OpenOptions,
     PUBLIC_TURN_RECORD_FORMAT, ProjectStructure, PublicTranscriptCursor, PublicTranscriptEntry,
     PublicTranscriptPage, PublicTranscriptPosition, PublicTurnKind, PublicTurnRecord,
     PublicTurnSettlement, ReasoningSummaryConflict, ReasoningSummaryRecord, Revision,

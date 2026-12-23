@@ -26,7 +26,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/help` | Show commands |
 | `/clear` | Clear this terminal's visible conversation while retaining stored history and session identity |
 | `/new` | Start a new public session using the current project memory |
-| `/sessions` | Open the session picker; Enter resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
+| `/resume`, `/sessions` | Open the session picker. ↵ resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
 | `/resume SESSION_ID` | Resume one exact active session |
 | `/export [PATH]` | Export the current public session as Markdown |
 | `/status` | Show local session, project, memory directory, selections, turns, and known usage without a provider call |
@@ -64,6 +64,14 @@ The submitted prompt remains in the conversation. If the answer checkpoint won
 the race, Kuru displays that answer. Otherwise it adds the fixed marker `Turn
 interrupted; no completed answer was committed.` The marker survives later turns
 and session resume without claiming that external work was absent or rolled back.
+
+To keep the turn running, select a running parallel read with F6 and stop
+only that call with F8. The calling part receives one result per call in the
+original order. After an interruption, completed and failed results remain
+in that part's session history. Check any effect marked unknown before
+trying it again. An interrupted `run --json` batch can emit a status report
+with a `tools` array of per-call outcomes and no answer. Check the exit code
+first. A blocked output destination can leave a partial or missing report.
 
 `/retry` addresses only the last durably retained local submission. It reuses the
 same turn ID, exact prompt and target. A completed turn returns its stored result
@@ -232,8 +240,13 @@ No session command deletes project memory. A fresh process asks again for
 session-only tool grants.
 
 Each public turn has a durable boundary ID. `kuru sessions` reports the latest
-settled `head_node_id`, and the terminal session picker lets you choose an older
-settled boundary with Ctrl+F and Page Down. Forking copies the public conversation
+settled `head_node_id`. Open `/resume` or `/sessions`, filter by ID or label,
+then press Ctrl+F on a session to see public words and the speaker at each
+settled turn. Page Down shows older turns. Press ↵ to name the fork, then ↵
+again to create it. Esc cancels naming and restores the draft. Leaving the
+name blank or omitting CLI `--label` uses the source label and ID.
+
+Forking copies the public conversation
 prefix through that completed or terminally interrupted boundary into a new
 session. Pending work cannot be a fork boundary. The fork and its source then
 grow independently, while both use current shared project memory; forking does
@@ -249,9 +262,11 @@ stdout. This export omits private actor and relationship
 histories, reasoning summaries, notes and candidate branches. Use `kuru memory export` for a complete
 memory export. `kuru sessions`, `/export`, `kuru sessions export`, `kuru run --json`,
 `kuru memory export` and the fork-boundary picker identify speakers by their
-stored identity, not the display name shown in the transcript. P11 still admits one conversation driver per project; simultaneous
-drivers and live-session presence arrive with the separate concurrent-session
-work.
+stored identity. Each listing, export or walk through the boundary picker reads
+one committed revision. Other sessions can keep writing during that work.
+Reopen the picker to see newer turns. Live presence is sampled separately and
+Kuru checks the current driver and catalog before switching sessions. Each
+session has one driver at a time.
 
 The returned event trace freezes with the response. Periodic dreaming runs as
 later maintenance, so its activity or failure cannot remove a completed answer.
@@ -367,7 +382,8 @@ bytes causes undo to conflict instead of overwriting it.
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and
-`logout` clears Kuru's ChatGPT credentials. These commands manage Kuru's own
+`logout` requests revocation of the stored ChatGPT grant and reports the
+remote result separately from local sign-out. These commands manage Kuru's own
 private auth store without a Codex executable or another application's tokens.
 After successful sign-in, Kuru lists available subscription models. A listing
 failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Every ordinary

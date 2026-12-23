@@ -30,8 +30,16 @@ kuru sessions export SESSION_ID --format jsonl --output transcript.jsonl
 Removal hides a session from ordinary listing and resume. Restoration returns
 the same ID, transcript and mode; neither action deletes project memory or
 revision history. `kuru sessions` reports each session's latest settled
-`head_node_id`. The terminal's `/sessions` picker can also select older settled
-boundaries: choose a session, press Ctrl+F, then Page Down for older pages.
+`head_node_id`. Both `/resume` and `/sessions` open the same picker. Type part
+of a label or ID to filter, then press ↵ to resume the selected conversation.
+You can still use `/resume SESSION_ID` directly.
+
+To fork, press Ctrl+F on a session. Each settled turn shows its speaker and
+words from the public conversation. Use Page Down for older turns. Press ↵
+on a turn, type a name and press ↵ again. Esc restores your draft. Leaving
+the name blank or omitting `--label` on the CLI gives the fork a name that
+identifies its source.
+
 Forking through a completed or terminally interrupted turn copies the public
 prefix into a new session. Pending turns cannot be boundaries. Parent and fork
 then grow independently, but both continue using current shared project memory;
@@ -45,6 +53,11 @@ check. Private actor and relationship histories, reasoning summaries, notes and
 candidate branches stay outside this export. Use `kuru memory export` for the
 full current-memory snapshot. Historical rows without proven speaker or turn
 identity show unknown values; Kuru does not guess from current topology.
+
+Each listing, export and set of boundary pages uses one committed revision,
+even if another conversation is changing. Reopen the picker to see new turns.
+Session lists display names on one line and show `Untitled` for an empty
+label. The original label remains in the exported session record.
 
 You can run several Kuru instances in one project. Each ordinary fresh invocation
 creates a separate conversation, and those conversations share one memory owner.

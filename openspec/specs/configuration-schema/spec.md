@@ -197,12 +197,24 @@ or affect saved framework/provider/model selections.
 
 ### Requirement: Bounded memory-service retention configuration
 
-The native parser and published configuration schema SHALL accept the integer
-`memory.service_idle_timeout_secs` from 0 through 300 and SHALL default it to 30.
-Zero SHALL explicitly select immediate idle retirement. Invalid values MUST be
-rejected before configured memory startup. This preference SHALL NOT grant tool,
-provider or workspace authority.
+The native parser and published configuration schema SHALL accept the legacy integer `memory.service_idle_timeout_secs` from 0 through 300 and SHALL default it to 30. The key MUST have no effect on owner lifetime, tools, providers or workspace authority. Invalid values MUST be rejected before configured memory startup.
 
 #### Scenario: Idle preference boundaries
-- **WHEN** an invocation selects zero, 30 or 300 seconds through an existing configuration layer
-- **THEN** both parser and schema accept the same bounded value; negative, noninteger and greater-than-300 values are rejected.
+- **WHEN** an invocation selects zero, 30 or 300 through an existing configuration layer
+- **THEN** both parser and schema accept the same bounded value, and all choices yield the same shutdown behavior. Negative, noninteger and greater-than-300 values are rejected.
+
+### Requirement: MCP metadata client document path
+
+Both native configuration and the published schema SHALL require a non-root HTTPS path for an MCP Client ID Metadata Document, subject to the existing 2048-byte OAuth client ID limit.
+
+#### Scenario: Metadata URL lacks a document path
+- **WHEN** a metadata identity specifies only a host, root path or query
+- **THEN** the native parser and published schema reject the identity before authentication
+
+### Requirement: MCP event cursor header ownership
+
+The native parser and published schema SHALL reserve `Last-Event-ID` for the connector's request-scoped event cursor.
+
+#### Scenario: Configured cursor header
+- **WHEN** an alias maps any casing of this header to a static environment value
+- **THEN** both validation paths reject it before a request is sent

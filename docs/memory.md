@@ -237,17 +237,21 @@ will try again on a later start." when the stage is receipted, otherwise the
 not-retried notice quoted below. A service started on behalf of a command has no
 terminal and reports none.
 
+The client and owner each report their own private protocol version. If Kuru
+reports an incompatible memory service after an upgrade, finish the other
+project sessions with the matching executable and let the previous owner
+exit, then reopen the project. This check takes place before a session claim.
+It requires no edits to project data, service records or locks.
+
 Writable runtime commands attach to the private project memory service with
 independent session driver claims. Attachments do not own the service process
-and an inspection handle cannot stop it. When the last attachment closes and
-accepted work has drained, the service remains available for
-`memory.service_idle_timeout_secs` (default 30, range 0–300). Successive standalone
-commands within that interval reuse the checked service and its Dolt engine.
-Each new attachment prevents idle retirement; final detach begins a fresh
-interval. Zero selects immediate retirement. Explicit maintenance retires an
-unused owner without waiting for that interval. At retirement the service stops
-accepting, retires its endpoint, reaps its exact Dolt child and only then releases
-lifecycle authority. A later command starts a successor after shutdown completes.
+and an inspection handle cannot stop it. A client can leave without affecting
+the others. After the last attachment closes, the service finishes any work it
+already accepted and shuts down immediately. It stops accepting connections,
+retires its endpoint, reaps its exact Dolt child and only then releases
+lifecycle authority. A later standalone command starts a successor after
+shutdown completes. The old `memory.service_idle_timeout_secs` setting has no
+effect on this sequence.
 
 A service that a command started waits for that command to attach before it may
 retire, so another client that attaches and detaches first does not end it. If
@@ -397,6 +401,12 @@ bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
 only its own reader. Page bounds do not limit the number of retained identities;
 individual larger records remain subject to the existing service envelope.
+
+The session list, public export and settled-turn picker each use one
+committed revision throughout their reads. Other sessions may continue
+writing. A fork keeps the selected public prefix and uses the project's
+current memory. Private histories and topology stay with the project.
+Only completed reads count as progress during a long predecessor walk.
 
 Writable opens apply compatible Dolt schema upgrades in order before making a
 store available. Each step is built on an isolated internal branch and reaches
@@ -752,8 +762,8 @@ inspection that meets a service that is still shutting down waits, within
 released its owner lock, then opens locally; it does not read through the
 retiring service's engine. Normal
 runtime command exit awaits attachment cleanup, including when the command
-reports an error; its service starts its idle interval once its last attachment
-closes, and explicit maintenance can retire it without waiting for that interval.
+reports an error. The service may still be finishing accepted work and reaping
+Dolt after the command exits.
 Migration, recovery, purge, and other maintenance use explicit quiescence gates
 and hold the lifecycle lock through directory activation, so an active database
 cannot be moved underneath another process. Maintenance that meets a service
