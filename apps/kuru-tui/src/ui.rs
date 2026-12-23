@@ -1539,6 +1539,11 @@ impl View {
             KeyCode::F(7) if self.permission_prompt.is_none() && self.recall.is_none() => {
                 self.toggle_tool_card();
             }
+            KeyCode::F(8)
+                if self.busy && self.permission_prompt.is_none() && self.recall.is_none() =>
+            {
+                return Some("/cancel-read".into());
+            }
             KeyCode::F(2) => {
                 self.open_picker(Picker::Models);
             }
@@ -3008,6 +3013,7 @@ where
     let mut progress = harness.subscribe_progress();
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
+    let tool_read_control = harness.tool_read_control();
     let diff_reader = harness.file_checkpoint_diff_reader();
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
     let mut diff_tag: Option<tool_cards::DiffResult> = None;
@@ -3254,6 +3260,15 @@ where
                             dirty = true;
                         } else if command == "/permissions-revoke" && !view.busy {
                             revoke_selected_permission(&permission_service, &mut view)?;
+                            dirty = true;
+                        } else if command == "/cancel-read" && view.busy {
+                            let stopped = view.selected_tool_card.as_deref()
+                                .is_some_and(|id| tool_read_control.cancel(id));
+                            view.notify(if stopped {
+                                "Cancellation requested for the selected read"
+                            } else {
+                                "Select a running parallel read with F6"
+                            });
                             dirty = true;
                         } else if command == "/cancel" {
                             // The worker may be awaiting this exact oneshot. Close
@@ -4931,6 +4946,14 @@ mod tests {
                 (ToolCardState::Settled(ToolOutcome::Error), "Failed"),
                 (ToolCardState::Settled(ToolOutcome::Denied), "Denied"),
                 (ToolCardState::Settled(ToolOutcome::Cancelled), "Cancelled"),
+                (
+                    ToolCardState::Settled(ToolOutcome::NotStarted),
+                    "Not started",
+                ),
+                (
+                    ToolCardState::Settled(ToolOutcome::Unknown),
+                    "Outcome unknown",
+                ),
                 (ToolCardState::Interrupted, "Interrupted"),
             ] {
                 let mut view = fixture();
@@ -4974,10 +4997,10 @@ mod tests {
                         "missing {text:?} at {width}: {screen}"
                     );
                 }
-                let missing = if state == ToolCardState::Pending {
-                    "Settled result not available yet"
-                } else {
-                    "No settled output available"
+                let missing = match state {
+                    ToolCardState::Pending => "Settled result not available yet",
+                    ToolCardState::Settled(ToolOutcome::Unknown) => "Check effects before retrying",
+                    _ => "No settled output available",
                 };
                 assert!(screen.contains(missing), "{screen}");
                 assert!(!screen.contains('\u{1b}') && !screen.contains('\u{7}'));

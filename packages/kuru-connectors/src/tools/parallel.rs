@@ -78,11 +78,12 @@ pub enum ParallelReadAdmission {
     Serial,
 }
 
-/// Wave-local cancellation used after runtime admission. Blocking filesystem
-/// work still drains its owned worker; async fetch/read work stops promptly.
+/// One signal per read, with a shared turn signal. Blocking filesystem work
+/// drains its owned worker while async fetches can stop promptly.
 #[derive(Clone, Default)]
 pub struct ParallelReadCancellation {
     inner: Arc<ParallelReadCancellationInner>,
+    turn: Option<Arc<ParallelReadCancellationInner>>,
 }
 
 #[derive(Default)]
@@ -92,22 +93,48 @@ struct ParallelReadCancellationInner {
 }
 
 impl ParallelReadCancellation {
+    /// A call can stop independently. Its worker also checks the turn directly,
+    /// even while the runtime is awaiting another call's memory checkpoint.
+    pub fn for_read(&self) -> Self {
+        Self {
+            inner: Arc::default(),
+            turn: Some(self.turn.as_ref().unwrap_or(&self.inner).clone()),
+        }
+    }
+
     pub fn cancel(&self) {
         if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
             self.inner.changed.notify_waiters();
         }
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.inner.cancelled.load(Ordering::Acquire)
+            || self
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.cancelled.load(Ordering::Acquire))
     }
 
+    pub async fn cancelled(&self) {
+        if let Some(turn) = &self.turn {
+            tokio::select! {
+                () = self.inner.cancelled() => {},
+                () = turn.cancelled() => {},
+            }
+        } else {
+            self.inner.cancelled().await;
+        }
+    }
+}
+
+impl ParallelReadCancellationInner {
     async fn cancelled(&self) {
         loop {
-            let changed = self.inner.changed.notified();
+            let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.is_cancelled() {
+            if self.cancelled.load(Ordering::Acquire) {
                 return;
             }
             changed.await;
@@ -535,6 +562,7 @@ impl PreparedRead {
         ActorToolOutcome {
             result: match result {
                 Ok(execution) => project_execution(execution),
+                Err(failure) if failure.error.is::<ParallelReadCancelled>() => Err(failure.error),
                 Err(failure) => project_failure(failure),
             },
             instructions: None,
@@ -625,6 +653,9 @@ impl PreparedRead {
             if let Some(gate) = &host.parallel_read_test_gate {
                 gate.enter(self.kind.name(), &self.context).await;
             }
+            if cancellation.is_cancelled() {
+                return Err(cancelled_read());
+            }
             return Ok(ToolExecution::Json(json!({
                 "matches": self.candidates.iter().map(ProjectRelativeTarget::as_str).collect::<Vec<_>>(),
                 "omitted": self.omissions.into_json(),
@@ -648,6 +679,7 @@ impl PreparedRead {
                         ToolInvocationOrigin::Actor(&self.context),
                         None,
                         &mut instructions,
+                        None,
                         None,
                         None,
                     ) => result,
@@ -705,6 +737,7 @@ impl PreparedRead {
                         ToolInvocationOrigin::Actor(&self.context),
                         self.target.as_ref(),
                         &mut instructions,
+                        None,
                         None,
                         None,
                     )
@@ -817,6 +850,18 @@ fn changed_read_authority() -> ToolFailure {
     ))
 }
 
+/// Only the checked worker can attest it actually stopped.
+#[derive(Debug)]
+pub struct ParallelReadCancelled;
+
+impl std::fmt::Display for ParallelReadCancelled {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("parallel read cancelled")
+    }
+}
+
+impl std::error::Error for ParallelReadCancelled {}
+
 fn cancelled_read() -> ToolFailure {
-    ToolFailure::built_in(anyhow::anyhow!("parallel read cancelled"))
+    ToolFailure::built_in(ParallelReadCancelled.into())
 }
