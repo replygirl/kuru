@@ -523,6 +523,92 @@ fn shell_support_generation_bypasses_invalid_workspace_authority_without_state()
 }
 
 #[test]
+fn installed_help_manual_and_shell_answers_agree_without_project_access() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("workspace");
+    let data = root.path().join("private-data");
+    let user_config = root.path().join("user-config");
+    std::fs::create_dir_all(project.join(".kuru")).unwrap();
+    std::fs::write(project.join(".kuru/config.toml"), b"[").unwrap();
+    let invoke = |args: &[&str], success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuru"));
+        #[cfg(windows)]
+        cmd.fixture_allow_independent_service();
+        let output = cmd
+            .current_dir(&project)
+            .env("KURU_DATA_DIR", &data)
+            .env("XDG_CONFIG_HOME", &user_config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{args:?}: {output:?}");
+        let text = String::from_utf8(if success {
+            output.stdout
+        } else {
+            output.stderr
+        })
+        .unwrap();
+        assert!(!text.to_lowercase().contains("__complete_word__"));
+        text
+    };
+    let manual = invoke(&["man"], true).replace("\\-", "-");
+    for expected in [
+        "Memory and chat do not expire automatically.",
+        "Original/shared legacy SQLite inputs",
+        "kuru sessions fork SESSION NODE --label Review",
+        "echo hello | kuru --provider demo run --json",
+        "kuru memory history --limit 5",
+        "kuru tool file_list --args",
+        "Internal Family Systems roles include self, manager, firefighter, exile",
+    ] {
+        assert!(manual.contains(expected), "manual missing {expected}");
+    }
+    for (command, option, values) in [
+        ("", "--provider", &["codex", "responses", "demo"][..]),
+        ("", "--mode", &["ifs", "polyvagal", "freudian", "jungian"]),
+        ("run", "--output-format", &["stream-json"]),
+        ("sessions export", "--format", &["jsonl", "markdown"]),
+        ("memory export", "--format", &["json", "markdown"]),
+        ("completions", "", &["bash", "zsh", "fish", "powershell"]),
+    ] {
+        let mut args: Vec<_> = command.split_whitespace().collect();
+        args.push("--help");
+        let help = invoke(&args, true);
+        args.pop();
+        if command == "sessions export" {
+            args.push("SESSION");
+        }
+        if !option.is_empty() {
+            args.push(option);
+        }
+        let line = format!("kuru {} ", args.join(" "));
+        args.push("unsupported-value");
+        let error = invoke(&args, false);
+        for value in values {
+            assert!(help.contains(value), "{args:?} help missing {value}");
+            assert!(error.contains(value), "{args:?} missing {value}: {error}");
+        }
+        let group = format!("Choose from {}.", values.join(", "));
+        assert_eq!(manual.matches(&group).count(), 1, "{group}");
+        for shell in ["bash", "zsh", "fish", "powershell"] {
+            let answers = invoke(
+                &["__complete_word__", "--shell", shell, "--line", &line],
+                true,
+            );
+            let mut found: Vec<_> = answers
+                .lines()
+                .filter_map(|line| line.split('\t').next())
+                .collect();
+            let mut expected = values.to_vec();
+            found.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(found, expected, "{shell} {line}: {answers:?}");
+        }
+    }
+    assert!(!data.exists() && !user_config.exists());
+}
+
+#[test]
 fn usage_completion_answer_and_external_option_stay_pure() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("foreign-project");
