@@ -43,7 +43,7 @@ use kuru_core::{
 };
 use kuru_memory::{
     CandidateRefRejected, CandidateRefState, MemoryStore, OpenOptions as MemoryOptions,
-    SelectedAbandonResolution, SelectedAbandonUncertain,
+    SelectedAbandonResolution,
 };
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{
@@ -859,34 +859,23 @@ async fn open_memory(
     crate::memory_activity::drive(opening, progress, &mut output, configured_cache).await
 }
 
+// The owner already observes the original request's settlement before
+// interpreting its exact ref. Return that evidence without polling or replay.
 async fn settle_selected_candidate_abandon(
-    memory: &MemoryStore,
     primary: anyhow::Error,
+    recovery: impl Future<Output = Result<Option<SelectedAbandonResolution>>>,
 ) -> Result<()> {
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(35), async {
-        loop {
-            match memory.recover_selected_candidate_abandon().await {
-                Ok(Some(outcome)) => return Ok(outcome),
-                Ok(None) => {
-                    bail!("selected candidate abandonment has no retained request identity")
-                }
-                Err(error) if error.is::<SelectedAbandonUncertain>() => {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    })
-    .await;
-    match recovered {
-        Ok(Ok(SelectedAbandonResolution::Abandoned)) => Ok(()),
-        Ok(Ok(outcome)) => Err(primary.context(format!(
+    match recovery.await {
+        Ok(Some(SelectedAbandonResolution::Abandoned)) => Ok(()),
+        Ok(Some(outcome)) => Err(primary.context(format!(
             "selected candidate abandonment resolved as {outcome:?}"
         ))),
-        Ok(Err(recovery)) => Err(primary.context(format!(
+        Ok(None) => {
+            Err(primary.context("selected candidate abandonment has no retained request identity"))
+        }
+        Err(recovery) => Err(primary.context(format!(
             "selected candidate outcome recovery failed: {recovery:#}"
         ))),
-        Err(_) => Err(primary.context("selected candidate outcome recovery deadline exceeded")),
     }
 }
 
@@ -1697,7 +1686,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             Ok(()) => {}
                             Err(error) if error.is::<CandidateRefRejected>() => return Err(error),
                             Err(error) => {
-                                settle_selected_candidate_abandon(memory, error).await?
+                                settle_selected_candidate_abandon(
+                                    error,
+                                    memory.recover_selected_candidate_abandon(),
+                                ).await?
                             }
                         }
                         println!(
@@ -2909,6 +2901,47 @@ mod permission_tests {
 #[cfg(test)]
 mod candidate_command_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn selected_abandon_waits_for_proof_and_returns_uncertainty_immediately() {
+        kuru_memory::test_support::closing(async {
+            use SelectedAbandonResolution::{
+                Abandoned, OpenConflict, OpenUnchanged, PreservedConflict,
+            };
+            use tokio::time::{Duration, Instant};
+
+            let lost = || anyhow::anyhow!("lost reply");
+            let start = Instant::now();
+            settle_selected_candidate_abandon(lost(), async {
+                tokio::time::sleep(Duration::from_secs(36)).await;
+                Ok(Some(Abandoned))
+            })
+            .await
+            .unwrap();
+            assert!(start.elapsed() >= Duration::from_secs(36));
+
+            let observed = Instant::now();
+            for (answer, expected) in [
+                (Ok(Some(OpenUnchanged)), "OpenUnchanged"),
+                (Ok(Some(OpenConflict)), "OpenConflict"),
+                (Ok(Some(PreservedConflict)), "PreservedConflict"),
+                (Ok(None), "no retained request identity"),
+                (
+                    Err(kuru_memory::SelectedAbandonUncertain.into()),
+                    "remains uncertain",
+                ),
+                (Err(anyhow::anyhow!("owner lost")), "owner lost"),
+            ] {
+                let error = settle_selected_candidate_abandon(lost(), std::future::ready(answer))
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains(expected), "{error:#}");
+                assert_eq!(error.root_cause().to_string(), "lost reply");
+                assert_eq!(observed.elapsed(), Duration::ZERO);
+            }
+        })
+        .await
+    }
 
     #[test]
     fn exact_candidate_commands_parse_without_a_promotion_surface() {
