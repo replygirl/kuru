@@ -20,6 +20,76 @@ pub struct StateReport {
     pub note: String,
 }
 
+/// Public actor recovery metadata. Never carry the lost work, a panic payload
+/// or an arbitrary provider diagnostic into a lifecycle notice.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ActorNotice {
+    pub action: ActorAction,
+    pub reason: ActorLoss,
+    pub replacements: u8,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorAction {
+    Crashed,
+    Stalled,
+    Recreated,
+    Exhausted,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorLoss {
+    TaskEnded,
+    ProviderSilence,
+    MemoryDeadline,
+}
+
+impl ActorLoss {
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::TaskEnded => "worker ended unexpectedly",
+            Self::ProviderSilence => "no provider progress",
+            Self::MemoryDeadline => "memory operation timed out",
+        }
+    }
+}
+
+impl ActorNotice {
+    /// A slot retains this count until it leaves the harness's active roster.
+    pub const LIMIT: u8 = 3;
+
+    fn valid(self) -> bool {
+        self.replacements <= Self::LIMIT
+            && match self.action {
+                ActorAction::Crashed => self.reason == ActorLoss::TaskEnded,
+                ActorAction::Stalled => self.reason != ActorLoss::TaskEnded,
+                ActorAction::Recreated => self.replacements > 0,
+                ActorAction::Exhausted => self.replacements == Self::LIMIT,
+            }
+    }
+}
+
+impl std::fmt::Display for ActorNotice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let action = match self.action {
+            ActorAction::Crashed => "crashed",
+            ActorAction::Stalled => "stalled",
+            ActorAction::Recreated => "recreated",
+            ActorAction::Exhausted => "unavailable, replacements exhausted",
+        };
+        write!(
+            formatter,
+            "worker {action} ({}/{}) · {}",
+            self.replacements,
+            Self::LIMIT,
+            self.reason.description()
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CompactionNotice {
@@ -208,6 +278,10 @@ impl ToolObservation {
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    ActorLifecycle {
+        actor: String,
+        notice: ActorNotice,
+    },
     Compaction {
         actor: String,
         notice: CompactionNotice,
@@ -287,6 +361,7 @@ pub enum Event {
 impl Event {
     pub fn kind(&self) -> &str {
         match self {
+            Self::ActorLifecycle { .. } => "actor-lifecycle",
             Self::Compaction { .. } => "compaction",
             Self::Active { .. } => "active",
             Self::Idle { .. } => "idle",
@@ -309,7 +384,8 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
-            Self::Compaction { actor, .. }
+            Self::ActorLifecycle { actor, .. }
+            | Self::Compaction { actor, .. }
             | Self::Active { actor, .. }
             | Self::Idle { actor, .. }
             | Self::SpeakerSelection { actor, .. }
@@ -332,6 +408,7 @@ impl Event {
 
     pub fn detail(&self) -> String {
         match self {
+            Self::ActorLifecycle { notice, .. } => wire_json(notice),
             Self::Compaction { notice, .. } => wire_json(notice),
             Self::Active { detail, .. }
             | Self::Idle { detail, .. }
@@ -362,6 +439,13 @@ impl Event {
     pub fn projected(self) -> Self {
         let actor = project_detail(self.actor().into());
         match self {
+            Self::ActorLifecycle { notice, .. } if notice.valid() => {
+                Self::ActorLifecycle { actor, notice }
+            }
+            Self::ActorLifecycle { .. } => Self::Withheld {
+                kind: "actor-lifecycle".into(),
+                actor,
+            },
             Self::Compaction { notice, .. } => {
                 if notice.valid() {
                     Self::Compaction { actor, notice }
@@ -527,6 +611,12 @@ impl Event {
 
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
+            "actor-lifecycle" => serde_json::from_str::<ActorNotice>(&detail)
+                .map(|notice| Self::ActorLifecycle {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "compaction" => serde_json::from_str::<CompactionNotice>(&detail)
                 .ok()
                 .filter(CompactionNotice::valid)
@@ -714,6 +804,42 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{Event, ToolObservation, ToolOutcome};
+
+    #[test]
+    fn lifecycle_replay_rejects_impossible_counts_reasons_and_extra_payloads() {
+        use super::{ActorAction, ActorLoss, ActorNotice};
+        for (action, reason, replacements) in [
+            (ActorAction::Crashed, ActorLoss::TaskEnded, 0),
+            (ActorAction::Stalled, ActorLoss::MemoryDeadline, 2),
+            (ActorAction::Recreated, ActorLoss::TaskEnded, 3),
+            (ActorAction::Exhausted, ActorLoss::ProviderSilence, 3),
+        ] {
+            let notice = ActorNotice {
+                action,
+                reason,
+                replacements,
+            };
+            let event = Event::ActorLifecycle {
+                actor: "part".into(),
+                notice,
+            };
+            let wire = serde_json::to_value(event).unwrap();
+            assert_eq!(wire["kind"], "actor-lifecycle");
+            let restored: Event = serde_json::from_value(wire).unwrap();
+            assert!(matches!(restored, Event::ActorLifecycle { notice: got, .. } if got == notice));
+            assert!(notice.to_string().contains(&format!("{replacements}/3")));
+        }
+        for detail in [
+            json!({"action":"crashed","reason":"provider_silence","replacements":0}),
+            json!({"action":"exhausted","reason":"task_ended","replacements":1}),
+            json!({"action":"recreated","reason":"task_ended","replacements":4}),
+            json!({"action":"stalled","reason":"provider_silence","replacements":1,"body":"private"}),
+        ] {
+            let event =
+                Event::from_wire_v2("actor-lifecycle".into(), "part".into(), detail.to_string());
+            assert_eq!(event.detail(), "[event detail withheld]");
+        }
+    }
 
     #[test]
     fn wire_adapter_stays_a_three_key_object() {

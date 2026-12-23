@@ -20,6 +20,7 @@ use crate::{
         prepared_actor_namespaces, run_post_tool_hooks, spec, turn_was_cancelled, user,
         validate_topology_with_profile,
     },
+    tool_results::Receipt,
     topology_state::{self, MembershipRecord},
 };
 
@@ -210,20 +211,21 @@ impl Harness {
                                     (error, false)
                                 }
                             };
-                            cancellation.check()?;
-                            memory
-                                .append(
-                                    &self.checked_namespace(&id)?,
-                                    "tool",
-                                    &json!({"call_id":call.id,"output":outcome}).to_string(),
-                                )
-                                .await?;
-                            cancellation.check()?;
                             let settled: Result<String> = if succeeded {
                                 Ok(outcome)
                             } else {
                                 Err(anyhow::anyhow!(outcome))
                             };
+                            let receipt = Receipt::without_recovery(&call, &settled);
+                            cancellation.check()?;
+                            memory
+                                .append(
+                                    &self.checked_namespace(&id)?,
+                                    "tool",
+                                    &json!({"call_id":call.id,"output":receipt.output}).to_string(),
+                                )
+                                .await?;
+                            cancellation.check()?;
                             let post = cancellation.wait(async {
                                 Ok(run_post_tool_hooks(
                                     hook_host.clone(),
@@ -232,7 +234,7 @@ impl Harness {
                                     invocation_id.clone(),
                                     None,
                                     call.clone(),
-                                    &settled,
+                                    &receipt,
                                 ).await)
                             }).await?;
                             self.finish_post_tool_hooks(

@@ -40,9 +40,10 @@ pub use canary::{
 pub use canary::{subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint};
 
 const SUBSCRIPTION_BASE: &str = "https://chatgpt.com/backend-api/codex";
-/// Total budget of one completion operation, across retries, rotation and the
-/// whole response stream (docs/protocols.md).
+/// Budget to start a completion, including retries and rotation. Successful
+/// response headers end this deadline. Streaming uses [`crate::STREAM_IDLE_TIMEOUT`].
 pub const COMPLETION_TIMEOUT: Duration = Duration::from_secs(600);
+const START_TIMEOUT_MESSAGE: &str = "Responses request timed out before stream startup";
 // This describes the audited catalog wire contract, not Kuru's identity.
 const CATALOG_COMPATIBILITY: &str = "0.154.0";
 
@@ -163,6 +164,20 @@ pub struct ContextPrefixEstimate {
     pub estimate: ContextEstimate,
 }
 
+/// A single sizing operation has no intermediate progress events. Bound each
+/// probe independently so a progressing prefix search can keep going.
+pub async fn measure_provider_context(
+    provider: &dyn Provider,
+    request: &CompletionRequest,
+) -> Result<ContextEstimate> {
+    tokio::time::timeout(
+        crate::STREAM_IDLE_TIMEOUT,
+        provider.estimate_context(request),
+    )
+    .await
+    .map_err(|_| crate::ProviderSilence("provider context estimate made no progress".into()))?
+}
+
 /// Measure complete source prefixes without provider dispatch. The base
 /// request contains the fixed instruction and prior rolling summary; `source`
 /// is ordered oldest first and is never split or reordered.
@@ -175,7 +190,7 @@ pub async fn largest_fitting_context_prefix(
     let measure = |count: usize| {
         let mut request = base.clone();
         request.messages.extend_from_slice(&source[..count]);
-        async move { provider.estimate_context(&request).await }
+        async move { measure_provider_context(provider, &request).await }
     };
     let fits = |estimate: &ContextEstimate| {
         estimate.final_body_bytes <= crate::MAX_BYTES as u64 && estimate.ensure_fits().is_ok()
@@ -563,7 +578,7 @@ pub struct ResponsesProvider {
     base: String,
     auth: Authentication,
     client: reqwest::Client,
-    completion_timeout: Duration,
+    start_timeout: Duration,
     actors: Mutex<BTreeMap<String, Arc<Mutex<Option<Pending>>>>>,
 }
 
@@ -581,8 +596,8 @@ impl ResponsesProvider {
         Ok(Self {
             base: base.trim_end_matches('/').into(),
             auth: Authentication::Environment(key_env.into()),
-            client: provider_client(COMPLETION_TIMEOUT)?,
-            completion_timeout: COMPLETION_TIMEOUT,
+            client: provider_client()?,
+            start_timeout: COMPLETION_TIMEOUT,
             actors: Mutex::new(BTreeMap::new()),
         })
     }
@@ -595,14 +610,8 @@ impl ResponsesProvider {
         Ok(Self {
             base: SUBSCRIPTION_BASE.into(),
             auth: Authentication::Subscription { manager, initial },
-            client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(COMPLETION_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .build()
-                .map_err(|_| diagnostics::client())?,
-            completion_timeout: COMPLETION_TIMEOUT,
+            client: provider_client()?,
+            start_timeout: COMPLETION_TIMEOUT,
             actors: Mutex::new(BTreeMap::new()),
         })
     }
@@ -738,9 +747,10 @@ impl ResponsesProvider {
     }
 }
 
-fn provider_client(timeout: Duration) -> Result<reqwest::Client> {
+fn provider_client() -> Result<reqwest::Client> {
+    // A reqwest total timeout continues through body consumption. Each
+    // operation sets its own deadline at the catalog or stream boundary.
     reqwest::Client::builder()
-        .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
@@ -1244,13 +1254,7 @@ impl Provider for ResponsesProvider {
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
-        let budget = OperationBudget::new(self.completion_timeout);
-        let settled = tokio::time::timeout(
-            self.completion_timeout,
-            self.complete_request(request, &budget, sink),
-        )
-        .await
-        .context("Responses request exceeded 600-second total limit")??;
+        let settled = self.complete_request(request, sink).await?;
         if !settled.reasoning_summaries.is_empty() {
             sink.emit(ProviderEvent::SettledReasoningSummaries(
                 settled.reasoning_summaries,
@@ -1334,11 +1338,14 @@ impl ResponsesProvider {
     async fn complete_request(
         &self,
         request: CompletionRequest,
-        budget: &OperationBudget,
         sink: &mut dyn ProviderSink,
     ) -> Result<SettledCompletion> {
+        let deadline = tokio::time::Instant::now() + self.start_timeout;
+        let budget = OperationBudget::new(self.start_timeout);
         let actor = self.actor(&request.actor).await?;
-        let mut pending = actor.lock().await;
+        let mut pending = tokio::time::timeout_at(deadline, actor.lock())
+            .await
+            .context(START_TIMEOUT_MESSAGE)?;
         let PreparedResponsesRequest {
             input,
             native_output_ranges,
@@ -1370,12 +1377,13 @@ impl ResponsesProvider {
         let mut builder = self
             .client
             .post(format!("{}/responses", self.base))
-            .timeout(self.completion_timeout)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(payload);
         builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
         let operation = self.operation(false);
-        let response = self.send(builder, operation, budget).await?;
+        let response = tokio::time::timeout_at(deadline, self.send(builder, operation, &budget))
+            .await
+            .context(START_TIMEOUT_MESSAGE)??;
         let response = sse::response(
             response,
             crate::STREAM_IDLE_TIMEOUT,
@@ -2055,10 +2063,7 @@ mod tests {
         let provider = ResponsesProvider::new(&base, "").unwrap();
         let (sender, mut observed) = tokio::sync::mpsc::channel(8);
         let mut sink = ChannelEvents(sender);
-        // Both events are emitted inside the stream's total timer,
-        // `COMPLETION_TIMEOUT` (providers.rs:1110-1117), which encloses the
-        // connect, the POST and the chunk waits under `STREAM_IDLE_TIMEOUT`
-        // (providers.rs:1235-1237).
+        // Bound the fixture's event checks separately from the body lifetime.
         let mut stream = Box::pin(provider.stream(request(), &mut sink));
         let first = tokio::time::timeout(COMPLETION_TIMEOUT, async {
             tokio::select! {
@@ -2512,7 +2517,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_key_completion_uses_its_operation_deadline() {
+    async fn api_key_completion_bounds_startup() {
         use tokio::io::AsyncReadExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2524,7 +2529,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(250)).await;
         });
         let mut provider = ResponsesProvider::new(&url, "").unwrap();
-        provider.completion_timeout = Duration::from_millis(80);
+        provider.start_timeout = Duration::from_millis(80);
         let error = tokio::time::timeout(Duration::from_secs(1), provider.complete(request()))
             .await
             .unwrap()
@@ -2532,73 +2537,9 @@ mod tests {
         let diagnostic = format!("{error:#}");
         assert!(
             diagnostic.contains("transport timed out")
-                || diagnostic.contains("Responses request exceeded 600-second total limit"),
+                || diagnostic.contains(START_TIMEOUT_MESSAGE),
             "{diagnostic}"
         );
-        tokio::time::timeout(Duration::from_secs(1), server)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn api_key_completion_overrides_shorter_generic_client_deadline() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let (held, holding) = tokio::sync::oneshot::channel();
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4096];
-            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            held.send(()).unwrap();
-            released.await.unwrap();
-            let body = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"fixture\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"later\"}]}]}}\n\n";
-            socket
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-        });
-        let mut provider = ResponsesProvider::new(&url, "").unwrap();
-        provider.client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_millis(80))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        provider.completion_timeout = Duration::from_secs(2);
-        let completion = provider.complete(request());
-        tokio::pin!(completion);
-        tokio::select! {
-            holding = holding => holding.unwrap(),
-            result = &mut completion => panic!("completion settled before the server held it: {result:?}"),
-        }
-        // A probe sent later on the same generic client times out first, so
-        // the generic deadline has elapsed for the held completion as well.
-        // A missing override would already have failed it: reqwest checks
-        // the total timeout before the response on every poll.
-        let probe = provider
-            .client
-            .get(format!("{url}/probe"))
-            .send()
-            .await
-            .unwrap_err();
-        assert!(probe.is_timeout(), "{probe:?}");
-        release.send(()).unwrap();
-        // The completion settles by its own total deadline (providers.rs:1110-1117).
-        let completion = tokio::time::timeout(provider.completion_timeout, completion)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(completion.text_projection(), "later");
         tokio::time::timeout(Duration::from_secs(1), server)
             .await
             .unwrap()
@@ -2627,7 +2568,7 @@ mod tests {
                 .unwrap();
         });
         let mut provider = ResponsesProvider::new(&url, "").unwrap();
-        provider.completion_timeout = Duration::from_millis(80);
+        provider.start_timeout = Duration::from_millis(80);
         let models = provider.models();
         tokio::pin!(models);
         tokio::select! {
@@ -2638,8 +2579,7 @@ mod tests {
         // deadline, so that deadline has elapsed for the held catalog too.
         let probe = format!("{:#}", provider.complete(request()).await.unwrap_err());
         assert!(
-            probe.contains("transport timed out")
-                || probe.contains("Responses request exceeded 600-second total limit"),
+            probe.contains("transport timed out") || probe.contains(START_TIMEOUT_MESSAGE),
             "{probe}"
         );
         release.send(()).unwrap();
@@ -3244,7 +3184,7 @@ mod tests {
         // The body is held open until after `complete` returns, so returning
         // at all proves its `DIAGNOSTIC_TIMEOUT` read bound fired
         // (providers/diagnostics.rs:280). Without that bound this fails at
-        // the stream's `COMPLETION_TIMEOUT`.
+        // the provider's startup deadline.
         let error = provider.complete(request()).await.unwrap_err();
         // A server that already panicked has dropped its receiver; the join
         // below reports that panic.
@@ -3290,7 +3230,7 @@ mod tests {
         // The body dribbles until after `complete` returns, so returning at
         // all proves one total diagnostic deadline fired
         // (providers/diagnostics.rs:280). A per-chunk deadline fails at the
-        // stream's `COMPLETION_TIMEOUT` instead.
+        // provider's startup deadline instead.
         let error = ResponsesProvider::new(&url, "")
             .unwrap()
             .complete(request())
@@ -3306,7 +3246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enclosing_completion_deadline_preempts_diagnostic_body_read() {
+    async fn startup_deadline_preempts_diagnostic_body_read() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3324,16 +3264,16 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(1)).await;
         });
         let mut provider = ResponsesProvider::new(&url, "").unwrap();
-        provider.completion_timeout = Duration::from_millis(150);
+        provider.start_timeout = Duration::from_millis(150);
         let started = std::time::Instant::now();
         let error = provider.complete(request()).await.unwrap_err();
         assert!(
             started.elapsed() < Duration::from_millis(500),
-            "diagnostic reader extended the enclosing completion budget"
+            "diagnostic reader extended the startup budget"
         );
         let diagnostic = format!("{error:#}");
         assert!(
-            diagnostic.contains("Responses request exceeded 600-second total limit")
+            diagnostic.contains(START_TIMEOUT_MESSAGE)
                 || diagnostic.contains("service failed (HTTP 502)"),
             "{diagnostic}"
         );
@@ -3527,8 +3467,7 @@ mod tests {
             let continuation = continuation.clone();
             tokio::spawn(async move { provider.complete(continuation).await })
         };
-        // The second request (the 503 attempt) is sent inside the stream's
-        // `COMPLETION_TIMEOUT` (providers.rs:1110-1117,612-634).
+        // The second request (the 503 attempt) shares the startup budget.
         tokio::time::timeout(COMPLETION_TIMEOUT, async {
             loop {
                 if peer.requests.lock().await.len() == 2 {

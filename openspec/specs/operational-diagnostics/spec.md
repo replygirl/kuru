@@ -49,3 +49,12 @@ as a bounded operational ring distinct from the durable semantic turn journal.
 #### Scenario: Debug and journal distinction
 - **WHEN** a user inspects storage documentation
 - **THEN** the operational ring is described as fixed-count and bounded while turn journals are described as no-expiry and proportional to turns.
+
+### Requirement: Isolated ring writer
+
+Diagnostic emitters SHALL hand off bounded redacted records without performing synchronous ring I/O on the turn executor. The writer SHALL keep order within the bounded ring, retain checked ownership through its final drain and expose failures at the existing cleanup boundary.
+
+#### Scenario: Shutdown while records are pending
+
+- **WHEN** the runtime has finished emitting observations and the writer still has pending records
+- **THEN** cleanup settles accepted records under the ring's storage limits and reports a write failure before releasing the writer lease

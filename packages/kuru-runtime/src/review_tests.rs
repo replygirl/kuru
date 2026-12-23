@@ -638,6 +638,7 @@ async fn accepted_file_mutation_survives_cancellation_without_replay() {
         assert!(turn_was_cancelled(&result.unwrap_err()));
         let checkpoint = harness
             .file_checkpoint(&checkpoint)
+            .await
             .unwrap()
             .expect("accepted file checkpoint disappeared after cancellation");
         assert_eq!(checkpoint.state, CheckpointState::Applied);
@@ -1169,8 +1170,8 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
         });
         // Before the call, the turn admits itself and builds the MCP catalog
         // (initialize and tools/list, each under the connectors' I/O bound), so the
-        // wait spans several sequential product-bounded steps of one turn: the
-        // turn's own budget bounds it, and a turn that ends first ends the wait.
+        // wait spans several steps of one scripted turn. A turn that ends
+        // first ends the wait.
         tokio::time::timeout(crate::tests::TURN_BUDGET, async {
             tokio::select! {
                 () = &mut call_seen => {}
