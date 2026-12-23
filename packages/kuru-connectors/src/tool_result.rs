@@ -35,12 +35,13 @@ impl ToolResultBudget {
     /// available token for tokenizer estimates and use the same two-byte
     /// ratio as the byte estimator otherwise. Below the metadata floor the
     /// ordinary mandatory-input preflight still has the last word.
-    pub fn share(required: &ContextEstimate, calls: usize) -> Self {
+    pub fn share(required: &ContextEstimate, calls: usize, summary_growth: u64) -> Self {
         let room = required
             .budget
             .window
             .value
             .saturating_sub(required.budget.output_reserve_tokens)
+            .saturating_sub(summary_growth)
             .saturating_sub(required.estimated_input_tokens);
         let bytes = match required.sizing {
             ContextSizing::LegacyByteEstimate | ContextSizing::ConservativeByteFallback => {
