@@ -204,6 +204,26 @@ fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
         ("[hooks]\nmax_total_ms=600001", false),
         ("[hooks]\nmax_annotation_bytes=1048577", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\nunknown=true", false),
+        (
+            "[[hooks.pre_tool]]\ncommand='policy'\nmatcher={tool='file_*'}",
+            true,
+        ),
+        (
+            "[mcp.repo]\ncommand='runner'\n[[hooks.post_tool]]\ncommand='observe'\nmatcher={alias='repo',tool='lookup?'}",
+            true,
+        ),
+        (
+            "[[hooks.pre_turn]]\ncommand='policy'\nmatcher={tool='*'}",
+            false,
+        ),
+        (
+            "[[hooks.post_turn]]\ncommand='policy'\nmatcher={tool='*'}",
+            false,
+        ),
+        (
+            "[[hooks.speaker_selected]]\ncommand='policy'\nmatcher={tool='*'}",
+            false,
+        ),
     ] {
         assert_eq!(
             validator.is_valid(&json_from_toml(text)),
@@ -219,6 +239,29 @@ fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
         .join("\n");
     assert!(!validator.is_valid(&json_from_toml(&too_many)));
     assert!(parse_config(&too_many).is_err());
+
+    for invalid in [
+        "'file_read'",
+        "['file_read', 'repo']",
+        "{}",
+        "{tool=''}",
+        "{tool='   '}",
+        "{tool='read[xy]'}",
+        "{tool='read{a,b}'}",
+        "{tool=\"read\\nline\"}",
+        "{tool='*',alias='repo*'}",
+        "{tool='file_*',path='src'}",
+        &format!("{{tool='{}'}}", "a".repeat(257)),
+    ] {
+        let text = format!(
+            "[mcp.repo]\ncommand='runner'\n[[hooks.post_tool]]\ncommand='observe'\nmatcher={invalid}"
+        );
+        assert!(
+            !validator.is_valid(&json_from_toml(&text)),
+            "schema: {text}"
+        );
+        assert!(parse_config(&text).is_err(), "native: {text}");
+    }
 }
 
 #[test]
@@ -298,7 +341,7 @@ fn schema_and_parser_reject_unknown_keys_and_shared_bounds() {
 }
 
 #[test]
-fn memory_service_idle_retention_has_schema_parser_parity() {
+fn legacy_memory_service_idle_key_has_schema_parser_parity() {
     let validator = schema();
     assert_eq!(Config::default().memory.service_idle_timeout_secs, 30);
     for seconds in [0, 30, 300] {

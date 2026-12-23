@@ -112,12 +112,43 @@ impl UiConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ToolHookMatcher {
+    pub tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+impl ToolHookMatcher {
+    /// An alias selects MCP tools by their original name. Without one,
+    /// match only directly named tools.
+    pub fn matches(&self, alias: Option<&str>, tool: &str) -> bool {
+        self.alias.as_deref() == alias && tool_glob_matches(&self.tool, tool)
+    }
+}
+
+// Serde otherwise accepts a struct as a positional array too. A matcher is
+// always a table, including when supplied through a typed override.
+fn deserialize_matcher<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<ToolHookMatcher>, D::Error> {
+    Option::<toml::Table>::deserialize(input)?
+        .map(|table| table.try_into().map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct HookCommand {
     pub command: String,
     pub args: Vec<String>,
     pub timeout_ms: u64,
     pub max_output_bytes: usize,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_matcher"
+    )]
+    pub matcher: Option<ToolHookMatcher>,
 }
 
 impl Default for HookCommand {
@@ -127,6 +158,7 @@ impl Default for HookCommand {
             args: Vec::new(),
             timeout_ms: default_hook_timeout_ms(),
             max_output_bytes: default_hook_output_bytes(),
+            matcher: None,
         }
     }
 }
@@ -142,6 +174,14 @@ pub enum HookEvent {
 }
 
 impl HookEvent {
+    const ALL: [Self; 5] = [
+        Self::PreTurn,
+        Self::PostTurn,
+        Self::PreTool,
+        Self::PostTool,
+        Self::SpeakerSelected,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::PreTurn => "pre_turn",
@@ -204,7 +244,9 @@ impl LifecycleHooks {
         .all(Vec::is_empty)
     }
 
-    fn validate(&self) -> Result<()> {
+    // Printed by workspace preflight. Only mention known field names,
+    // event labels, entry numbers and fixed limits in these diagnostics.
+    fn validate(&self, mcp: &BTreeMap<String, McpConfig>) -> Result<()> {
         ensure!(
             (1..=MAX_HOOK_INVOCATIONS).contains(&self.max_invocations),
             "hooks.max_invocations must be between 1 and {MAX_HOOK_INVOCATIONS}"
@@ -217,20 +259,35 @@ impl LifecycleHooks {
             (1..=MAX_HOOK_ANNOTATION_BYTES).contains(&self.max_annotation_bytes),
             "hooks.max_annotation_bytes must be between 1 and {MAX_HOOK_ANNOTATION_BYTES}"
         );
-        for event in [
-            HookEvent::PreTurn,
-            HookEvent::PostTurn,
-            HookEvent::PreTool,
-            HookEvent::PostTool,
-            HookEvent::SpeakerSelected,
-        ] {
+        for event in HookEvent::ALL {
             let hooks = self.event(event);
             ensure!(
                 hooks.len() <= MAX_HOOKS_PER_EVENT,
                 "hooks.{} has too many commands",
                 event.label()
             );
-            for hook in hooks {
+            for (index, hook) in hooks.iter().enumerate() {
+                if let Some(matcher) = &hook.matcher {
+                    let entry = index + 1;
+                    ensure!(
+                        matches!(event, HookEvent::PreTool | HookEvent::PostTool),
+                        "hooks.{} entry {entry} cannot use a matcher",
+                        event.label()
+                    );
+                    ensure!(
+                        !matcher.tool.trim().is_empty()
+                            && validate_tool_glob(&matcher.tool).is_ok(),
+                        "hooks.{} entry {entry} has an invalid matcher.tool glob",
+                        event.label()
+                    );
+                    if let Some(server) = &matcher.alias {
+                        ensure!(
+                            alias("MCP server", server).is_ok() && mcp.contains_key(server),
+                            "hooks.{} entry {entry} matcher.alias must name a configured MCP server",
+                            event.label()
+                        );
+                    }
+                }
                 nonempty("hook command", &hook.command, 4096)?;
                 ensure!(
                     !hook.command.contains('\0'),
@@ -309,12 +366,12 @@ impl McpConfig {
         !self
             .deny_tools
             .iter()
-            .any(|pattern| mcp_tool_glob_matches(pattern, name))
+            .any(|pattern| tool_glob_matches(pattern, name))
             && (self.allow_tools.is_empty()
                 || self
                     .allow_tools
                     .iter()
-                    .any(|pattern| mcp_tool_glob_matches(pattern, name)))
+                    .any(|pattern| tool_glob_matches(pattern, name)))
     }
 }
 
@@ -686,7 +743,7 @@ pub struct MemoryConfig {
     pub cache_dir: Option<PathBuf>,
     pub offline: bool,
     pub startup_timeout_secs: u64,
-    /// Retain an unused checked memory owner for sequential standalone calls.
+    /// Legacy compatibility field. The owner retires on the last settled detach.
     pub service_idle_timeout_secs: u64,
 }
 
@@ -1218,14 +1275,9 @@ impl ConfigSnapshot {
                 layer_origin(&canonical, false),
             );
             let constraints = policy.constraints.unwrap_or_else(empty_table);
-            validate_patch(&constraints, &canonical)?;
+            let typed = validate_patch(&constraints, &canonical)?;
             let mut locks = Vec::new();
             collect_constraints(&constraints, &[], &mut locks);
-            let mut normalized = toml::Value::try_from(Config::default())?;
-            merge(&mut normalized, constraints);
-            let typed: Config = normalized
-                .try_into()
-                .map_err(|error| config_type_error(&canonical, &error))?;
             let normalized = toml::Value::try_from(typed)?;
             for (path, expected) in &mut locks {
                 *expected = lookup_path(&normalized, path)
@@ -1288,7 +1340,7 @@ impl ConfigSnapshot {
             let _: Config = merged
                 .clone()
                 .try_into()
-                .map_err(|error| config_type_error(&path, &error))?;
+                .map_err(|error| config_type_error(&path, &merged, &error))?;
         }
         if let Some((path, _)) = discovered_local {
             captured_config_sources.push(safe_source(path));
@@ -1312,7 +1364,7 @@ impl ConfigSnapshot {
             merge(&mut checked, patch.clone());
             let _: Config = checked
                 .try_into()
-                .map_err(|error| config_type_error(path, &error))?;
+                .map_err(|error| config_type_error(path, &patch, &error))?;
             let mut local_origins = BTreeMap::new();
             record_origins(&patch, "", layer_origin(path, false), &mut local_origins);
             (Some(patch), local_origins)
@@ -1351,17 +1403,19 @@ impl ConfigSnapshot {
         let config: Config = value
             .clone()
             .try_into()
-            .map_err(|error| config_type_error(provisional.workspace(), &error))?;
+            .map_err(|error| config_type_error(provisional.workspace(), &value, &error))?;
         config
             .memory
             .validate()
             .map_err(|_| config_error("validation", provisional.workspace()))?;
         permissions::validate_rules(&config.permissions)
             .map_err(|_| config_error("validation", provisional.workspace()))?;
-        config
-            .hooks
-            .validate()
-            .map_err(|_| config_error("validation", provisional.workspace()))?;
+        config.hooks.validate(&config.mcp).map_err(|error| {
+            anyhow::anyhow!(
+                "{}: {error}",
+                config_error("validation", provisional.workspace())
+            )
+        })?;
         provisional.check_constraints(&config, false)?;
         let manifest = derive_manifest(
             &config,
@@ -2052,7 +2106,7 @@ impl Config {
         self.memory.validate()?;
         self.ui.validate()?;
         permissions::validate_rules(&self.permissions)?;
-        self.hooks.validate()?;
+        self.hooks.validate(&self.mcp)?;
         for rule in &self.permissions {
             match &rule.selector {
                 PermissionSelector::Mcp { alias, .. } => {
@@ -2148,7 +2202,7 @@ impl Config {
                 "MCP tool filters are limited to 128 allow and 128 deny globs"
             );
             for pattern in mcp.allow_tools.iter().chain(&mcp.deny_tools) {
-                validate_mcp_tool_glob(pattern)?;
+                validate_tool_glob(pattern)?;
             }
             ensure!(
                 mcp.header_env.len() <= 32,
@@ -2237,7 +2291,7 @@ fn environment_name(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_mcp_tool_glob(pattern: &str) -> Result<()> {
+fn validate_tool_glob(pattern: &str) -> Result<()> {
     ensure!(
         !pattern.is_empty()
             && pattern.chars().count() <= 256
@@ -2250,25 +2304,29 @@ fn validate_mcp_tool_glob(pattern: &str) -> Result<()> {
     Ok(())
 }
 
-fn mcp_tool_glob_matches(pattern: &str, name: &str) -> bool {
-    let name = name.chars().collect::<Vec<_>>();
-    let mut previous = vec![false; name.len() + 1];
-    previous[0] = true;
-    for pattern_character in pattern.chars() {
-        let mut next = vec![false; previous.len()];
-        if pattern_character == '*' {
-            next[0] = previous[0];
-        }
-        for index in 1..next.len() {
-            next[index] = match pattern_character {
-                '*' => previous[index] || next[index - 1],
-                '?' => previous[index - 1],
-                ordinary => previous[index - 1] && ordinary == name[index - 1],
-            };
-        }
-        previous = next;
+fn tool_glob_matches(pattern: &str, name: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern == name;
     }
-    previous[name.len()]
+    let name = name.chars().collect::<Vec<_>>();
+    let mut matched = vec![false; name.len() + 1];
+    matched[0] = true;
+    for pattern_character in pattern.chars() {
+        // '*' can extend this row. Other characters consume exactly one
+        // from the previous row, so visit those positions in reverse.
+        if pattern_character == '*' {
+            for index in 1..matched.len() {
+                matched[index] |= matched[index - 1];
+            }
+        } else {
+            for index in (1..matched.len()).rev() {
+                matched[index] = matched[index - 1]
+                    && (pattern_character == '?' || pattern_character == name[index - 1]);
+            }
+            matched[0] = false;
+        }
+    }
+    matched[name.len()]
 }
 
 fn validate_mcp_header_name(name: &str) -> Result<()> {
@@ -2388,15 +2446,14 @@ fn empty_table() -> toml::Value {
     toml::Value::Table(toml::map::Map::new())
 }
 
-fn validate_patch(patch: &toml::Value, path: &Path) -> Result<()> {
+fn validate_patch(patch: &toml::Value, path: &Path) -> Result<Config> {
     ensure!(patch.is_table(), "managed configuration requires tables");
     reject_removed_settings(patch).map_err(|_| config_error("validation", path))?;
     let mut checked = toml::Value::try_from(Config::default())?;
     merge(&mut checked, patch.clone());
-    let _: Config = checked
+    checked
         .try_into()
-        .map_err(|error| config_type_error(path, &error))?;
-    Ok(())
+        .map_err(|error| config_type_error(path, patch, &error))
 }
 
 fn collect_constraints(
@@ -2448,7 +2505,7 @@ fn parse_captured_patch(
     merge(&mut checked, patch.clone());
     let _: Config = checked
         .try_into()
-        .map_err(|error| config_type_error(path, &error))?;
+        .map_err(|error| config_type_error(path, &patch, &error))?;
     let mut origins = BTreeMap::new();
     record_origins(&patch, "", layer_origin(path, false), &mut origins);
     Ok((Some(patch), origins))
@@ -2512,15 +2569,36 @@ const UNKNOWN_KEY_POLICY: &str = "unknown keys are rejected: a configuration tha
 /// An unknown key is a forward-compatibility rejection, not an ordinary type
 /// error; the offending key itself stays out of the message like every other
 /// configuration diagnostic.
-fn config_type_error(path: &Path, error: &toml::de::Error) -> anyhow::Error {
-    if error.to_string().contains("unknown field") {
+fn config_type_error(path: &Path, layer: &toml::Value, error: &toml::de::Error) -> anyhow::Error {
+    let diagnostic = if error.to_string().contains("unknown field") {
         anyhow::anyhow!(
             "configuration key error in {}: {UNKNOWN_KEY_POLICY}",
             safe_source(path)
         )
     } else {
         config_error("type", path)
+    };
+    // Inspect only on a type error. Serde messages may include arbitrary
+    // values, so name a malformed matcher using just its known event and index.
+    if let Some(hooks) = layer.get("hooks") {
+        for event in HookEvent::ALL {
+            let Some(entries) = hooks.get(event.label()).and_then(toml::Value::as_array) else {
+                continue;
+            };
+            if let Some(index) = entries.iter().position(|entry| {
+                entry
+                    .get("matcher")
+                    .is_some_and(|matcher| deserialize_matcher(matcher.clone()).is_err())
+            }) {
+                return anyhow::anyhow!(
+                    "{diagnostic}: hooks.{} entry {} has an invalid matcher",
+                    event.label(),
+                    index + 1
+                );
+            }
+        }
     }
+    diagnostic
 }
 
 fn config_parse_error(path: &Path, source: &str, error: &toml::de::Error) -> anyhow::Error {
@@ -2811,16 +2889,10 @@ fn derive_manifest(
     }
     let hook_origins = automatic_origins(origins, "hooks");
     if !config.hooks.is_empty() && !hook_origins.is_empty() {
-        let hook_count = [
-            HookEvent::PreTurn,
-            HookEvent::PostTurn,
-            HookEvent::PreTool,
-            HookEvent::PostTool,
-            HookEvent::SpeakerSelected,
-        ]
-        .into_iter()
-        .map(|event| config.hooks.event(event).len())
-        .sum::<usize>();
+        let hook_count = HookEvent::ALL
+            .into_iter()
+            .map(|event| config.hooks.event(event).len())
+            .sum::<usize>();
         push_claim(
             &mut claims,
             AuthorityClaimCategory::LifecycleHooks,

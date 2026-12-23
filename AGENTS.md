@@ -203,10 +203,12 @@ and [installation](docs/install.md). All routine commands run through mise:
 Use `docs:dev`, `docs:build`, `docs:preview` and `docs:check` for the docs site.
 Package-scoped work uses native mise addresses, for example
 `mise run //packages/kuru-core:test`. Keep root tasks as aggregates or forwards.
-Run the relevant granular checks before committing. hk runs independent static
-format, lint, typecheck, tooling, cospec, cospec-managed and docs steps
-concurrently before a push; coverage and its 95% line gate are enforced in CI,
-not in hooks. CI gives static categories separate Ubuntu jobs and runs native
+Run the relevant granular checks before committing. hk scopes pre-push format,
+all-target package lint, tooling, cospec, managed-file and docs checks to pushed
+paths. Pull requests run a required Ubuntu gate on the proposed merge, including
+behavior tests for changed packages. Test downstream callers locally when shared
+behavior changes. The latest main push and merge groups run the full CI suite,
+including separate static jobs, typecheck, the 95% coverage gate and native
 behavior, installation and updates on their supported platforms. Lint runs for
 the Windows target as well as the host, so `cfg(windows)` code is checked; see
 [lint configuration](docs/development.md#lint-configuration-and-windows-target-lint). Updating from

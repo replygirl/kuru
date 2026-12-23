@@ -45,7 +45,34 @@ to install only those two exact package-owned pins. Communiqué 1.5.0 provides L
 and arm64, macOS arm64 and Windows x86_64 and arm64 binaries, which cover every supported
 platform for the full maintainer gate.
 
-CI runs format, lint, Windows-target lint, typecheck, repository/workflow
+## Change checks
+
+On pull requests the required `ci-gate` runs on Ubuntu against GitHub's proposed
+merge. It verifies the checkout and the PR head, then compares the merge
+tree to its first parent. For a stack, GitHub constructs this parent by
+merging the preceding PRs into the target branch. The diff includes conflict
+resolutions and deletions. Both sides of a move select their own packages.
+Inspect the plan with
+`bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`
+in the merge checkout. The script prints task names without running them.
+
+Every PR checks Cospec and generated files. Rust and TOML edits select code
+formatting. Public docs select the site build and link checks. Workflow and
+script edits select repository tooling and delivery tests. Each changed Rust
+package runs its all-target Clippy and ordinary test tasks, including its
+integration tests. Shared Cargo inputs and the Rust toolchain select all Rust
+packages. Native secret-store tests run in an isolated D-Bus session. The
+separate PR title check and path-filtered engine reproducibility job still run.
+
+Package selection cannot prove that unchanged callers still work. Exercise
+affected callers locally when changing a shared API. For pre-merge platform
+evidence or a new open-time baseline, run the full CI workflow manually on
+the branch. It has no publication step.
+
+## Full CI
+
+Each push to `main` supersedes the preceding full run. Merge groups also run
+the complete suite. CI runs format, lint, Windows-target lint, typecheck, repository/workflow
 tooling, cospec validation, managed-file checks and documentation as separate
 Ubuntu jobs. Native coverage
 runs the same way on Linux x86_64, macOS arm64 and Windows x86_64: per-test
@@ -255,9 +282,9 @@ this step leaves the memory build-script fingerprint dirty after its rejected
 inputs. Each installation job compiles the release executable once; the Windows
 check reuses the source installation's build as its positive control instead of
 rebuilding it. That step needs outbound HTTPS and receives the workflow's read-only
-`GITHUB_TOKEN`, used only to list releases. It runs on pull requests, merge
-groups and `main` pushes; a branch older than the latest published release fails
-it and must be rebased. Linux Clippy does not analyze
+`GITHUB_TOKEN`, used only to list releases. This step runs in full CI.
+A branch older than the latest published release fails it and must be
+updated. Linux Clippy does not analyze
 platform-specific conditional code; the native suites compile and test those
 branches. Linux arm64 additionally builds and packages the native executable and verifies
 the packaged offline runtime; that job restores and saves its own per-target
@@ -783,18 +810,17 @@ holds both locks and releases the owner lock before the start lock, the reverse
 of their acquisition, so a starter that wins the start lock does not meet a
 departing permit's owner lock.
 
-An owner ends itself after its final attachment joins and its configured idle
-interval expires, so a fixture chooses its lifetime policy deliberately. `ServeKnobs`
-(`service.rs`) carries the admission rule, the first-attachment deadline, the
-lock recheck interval, idle interval and the test hooks. `Admission` is `Starter(token)`
+After startup handoff the service retires when its final attachment task
+joins. Fixtures choose their lifetime policy with `ServeKnobs` in `service.rs`.
+It carries the admission rule, the first-attachment deadline, the lock
+recheck interval and the test hooks. `Admission` is `Starter(token)`
 (retire only after the attachment presenting that token has attached),
 `AnyAttachment` (the mixed-version fallback for an owner started without a
 token) or `Never`. `ServedOwner::serve` uses `Never` with no deadline, so an
 in-process fixture owner ends only by maintenance retirement, `restart` or lock
-loss; `ServedOwner::serve_with(owner, knobs)` and `ServiceOwner::serve_with`
-choose another policy, and the explicit zero-interval last-detach path is covered
-by tests with a really spawned owner and by isolated command-line tests. Tests never
-sleep for an owner's lifetime; they follow events:
+loss. `ServedOwner::serve_with(owner, knobs)` and `ServiceOwner::serve_with`
+choose another policy. Native process and isolated command-line fixtures
+exercise the production shutdown policy. Tests follow owner events.
 
 - The serve-loop observer (`ServeKnobs::observer`, an ordered unbounded channel
   of `ServeEvent`) reports `AttachmentAccepted { active }`,
@@ -981,11 +1007,9 @@ terminal, its line is erased before a marker is written and drawn again below
 it, so a marker never shares a row with a sentence. A marker that cannot be
 written is dropped without affecting the open or the sentences. The first
 standard-error line of any kind is `open-start` with markers on, and the
-opening sentence without them. Ordinary commands retain an unused owner for the
-configured idle interval. Deliberately cold fixtures select
-`memory.service_idle_timeout_secs=0` and await the previous owner's exit (as
-`await_owner_exit` does in the command-line tests); a command meeting an owner
-already closing waits for it and shows the waiting sentence.
+opening sentence without them. Deliberately cold fixtures await the previous
+owner's exit, as `await_owner_exit` does in the command-line tests. A command
+meeting an owner already closing waits for it and shows the waiting sentence.
 
 With `KURU_OPEN_TIMELINE=1` (exactly `1`; unset or any other value changes
 nothing) the project memory service owner records where its own open spends
@@ -1553,9 +1577,9 @@ The harness drives the binary from outside. Each iteration uses a fresh private
 scratch root with its own HOME, configuration, data directory, engine cache,
 two project directories and copy of the executable, and runs four cases of
 `kuru --provider demo --no-dream run measure --json` with offline memory (no
-network, login or credential store), in this order. It explicitly selects
-`service_idle_timeout_secs=0` so these cold-start measurements remain independent
-of the product's default thirty-second retention:
+network, login or credential store). Its legacy `service_idle_timeout_secs=0`
+also requests immediate shutdown when measuring older binaries that support
+idle retention. The order is fixed.
 
 1. `first-launch`: empty engine cache and data directory: engine extraction and
    a new project's staged creation. The harness then waits for the memory owner
@@ -1577,8 +1601,8 @@ Since the per-machine store template (`d717b4fd`), a release build shows 3 for
 `first-launch` (it builds the template once), 2 for `new-project` (a template
 copy: one staging engine, then the active one), 1 for `cold-existing`, and for
 `warm-reopen` 0 when it attaches to the live owner and 1 when it spawns a new
-owner. Under this explicit cold fixture policy retirement is immediate, so the warm reopen usually spawns: every
-one of the 20 warm reopens in the two derivation runs did. Before the template
+owner. The service retires at final detach, so a warm reopen usually starts
+a new owner. All 20 warm reopens in the two derivation runs did. Before the template
 a release build showed 4 for both `first-launch` and `new-project`.
 
 Every run gets an explicit, otherwise cleared environment: private `HOME`,
@@ -1835,8 +1859,8 @@ moves the gated medians), re-derive in the same pull request:
 1. Update the expected engine starts in `ci.yml` to what the change is meant to
    produce, and confirm them from the change's own measured records, never from
    expectation alone.
-2. Take the gate job's records from two pushes of the change, each a distinct
-   commit carrying the new startup path, never a rerun of one job (while the
+2. Dispatch full CI on each of two distinct branch commits carrying the new
+   startup path. Take the gate job's records from both runs (while the
    old budgets fail the job, its uploaded records still carry every
    measurement).
 3. From each run's first series, `main/records.jsonl` (never a second
@@ -2227,11 +2251,14 @@ schemas and harness instructions are updated by cospec, not edited manually.
 After archival, replace any generated purpose placeholders in new durable specs
 with their capability purpose and rerun `mise run cospec:validate`.
 
-hk validates format/tooling/specs before commits, separate concurrent static
-format, lint, typecheck, tooling, cospec, cospec-managed and docs steps before
-pushes, and conventional commit titles. Behavioral tests and coverage with its
-per-OS line gate (above) run in CI, not in hooks; run them locally when a
-change needs them. Hooks are installed by mise's postinstall and `mise run setup`. Fix failed
+hk validates formatting, tooling, specs and conventional commit titles.
+Before a push it matches pushed paths against the format, package lint,
+tooling, Cospec, managed file and public docs steps in `hk.pkl`. Clippy
+already typechecks all targets and features in the selected packages. Full
+CI retains an independent typecheck. Preview a push with
+`mise exec -- hk run pre-push --plan --from-ref <base> --to-ref HEAD`.
+Run relevant behavioral tests locally. Hooks are installed by mise's
+postinstall and `mise run setup`. Fix failed
 checks instead of bypassing hooks.
 
 Git hooks export repository-selection variables, so a subprocess working directory
@@ -2423,8 +2450,8 @@ history, journal and compaction checkpoints. Own catalog updates do not invalida
 that retained claim, but later selection still checks a newly captured full
 catalog. Other clients cannot mutate a driven session's lifecycle. Live inventory
 exposes safe session/generation metadata; standalone inspection reports unknown
-presence. Dedicated presence EOF releases its exact claim. Last-client retirement
-follows the configured bounded idle interval; maintenance remains immediate.
+presence. Dedicated presence EOF releases its exact claim. The service starts
+shutdown as soon as the last attachment and all accepted work finish.
 
 Native session leases retain shared maintenance exclusion and an exclusive
 session barrier through locally owned cleanup. They prevent a surviving old
@@ -2695,23 +2722,17 @@ zero-client retirement behavior is covered independently by
 `two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof` and
 `independent_clients_elect_one_real_process_and_retire_after_both_detach`.
 Ordinary drivers attach to the same checked per-project service while clients
-overlap. Successive standalone commands also reuse its owned engine while the
-bounded idle interval remains open. The dedicated
-`service_retention::completed_standalone_calls_reuse_service_and_engine_then_retire_and_restart`
-fixture runs three completed standalone conversations with the real default30
-policy, authenticates the same service generation and checks the unchanged native
-engine instance/port, then awaits owner release and verifies a new generation.
-It keeps no attachment alive between commands. In-process owner event tests cover
-active attachments, deadline reset and final retirement. Existing isolated CLI
-and memory lifecycle fixtures explicitly select zero; explicit maintenance still
-retires a retained idle owner promptly. Retention owns no inference transport or
-conversation driver.
+overlap. The `service_retention` CLI fixture runs a command with another client
+attached and verifies the authenticated generation and engine identity stay
+the same. It awaits owner release, checks both endpoints are gone and runs a
+standalone command with the largest legacy idle setting. It verifies both
+sessions survive shutdown. Native owner tests pause accepted reads and writes
+across client loss and probe the owner lock and lifecycle lease.
 
-The idle interval begins only when the retained transport tasks have all joined.
-An accepted private transport prevents retirement through its existing bounded
-hello handshake, even when that hello is ultimately rejected; that task's end
-starts a fresh empty interval. Only an authenticated admitted attachment marks
-the starter reached. Connection limits and frame deadlines are unchanged.
+An accepted private transport holds the owner through its bounded hello
+handshake, even when that hello is rejected. Only an authenticated admitted
+attachment marks the starter reached. Each handler holds its accepted work
+until settlement. The last join after startup handoff ends the serve loop.
 
 Windows runtime activation retries access denied only after checked observations
 prove that the verified source directory has not moved and the destination is

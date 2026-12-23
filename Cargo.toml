@@ -25,6 +25,7 @@ ignore = "=0.4.33"
 grep-regex = "=0.1.14"
 grep-matcher = "=0.1.9"
 grep-searcher = "=0.1.17"
+regex = "=1.13.1"
 async-trait = "=0.1.92"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.157"
@@ -68,6 +69,7 @@ usage-argv = { version = "=6.12.0", features = ["complete"] }
 tempfile = "=3.27.0"
 url = "=2.5.9"
 unicode-width = "=0.2.2"
+unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.13.3"
 jsonschema = { version = "=0.58.5", default-features = false }
 cap-std = "=4.0.3"

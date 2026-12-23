@@ -122,7 +122,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
 | `kuru canary --model MODEL_ID`                                 | Optionally check the fixed ChatGPT route with one bounded no-tool request                                                   |
-| `kuru logout`                                                  | Clear Kuru's stored ChatGPT credentials                                                                                     |
+| `kuru logout`                                                  | [Sign out locally and report ChatGPT grant revocation separately](/guide/authentication#sign-out)                           |
 | `kuru models`                                                  | Discover provider models and advertised efforts                                                                             |
 | `kuru config`                                                  | Print captured base configuration with secret values redacted and saved preferences omitted                                 |
 | `kuru trust status`                                            | Inspect exact-workspace authority and complete-manifest approval without creating state                                     |
