@@ -22,6 +22,8 @@ mod batch_wave;
 mod highlight;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/mouse.rs"]
+mod mouse;
 #[path = "support/notice_https.rs"]
 mod notice_https;
 #[path = "support/queue.rs"]

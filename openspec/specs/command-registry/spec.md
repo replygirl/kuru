@@ -148,6 +148,17 @@ The interactive command registry SHALL expose `/config` with no arguments in hel
 - **WHEN** a user submits `/config unexpected`
 - **THEN** the TUI explains that `/config` takes no arguments without dispatching a provider request or changing session state
 
+### Requirement: Public copy is an interactive local command
+
+The registry SHALL include `/copy` in help, completion and interactive dispatch.
+It MUST accept no arguments and use the same terminal write and feedback as
+the keyboard copy action. It MUST NOT submit a prompt or dispatch a tool.
+
+#### Scenario: Copy with and without selection
+
+- **WHEN** the person invokes `/copy`
+- **THEN** the explicit selection takes precedence over the latest settled public reply. Arguments produce usage feedback without writing.
+
 ### Requirement: Busy terminal command policy
 
 The typed command registry SHALL distinguish immediate local information and quit, commands refused while busy because they change the session or sign-in or open a picker, and commands that wait in input order. Refusal MUST explain the reason and preserve the draft. Custom prompts SHALL be expanded at ordinary dispatch. Model, effort and mode selections with arguments MUST affect only later dispatches.

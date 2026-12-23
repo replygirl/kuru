@@ -225,8 +225,12 @@ impl Terminal {
         })
     }
 
+    pub fn frame(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
     pub fn screen(&self) -> String {
-        self.parser.screen().contents()
+        self.frame().contents()
     }
 
     /// Observe the real master destructor without replacing native ConPTY I/O.
@@ -447,6 +451,7 @@ impl Terminal {
             (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd')), KeyModifiers::ALT) => {
                 (ch.to_ascii_uppercase() as u16, ch as u16, 2)
             }
+            (KeyCode::F(12), KeyModifiers::NONE) => (123, 0, 0),
             (KeyCode::Char(letter), KeyModifiers::CONTROL) if letter.is_ascii_lowercase() => {
                 // VK_A..VK_Z, the corresponding control code, LEFT_CTRL_PRESSED.
                 let vk = letter.to_ascii_uppercase() as u16;
@@ -464,6 +469,20 @@ impl Terminal {
         format!(
             "\x1b[{virtual_key};0;{character};1;{controls};1_\x1b[{virtual_key};0;{character};0;{controls};1_"
         ).into_bytes()
+    }
+
+    pub fn mouse(&mut self, action: &str, x: u16, y: u16) -> Result<()> {
+        let reply = self.control(serde_json::json!({"mouse":action,"position":[x,y]}), READY)?;
+        ensure!(
+            reply["mouse"] == action,
+            "native mouse receipt differs: {reply}"
+        );
+        Ok(())
+    }
+
+    pub fn input_mode(&mut self) -> Result<u32> {
+        let reply = self.control(serde_json::json!({"mode":true}), READY)?;
+        Ok(serde_json::from_value(reply["input"].clone())?)
     }
 
     pub fn focus(&mut self, focused: bool) -> Result<()> {

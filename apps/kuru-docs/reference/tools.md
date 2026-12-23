@@ -19,10 +19,12 @@ Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 
 Use <kbd>F6</kbd> to bring the next call into view or
 <kbd>Shift</kbd>+<kbd>F6</kbd> for the previous one.
-<kbd>F7</kbd> expands or collapses the selected card. Scroll inside a long
+Click a card header or press <kbd>F7</kbd> on a selected card to expand or
+collapse it. Scroll inside a long
 result with <kbd>Page Up</kbd> and <kbd>Page Down</kbd>. These keys leave the
 draft intact. Permission prompts, pickers and prompt search keep their own
-key handling.
+key handling. See [Select and copy](./commands#select-and-copy) to release
+the mouse for native terminal selection.
 
 To stop one running parallel read, select its card and press <kbd>F8</kbd>.
 Its siblings and the turn continue. If the read already finished, it keeps

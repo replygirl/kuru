@@ -39,7 +39,7 @@ clap.workspace = true
 usage-lib.workspace = true
 usage-cli.workspace = true
 usage-argv.workspace = true
-crossterm = { workspace = true, features = ["event-stream", "use-dev-tty"] }
+crossterm = { workspace = true, features = ["event-stream", "osc52", "use-dev-tty"] }
 futures.workspace = true
 kuru-core.workspace = true
 kuru-platform.workspace = true

@@ -1632,7 +1632,7 @@ async fn persisted_replies_show_the_part_name_not_its_uuid() {
             kind: PublicReadKind::Newest,
             page: Ok(page),
         };
-        apply_public_read(&mut view, "main", read);
+        apply_public_read(&mut view, "main", read, &mut io::sink());
         assert_eq!(replies(&view), live);
         assert!(view.transcript.items.iter().all(|item| {
             item.speaker

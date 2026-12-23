@@ -13,7 +13,7 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{Picker, View, editor_layout, scene, theme, transcript::Origin};
+use super::{Picker, View, editor_layout, pointer::Targets, scene, theme, transcript::Origin};
 use theme::{Role, Theme};
 
 mod cards;
@@ -249,6 +249,11 @@ fn dock_control_rows(view: &View, width: u16) -> u16 {
 
 /// Draw from presentation state only; no timers, random values or runtime work.
 pub fn draw(frame: &mut Frame<'_>, view: &View) {
+    draw_with_targets(frame, view, &mut Targets::default());
+}
+
+pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mut Targets) {
+    targets.clear();
     let theme = &view.theme;
     let area = frame.area();
     frame.render_widget(
@@ -259,12 +264,19 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
         return;
     }
     if area.height < 7 || area.width < 14 {
-        let height = draw_palette(frame, view, area, area.bottom().saturating_sub(1));
-        draw_tiny(
-            frame,
-            view,
-            Rect::new(area.x, area.y + height, area.width, area.height - height),
-        );
+        let mut editor = area;
+        if view.mouse_released && area.height > 1 {
+            editor.height -= 1;
+            draw_footer(
+                frame,
+                view,
+                Rect::new(area.x, editor.bottom(), area.width, 1),
+            );
+        }
+        let height = draw_palette(frame, view, editor, editor.bottom().saturating_sub(1));
+        editor.y += height;
+        editor.height -= height;
+        draw_tiny(frame, view, editor, targets);
         return;
     }
     let control_rows = dock_control_rows(view, area.width);
@@ -300,21 +312,22 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
     } else if sidebar {
         let columns =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(34)]).split(rows[1]);
-        draw_conversation(frame, view, columns[0]);
+        draw_conversation(frame, view, columns[0], targets);
         draw_sidebar(frame, view, columns[1]);
     } else {
-        draw_conversation(frame, view, rows[1]);
+        draw_conversation(frame, view, rows[1], targets);
     }
     draw_preview(frame, view, rows[2]);
     draw_status(frame, view, rows[3]);
-    draw_composer(frame, view, rows[4]);
+    draw_composer(frame, view, rows[4], targets);
     draw_footer(frame, view, rows[5]);
     let bottom = if view.mentions.is_some() && rows[3].y < area.y + 2 {
         rows[4].y
     } else {
         rows[3].y.max(rows[4].y.min(area.y + 1))
     };
-    draw_palette(frame, view, area, bottom);
+    let covered = draw_palette(frame, view, area, bottom);
+    targets.overlay = Rect::new(area.x, bottom - covered, area.width, covered);
     if view.picker.is_some() {
         draw_picker(frame, view, area);
     }
@@ -426,7 +439,7 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
             }
         };
         // Keep earlier context visible when the entire card and the tail fit.
-        if navigation.card_focus {
+        if navigation.card_focus || navigation.selection.keyboard {
             offset = offset.min(maximum);
         }
         let pending = std::mem::take(&mut navigation.pending_rows);
@@ -598,10 +611,12 @@ fn safe_preview_line(text: &str) -> String {
         .collect()
 }
 
-fn draw_tiny(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_tiny(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
     let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
     let (lines, x, y) = editor_layout(&projected_input, projected_cursor, usize::from(area.width));
     let scroll = y.saturating_sub(usize::from(area.height.saturating_sub(1)));
+    targets.input = area;
+    targets.scroll = scroll;
     frame.render_widget(
         Paragraph::new(
             lines
@@ -648,7 +663,7 @@ fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
     }
 }
 
-fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
     let theme = &view.theme;
     if area.height == 0 || area.width == 0 {
         return;
@@ -689,7 +704,8 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
                         && active.resume.row <= offset
                 })
                 .map(|active| active.resume);
-            let (flow, remembered) = layout_with_cards(
+            let layout = cache.items.get_mut(&item.id).expect("cached item");
+            let (flow, remembered, body_end) = layout_with_cards(
                 view,
                 index,
                 content.width,
@@ -698,8 +714,32 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
                     take: usize::from(content.height).saturating_sub(visible.len()),
                 },
                 resume,
-                &mut cache.items.get_mut(&item.id).expect("cached item").cards,
+                &mut layout.cards,
             );
+            let y = content.y + visible.len() as u16;
+            let height = body_end.saturating_sub(offset).min(flow.rows.len()) as u16;
+            if height > 0 && item.selectable() {
+                let bounds = Rect::new(area.x, y, content.right() - area.x, height);
+                targets.messages.push((bounds, item.projection));
+                if view.transcript_navigation.selection.message.as_ref() == Some(&item.id) {
+                    for row in y..bounds.bottom() {
+                        frame.render_widget(
+                            Paragraph::new("▌").style(bold(theme, MINT)),
+                            Rect::new(content.x.saturating_sub(1), row, 1, 1),
+                        );
+                    }
+                }
+            }
+            for card in &layout.cards {
+                if let Some(row) = card.rows.start.checked_sub(offset)
+                    && row < flow.rows.len()
+                {
+                    targets.cards.push((
+                        Rect::new(content.x, y + row as u16, content.width, 1),
+                        card.card.id.clone(),
+                    ));
+                }
+            }
             visible.extend(flow.rows);
             if !retained_start {
                 cache.active = remembered.map(|resume| ActiveViewport {
@@ -716,6 +756,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
         }
         markdown::paint(frame, view, content, visible);
     });
+    let history_hint = view.scroll > 0 && area.width > 28 && view.transcript_search.is_none();
     if let Some(search) = &view.transcript_search {
         let label = format!(
             " Find: {} · {} · ↵ next · Esc return ",
@@ -736,16 +777,21 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
             view.transcript.omitted_records(),
             view.transcript.local_omitted
         );
+        let width = if history_hint {
+            area.width - 29
+        } else {
+            area.width
+        };
         frame.render_widget(
-            Paragraph::new(clipped(&label, usize::from(area.width))).style(bg(
+            Paragraph::new(clipped(&label, usize::from(width))).style(bg(
                 theme,
                 style(theme, MUTED),
                 SURFACE,
             )),
-            Rect::new(area.x, area.y, area.width, 1),
+            Rect::new(area.x, area.y, width, 1),
         );
     }
-    if view.scroll > 0 && area.width > 28 {
+    if history_hint {
         frame.render_widget(
             Paragraph::new("↑ history · PgDn to return").style(bg(
                 theme,
@@ -794,7 +840,8 @@ fn item_layout(
     capture: Capture,
     resume: Option<BodyResume>,
 ) -> (Flow<'_>, Option<BodyResume>) {
-    layout_with_cards(view, index, width, capture, resume, &mut [])
+    let (flow, resume, _) = layout_with_cards(view, index, width, capture, resume, &mut []);
+    (flow, resume)
 }
 
 fn layout_with_cards<'a>(
@@ -804,7 +851,7 @@ fn layout_with_cards<'a>(
     capture: Capture,
     resume: Option<BodyResume>,
     cached: &mut [CardLayout],
-) -> (Flow<'a>, Option<BodyResume>) {
+) -> (Flow<'a>, Option<BodyResume>, usize) {
     let counting = matches!(capture, Capture::Count);
     let skip = match capture {
         Capture::Window { start, .. } => start,
@@ -848,8 +895,9 @@ fn layout_with_cards<'a>(
         Format::Message
     };
     let remembered = flow.body(body, format, resume);
+    let body_end = flow.row;
     if flow.done() {
-        return (flow, remembered);
+        return (flow, remembered, body_end);
     }
     if let Some(metadata) = view
         .transcript
@@ -868,7 +916,7 @@ fn layout_with_cards<'a>(
         .enumerate()
     {
         if flow.done() {
-            return (flow, remembered);
+            return (flow, remembered, body_end);
         }
         // Avoid parsing, lexing and wrapping expanded calls above this frame.
         if skip > 0
@@ -885,7 +933,7 @@ fn layout_with_cards<'a>(
         }
     }
     if flow.done() {
-        return (flow, remembered);
+        return (flow, remembered, body_end);
     }
     flow.literal(Line::default());
     if index + 1 == view.transcript.len()
@@ -898,14 +946,14 @@ fn layout_with_cards<'a>(
             )));
         }
         if flow.done() {
-            return (flow, remembered);
+            return (flow, remembered, body_end);
         }
         flow.literal(Line::from(Span::styled(
             "Tool cards · F6 next · Shift+F6 previous · F7 toggle · F8 stop read",
             style(theme, MUTED),
         )));
     }
-    (flow, remembered)
+    (flow, remembered, body_end)
 }
 
 fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
@@ -1710,6 +1758,7 @@ fn draw_mentions(
 fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> u16 {
     use super::{commands::BusyAction, palette::Hit};
     if let Some(picker) = &view.mentions
+        && !view.transcript_navigation.selection.keyboard
         && view.instruction_prompt.is_none()
         && view.permission_prompt.is_none()
         && view.permission_rows.is_none()
@@ -1794,7 +1843,7 @@ fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> 
     count as u16
 }
 
-fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
     let theme = &view.theme;
     if area.height == 0 || area.width == 0 {
         return;
@@ -1847,6 +1896,8 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
     let (lines, x, y) = editor_layout(&projected_input, projected_cursor, usize::from(input.width));
     let scroll = y.saturating_sub(usize::from(input.height.saturating_sub(1)));
+    targets.input = input;
+    targets.scroll = scroll;
     if view.input.is_empty() {
         frame.render_widget(
             Paragraph::new(if view.busy {
@@ -1878,9 +1929,23 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
     }
 }
 
-fn draw_footer(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     let theme = &view.theme;
-    if view.mentions.is_some()
+    if view.mouse_released {
+        let hint = if area.width >= 56 {
+            "Mouse released · F12 retake  "
+        } else {
+            "F12 retake  "
+        };
+        let width = (hint.width() as u16).min(area.width);
+        frame.render_widget(
+            Paragraph::new(hint).style(bold(theme, AMBER)),
+            Rect::new(area.right() - width, area.y, width, area.height),
+        );
+        area.width -= width;
+    }
+    if !view.transcript_navigation.selection.keyboard
+        && view.mentions.is_some()
         && view.permission_prompt.is_none()
         && view.instruction_prompt.is_none()
     {
@@ -1905,6 +1970,16 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, area: Rect) {
         };
         let hint = format!(" {current}/{}  {keys}", list.hits.len());
         frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
+        return;
+    }
+    let selection = &view.transcript_navigation.selection;
+    if selection.keyboard || selection.message.is_some() {
+        let hint = if selection.keyboard {
+            "  Copy · ↑↓ select · ↵ copy · Esc clear"
+        } else {
+            "  Selected · Alt+Y copy · F11 browse · Esc clear"
+        };
+        frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
     }
     if let Some(hint) = view.recall_hint() {
