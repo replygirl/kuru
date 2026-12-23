@@ -56,6 +56,7 @@ pub(super) enum Position {
 pub(super) struct Navigation {
     pub(super) position: Position,
     pub(super) pending_rows: i64,
+    pub(super) card_focus: bool,
     pub(super) match_byte: Option<(ItemId, usize)>,
     pub(super) older_needed: bool,
     pub(super) newer_needed: bool,
@@ -67,12 +68,14 @@ pub(super) struct Navigation {
 
 impl Navigation {
     pub(super) fn scroll(&mut self, rows: i64) {
+        self.card_focus = false;
         self.pending_rows = self.pending_rows.saturating_add(rows);
     }
 
     pub(super) fn follow(&mut self) {
         self.position = Position::FollowTail;
         self.pending_rows = 0;
+        self.card_focus = false;
         self.match_byte = None;
         self.older_needed = false;
         self.newer_needed = false;
@@ -83,6 +86,7 @@ impl Navigation {
     pub(super) fn reset(&mut self) {
         self.position = Position::FollowTail;
         self.pending_rows = 0;
+        self.card_focus = false;
         self.match_byte = None;
         self.older_needed = false;
         self.newer_needed = false;

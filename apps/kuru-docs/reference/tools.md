@@ -17,16 +17,17 @@ Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 
 ## Tool cards
 
-In the terminal conversation, <kbd>F6</kbd> selects the next observed tool call
-and <kbd>F7</kbd> expands or collapses its card. To stop one running parallel
-read, select its card and press <kbd>F8</kbd>. Its siblings and the turn
-continue. If the read already finished, it keeps its result. A stale selection
-or a serial call cannot stop another call. Permission prompts, pickers and
-prompt search keep their own key handling. <kbd>Page Up</kbd> and
-<kbd>Page Down</kbd> scroll expanded details without changing your draft.
-Calls keep their admitted order even when parallel results arrive out of order.
-The header shows each call's own outcome. A partial preview cannot establish
-whether an effect occurred.
+Use <kbd>F6</kbd> to bring the next call into view or
+<kbd>Shift</kbd>+<kbd>F6</kbd> for the previous one.
+<kbd>F7</kbd> expands or collapses the selected card. Scroll inside a long
+result with <kbd>Page Up</kbd> and <kbd>Page Down</kbd>. These keys leave the
+draft intact. Permission prompts, pickers and prompt search keep their own
+key handling.
+
+To stop one running parallel read, select its card and press <kbd>F8</kbd>.
+Its siblings and the turn continue. If the read already finished, it keeps
+its result. A stale selection or a serial call cannot stop another call.
+A partial preview cannot establish whether an effect occurred.
 
 | Outcome          | What survives                                                                                                        |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -42,18 +43,36 @@ them within normal context limits. The public conversation records the turn
 interruption without tool results. Kuru never automatically resends uncertain
 work. If exact settlement evidence is missing, the card says it is unavailable.
 
-External arguments and results pass through Kuru's credential projection and
-display bounds. Shell stdout and stderr have separate partial previews;
-truncation or omitted updates is marked, and the settled result remains
-authoritative. Private cognitive and peer-message arguments and results are
-withheld. Expanding a card never invokes or retries a tool.
+Cards stay in their admitted order even when parallel calls finish out of
+order. Each header gives the tool, its public target when available, outcome
+and retained result size in bytes.
 
-File-write, edit and delete cards read the exact checked checkpoint's retained
-before/after snapshots. They do not compare the current workspace. Missing,
-pruned, uncertain, binary, oversized or corrupt snapshots show an unavailable
-label. Explicit checkpoint pruning can therefore remove a card's diff without
-changing the conversation or current file. The diff marks a missing final
-newline and displays bounded text after credential projection.
+Expanded cards show matches with paths and line numbers, directory listings,
+file pages, web response bodies, structured MCP data or plain text. Shell exit
+status, stdout and stderr appear separately. A partial preview marks missing
+updates and the settled result remains authoritative. If the card marks hidden
+lines or bytes, press <kbd>Shift</kbd>+<kbd>F7</kbd> to show the full retained
+result. A second press restores the preview. This cannot recover bytes omitted
+before the card was created.
+
+File writes, edits and deletes can be inspected as soon as they settle, even
+while other work continues. A diff compares only the recorded checkpoint
+snapshots. Each `@@` heading shows the affected line ranges. Context surrounds
+each change, `-` and `+` mark removals and additions, and underlines emphasize
+changed words in paired lines. Known file types use code colors. Signs,
+underlines and indentation remain visible with color disabled. Tabs advance to
+four-column stops. A missing final newline is marked explicitly.
+
+For a large change, the overview samples both sides and counts hidden hunks,
+hidden lines and clipped lines. Press <kbd>Shift</kbd>+<kbd>F7</kbd> to read
+successive checked pages, then again to return to the overview. Each page
+rechecks the same receipt. Missing, pruned, uncertain, binary, corrupt or
+over-limit snapshots show an unavailable label. Pruning a checkpoint can
+remove its diff without changing the conversation or current file.
+
+Kuru projects recognized credentials out of external arguments and results.
+Cognitive calls, peer messages and `a2a_send` keep arguments and results
+private. Card controls never invoke or retry a tool.
 
 Detailed cards are temporary in the current harness and session, bounded to
 64 calls and a 1 MiB presentation window. Older evicted detail is marked

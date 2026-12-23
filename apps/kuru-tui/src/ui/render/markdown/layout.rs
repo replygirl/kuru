@@ -171,11 +171,15 @@ impl<'a> Flow<'a> {
     }
 
     pub(in super::super) fn literal(&mut self, line: Line<'_>) {
+        self.prefixed_literal(Span::default(), line);
+    }
+
+    pub(in super::super) fn prefixed_literal(&mut self, prefix: Span<'_>, line: Line<'_>) {
         let runs = line
             .spans
             .iter()
             .map(|span| Run::new(&span.content, line.style.patch(span.style)));
-        self.paragraph(&[], runs);
+        self.paragraph(&[Run::new(&prefix.content, prefix.style)], runs);
     }
 
     pub(super) fn paragraph<'t>(

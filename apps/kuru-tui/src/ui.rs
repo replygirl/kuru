@@ -1619,10 +1619,15 @@ impl View {
         match key.code {
             KeyCode::F(5) if !self.busy => return Some("/permissions".into()),
             KeyCode::F(6) if self.permission_prompt.is_none() && self.recall.is_none() => {
-                self.select_tool_card();
+                self.select_tool_card(key.modifiers.contains(KeyModifiers::SHIFT));
             }
             KeyCode::F(7) if self.permission_prompt.is_none() && self.recall.is_none() => {
-                self.toggle_tool_card();
+                if key.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.reveal_tool_card();
+                } else {
+                    self.toggle_tool_card();
+                }
+                self.transcript_navigation.card_focus = true;
             }
             KeyCode::F(8)
                 if self.busy && self.permission_prompt.is_none() && self.recall.is_none() =>
@@ -3149,18 +3154,18 @@ where
                 scanner.update(&view);
                 view.refresh_tool_cards(tool_feed.snapshot_for_session(&view.session));
                 view.completion_metadata.retain(|id, _| view.transcript.items.iter().any(|item| &item.id == id));
-                while !view.busy && diff_job.is_none()
-                    && let Some((card, receipt)) = view.next_diff()
+                while diff_job.is_none()
+                    && let Some(request) = view.next_diff()
                 {
-                    let request = tool_cards::DiffResult {
-                        session: view.session.clone(), card, receipt,
-                        diff: kuru_connectors::CheckpointDiff::Unavailable { reason: "Checked file diff unavailable" },
-                    };
                     if let Some(reader) = diff_reader.clone() {
                         diff_tag = Some(request.clone());
                         diff_job = Some(tokio::task::spawn_blocking(move || {
                             let mut result = request;
-                            if let Ok(diff) = reader.read(&result.receipt) { result.diff = diff; }
+                            let checked = match result.cursor {
+                                Some(cursor) => reader.read_page(&result.receipt, cursor),
+                                None => reader.read(&result.receipt),
+                            };
+                            if let Ok(diff) = checked { result.diff = diff; }
                             result
                         }));
                     } else {
@@ -4982,7 +4987,7 @@ mod tests {
         assert_eq!(&view.input[view.cursor..], "t");
     }
 
-    fn card_fixture(id: &str, ordinal: u64) -> Arc<kuru_runtime::ToolCard> {
+    pub(super) fn card_fixture(id: &str, ordinal: u64) -> Arc<kuru_runtime::ToolCard> {
         Arc::new(kuru_runtime::ToolCard {
             id: id.into(),
             session_id: "plain-session".into(),
@@ -4994,6 +4999,7 @@ mod tests {
             name: "file_write".into(),
             ordinal,
             state: kuru_runtime::ToolCardState::Pending,
+            target: Some("notes.txt".into()),
             arguments: Some("{\"path\":\"notes.txt\"}".into()),
             output: None,
             private_content: false,
@@ -5052,7 +5058,7 @@ mod tests {
         view.clear_visible_conversation();
         view.refresh_tool_cards((vec![first], 0));
         assert!(view.tool_cards.is_empty());
-        view.select_tool_card();
+        view.select_tool_card(false);
         assert!(
             view.notice
                 .as_deref()
@@ -5120,26 +5126,18 @@ mod tests {
         for card in &mut view.tool_cards {
             card.expanded = true;
         }
-        assert_eq!(
-            view.next_diff(),
-            Some(("file".into(), "receipt-one".into()))
-        );
-        let result = tool_cards::DiffResult {
-            session: view.session.clone(),
-            card: "file".into(),
-            receipt: "receipt-one".into(),
-            diff: kuru_connectors::CheckpointDiff::Unavailable {
-                reason: "Checked file diff unavailable",
-            },
-        };
+        let result = view.next_diff().unwrap();
+        assert_eq!(result.card, "file");
+        assert_eq!(result.receipt, "receipt-one");
+        assert_eq!(result.cursor, None);
         let mut foreign = result.clone();
         foreign.session = "another-session".into();
         assert!(!view.accept_diff(foreign));
         assert!(view.accept_diff(result.clone()));
-        assert_eq!(
-            view.next_diff(),
-            Some(("second-file".into(), "receipt-two".into()))
-        );
+        let next = view.next_diff().unwrap();
+        assert_eq!(next.card, "second-file");
+        assert_eq!(next.receipt, "receipt-two");
+        assert_eq!(next.cursor, None);
         view.clear_visible_conversation();
         assert!(!view.accept_diff(result));
     }
@@ -5177,12 +5175,13 @@ mod tests {
             card.state = kuru_runtime::ToolCardState::Settled(kuru_runtime::ToolOutcome::Ok);
             card.output = Some("done\u{1b}[31m\u{7}".into());
             view.refresh_tool_cards((vec![Arc::new(card)], 2));
-            view.select_tool_card();
+            view.select_tool_card(false);
             view.toggle_tool_card();
-            view.tool_cards[0].diff = Some(kuru_connectors::CheckpointDiff::Available {
+            view.tool_cards[0].diff = Some(Arc::new(kuru_connectors::CheckpointDiff::Available {
                 text: "-before\n+after\n\\ No newline at end of file\n".into(),
                 truncated: false,
-            });
+                page: Default::default(),
+            }));
             let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
             terminal.draw(|frame| draw(frame, &view)).unwrap();
             let screen: String = terminal
@@ -5258,7 +5257,7 @@ mod tests {
                 card.stderr = Some("stderr-prefix\u{7}".into());
                 card.preview_truncated = true;
                 view.refresh_tool_cards((vec![Arc::new(card)], 0));
-                view.select_tool_card();
+                view.select_tool_card(false);
                 view.toggle_tool_card();
                 let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
                 terminal.draw(|frame| draw(frame, &view)).unwrap();
@@ -5291,9 +5290,10 @@ mod tests {
                 };
                 assert!(screen.contains(missing), "{screen}");
                 assert!(!screen.contains('\u{1b}') && !screen.contains('\u{7}'));
-                view.tool_cards[0].diff = Some(kuru_connectors::CheckpointDiff::Unavailable {
-                    reason: "Captured revision unavailable",
-                });
+                view.tool_cards[0].diff =
+                    Some(Arc::new(kuru_connectors::CheckpointDiff::Unavailable {
+                        reason: "Captured revision unavailable",
+                    }));
                 terminal.draw(|frame| draw(frame, &view)).unwrap();
                 let screen: String = terminal
                     .backend()

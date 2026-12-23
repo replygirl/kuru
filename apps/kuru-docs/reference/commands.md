@@ -18,8 +18,10 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Escape</kbd> during prompt search           | Restore the unsent draft                                                         |
 | <kbd>Ctrl</kbd>+<kbd>G</kbd> on a paste chip     | Expand or compact its display                                                    |
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip     | Remove exactly the pasted text                                                   |
-| <kbd>F6</kbd>                                    | Select the next tool card observed in this session                               |
+| <kbd>F6</kbd>                                    | Bring the next tool card into view                                               |
+| <kbd>Shift</kbd>+<kbd>F6</kbd>                   | Bring the previous tool card into view                                           |
 | <kbd>F7</kbd>                                    | Expand or collapse the selected tool card                                        |
+| <kbd>Shift</kbd>+<kbd>F7</kbd>                   | Reveal retained output or read the next checked diff page                        |
 | <kbd>F8</kbd>                                    | Stop the selected running parallel read and let the rest of the turn continue    |
 | <kbd>F2</kbd>                                    | Choose a model                                                                   |
 | <kbd>F3</kbd>                                    | Choose reasoning effort                                                          |
@@ -86,7 +88,8 @@ Scrollback fetches bounded pages of the saved public transcript. The window
 reports the exact number of public records outside it. Reading an older item
 keeps that item and its wrapped row in view while new activity arrives; reaching
 the newest edge returns to following the tail. Tool-card details remain temporary
-and are not reconstructed from older history.
+and are not reconstructed from older history. See [Tool cards](./tools#tool-cards)
+for preview limits, checked diffs and privacy.
 
 <kbd>Ctrl</kbd>+<kbd>F</kbd> searches saved public messages, including pages outside
 the viewport. It is separate from <kbd>Ctrl</kbd>+<kbd>R</kbd> prompt recall and
