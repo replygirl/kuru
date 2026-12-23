@@ -1722,6 +1722,51 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         assert_eq!(seen.len(), expected);
     }
 
+    // One shared edit can reach hundreds of tests in multiple packages.
+    // Keep the same selected tasks, but never put the long runs together.
+    let large = |call: &str, count: usize| {
+        (0..count)
+            .map(|i| format!("#[test]\nfn sample_{i}() {{ {call}(); }}\n"))
+            .collect::<String>()
+    };
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 199),
+    );
+    repo.write(
+        "packages/kuru-runtime/tests/test.rs",
+        &large("kuru_core::decide", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//apps/kuru-tui:test //packages/kuru-core:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//packages/kuru-core:test",
+            "//apps/kuru-tui:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
