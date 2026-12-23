@@ -732,7 +732,7 @@ mod tests {
             let program = root.path().join("reader-failure-ps");
             let marker = root.path().join("helper-id");
             let script = format!(
-                "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nexec /bin/sleep 30\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > '{}'\nexec /bin/sleep 30\n",
                 marker.display()
             );
             let writer = Command::new("/bin/sh")
@@ -758,12 +758,18 @@ mod tests {
                 |pipe, stream, sender| {
                     if stream == failed_stream {
                         let limit = Instant::now() + super::super::tests::TEST_BOUND;
-                        while !marker.exists() && Instant::now() < limit {
+                        // Redirection creates the file before printf publishes
+                        // its contents. Require a complete, positive PID.
+                        while Instant::now() < limit {
+                            helper = std::fs::read_to_string(&marker)
+                                .ok()
+                                .and_then(|line| line.strip_suffix('\n')?.parse().ok())
+                                .and_then(rustix::process::Pid::from_raw);
+                            if helper.is_some() {
+                                break;
+                            }
                             thread::sleep(Duration::from_millis(2));
                         }
-                        helper = std::fs::read_to_string(&marker)
-                            .ok()
-                            .and_then(|id| id.parse::<i32>().ok());
                         drop(pipe);
                         Err(io::Error::other("injected reader startup failure"))
                     } else {
@@ -777,9 +783,7 @@ mod tests {
                 result.unwrap_err().to_string(),
                 "injected reader startup failure"
             );
-            let helper =
-                rustix::process::Pid::from_raw(helper.expect("helper never published readiness"))
-                    .unwrap();
+            let helper = helper.expect("helper never published readiness");
             let reaped = rustix::process::waitid(
                 rustix::process::WaitId::Pid(helper),
                 rustix::process::WaitIdOptions::EXITED
