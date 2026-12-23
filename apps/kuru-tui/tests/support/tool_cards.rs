@@ -376,7 +376,7 @@ mod unix {
                     command.env("NO_COLOR", "1");
                 }
                 let mut terminal = Terminal::spawn(command, 40, width)?;
-                terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+                terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
                 terminal.submit("exercise the tools")?;
                 terminal
                     .wait_composer_frame(&["file_edit", "Complete", "esc cancel"], READY_TIMEOUT)?;
@@ -385,7 +385,7 @@ mod unix {
                 terminal.wait_composer_frame(&[WARM, COOL, "esc cancel"], READY_TIMEOUT)?;
                 release.notify_one();
                 folded(&mut terminal, "file_edit", WARM)?;
-                terminal.wait_composer_frame(&["CARDS_FINAL", "enter send"], READY_TIMEOUT)?;
+                terminal.wait_composer_frame(&["CARDS_FINAL", "↵ send"], READY_TIMEOUT)?;
                 terminal.send(PREVIOUS)?;
                 terminal.wait_composer_frame(&["▸ mcp_"], READY_TIMEOUT)?;
                 terminal.send(b"draft remains")?;
@@ -450,7 +450,7 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
                 "responses",
                 &[("KURU_CARD_KEY", "fixture")],
             )?;
-            terminal.frame_text(&["enter send"], sandbox.startup)?;
+            terminal.frame_text(&["↵ send"], sandbox.startup)?;
             terminal.committed_text("edit this file")?;
             terminal.composer("edit this file")?;
             terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
@@ -468,14 +468,14 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
                 terminal.wait("sidebar responds to resize", READY, |terminal| {
                     terminal.screen().contains("PARTS /") == (width == 120)
                 })?;
-                terminal.frame_text(&[WARM, COOL, "+// new phrase", "enter send"], READY)?;
+                terminal.frame_text(&[WARM, COOL, "+// new phrase", "↵ send"], READY)?;
                 crate::mouse::check_header(&mut terminal, WARM)?;
             }
             terminal.committed_key(KeyCode::F(7), KeyModifiers::NONE)?;
             terminal.wait("card folded", READY, |terminal| {
                 !terminal.screen().contains(WARM)
             })?;
-            terminal.frame_text(&["▸ file_edit", "CARDS_FINAL", "enter send"], READY)?;
+            terminal.frame_text(&["▸ file_edit", "CARDS_FINAL", "↵ send"], READY)?;
             ensure!(!terminal.screen().contains(WARM));
             for width in [80, 120] {
                 crate::mouse::exercise(&mut terminal, width)?;

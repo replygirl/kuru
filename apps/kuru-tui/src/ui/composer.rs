@@ -164,6 +164,24 @@ impl PasteChips {
         self.chips.clear();
     }
 
+    /// Presentation stays bounded even when several queued drafts return.
+    /// Extra spans remain fully visible as their original literal text.
+    pub(super) fn append(&mut self, other: Self, offset: usize) {
+        let remaining = PASTE_CHIP_LIMIT - self.chips.len();
+        self.chips
+            .extend(other.chips.into_iter().take(remaining).map(|mut chip| {
+                chip.start += offset;
+                chip.end += offset;
+                chip
+            }));
+    }
+
+    pub(super) fn prepend(&mut self, mut earlier: Self, offset: usize) {
+        earlier.chips.truncate(PASTE_CHIP_LIMIT - self.chips.len());
+        earlier.append(std::mem::take(self), offset);
+        *self = earlier;
+    }
+
     pub(super) fn project(&self, input: &str, cursor: usize) -> (String, usize) {
         let mut visible = String::with_capacity(input.len().min(DRAFT_BYTE_LIMIT));
         let mut projected_cursor = 0;

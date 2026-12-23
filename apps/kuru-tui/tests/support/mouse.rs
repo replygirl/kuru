@@ -158,7 +158,7 @@ pub(super) fn exercise(terminal: &mut Terminal, width: u16) -> Result<()> {
         terminal.send(b"/copy\r")?;
         exact_copy(terminal, start, "CARDS_FINAL")?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let start = terminal.output.len();
         terminal.send(b"\x1by")?;
         exact_copy(terminal, start, "CARDS_FINAL")?;

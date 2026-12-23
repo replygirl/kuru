@@ -61,6 +61,23 @@ status and composition. The editor expands for wrapped or multiline drafts, then
 scrolls while preserving the caret. Model, effort and framework controls wrap into
 two or three rows as needed. Very small terminals retain the editable draft.
 
+The toolbar uses ↵ for Enter. Type `/` to open a scrolling list above the
+composer. The leading › marks the selected command even without colour. Up and
+Down move the selection, Tab fills it and Escape closes the list. When you
+type an argument, look along the dotted line for the remaining usage. See
+[terminal controls](usage.md) for how Enter handles incomplete commands.
+
+Type `@` at the start of the draft or after whitespace to browse project
+names. The file picker shows indexing progress, file and directory labels,
+the selected row, no matches and any omissions, unreadable entries or
+truncation. Type a few letters in order, use Up or Down to move, and press
+Enter or Tab to insert only the path. F10 includes ignored entries alongside
+hidden files. Links, protected names, private state and denied paths stay
+hidden. An ask rule still applies when a part later reads the file.
+Escape leaves a literal `@` and the rest of the draft in place, even during
+work. Bracketed paste keeps the text literal. On Windows a pasted `@` can
+open the picker. See [mention a project path](usage.md#mention-a-project-path).
+
 On Windows, the terminal backend does not deliver atomic paste events. Pasted
 or Alt-code combining text may lose accents; native committed-key acceptance
 is separate from paste acceptance.
@@ -71,6 +88,23 @@ previews of other modes show their built-in members and are labeled as previews.
 No-match results remain editable. Settings cannot change halfway through active
 work; the status line explains that constraint without losing the draft.
 
+During a turn, compaction or dream, Enter or F9 moves the draft into a
+numbered queue above the model controls. Alt+J and Alt+K select the next
+or previous entry. Alt+D discards it. Alt+E puts it before the current
+draft for editing. A command needs an empty draft for take-back.
+The draft and waiting entries share the 128 KiB limit, including the
+newlines needed to restore them. Review prompts take priority over queue keys.
+
+A successful result, including a limited answer, starts the next entry.
+Each goes through the usual history, command, instruction and permission
+checks. Local help, status, configuration, roster and cost views and
+`/quit` run immediately. Picker and session commands leave the draft in
+place with an explanation. Other commands wait, so a queued model,
+effort or mode change applies to later turns. Cancellation, failure, a
+session change or a picker opening returns messages ahead of the draft
+and lists withdrawn commands separately. Quitting reports how many entries
+were unsent. The queue disappears on exit or a crash.
+
 Permission requests appear above the composer, with a redacted operation preview
 and the exact file or whole-tool grant scope. Alt+1–4 select once, session,
 always or deny without consuming ordinary draft input. Remembered choices are
@@ -79,6 +113,13 @@ F5 or `/permissions` opens grant inspection; revocation acts on the selected
 scope itself. Up/Down selects a grant and PgUp/PgDn scrolls its complete scope;
 Delete revokes it. Pending replies belong to one foreground operation and are
 discarded on cancellation, completion or shutdown.
+
+F6 selects a tool card and F7 expands or collapses it. F8 requests a stop for
+the exact selected running parallel read. The other calls and the turn continue.
+Escape still cancels the whole turn. A finished call keeps its own result, and
+each card distinguishes a cancelled call, a proposal that never started and
+an unknown outcome after dispatch. Check an uncertain effect before repeating
+it. Private results stay with the calling part in that session.
 
 ## Reading Markdown
 

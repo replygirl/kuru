@@ -103,7 +103,7 @@ async fn markdown_real_pty_drafts_links_layout_and_original_source() -> Result<(
                 child.env("TMUX", "test");
             }
             let mut terminal = Terminal::spawn(child, 40, width)?;
-            terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             terminal.send(b"12. **Prompt**\r")?;
             if width == 120 {
                 for (phase, visible) in [
@@ -134,7 +134,7 @@ async fn markdown_real_pty_drafts_links_layout_and_original_source() -> Result<(
                     "│ **open**",
                     "Guide",
                     "▎ Finished",
-                    "enter send",
+                    "↵ send",
                 ],
                 READY_TIMEOUT,
             )?;

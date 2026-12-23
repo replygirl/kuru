@@ -10,6 +10,7 @@ pub(super) struct Targets {
     pub(super) messages: Vec<(Rect, uuid::Uuid)>,
     pub(super) cards: Vec<(Rect, String)>,
     pub(super) input: Rect,
+    pub(super) overlay: Rect,
     pub(super) scroll: usize,
 }
 
@@ -18,6 +19,7 @@ impl Targets {
         self.messages.clear();
         self.cards.clear();
         self.input = Rect::default();
+        self.overlay = Rect::default();
         self.scroll = 0;
     }
 }
@@ -26,6 +28,9 @@ impl View {
     pub(super) fn click(&mut self, column: u16, row: u16) -> bool {
         let point = Position::new(column, row);
         let targets = &self.targets;
+        if targets.overlay.contains(point) {
+            return false;
+        }
         if targets.input.contains(point) {
             let x = usize::from(column - targets.input.x);
             let y = targets.scroll + usize::from(row - targets.input.y);
@@ -36,7 +41,8 @@ impl View {
                 })
                 .map_or(projected.len(), |cell| cell.index);
             self.cursor = self.paste_chips.original_cursor(&self.input, byte);
-            self.command_completion = None;
+            self.mentions = None;
+            self.refresh_palette();
             self.transcript_navigation.end_selection();
             return true;
         }

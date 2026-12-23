@@ -141,10 +141,9 @@ async fn syntax_real_pty_matches_both_themes_and_plain_fenced_rows() -> Result<(
                     }
                 }
                 let mut terminal = Terminal::spawn(command, 32, width)?;
-                terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+                terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
                 terminal.send(b"Code please\r")?;
-                terminal
-                    .wait_composer_frame(&["┌─ rust", CODE, "└─", "enter send"], READY_TIMEOUT)?;
+                terminal.wait_composer_frame(&["┌─ rust", CODE, "└─", "↵ send"], READY_TIMEOUT)?;
                 let block = check_frame(&terminal.output, 32, width, enabled)?;
                 if let Some(ref previous) = expected {
                     assert_eq!(previous, &block);
@@ -193,9 +192,9 @@ async fn native_conpty_syntax_in_completed_reply() -> Result<()> {
             "responses",
             &[("KURU_SYNTAX_FIXTURE", "fixture")],
         )?;
-        terminal.frame_text(&["enter send"], sandbox.startup)?;
+        terminal.frame_text(&["↵ send"], sandbox.startup)?;
         terminal.send(b"Code please\r")?;
-        terminal.frame_text(&["┌─ rust", CODE, "└─", "enter send"], READY)?;
+        terminal.frame_text(&["┌─ rust", CODE, "└─", "↵ send"], READY)?;
         check_frame(&terminal.output, 38, 130, true)?;
         terminal.send(b"/quit\r")?;
         assert_eq!(terminal.finish(EXIT)?["status"], 0);

@@ -19,7 +19,7 @@ The interactive TUI SHALL define every public built-in slash command through one
 
 ### Requirement: Slash completion preserves editor and modal authority
 
-The TUI SHALL complete registered slash names only while the cursor is in the leading command token. Matching and cycling MUST be deterministic and bounded, MUST leave arguments and ordinary text intact, and MUST NOT execute a command. An active instruction or permission review and other modal inputs MUST retain priority over composer completion; outside a modal prompt, plain digits MUST remain composer input.
+The TUI SHALL offer registered names within the leading slash token and known local values within an argument. Completion MUST replace only the edited token and never invoke a handler. Matching, scrolling and cycling MUST be deterministic and bounded. Approval, instruction review, modal input and history recall MUST retain priority. Plain digits outside a modal prompt remain composer input.
 
 #### Scenario: Ambiguous prefix and arguments
 - **WHEN** a user types a slash prefix shared by multiple registered commands and presses completion repeatedly, then edits or enters arguments
@@ -28,6 +28,21 @@ The TUI SHALL complete registered slash names only while the cursor is in the le
 #### Scenario: Approval prompt owns input
 - **WHEN** an approval or instruction review is active and the user presses a plain choice digit or completion key
 - **THEN** the existing modal choice rules apply and the slash-command editor does not intercept the choice.
+
+#### Scenario: Visible matches
+- **WHEN** a leading slash name is edited
+- **THEN** the list shows usage, summary and, during work, the actual busy policy, using exact, prefix, later name word and summary word order ignoring case and hyphens
+- **AND** arrows scroll the visible selection without changing the text, even without colour.
+
+#### Scenario: Enter with a command
+- **WHEN** Enter accepts a name match or explicit selection
+- **THEN** it runs once through ordinary dispatch or completes a missing required argument's command name
+- **AND** ending the session, removing or reversing stored work requires a fully named command or explicit selection. Summary-only hits start unselected.
+
+#### Scenario: Local values and dismissal
+- **WHEN** the cursor follows a known name
+- **THEN** the remaining usage is hinted and Tab or Enter on a deliberately selected value fills that argument without submitting
+- **AND** unselected Enter submits as typed and Esc dismisses suggestions without changing text or cancelling work.
 
 ### Requirement: View-only clear and current-session status
 
@@ -143,3 +158,15 @@ the keyboard copy action. It MUST NOT submit a prompt or dispatch a tool.
 
 - **WHEN** the person invokes `/copy`
 - **THEN** the explicit selection takes precedence over the latest settled public reply. Arguments produce usage feedback without writing.
+
+### Requirement: Busy terminal command policy
+
+The typed command registry SHALL distinguish immediate local information and quit, commands refused while busy because they change the session or sign-in or open a picker, and commands that wait in input order. Refusal MUST explain the reason and preserve the draft. Custom prompts SHALL be expanded at ordinary dispatch. Model, effort and mode selections with arguments MUST affect only later dispatches.
+
+#### Scenario: Interleaved settings
+- **WHEN** a model selection waits between two queued prompts
+- **THEN** the first uses the existing selection and the second uses the new selection after it succeeds.
+
+#### Scenario: Busy picker
+- **WHEN** the person requests a picker or a session switch during a running turn
+- **THEN** no action is queued or dispatched, the input remains editable and the terminal explains how to proceed.
