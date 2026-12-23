@@ -141,6 +141,83 @@ fn lifecycle_hooks_validate_order_bounds_layers_and_manifest_authority() {
 }
 
 #[test]
+fn tool_matchers_bind_workspace_review_and_match_original_names() {
+    let project = TempDir::new().unwrap();
+    let load = |matcher: &str| {
+        write(
+            project.path().join(".kuru/config.toml"),
+            format!(
+                "[mcp.repo]\ncommand='runner'\n[[hooks.pre_tool]]\ncommand='policy'\n{matcher}"
+            ),
+        );
+        let snapshot =
+            ConfigSnapshot::parse(None, project.path(), None, InvocationOverrides::default())
+                .unwrap();
+        let hook = snapshot
+            .finalize(&ProjectPreferences::default())
+            .unwrap()
+            .hooks
+            .pre_tool
+            .remove(0);
+        let digest = snapshot
+            .manifest()
+            .claims()
+            .iter()
+            .find(|claim| claim.category() == AuthorityClaimCategory::LifecycleHooks)
+            .unwrap()
+            .digest();
+        (hook, digest)
+    };
+    let (unfiltered, old) = load("");
+    assert!(
+        serde_json::to_value(unfiltered)
+            .unwrap()
+            .get("matcher")
+            .is_none()
+    );
+    let (filtered, named) = load("matcher={tool='file_read'}");
+    let matcher = filtered.matcher.unwrap();
+    assert!(matcher.matches(None, "file_read"));
+    assert!(!matcher.matches(None, "file_read_more"));
+    assert!(!matcher.matches(Some("repo"), "file_read"));
+    let (_, glob) = load("matcher={tool='file_*?'}");
+    let (mcp, scoped) = load("matcher={tool='file_*?',alias='repo'}");
+    let matcher = mcp.matcher.unwrap();
+    assert!(matcher.matches(Some("repo"), "file_猫"));
+    assert!(matcher.matches(Some("repo"), "file_read"));
+    assert!(!matcher.matches(None, "file_read"));
+    assert!(!matcher.matches(Some("repo"), "file_"));
+    assert!(!matcher.matches(Some("repo"), "FILE_read"));
+    assert!(!matcher.matches(Some("other"), "file_read"));
+    assert_ne!(old, named);
+    assert_ne!(named, glob);
+    assert_ne!(glob, scoped);
+    assert_eq!(load("").1, old);
+}
+
+#[test]
+fn tool_matcher_errors_name_only_the_event_and_entry() {
+    for (event, matcher) in [
+        ("post_turn", "{tool='*'}"),
+        ("pre_tool", "{tool='hidden[abc]'}"),
+        ("post_tool", "{tool='*',alias='hidden'}"),
+        ("pre_tool", "{tool='*',hidden='x'}"),
+        ("post_tool", "{alias='hidden'}"),
+        ("post_tool", "'hidden'"),
+    ] {
+        let text = format!(
+            "[[hooks.{event}]]\ncommand='first'\n[[hooks.{event}]]\ncommand='hidden'\nmatcher={matcher}"
+        );
+        let error = load_text(&text).unwrap_err().to_string();
+        assert!(error.contains(&format!("hooks.{event} entry 2")), "{error}");
+        assert!(
+            error.contains("matcher") && !error.contains("hidden"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn managed_defaults_and_exact_locks_cover_budget_rules_and_alias_tables() {
     let dir = TempDir::new().unwrap();
     let project = dir.path().join("project");
