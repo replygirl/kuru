@@ -262,6 +262,7 @@ pub struct OwnedProcessGroup {
     group: Pid,
     phase: Phase,
     observed_exit: bool,
+    fewest_members: usize,
     membership: Option<MembershipJob>,
     #[cfg(test)]
     syscalls: Cell<usize>,
@@ -301,6 +302,7 @@ impl OwnedProcessGroup {
             group,
             phase: Phase::Anchored,
             observed_exit: false,
+            fewest_members: usize::MAX,
             membership: None,
             #[cfg(test)]
             syscalls: Cell::new(0),
@@ -335,6 +337,15 @@ impl OwnedProcessGroup {
             .take()
             .map(ChildStderr::from)
             .ok_or_else(|| io::Error::other("owned child stderr was not piped"))
+    }
+
+    /// Compare on the same owner only. This reads cached observations without
+    /// starting a membership job or changing termination authority.
+    pub fn cleanup_progress(&self) -> crate::CleanupProgress {
+        crate::CleanupProgress {
+            root_exited: self.observed_exit,
+            fewest_members: self.fewest_members,
+        }
     }
 
     /// Observe the root without reaping it.
@@ -443,6 +454,7 @@ impl OwnedProcessGroup {
                 Ok(members) => members,
                 Err(error) => return PreReap::Unobserved(error.kind()),
             };
+            self.fewest_members = self.fewest_members.min(members.len());
             let root = self.group.as_raw_nonzero().get().unsigned_abs();
             match membership_state(&members, root) {
                 Membership::Empty => return PreReap::Ready,
@@ -1609,6 +1621,7 @@ mod tests {
                 } else {
                     TEST_BOUND
                 };
+                let before_membership = owner.cleanup_progress();
                 let result = pre_reap_until_ready(&mut owner, Instant::now() + allowance);
                 // Both controls use this same physical assertion while the
                 // root's exact wait identity is still retained.
@@ -1616,6 +1629,9 @@ mod tests {
                     return Err("live descendant survived pre-reap settlement".into());
                 }
                 result?;
+                if owner.cleanup_progress() == before_membership {
+                    return Err("confirmed sweep lacked membership progress".into());
+                }
                 if !matches!(owner.phase, Phase::PostSignal) {
                     return Err("root reaped before the second sweep settled".into());
                 }
