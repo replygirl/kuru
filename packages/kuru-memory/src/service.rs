@@ -5491,7 +5491,7 @@ mod tests {
     async fn readiness_deadline_names_the_owner_event_it_was_held_at() -> Result<()> {
         crate::test_support::warm_runtime_cache().await?;
         let root = crate::test_support::tempdir()?;
-        let (project, scope, data, mut options) = owner_fixture(root.path())?;
+        let (project, _, _, mut options) = owner_fixture(root.path())?;
         let executable = options
             .supervisor
             .clone()
@@ -5502,10 +5502,6 @@ mod tests {
         let holds = root.path().join("holds");
         std::fs::create_dir(&holds)?;
         let held = EventHold::create(&holds, "create-start")?;
-        // Released ahead, so the owner passes it at once and only signals
-        // that its endpoint is published.
-        let published = EventHold::create(&holds, "endpoint-published")?;
-        published.release()?;
         let environment = vec![
             (OsString::from(open_timeline::ENV), OsString::from("1")),
             (
@@ -5607,15 +5603,13 @@ mod tests {
         let attachment = outcome.ok();
         let deadline = crate::test_support::fixture_deadline(1, 0);
         let cleanup = tokio::time::timeout(deadline, async {
+            // The failed starter has closed its private writer. The hold
+            // proves this owner already owns the lock. Wait for its release
+            // directly, since an empty owner may retire before a new attach.
+            drop(attachment);
             if reached.is_ok() {
-                // The owner signals this hold only after publishing its
-                // endpoint; its starter attaches so it closes at once.
-                let bound = crate::test_support::fresh_open_budget();
-                tokio::task::spawn_blocking(published.entered_waiter(bound)?).await??;
-                drop(attach_raw(&data, &scope, Some(token)).await?);
                 await_owner_release(&options).await?;
             }
-            drop(attachment);
             crate::test_support::await_managed_quiescence(&options).await
         })
         .await
@@ -5652,8 +5646,6 @@ mod tests {
         std::fs::create_dir(&holds)?;
         let copied = Arc::new(EventHold::create(&holds, "copy-end")?);
         let spawned = EventHold::create(&holds, "supervisor-spawned")?;
-        let published = EventHold::create(&holds, "endpoint-published")?;
-        published.release()?;
         let environment = vec![
             (OsString::from(open_timeline::ENV), OsString::from("1")),
             (
@@ -5818,13 +5810,13 @@ mod tests {
         let attachment = outcome.ok();
         let deadline = crate::test_support::fixture_deadline(1, 0);
         let cleanup = tokio::time::timeout(deadline, async {
+            // The failed starter has closed its private writer. The hold
+            // proves this owner already owns the lock. Wait for its release
+            // directly, since an empty owner may retire before a new attach.
+            drop(attachment);
             if reached.is_ok() {
-                let bound = crate::test_support::fresh_open_budget();
-                tokio::task::spawn_blocking(published.entered_waiter(bound)?).await??;
-                drop(attach_raw(&data, &scope, Some(token)).await?);
                 await_owner_release(&options).await?;
             }
-            drop(attachment);
             crate::test_support::await_managed_quiescence(&options).await
         })
         .await

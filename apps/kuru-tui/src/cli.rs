@@ -1774,7 +1774,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             );
             return Ok(());
         }
-        let retained_data = retain_data()?;
+        let retained_data = Arc::new(retain_data()?);
         let memory = match existing_memory {
             Some(memory) => memory,
             None => {
@@ -1863,6 +1863,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     Ok(delivery) => delivery.shutdown(&mut harness, exit_sender).await,
                     Err(_) => harness.shutdown(false).await,
                 };
+                report_actor_notices(&harness);
                 for event in harness.take_compaction_notices() {
                     if let Event::Compaction { actor, notice } = event {
                         // Context maintenance never changes stdout's answer/JSON.
@@ -1927,6 +1928,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             Some(Command::Dream) => {
                 let result = harness.dream().await;
                 let cleanup = harness.shutdown(false).await;
+                report_actor_notices(&harness);
                 let printed = result.and_then(|outcome| {
                     println!("{}", serde_json::to_string_pretty(&outcome)?);
                     Ok(())
@@ -2155,6 +2157,14 @@ pub fn headless_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::headless::RunExit>()
         .map(|exit| exit.0)
+}
+
+fn report_actor_notices(harness: &Harness) {
+    for event in harness.actor_lifecycle_events() {
+        if let Event::ActorLifecycle { actor, notice } = event {
+            let _ = writeln!(io::stderr().lock(), "{actor} {notice}");
+        }
+    }
 }
 
 fn report_mcp_statuses(statuses: &[McpStatus], ui: &UiConfig) {

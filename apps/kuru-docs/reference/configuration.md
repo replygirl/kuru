@@ -186,6 +186,14 @@ requests. The `responses` provider uses an API key; `api_base` and `api_key_env`
 apply only to that provider. Setting an API key does not change the selected
 provider, and ChatGPT credentials are never sent to the configurable API base.
 
+Model catalog requests have a 60-second deadline. Both provider routes allow
+up to 600 seconds to start a response, including retries and credential
+rotation. After successful response headers, a progressing stream has no
+total time limit. A stream fails after 300 seconds without a wire chunk. A
+turn or compaction model call also fails after 300 seconds without a provider
+event, excluding time Kuru spends handling events. Call, token and cost
+budgets still apply.
+
 Provider diagnostics use fixed status and supported-code categories. Kuru does
 not show remote error messages, unknown codes, raw parser input, or configured
 endpoint queries. Failed provider bodies are read only up to 8 KiB and two
@@ -236,8 +244,19 @@ session. No external Codex executable or credential-store import is needed.
 | `dream_every`    | Turns between periodic dreams                | `0` disables the periodic trigger         |
 | `dream_on_exit`  | Consolidate at session end                   | Boolean                                   |
 
+`max_parallel` applies separately to each session, even on the same project.
 Fresh permission or instruction decisions remain serial and do not become a
 transferable grant for another call.
+
+If a part or relationship worker crashes or stops making progress, Kuru
+restores the worker for later requests with the same identity and private
+history. Kuru never resends the interrupted request. Waiting for a permit or
+a permission answer does not count as a stall.
+
+The terminal shows the reason and replacement count. Each identity gets
+three replacements while it remains in the running harness. A fourth loss
+leaves that identity active but unavailable. Other peers can still answer.
+Reopening Kuru starts fresh workers without changing membership.
 
 `--no-dream` disables both automatic triggers for one invocation. Explicit dreams are separate. See [sessions and dreaming](/concepts/sessions).
 

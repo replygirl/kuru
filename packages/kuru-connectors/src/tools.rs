@@ -227,6 +227,8 @@ use crate::{
     web_fetch,
 };
 
+mod mentions;
+pub use mentions::{MentionListing, MentionSource};
 mod parallel;
 #[cfg(any(test, feature = "test-support"))]
 pub use parallel::ParallelReadTestGate;
@@ -1823,18 +1825,7 @@ impl FileTools {
         let _path_guard = self.path(root, false)?;
         let include_hidden = optional_bool(args, "include_hidden")?;
         let include_ignored = optional_bool(args, "include_ignored")?;
-        let mut walker = WalkBuilder::new(self.root.join(root));
-        walker
-            .follow_links(false)
-            .hidden(!include_hidden)
-            .ignore(!include_ignored)
-            .git_global(!include_ignored)
-            .git_ignore(!include_ignored)
-            .git_exclude(!include_ignored)
-            // A project need not itself be a Git checkout for its local
-            // `.gitignore` policy to be useful to native search.
-            .require_git(false)
-            .threads(1);
+        let mut walker = project_walker(self.root.join(root), include_hidden, include_ignored);
         if let Some(exclusion) = self.exclusion.clone() {
             walker
                 .filter_entry(move |entry| !exclusion.excludes_path(entry.path()).unwrap_or(true));
@@ -2520,6 +2511,21 @@ fn page_file_read(
         "next_offset": (end < lines.len()).then_some(end + 1),
         "omitted_lines": lines.len().saturating_sub(end),
     }))
+}
+
+fn project_walker(root: PathBuf, hidden: bool, ignored: bool) -> WalkBuilder {
+    let mut walker = WalkBuilder::new(root);
+    walker
+        .follow_links(false)
+        .hidden(!hidden)
+        .ignore(!ignored)
+        .git_global(!ignored)
+        .git_ignore(!ignored)
+        .git_exclude(!ignored)
+        // Respect project ignore rules even outside a Git checkout.
+        .require_git(false)
+        .threads(1);
+    walker
 }
 
 fn protected_component(value: &str, writing: bool) -> bool {

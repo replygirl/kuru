@@ -361,8 +361,18 @@ async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
                         .iter()
                         .map(|tool| tool.name.as_str())
                         .collect::<Vec<_>>(),
-                    ["peer_send", "relate", "state_report", "remember"]
+                    [
+                        "tool_result_read",
+                        "peer_send",
+                        "relate",
+                        "state_report",
+                        "remember"
+                    ]
                 );
+                let reader = &request.tools[0].parameters;
+                assert_eq!(reader["required"], json!(["result_id"]));
+                assert_eq!(reader["additionalProperties"], false);
+                assert!(reader["properties"].get("actor").is_none());
                 assert_eq!(request.current_message_count, Some(1));
                 assert!(
                     request

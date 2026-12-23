@@ -42,17 +42,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use tokio::sync::Notify;
-use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
+use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
 pub use crate::event::StateReport;
 use crate::{
-    actor::{Actor, ActorCommand, PublicInputOverride, Work},
+    actor::{Actor, PublicInputOverride, Work},
     bus::PeerMessage,
     context_compaction::CompactionNotices,
-    event::{Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
+    event::{ActorNotice, Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
     tool_batches::ToolBatches,
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
@@ -621,7 +621,7 @@ pub struct Harness {
     aborted_turn: Arc<Mutex<Option<AbortedTurn>>>,
     active_turn: Arc<AtomicBool>,
     deferred_topology_refresh: Arc<AtomicBool>,
-    trace: Vec<Event>,
+    trace: Mutex<Vec<Event>>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
     pub(crate) pending_candidate_resolution: PendingCandidateResolution,
@@ -1098,7 +1098,7 @@ impl Harness {
             aborted_turn: Arc::new(Mutex::new(None)),
             active_turn: Arc::new(AtomicBool::new(false)),
             deferred_topology_refresh: Arc::new(AtomicBool::new(false)),
-            trace: vec![],
+            trace: Mutex::default(),
             pending_publication: None,
             pending_candidate: None,
             pending_candidate_resolution: PendingCandidateResolution::AutomaticCleanup,
@@ -1148,15 +1148,26 @@ impl Harness {
 
     /// Settlements from the most recent controlled turn, including failed
     /// operations without a TurnOutput. This is independent of live feed lag.
-    pub fn settled_tools(&self) -> impl Iterator<Item = (&str, &ToolObservation)> {
-        self.trace.iter().filter_map(|event| match event {
-            Event::ToolSettled { actor, observation } => Some((actor.as_str(), observation)),
-            _ => None,
-        })
+    /// An exclusive borrow lets the collector inspect the trace without
+    /// cloning tool output or extending a mutex guard into the caller.
+    pub fn settled_tools(&mut self) -> impl Iterator<Item = (&str, &ToolObservation)> {
+        self.trace
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|event| match event {
+                Event::ToolSettled { actor, observation } => Some((actor.as_str(), observation)),
+                _ => None,
+            })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.events.subscribe()
+    }
+
+    /// A read-only source of project names, available while a turn owns the harness.
+    pub fn mention_source(&self) -> kuru_connectors::MentionSource {
+        self.tools.mention_source()
     }
 
     /// Shared checked grants for foreground inspection and revocation. This
@@ -1409,8 +1420,10 @@ impl Harness {
         }
         .await;
         let mut actors = std::mem::take(&mut self.actors);
-        for actor in actors.values() {
-            actor.abort();
+        for (id, actor) in &mut actors {
+            if let Some(notice) = actor.abort() {
+                self.actor_notice(id, notice);
+            }
         }
         for actor in actors.values_mut() {
             actor.wait().await;
@@ -2138,7 +2151,7 @@ impl Harness {
                     .context("completed turn journal lacks its response event")?
                     .clone();
                 let _ = self.events.send(response.clone());
-                self.trace.push(response);
+                self.trace().push(response);
             }
             return Ok(Some(output));
         }
@@ -2243,10 +2256,47 @@ impl Harness {
         Ok(())
     }
 
-    pub(crate) fn emit_event(&mut self, event: Event) {
+    fn trace(&self) -> std::sync::MutexGuard<'_, Vec<Event>> {
+        self.trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn emit_event(&self, event: Event) {
         let event = event.projected();
+        let mut trace = self.trace();
         let _ = self.events.send(event.clone());
-        self.trace.push(event);
+        trace.push(event);
+    }
+
+    fn actor_notice(&self, id: &str, notice: ActorNotice) {
+        self.emit_event(Event::ActorLifecycle {
+            actor: id.into(),
+            notice,
+        });
+    }
+
+    /// Recovery diagnostics for a one-shot caller, including failed turns
+    /// and shutdown work that did not produce a completed TurnOutput.
+    pub fn actor_lifecycle_events(&self) -> Vec<Event> {
+        self.trace()
+            .iter()
+            .filter(|e| matches!(e, Event::ActorLifecycle { .. }))
+            .cloned()
+            .collect()
+    }
+
+    /// A dropped join cannot cancel accepted file work. Keep the invocation
+    /// lease until its checkpoint and the actor queues have settled. A lost
+    /// worker is observed and recovered by the same mailbox barrier.
+    async fn drain_actors(&self) {
+        self.tools.drain_file_workers().await;
+        join_all(
+            self.actors
+                .iter()
+                .map(|(id, actor)| actor.drain(move |notice| self.actor_notice(id, notice))),
+        )
+        .await;
     }
 
     /// Confirmed compaction metadata survives live activity lag and failed or
@@ -3311,7 +3361,7 @@ impl Harness {
             {
                 aborted.cancellation.cancel();
             }
-            self.drain_cancelled_actors().await?;
+            self.drain_actors().await;
             self.tools.hook_host().quiesce().await?;
         }
         self.rebind_main_if_retired().await?;
@@ -4508,7 +4558,6 @@ impl Harness {
             actor.namespace() == actor_namespace,
             "actor namespace changed before request"
         );
-        let (reply, rx) = oneshot::channel();
         let metadata = control
             .cancellation
             .wait(self.selected_model_metadata())
@@ -4602,28 +4651,13 @@ impl Harness {
             cancellation: control.cancellation.clone(),
             progress: control.progress,
             span: tracing::info_span!(target: "kuru.actor", "actor", actor = self.actor_correlation(id), operation = "completion"),
-            reply: Some(reply),
             #[cfg(test)]
             step_timings: self.step_timings.clone(),
         };
-        control
-            .cancellation
-            .wait(async {
-                actor
-                    .tx
-                    .send(ActorCommand::Work(Box::new(work)))
-                    .await
-                    .context("actor stopped")?;
-                Ok(())
-            })
+        let completion = actor
+            .dispatch(work, |notice| self.actor_notice(id, notice))
             .await?;
-        #[cfg(test)]
-        self.step_timings
-            .mark(format!("{id}: work sent to its actor"));
-        Ok((
-            rx.await.context("actor response channel closed")??,
-            invocation_id,
-        ))
+        Ok((completion, invocation_id))
     }
 
     pub async fn run(&mut self, prompt: &str) -> Result<TurnOutput> {
@@ -4830,7 +4864,7 @@ impl Harness {
     ) -> Result<ControlledTurnOutput> {
         let driver_work = self.driver_work(cancellation)?;
         self.recover_aborted_turn().await?;
-        self.trace.clear();
+        self.trace().clear();
         let mut guard = TurnDropGuard {
             slot: self.aborted_turn.clone(),
             active: self.active_turn.clone(),
@@ -4863,16 +4897,6 @@ impl Harness {
         result
     }
 
-    /// Each FIFO acknowledgement follows the worker's cancellation and
-    /// accounting settlement. Underlying operations detect provider and
-    /// memory silence. A lost mailbox is an error at the barrier itself.
-    async fn drain_cancelled_actors(&self) -> Result<()> {
-        for result in join_all(self.actors.values().map(Actor::drain)).await {
-            result?;
-        }
-        Ok(())
-    }
-
     async fn recover_aborted_turn(&mut self) -> Result<()> {
         let aborted = self
             .aborted_turn
@@ -4890,10 +4914,7 @@ impl Harness {
         // It cannot enqueue more Work; each FIFO acknowledgement follows all
         // already enqueued Work and its complete accounting settlement.
         aborted.cancellation.cancel();
-        // A dropped async join cannot cancel an accepted native file effect.
-        // Its worker retains the invocation lease through its checkpoint.
-        self.tools.drain_file_workers().await;
-        self.drain_cancelled_actors().await?;
+        self.drain_actors().await;
         self.reconcile_with_refresh(false).await?;
         let key = self.turn_journal_key(&aborted.turn_id);
         let stored = self.memory.get(&key).await?;
@@ -5304,6 +5325,11 @@ impl Harness {
                             actor: id.clone(),
                             detail: format!("{error:#}"),
                         });
+                        if target.as_ref() == Some(&id)
+                            && error.is::<crate::actor::ActorUnavailable>()
+                        {
+                            return Err(error);
+                        }
                         continue;
                     }
                 };
@@ -5884,7 +5910,7 @@ impl Harness {
             actor: speaker.clone(),
         }
         .projected();
-        let mut events = self.trace.clone();
+        let mut events = self.trace().clone();
         events.push(response.clone());
         let output = TurnOutput {
             session: session.id.clone(),
@@ -5952,7 +5978,7 @@ impl Harness {
         self.deferred_topology_refresh
             .store(true, Ordering::Release);
         let _ = self.events.send(response.clone());
-        self.trace.push(response);
+        self.trace().push(response);
         progress_turn.finish();
         // The answer and its journal are durable before an observer can run.
         // Post-turn outcomes are separate live observations; exact replay uses
@@ -6013,7 +6039,14 @@ impl Harness {
         target: Option<&str>,
         drafts: &BTreeMap<String, String>,
     ) -> Result<(String, &'static str)> {
-        let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
+        // Preserve the focus and its topology even when this harness has
+        // exhausted the focused worker. Another healthy peer can still answer.
+        let live = self
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.available())
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
         let drafted = drafts.keys().cloned().collect::<BTreeSet<_>>();
         let activation = self
             .topology
@@ -9430,8 +9463,12 @@ mod publication_tests {
             }
             // Keep one FIFO barrier pending across the former drain limit.
             // Selection has already requested cancellation when we advance.
-            let mailbox = harness.actors.values().next().unwrap().tx.clone();
-            let held = mailbox.reserve_many(mailbox.max_capacity()).await.unwrap();
+            let held = tokio::time::timeout(
+                crate::tests::turn_admission_deadline(),
+                harness.actors.values().next().unwrap().hold_mailbox(),
+            )
+            .await
+            .expect("could not hold a live actor mailbox before the session switch");
             let driver = harness.driver.clone();
             let next = {
                 let selection = harness.new_session();
@@ -9445,7 +9482,6 @@ mod publication_tests {
                 assert!(cancellation.is_cancelled());
                 assert_eq!(driver.proof().unwrap().unwrap().session_id, original);
                 drop(held);
-                drop(mailbox);
                 tokio::time::timeout(crate::tests::turn_admission_deadline(), selection)
                     .await
                     .expect("selection stalled after releasing the actor barrier")

@@ -206,10 +206,7 @@ async fn authenticated_a2a_cli_routes_a_part_and_shuts_down_cleanly() -> Result<
         .context("missing server address")?;
     let base = format!("http://{address}");
     let client = reqwest::Client::builder()
-        // Each request (the card reads, the refused POST and the
-        // `SendMessage` turn) is bounded by the runtime's ingress budget for
-        // one turn; a hung request reports after about 635 s, inside the
-        // native test job's timeout.
+        // Bound the fixture's client waits inside the native test job timeout.
         .timeout(turn_budget::TURN_BUDGET)
         .build()?;
     let card: Value = client
