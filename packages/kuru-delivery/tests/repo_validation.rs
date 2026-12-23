@@ -2407,6 +2407,26 @@ fn source_contract() {
 fn reads_a_fixture() {
     read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
 }
+fn inspect_workspace() {
+    fn first() {}
+    fn collect(dir: &Path) {
+        if dir.is_dir() {
+            first();
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for group in ["apps", "packages"] {
+        collect(root.join(group).join("src"));
+    }
+}
+fn walk() { inspect_workspace(); }
+#[test]
+fn reader() { walk(); }
+fn read_sample() {
+    read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
+}
+#[test]
+fn sample() { read_sample(); }
 #[test]
 fn changed_again() { check(1); }
 fn dormant() { check(2); }
@@ -2417,9 +2437,17 @@ fn dormant() { check(2); }
     let after = tree().await;
     assert_eq!(
         select(&before, &after, "ok", 0).await,
-        [format!("{full} -- -- changed_again source_contract")]
+        [format!("{full} -- -- changed_again reader source_contract")]
     );
     repo.write(source, &inspect.replace("check(2)", "check(3)"));
     let unknown = tree().await;
     assert_eq!(select(&before, &unknown, "ok", 0).await, [full]);
+
+    // A package inspecting sources can observe a change to another app
+    // without importing it. Keep package-only inspections local.
+    repo.write("apps/kuru-tui/src/lib.rs", "fn app() { check(1); }");
+    assert_eq!(
+        select(&unknown, &tree().await, "ok", 0).await,
+        [format!("{full} -- -- reader")]
+    );
 }
