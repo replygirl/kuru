@@ -25,6 +25,18 @@ impl std::fmt::Debug for StateReadCut {
 }
 
 impl MemoryStore {
+    /// Retain one revision through a complete read and close its dedicated
+    /// attachment before returning, including when the read failed.
+    pub async fn with_state_read_cut<T>(
+        &self,
+        read: impl AsyncFnOnce(&StateReadCut) -> Result<T>,
+    ) -> Result<T> {
+        let cut = self.begin_state_read_cut().await?;
+        let result = read(&cut).await;
+        let closed = cut.close().await;
+        result.and_then(|value| closed.map(|()| value))
+    }
+
     pub async fn begin_state_read_cut(&self) -> Result<StateReadCut> {
         let backend = match &self.backend {
             super::Backend::Local(store) => Backend::Local(store.begin_state_read_cut().await?),
@@ -121,6 +133,103 @@ impl StateReadCut {
                 _ => bail!("memory service returned the wrong state-cut page response"),
             },
         }
+    }
+
+    /// Fetch catalog rows at the same revision as this cut's runtime state.
+    pub async fn session_catalog_page(
+        &self,
+        lifecycle_state: Option<crate::SessionLifecycleState>,
+        cursor: Option<&crate::SessionCatalogCursor>,
+        limit: usize,
+    ) -> Result<crate::SessionCatalogPage> {
+        let page = match self.0.as_ref() {
+            Backend::Local(cut) => {
+                cut.session_catalog_page(lifecycle_state, cursor, limit)
+                    .await?
+            }
+            Backend::Remote(cut) => match cut
+                .call(ServiceCall::StateReadCutCatalog {
+                    handle: cut.handle,
+                    lifecycle_state,
+                    cursor: cursor.cloned(),
+                    limit,
+                })
+                .await?
+            {
+                ServiceValue::SessionCatalogPage(page) => page,
+                _ => bail!("memory service returned the wrong session catalog page"),
+            },
+        };
+        let cut = self.provenance();
+        ensure!(
+            page.view == cut.branch
+                && page.revision == cut.revision
+                && page.lifecycle_state == lifecycle_state,
+            "session catalog left its captured view"
+        );
+        Ok(page)
+    }
+
+    pub async fn session_catalog_record(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::SessionCatalogRecord>> {
+        store::session_identity("session identity", session_id, 128)?;
+        let record = match self.0.as_ref() {
+            Backend::Local(cut) => cut.session_catalog_record(session_id).await?,
+            Backend::Remote(cut) => match cut
+                .call(ServiceCall::StateReadCutSession {
+                    handle: cut.handle,
+                    session_id: session_id.into(),
+                })
+                .await?
+            {
+                ServiceValue::SessionCatalogRecord(record) => record,
+                _ => bail!("memory service returned the wrong session record"),
+            },
+        };
+        ensure!(
+            record
+                .as_ref()
+                .is_none_or(|row| row.session_id == session_id),
+            "session record differs from the requested identity"
+        );
+        Ok(record)
+    }
+
+    pub async fn public_transcript_page(
+        &self,
+        session_id: &str,
+        cursor: Option<&crate::PublicTranscriptCursor>,
+        limit: usize,
+    ) -> Result<crate::PublicTranscriptPage> {
+        store::session_identity("public transcript session", session_id, 128)?;
+        let page = match self.0.as_ref() {
+            Backend::Local(cut) => {
+                cut.public_transcript_page(session_id, cursor, limit)
+                    .await?
+            }
+            Backend::Remote(cut) => match cut
+                .call(ServiceCall::StateReadCutTranscript {
+                    handle: cut.handle,
+                    session_id: session_id.into(),
+                    cursor: cursor.cloned(),
+                    limit,
+                })
+                .await?
+            {
+                ServiceValue::PublicTranscriptPage(page) => page,
+                _ => bail!("memory service returned the wrong public transcript page"),
+            },
+        };
+        let cut = self.provenance();
+        ensure!(
+            page.session_id == session_id
+                && page.view == cut.branch
+                && page.revision == cut.revision,
+            "public transcript left its captured session"
+        );
+        Ok(page)
     }
 
     pub async fn close(&self) -> Result<()> {
