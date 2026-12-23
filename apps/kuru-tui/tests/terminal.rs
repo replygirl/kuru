@@ -2674,7 +2674,7 @@ async fn stored_peer_named_user_keeps_its_reply_label_in_a_real_terminal() -> Re
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 36, 110)?;
         terminal.wait_composer_frame(
-            &["ORIGIN-FIXTURE", "◆ user", "● you", "enter send"],
+            &["ORIGIN-FIXTURE", "◆ user", "● you", "↵ send"],
             sandbox.startup_timeout,
         )?;
         let screen = terminal.screen();
