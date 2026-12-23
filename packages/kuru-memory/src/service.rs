@@ -1400,6 +1400,16 @@ async fn try_attach_observed(
         return Ok(Err(AttachMiss::NoEndpoint));
     };
     let resolved = ensure_project_scope(project, scope).await?;
+    attach_to_record(data, scope, record, resolved, starter_token).await
+}
+
+async fn attach_to_record(
+    data: &Path,
+    scope: &str,
+    record: EndpointRecord,
+    resolved: Project,
+    starter_token: Option<uuid::Uuid>,
+) -> Result<std::result::Result<ServiceAttachment, AttachMiss>> {
     ensure!(
         record.authority.project_path == project_path_bytes(resolved.memory_path()),
         "memory service endpoint belongs to another project path"
@@ -10705,6 +10715,37 @@ mod tests {
         Ok(())
     }
 
+    // A client can suspend on worktree resolution before discovery. Wait
+    // for the elected client's observation, then verify the actual lock
+    // while the retiring owner remains paused.
+    async fn client_in_election<'a>(
+        options: &'a crate::store::OpenOptions,
+        project: &'a Path,
+        executable: &'a Path,
+    ) -> Result<std::pin::Pin<Box<impl Future<Output = Result<ServiceAttachment>> + 'a>>> {
+        let (mut stages, mut progress) = ProgressReporter::observed();
+        let mut client = Box::pin(async move {
+            attach_or_start_observed(options, project, executable, &mut progress).await
+        });
+        tokio::select! {
+            result = client.as_mut() => bail!("client finished before owner release: {:?}", result.map(|_| ())),
+            stage = stages.recv() => ensure!(
+                stage == Some(MemoryOpenStage::WaitingForProjectOwnership),
+                "client did not wait for the retiring owner: {stage:?}"
+            ),
+        }
+        ensure!(
+            ServiceLock::try_acquire(
+                &options.data_dir,
+                &options.project_scope,
+                ServiceLockKind::Start
+            )?
+            .is_none(),
+            "the racing client did not hold the start election"
+        );
+        Ok(client)
+    }
+
     // T6
     #[tokio::test]
     async fn a_client_racing_shutdown_elects_a_successor_without_error() -> Result<()> {
@@ -10764,17 +10805,7 @@ mod tests {
                 let served = tokio::spawn(owner.serve_with(knobs));
                 drop(attach_raw(&data, &scope, None).await?);
                 pause.entered.notified().await;
-                // The endpoint is already retired, so one poll takes the start
-                // lock and parks the client on the busy owner lock.
-                let mut racing = Box::pin(attach_or_start(&options, &project, &executable));
-                ensure!(
-                    futures::poll!(racing.as_mut()).is_pending(),
-                    "a client attached while the owner lock was still held at {point:?}"
-                );
-                ensure!(
-                    ServiceLock::try_acquire(&data, &scope, ServiceLockKind::Start)?.is_none(),
-                    "the racing client did not hold the start election at {point:?}"
-                );
+                let racing = client_in_election(&options, &project, &executable).await?;
                 pause.release.notify_one();
                 let mut successor = racing
                     .await
@@ -10852,22 +10883,12 @@ mod tests {
                 "maintenance read a record without a listener as an owner answer"
             );
 
-            let mut racing = Box::pin(attach_or_start(&options, &project, &executable));
-            // On Unix the refused connect returns at once, so one poll takes
-            // the start lock and parks the client on the busy owner lock. A
-            // Windows connect retries the absent pipe until its deadline, so
-            // there the first poll is still inside that connect.
+            // Unix reaches election on a refused connect. Windows waits for
+            // the absent pipe, so drive its connect during owner retirement.
             #[cfg(unix)]
-            {
-                ensure!(
-                    futures::poll!(racing.as_mut()).is_pending(),
-                    "a client attached while the listener was closed"
-                );
-                ensure!(
-                    ServiceLock::try_acquire(&data, &scope, ServiceLockKind::Start)?.is_none(),
-                    "the racing client did not hold the start election"
-                );
-            }
+            let mut racing = client_in_election(&options, &project, &executable).await?;
+            #[cfg(not(unix))]
+            let mut racing = Box::pin(attach_or_start(&options, &project, &executable));
             pause.release.notify_one();
             tokio::select! {
                 biased;
@@ -11294,9 +11315,13 @@ mod tests {
             drop(attach_raw(&data, &scope, None).await?);
             pause.entered.notified().await;
 
-            // Only Unix polls it before the listener drop.
+            // Resolve the workspace before polling the native connect. The
+            // first suspension in try_attach_observed can be the path check.
+            let record =
+                EndpointRecord::read(&data, &scope)?.context("missing retiring endpoint")?;
+            let resolved = ensure_project_scope(&project, &scope).await?;
             #[cfg_attr(not(unix), allow(unused_mut))]
-            let mut attaching = Box::pin(try_attach_observed(&data, &scope, &project, None));
+            let mut attaching = Box::pin(attach_to_record(&data, &scope, record, resolved, None));
             #[cfg(unix)]
             ensure!(
                 futures::poll!(attaching.as_mut()).is_pending(),
@@ -11326,18 +11351,12 @@ mod tests {
                 observed.as_ref().map(|_| ())
             );
 
-            let mut racing = Box::pin(attach_or_start(&options, &project, &executable));
+            // Unix reaches election on a refused connect. Windows waits for
+            // the absent pipe, so drive its connect during owner retirement.
             #[cfg(unix)]
-            {
-                ensure!(
-                    futures::poll!(racing.as_mut()).is_pending(),
-                    "a client attached while the listener was closed"
-                );
-                ensure!(
-                    ServiceLock::try_acquire(&data, &scope, ServiceLockKind::Start)?.is_none(),
-                    "the racing client did not hold the start election"
-                );
-            }
+            let mut racing = client_in_election(&options, &project, &executable).await?;
+            #[cfg(not(unix))]
+            let mut racing = Box::pin(attach_or_start(&options, &project, &executable));
             pause.release.notify_one();
             tokio::select! {
                 biased;

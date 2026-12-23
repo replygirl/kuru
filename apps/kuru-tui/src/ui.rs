@@ -263,7 +263,7 @@ fn session_picker_label(session: &SessionSummary) -> String {
     };
     let checkout = session.workspace.checkout.escape_debug().to_string();
     format!(
-        "{} · {}{} · {location}{checkout} · {}",
+        "{} · {}{} · {location}{} · {checkout}",
         session.id,
         state,
         if session.catalog.fork_provenance.is_some() {
@@ -6122,7 +6122,11 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        for label in ["active · demo", "moved 枝 left", "unavailable old\\nname"] {
+        for label in [
+            "active · label-root · demo",
+            "moved label-left · 枝 left",
+            "unavailable label-right · old\\nname",
+        ] {
             assert!(frame.contains(label), "missing {label} in {frame}");
         }
         view.query = "old".into();
