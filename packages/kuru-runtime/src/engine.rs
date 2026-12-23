@@ -52,6 +52,8 @@ use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
+mod notes;
+pub use notes::{EditNoteResult, NoteEditHistory, edit_note, read_note_edits};
 mod turn_inputs;
 mod workspace;
 pub use turn_inputs::{InputOutcome, InputTicket, TurnInbox};

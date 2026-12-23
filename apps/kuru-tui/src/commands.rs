@@ -240,7 +240,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::Notes,
         name: "/notes",
         usage: "/notes ID",
-        summary: "Inspect selected notes",
+        summary: "Inspect, edit or forget a note · Ctrl+N",
     },
     CommandSpec {
         id: CommandId::Parts,

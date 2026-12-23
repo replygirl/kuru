@@ -372,12 +372,19 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             request: crate::store::layout::RevisionRequest {
                 scope: "project/sample".into(),
                 mode: Mode::Ifs,
-                session: "session".into(),
                 actor: "part".into(),
                 namespace: "notes".into(),
-                reference: "reference".into(),
+                editor: crate::store::layout::Editor::Part {
+                    session: "session".into(),
+                    reference: "reference".into(),
+                },
                 text: "revision".into(),
             },
+        },
+        ViewOperation::NoteEdits {
+            namespace: "notes".into(),
+            sequence: -2,
+            limit: 2,
         },
         ViewOperation::PutMany { values: values() },
         ViewOperation::PutManyConditional {
@@ -727,6 +734,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
         Some("view.move_actor_layout"),
     ),
     ("view.revise_note", true, Some("view.revise_note")),
+    ("view.note_edits", false, None),
     ("view.put_many", true, Some("view.put_many")),
     (
         "view.put_many_conditional",
@@ -957,6 +965,14 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             serde_variants::<kuru_core::ContentBlock>("ContentBlock", unknown_tag("type"))?,
         ),
         ("mode", serde_variants::<Mode>("Mode", unknown_unit())?),
+        (
+            "note_revision_editor",
+            serde_variants::<crate::store::layout::Editor>("Editor", unknown_tag("by"))?,
+        ),
+        (
+            "note_editor",
+            serde_variants::<crate::NoteEditor>("NoteEditor", unknown_unit())?,
+        ),
         (
             "memory_layout",
             serde_variants::<kuru_core::MemoryLayout>("MemoryLayout", unknown_tag("kind"))?,
@@ -1395,6 +1411,22 @@ fn wire_surface() -> Result<String> {
         ),
         ("content_block", internal(&content_block_samples(), "type")?),
         (
+            "note_revision_editor",
+            internal(
+                &[
+                    crate::store::layout::Editor::Part {
+                        session: "s".into(),
+                        reference: "reference".into(),
+                    },
+                    crate::store::layout::Editor::Person {
+                        sequence: 1,
+                        expected: Some("reference".into()),
+                    },
+                ],
+                "by",
+            )?,
+        ),
+        (
             "session_turn_checkpoint",
             internal(&session_turn_checkpoint_samples(), "transition")?,
         ),
@@ -1465,6 +1497,19 @@ fn wire_surface() -> Result<String> {
     for (name, shapes) in sets {
         sampled(name, shapes, variants(name)?, &mut lines)?;
     }
+    lines.push(format!(
+        "reply note_edits {}",
+        shape(&serde_json::to_value(ServiceValue::NoteEdits(
+            crate::NoteEdits {
+                entries: vec![crate::NoteEdit {
+                    revision: "revision".into(),
+                    editor: crate::NoteEditor::Person,
+                    previous: "text".into()
+                }],
+                truncated: false,
+            }
+        ))?)
+    ));
     let mut request = ServiceRequest::with_id(GENERATION, HANDLE, ServiceCall::Revision);
     request.driver = Some(driver_proof());
     lines.push(format!(

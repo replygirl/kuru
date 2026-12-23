@@ -22,6 +22,8 @@ use uuid::Uuid;
 use crate::service::rpc::{CandidateTransitionKind, LedgerOperation, ViewOperation};
 mod actor;
 mod driver;
+#[cfg(test)]
+mod note_tests;
 mod separate;
 use crate::{
     ExportProvenance, HistoryWindow, MemoryOpenProgress, MemoryOpenStage, MemoryStatus,

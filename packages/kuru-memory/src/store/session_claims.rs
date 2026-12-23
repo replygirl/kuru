@@ -291,10 +291,12 @@ impl MemoryStore {
                 Ok(())
             }
             Mutation::ReviseNote(request) => {
-                ensure!(
-                    proof.is_some_and(|proof| proof.session_id == request.session),
-                    "part note revision requires its session driver"
-                );
+                if let super::layout::Editor::Part { session, .. } = &request.editor {
+                    ensure!(
+                        proof.is_some_and(|proof| &proof.session_id == session),
+                        "part note revision requires its session driver"
+                    );
+                }
                 Ok(())
             }
             Mutation::Append {

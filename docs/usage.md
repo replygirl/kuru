@@ -61,7 +61,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/focus auto` | Return to contextual speaker selection |
 | `/relate alliance ID,ID` | Activate a relationship of 2–4 parts |
 | `/memory NAME_OR_ID` | Inspect an identity's stored memory |
-| `/notes NAME_OR_ID` | Inspect an identity's durable notes, separate from its conversation |
+| `/notes NAME_OR_ID` or Ctrl+N | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm. Esc backs out |
 | `/memory-candidates [CURSOR]` | List one bounded page of retained dream candidate refs |
 | `/memory-candidate-status BRANCH` | Recheck one exact retained candidate ref |
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate |
@@ -389,6 +389,9 @@ kuru --continue --provider demo run "Continue the latest active session."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn." --turn-id TURN_ID
 kuru memory notes ID --limit 100
+kuru memory edit ID --note SEQUENCE --text "Replacement wording"
+kuru memory edits ID --note SEQUENCE --limit 20
+kuru memory forget ID --note SEQUENCE
 kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
@@ -500,6 +503,14 @@ notes view as `/notes`: `mode`, canonical `identity`, chronological `notes`,
 `requested_limit`, and `truncated`. Limits are 1 through 1000 and default to
 100. An exact retained part or relationship ID remains readable after it is no
 longer active; names and roles resolve only among active identities.
+
+`memory edit` changes one note and retains the original wording. Summaries,
+other dream notes and conversations stay unchanged and can still reflect it.
+`memory edits` lists the earlier wording, editor and revision for each change.
+`memory forget` removes the selected sequence even if the wording has changed.
+It retains prior revisions.
+For private replacements, use the [terminal editor](memory.md#correct-or-forget-a-note)
+to keep the wording out of shell history.
 
 `kuru memory candidates` and `/memory-candidates` inspect bounded pages of
 retained dream candidate refs without changing them. Pass the returned opaque

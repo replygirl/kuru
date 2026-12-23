@@ -213,16 +213,21 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
         let request = RevisionRequest {
             scope: SCOPE.into(),
             mode: Mode::Ifs,
-            session: "one".into(),
             actor: ids[0].clone(),
             namespace: after.notes.clone(),
-            reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
+            editor: Editor::Part {
+                session: "one".into(),
+                reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
+            },
             text: "revised".into(),
         };
         assert!(
             owner
                 .revise_note(RevisionRequest {
-                    session: "two".into(),
+                    editor: Editor::Part {
+                        session: "two".into(),
+                        reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
+                    },
                     ..request.clone()
                 })
                 .await
@@ -234,6 +239,16 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             ids[0]
         );
         let revised = store.revision().await?;
+        let changes = store.note_edits(&after.notes, notes[0].sequence, 2).await?;
+        assert_eq!(
+            changes.entries,
+            [NoteEdit {
+                editor: NoteEditor::Part,
+                revision: revised.clone(),
+                previous: ids[0].clone()
+            }]
+        );
+        assert!(!changes.truncated);
         assert!(owner.revise_note(request.clone()).await.is_err());
         assert!(
             owner
@@ -260,7 +275,10 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
         assert!(
             owner
                 .revise_note(RevisionRequest {
-                    reference: note_reference(&after.notes, summary.sequence, &summary.content),
+                    editor: Editor::Part {
+                        session: "one".into(),
+                        reference: note_reference(&after.notes, summary.sequence, &summary.content),
+                    },
                     ..request
                 })
                 .await
@@ -367,6 +385,204 @@ async fn another_driver_pending_candidate_or_orphan_blocks_and_a_dropped_transac
         assert_eq!(
             store.notes(&prior.notes, 1).await?[0].content,
             "retained wording"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn personal_edit_preserves_the_exact_row_and_a_concurrent_dream_adopts_the_change()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = fixture().await?;
+        let Fixture {
+            store,
+            owner,
+            change,
+            ids,
+            ..
+        } = &fixture;
+        let actor = &ids[3]; // a relationship
+        let here = locations(&MemoryLayout::default(), actor);
+        let elsewhere = locations(&MemoryLayout::default(), &ids[2]); // an archived part
+        store
+            .append(&here.history, "assistant", "prior conversation")
+            .await?;
+        store
+            .append(&elsewhere.notes, "note", "another owner")
+            .await?;
+        for (role, text) in [
+            ("note", "before"),
+            ("note", "outdated"),
+            ("dream", "derived memory"),
+        ] {
+            store.append(&here.notes, role, text).await?;
+        }
+        let original = store.notes(&here.notes, 10).await?;
+        let sequence = original[1].sequence;
+        let edit = RevisionRequest {
+            scope: SCOPE.into(),
+            mode: Mode::Ifs,
+            actor: actor.clone(),
+            namespace: here.notes.clone(),
+            editor: Editor::Person {
+                sequence,
+                expected: Some(note_reference(&here.notes, sequence, "outdated")),
+            },
+            text: "updated".into(),
+        };
+        let foreign = store.notes(&elsewhere.notes, 10).await?;
+        let members = store.get_versioned(MEMBERS).await?;
+        let before = store.revision().await?;
+        let dream = store.begin_candidate("in progress").await?;
+        dream.view().put("dream-undo", &json!("pending")).await?;
+        let head = dream.view().revision().await?;
+        assert!(dream.view().revise_note(edit.clone()).await.is_err());
+        for rejected in [
+            RevisionRequest {
+                editor: Editor::Person {
+                    sequence: foreign[0].sequence,
+                    expected: None,
+                },
+                ..edit.clone()
+            },
+            RevisionRequest {
+                editor: Editor::Person {
+                    sequence: i64::MIN,
+                    expected: None,
+                },
+                ..edit.clone()
+            },
+            RevisionRequest {
+                namespace: here.history.clone(),
+                ..edit.clone()
+            },
+            RevisionRequest {
+                mode: Mode::Jungian,
+                ..edit.clone()
+            },
+            RevisionRequest {
+                text: "outdated".into(),
+                ..edit.clone()
+            },
+            RevisionRequest {
+                text: " ".into(),
+                ..edit.clone()
+            },
+            RevisionRequest {
+                text: "x".repeat(8193),
+                ..edit.clone()
+            },
+        ] {
+            assert!(store.revise_note(rejected).await.is_err());
+        }
+        assert_eq!(store.revision().await?, before);
+        store.revise_note(edit.clone()).await?;
+        let live = store.revision().await?;
+        let revisions = store.revisions(2).await?;
+        assert_eq!(revisions[0].hash, live);
+        assert!(
+            revisions[0]
+                .message
+                .starts_with(&format!("edit note #{sequence} by person"))
+        );
+        assert_eq!(revisions[1].hash, before);
+        assert_eq!(
+            historical(store, &before, &here.notes, sequence).await?,
+            "outdated"
+        );
+        let mut updated = original.clone();
+        updated[1].content = "updated".into();
+        assert_eq!(store.notes(&here.notes, 10).await?, updated);
+        assert_eq!(store.notes(&elsewhere.notes, 10).await?, foreign);
+        assert_eq!(store.get_versioned(MEMBERS).await?, members);
+        assert_eq!(
+            store.history(&here.history, 10).await?,
+            [Message::text("assistant", "prior conversation")]
+        );
+        assert!(
+            store
+                .revise_note(RevisionRequest {
+                    text: "stale choice".into(),
+                    ..edit.clone()
+                })
+                .await
+                .is_err()
+        );
+        assert_eq!(store.revision().await?, live);
+        assert_eq!(dream.view().revision().await?, head);
+        assert_eq!(dream.view().notes(&here.notes, 10).await?, original);
+        assert!(
+            dream
+                .view()
+                .note_edits(&here.notes, sequence, 2)
+                .await
+                .is_err()
+        );
+        let (_, fresh) = dream.reconcile_with_live(&head, &live).await?;
+        let fresh = fresh.context("dream did not adopt the live edit")?;
+        assert_eq!(fresh.view().notes(&here.notes, 10).await?, updated);
+        fresh.promote().await?;
+        owner.move_actor_layout(change.clone()).await?;
+        let moved = locations(&change.target.layout, actor);
+        store
+            .revise_note(RevisionRequest {
+                namespace: moved.notes.clone(),
+                editor: Editor::Person {
+                    sequence,
+                    expected: None,
+                },
+                text: "newest".into(),
+                ..edit.clone()
+            })
+            .await?;
+        let newest = store.revision().await?;
+        let all = store.note_edits(&moved.notes, sequence, 3).await?;
+        assert_eq!(
+            all.entries,
+            [
+                NoteEdit {
+                    revision: newest,
+                    editor: NoteEditor::Person,
+                    previous: "updated".into()
+                },
+                NoteEdit {
+                    revision: live,
+                    editor: NoteEditor::Person,
+                    previous: "outdated".into()
+                },
+            ]
+        );
+        assert!(!all.truncated);
+        let first = store.note_edits(&moved.notes, sequence, 1).await?;
+        assert_eq!(first.entries, all.entries[..1]);
+        assert!(first.truncated);
+        assert!(store.note_edits(&here.notes, sequence, 1).await.is_err());
+        assert!(store.note_edits(&moved.notes, sequence, 0).await.is_err());
+        let archived = locations(&change.target.layout, &ids[2]);
+        assert!(
+            store
+                .note_edits(&archived.notes, sequence, 1)
+                .await?
+                .entries
+                .is_empty()
+        );
+        store
+            .revise_note(RevisionRequest {
+                actor: ids[2].clone(),
+                namespace: archived.notes.clone(),
+                editor: Editor::Person {
+                    sequence: foreign[0].sequence,
+                    expected: None,
+                },
+                text: "corrected archived note".into(),
+                ..edit
+            })
+            .await?;
+        assert_eq!(
+            store.notes(&archived.notes, 1).await?[0].content,
+            "corrected archived note"
         );
         Ok(())
     })

@@ -1,6 +1,7 @@
 //! Real-Dolt proof that selected memory locations and grants preserve the
 //! durable project and state contract.
 
+mod corrections;
 mod layout;
 
 use std::{

@@ -274,7 +274,7 @@ the session and select the saved text.
 | `/focus auto`                                | Return to contextual speaker selection                                                                           |
 | `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                 |
 | `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                              |
-| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                                             |
+| `/notes NAME_OR_ID` or Ctrl+N                | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm                                |
 | `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                           |
 | `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                         |
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                 |
@@ -355,6 +355,8 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru memory candidate-status BRANCH`                          | Recheck one exact retained candidate ref                                                                                    |
 | `kuru memory candidate-abandon BRANCH --base BASE --head HEAD` | Explicitly abandon the exact inspected candidate                                                                            |
 | `kuru memory notes ID`                                         | Read newest durable notes for one selected-mode identity; `--limit` is 1–1000 (default 100)                                 |
+| `kuru memory edit ID --note SEQUENCE --text TEXT`              | Replace the wording of one active note, preserving its sequence and earlier revisions                                       |
+| `kuru memory edits ID --note SEQUENCE`                         | Show earlier wording, editor and revision, newest first. Use `--limit` from 1 through 100 (default 20)                      |
 | `kuru memory forget ID --note SEQUENCE`                        | Remove one selected current note and retain prior revision history                                                          |
 | `kuru memory purge --yes`                                      | Remove one project's managed current memory and Dolt history after explicit confirmation                                    |
 | `kuru memory export`                                           | Export every application record from one committed active-memory snapshot                                                   |
@@ -583,9 +585,12 @@ return a JSON view with the selected `mode`, canonical `identity`, chronological
 IDs remain readable; names and roles must resolve among active identities. The
 CLI command reads only an existing current store and does not start a provider,
 tool host, or conversation. Each note includes its stable `sequence` and stored
-role. `kuru memory forget ID --note SEQUENCE` deletes exactly that current notes
-row in a new Dolt revision; it leaves conversations, other notes, and earlier
-revisions intact, so it is not secure erasure or a history-recovery command.
+role. `memory edit` replaces its text and retains the original in history.
+Summaries, other dream notes and conversations remain unchanged and can still
+reflect the earlier wording. For private edits, use the terminal notes view
+to keep text out of shell history and command arguments. `memory forget`
+removes the selected sequence even if the wording has changed. It retains
+earlier revisions.
 
 Candidate inventory and status are read-only and remain available when a prior
 dream transition needs explicit resolution. A missing candidate reports its

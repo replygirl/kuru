@@ -61,6 +61,7 @@ mod edit;
 mod external_editor;
 mod history;
 mod mentions;
+mod notes;
 mod palette;
 use palette::CommandCompletion;
 mod pointer;
@@ -135,6 +136,7 @@ pub enum Picker {
     Models,
     Efforts,
     Modes,
+    NoteOwners,
     SessionBoundaries,
     Sessions,
 }
@@ -281,6 +283,7 @@ fn session_picker_label(session: &SessionSummary) -> String {
 pub(crate) enum DispatchOutcome {
     Account(crate::authentication::session::Feedback),
     Command(String),
+    Notes(Box<notes::Panel>),
     Shell(Option<kuru_runtime::UserShellEvidence>),
     Session {
         initial: Box<InitialViewData>,
@@ -307,7 +310,8 @@ impl DispatchOutcome {
             Self::Session { .. }
             | Self::Sessions(_)
             | Self::SessionBoundaries { .. }
-            | Self::Workspace(_) => false,
+            | Self::Workspace(_)
+            | Self::Notes(_) => false,
         }
     }
 }
@@ -348,6 +352,7 @@ pub struct View {
     pub cursor: usize,
     command_completion: Option<CommandCompletion>,
     mentions: Option<mentions::Picker>,
+    notes: Option<Box<notes::Panel>>,
     command_registry: Arc<commands::Registry>,
     saved_input: Option<(SavedDraft, edit::Edits)>,
     account: accounts::Panel,
@@ -470,6 +475,7 @@ impl View {
             cursor: 0,
             command_completion: None,
             mentions: None,
+            notes: None,
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
             account: accounts::Panel::default(),
@@ -749,6 +755,12 @@ impl View {
                 efforts
             }
             Picker::Modes => Mode::ALL.into_iter().map(|mode| mode.to_string()).collect(),
+            Picker::NoteOwners => self
+                .parts
+                .iter()
+                .map(|(id, _)| id.clone())
+                .chain(self.relationships.iter().map(|peer| peer.id.clone()))
+                .collect(),
             Picker::Sessions => self.sessions.iter().map(session_picker_label).collect(),
             Picker::SessionBoundaries => self
                 .session_boundaries
@@ -782,7 +794,7 @@ impl View {
             Picker::Efforts => &self.effort,
             Picker::Modes => &self.mode,
             Picker::Sessions => &self.session,
-            Picker::SessionBoundaries => "",
+            Picker::NoteOwners | Picker::SessionBoundaries => "",
         };
         self.picker = Some(picker);
         self.selected = self
@@ -1153,6 +1165,7 @@ impl View {
     fn idle_composer(&self) -> bool {
         !self.busy
             && !self.account.reviewing
+            && self.notes.is_none()
             && self.instruction_prompt.is_none()
             && self.permission_prompt.is_none()
             && self.permission_rows.is_none()
@@ -1171,6 +1184,10 @@ impl View {
             TerminalEvent::Key(key) => {
                 self.memory_notice = None;
                 self.key(key)
+            }
+            TerminalEvent::Paste(text) if let Some(notes) = &mut self.notes => {
+                notes.paste(&text);
+                None
             }
             TerminalEvent::Paste(_)
                 if self.transcript_navigation.selection.keyboard || self.account.reviewing =>
@@ -1212,6 +1229,7 @@ impl View {
             TerminalEvent::Mouse(event)
                 if !self.mouse_released
                     && !self.account.reviewing
+                    && self.notes.is_none()
                     && self.picker.is_none()
                     && self.transcript_search.is_none()
                     && self.saved_input.is_none()
@@ -1258,6 +1276,9 @@ impl View {
                 self.mouse_released = !self.mouse_released;
             }
             return None;
+        }
+        if self.notes.is_some() {
+            return self.note_key(key);
         }
         if self.account.reviewing {
             return self.account.review_key(key, self.targets.account_review);
@@ -1379,6 +1400,7 @@ impl View {
                         Some(Picker::Models) => "/model",
                         Some(Picker::Efforts) => "/effort",
                         Some(Picker::Modes) => "/mode",
+                        Some(Picker::NoteOwners) => "/notes",
                         Some(Picker::Sessions) => {
                             let selected = value.as_deref()?;
                             let session = self
@@ -1656,6 +1678,11 @@ impl View {
         let old_cursor = self.cursor;
         let old_len = self.input.len();
         match key.code {
+            KeyCode::Char('n')
+                if key.modifiers == KeyModifiers::CONTROL && self.idle_composer() =>
+            {
+                self.open_picker(Picker::NoteOwners);
+            }
             KeyCode::F(5) if !self.busy => return Some("/permissions".into()),
             KeyCode::F(6) if self.permission_prompt.is_none() && self.recall.is_none() => {
                 self.select_tool_card(key.modifiers.contains(KeyModifiers::SHIFT));
@@ -2303,6 +2330,25 @@ fn editor_layout(
     width: usize,
     height: usize,
 ) -> (Vec<Line<'static>>, usize, usize, usize) {
+    let (input, cursor) = view.paste_chips.project(&view.input, view.cursor);
+    editor_rows(
+        &input,
+        cursor,
+        width,
+        height,
+        view.projected_mark(cursor),
+        view.recall.is_some(),
+    )
+}
+
+fn editor_rows(
+    input: &str,
+    cursor: usize,
+    width: usize,
+    height: usize,
+    marker: Option<std::ops::Range<usize>>,
+    search: bool,
+) -> (Vec<Line<'static>>, usize, usize, usize) {
     use ratatui::{
         style::{Modifier, Style},
         text::Span,
@@ -2314,15 +2360,13 @@ fn editor_layout(
         mark: Option<std::ops::Range<usize>>,
     }
 
-    let (input, cursor) = view.paste_chips.project(&view.input, view.cursor);
-    let marker = view.projected_mark(cursor);
     let mut rows = VecDeque::from([Row::default()]);
     let mut scroll = 0;
     let mut position = None;
     let mut first_match = None;
     // Reuse departed rows until the caret or first search hit is in the
     // viewport. Even a draft of 100,000 newlines needs just the visible rows.
-    for cell in editor_cells(&input, width) {
+    for cell in editor_cells(input, width) {
         if cell.y >= scroll + rows.len() {
             if rows.len() < height {
                 rows.push_back(Row::default());
@@ -2346,7 +2390,7 @@ fn editor_layout(
         let start = row.text.len();
         row.text.push_str(cell.display);
         if marked {
-            if view.recall.is_some() {
+            if search {
                 first_match.get_or_insert((cell.x, cell.y));
             }
             // A selected newline has no glyph to reverse.
@@ -3109,6 +3153,11 @@ async fn apply_completion(
             } else {
                 "Cancelled shell · check effects before running again".into()
             };
+            view.completion_locked = true;
+        }
+        Ok(DispatchOutcome::Notes(panel)) => {
+            view.notes = Some(panel);
+            view.status = "Inspecting notes".into();
             view.completion_locked = true;
         }
         Ok(DispatchOutcome::Command(text)) => {
@@ -4090,6 +4139,7 @@ where
                     let models = view.models.clone();
                     let command_registry = view.command_registry.clone();
                     let boundary_cut = view.boundary_cut.take();
+                    let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -4113,6 +4163,7 @@ where
                                 DispatchReviews {
                                     inbox,
                                     boundary_cut,
+                                    note_update,
                                     permission: Some(approval),
                                     instructions: Some(InstructionReviewSender::new(instruction_tx)),
                                 },
@@ -4184,6 +4235,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    note_update: Option<Box<notes::Panel>>,
     inbox: Option<kuru_runtime::TurnInbox>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
     permission: Option<ApprovalSender>,
@@ -4223,6 +4275,7 @@ async fn dispatch_controlled_inner(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        note_update,
         inbox,
         boundary_cut,
         permission: approval,
@@ -4346,7 +4399,13 @@ async fn dispatch_controlled_inner(
             serde_json::json!({"branch": branch, "state": "abandoned"}).to_string()
         }
         Some(CommandId::Notes) => {
-            serde_json::to_string_pretty(&harness.notes_for(args, 100).await?)?
+            let panel = if let Some(mut panel) = note_update {
+                panel.apply(harness, args).await?;
+                panel
+            } else {
+                Box::new(notes::Panel::new(harness.notes_for(args, 100).await?))
+            };
+            return Ok(DispatchOutcome::Notes(panel));
         }
         Some(CommandId::MemoryStatus) => {
             serde_json::to_string_pretty(&harness.memory_status().await?)?

@@ -181,10 +181,25 @@ candidates stay private until promotion. Undo adds a compensating revision and
 preserves later conversations.
 
 Notes output includes a stable sequence and stored role for each current row.
-`kuru memory forget ID --note SEQUENCE` explicitly removes one selected active
-notes row and commits that change as a new revision. It does not alter a
-conversation, other notes, or earlier revisions. This is active-memory control,
-not secure erasure, and Kuru does not expose a history-recovery command.
+Use `kuru memory edit ID --note SEQUENCE --text TEXT` to correct one note.
+The receipt identifies the mode, owner and sequence. Earlier wording stays
+in history, and summaries, other dream notes and conversations remain
+unchanged and may still reflect it. By default the owning part reads the
+new wording without a notice. A mode can request a private notice of a
+correction. `kuru memory edits ID --note SEQUENCE` shows the editor, earlier
+text and revision of each recent change.
+
+Press Ctrl+N in an idle composer to choose an identity without losing the
+draft, or use `/notes ID`. Select a note with ↑ or ↓. Press `e` to edit
+and F2 to save, or `f` and F2 to forget. Ctrl+U clears an edit, Enter adds
+a newline, and Esc cancels. The replacement can contain up to 8192 UTF-8
+bytes. If someone has already changed the wording, reopen the view before
+editing again.
+
+`kuru memory forget ID --note SEQUENCE` removes the selected sequence even if
+someone changed it since you opened the view. It records a new revision and leaves
+conversations, other notes and earlier revisions intact.
+It provides no secure erasure.
 
 Use `kuru memory purge --yes` only when you intend to remove one project's
 managed local Dolt memory and revision history. It also removes recognised

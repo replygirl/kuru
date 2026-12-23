@@ -5,6 +5,10 @@ use super::*;
 use kuru_core::{ActorLocations, MemoryLayout, Part, Relationship, visibility::summary_namespace};
 use sqlx::{MySql, Transaction};
 
+mod edits;
+pub(super) use edits::revise;
+pub(crate) use edits::{Editor, RevisionRequest, corrected, correction_key, note_reference};
+pub use edits::{NoteEdit, NoteEditor, NoteEdits};
 #[cfg(test)]
 mod tests;
 
@@ -79,18 +83,6 @@ pub struct LayoutChange {
     pub target: PublishedLayout,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RevisionRequest {
-    pub scope: String,
-    pub mode: Mode,
-    pub session: String,
-    pub actor: String,
-    pub namespace: String,
-    pub reference: String,
-    pub text: String,
-}
-
 #[derive(Deserialize)]
 struct Membership {
     parts: Vec<Part>,
@@ -113,13 +105,21 @@ async fn membership(
     tx: &mut Transaction<'_, MySql>,
     scope: &str,
     mode: Mode,
+    allow_legacy: bool,
 ) -> Result<Membership> {
-    let value: String = sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
+    let mut value: Option<String> = sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
         .bind(format!("{scope}/{mode}/membership").as_bytes())
-        .fetch_one(Observed(tx))
-        .await
-        .context("mode membership unavailable for private memory")?;
-    Ok(serde_json::from_str(&value)?)
+        .fetch_optional(Observed(tx))
+        .await?;
+    if value.is_none() && allow_legacy {
+        value = sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
+            .bind(format!("{scope}/{mode}/topology").as_bytes())
+            .fetch_optional(Observed(tx))
+            .await?;
+    }
+    Ok(serde_json::from_str(&value.context(
+        "mode membership unavailable for private memory",
+    )?)?)
 }
 
 impl MemoryStore {
@@ -130,100 +130,11 @@ impl MemoryStore {
         self.mutate("move mode memory", Mutation::MoveActorLayout(change))
             .await
     }
-
-    pub(crate) async fn revise_note(&self, request: RevisionRequest) -> Result<()> {
-        self.ensure_history_scope(&request.scope)?;
-        ensure!(self.branch == "main", "note revision requires live memory");
-        ensure!(
-            !request.text.trim().is_empty() && request.text.len() <= 8192,
-            "invalid revised note size"
-        );
-        identifier("note owner", &request.actor, 1024)?;
-        session_identity("note revision session", &request.session, 128)?;
-        identifier("note reference", &request.reference, 96)?;
-        let label = format!("revise private note by part {}", request.actor);
-        self.mutate(&label, Mutation::ReviseNote(request)).await
-    }
-}
-
-/// Global stored sequence prevents one note being confused with another.
-/// The digest additionally rejects an intervening revision or relocation.
-pub(crate) fn note_reference(namespace: &str, sequence: i64, content: &str) -> String {
-    let mut digest = Sha256::new();
-    digest.update(namespace.as_bytes());
-    digest.update([0]);
-    digest.update(sequence.to_be_bytes());
-    digest.update(content.as_bytes());
-    let digest = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("{sequence}:{digest}")
-}
-
-pub(super) async fn revise(
-    tx: &mut Transaction<'_, MySql>,
-    request: RevisionRequest,
-) -> Result<()> {
-    let RevisionRequest {
-        scope,
-        mode,
-        session: _,
-        actor,
-        namespace,
-        reference,
-        text,
-    } = request;
-    let layout = read_layout(tx, &scope, mode).await?;
-    let locations = layout.layout.resolve(&scope, mode, &actor)?;
-    ensure!(
-        locations.notes == namespace
-            && membership(tx, &scope, mode)
-                .await?
-                .parts
-                .iter()
-                .any(|part| part.id == actor && part.active),
-        "note owner or layout changed"
-    );
-    let sequence: i64 = reference
-        .split_once(':')
-        .context("invalid note reference")?
-        .0
-        .parse()
-        .context("invalid note sequence")?;
-    let row = sqlx::query("SELECT role, content_format, content FROM messages WHERE namespace = ? AND sequence = ? FOR UPDATE")
-        .bind(namespace.as_bytes()).bind(sequence).fetch_optional(Observed(tx)).await?
-        .context("current private note is unavailable")?;
-    let role = String::from_utf8(row.try_get("role")?)?;
-    ensure!(role == "note", "only personal notes can be revised");
-    let previous = decode_message(
-        role,
-        &row.try_get::<String, _>("content_format")?,
-        &row.try_get::<String, _>("content")?,
-    )?;
-    let previous = previous.plain_text().context("private note is not text")?;
-    ensure!(
-        reference == note_reference(&namespace, sequence, previous),
-        "private note has changed"
-    );
-    ensure!(text != previous, "note revision has no change");
-    let result = sqlx::query(
-        "UPDATE messages SET content_format = ?, content = ? WHERE namespace = ? AND sequence = ?",
-    )
-    .bind(TEXT_FORMAT)
-    .bind(text)
-    .bind(namespace.as_bytes())
-    .bind(sequence)
-    .execute(Observed(tx))
-    .await?;
-    ensure!(result.rows_affected() == 1, "private note was not revised");
-    Ok(())
 }
 
 // A compliant project layout always names the mode and owner explicitly.
 // Legacy generic namespaces keep their original notes-suffix guard.
-pub(super) fn private_owner(namespace: &str) -> Option<(&str, Mode, &str)> {
+pub(crate) fn private_owner(namespace: &str) -> Option<(&str, Mode, &str)> {
     ["/identity/", "/private/"].into_iter().find_map(|marker| {
         let (prefix, tail) = namespace.split_once(marker)?;
         let (scope, mode) = prefix.rsplit_once('/')?;
@@ -275,7 +186,7 @@ impl LayoutChange {
         .fetch_optional(Observed(tx))
         .await?;
         ensure!(candidate.is_none(), LayoutRefusal::PendingDream);
-        let members = membership(tx, &scope, mode).await?;
+        let members = membership(tx, &scope, mode, false).await?;
         let mut moves = BTreeMap::new();
         for actor in members
             .parts

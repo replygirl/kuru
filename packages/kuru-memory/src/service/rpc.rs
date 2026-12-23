@@ -540,6 +540,11 @@ pub enum ViewOperation {
     ReviseNote {
         request: crate::store::layout::RevisionRequest,
     },
+    NoteEdits {
+        namespace: String,
+        sequence: i64,
+        limit: usize,
+    },
     PutMany {
         values: Vec<(String, Value)>,
     },
@@ -606,6 +611,7 @@ impl ViewOperation {
             Self::ForgetNote { .. } => C::write(Receipt::Unit("view.forget_note")),
             Self::MoveActorLayout { .. } => C::write(Receipt::Unit("view.move_actor_layout")),
             Self::ReviseNote { .. } => C::write(Receipt::Unit("view.revise_note")),
+            Self::NoteEdits { .. } => C::READ,
             Self::PutMany { .. } => C::write(Receipt::Unit("view.put_many")),
             Self::PutManyConditional { .. } => C::write(Receipt::Unit("view.put_many_conditional")),
             Self::GetVersioned { .. } => C::READ,
@@ -736,6 +742,7 @@ pub enum ServiceValue {
     ContextSummaryCursor(Option<crate::ContextSummaryCursor>),
     ContextSummaryWindow(crate::ContextSummaryWindow),
     Notes(Vec<StoredNote>),
+    NoteEdits(crate::NoteEdits),
     StoredValue(Option<Value>),
     VersionedValue(Option<crate::VersionedValue>),
     StoredValues(Vec<(String, Option<Value>)>),
@@ -3491,6 +3498,11 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             store.revise_note(request).await?;
             ServiceValue::Unit
         }
+        ViewOperation::NoteEdits {
+            namespace,
+            sequence,
+            limit,
+        } => ServiceValue::NoteEdits(store.note_edits(&namespace, sequence, limit).await?),
         ViewOperation::PutMany { values } => {
             store.put_many(&values).await?;
             ServiceValue::Unit

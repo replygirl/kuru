@@ -5357,7 +5357,9 @@ async fn apply(
                 .await?;
         }
         Mutation::MoveActorLayout(change) => change.apply(&mut transaction).await?,
-        Mutation::ReviseNote(request) => layout::revise(&mut transaction, request).await?,
+        Mutation::ReviseNote(request) => {
+            Box::pin(layout::revise(&mut transaction, request)).await?
+        }
         Mutation::ForgetNote {
             namespace,
             sequence,
