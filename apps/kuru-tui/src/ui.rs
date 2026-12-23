@@ -4857,6 +4857,7 @@ mod tests {
                 session_id: view.session.clone(),
                 boundaries: vec![],
                 next: None,
+                cut: None,
             },
             DispatchOutcome::Session {
                 initial: Box::new(InitialViewData {
