@@ -86,8 +86,11 @@ An edit to a field, variant or initializer counts even if the declaration
 header is unchanged. A top-level function and an indented method can share
 a name. When an edit identifies a unique declaration in its group, the
 selector follows its callers. A top-level-only edit ignores receiver
-calls like `items.contains(x)`. Indented declarations may also have
-qualified callers. Ambiguous names can still stop an indirect trace.
+calls like `items.contains(x)`. When the only edit is to an identifiable
+method with an explicit `self` parameter, a bare call to a same-named
+free function in the package stays separate. Qualified paths such as
+`Reader::unpack(&reader)` remain candidates. Ambiguous names can still
+stop an indirect trace.
 
 A derived CLI parser can inspect a complete command tree without naming
 each subcommand. The selector follows a changed Rust type through named

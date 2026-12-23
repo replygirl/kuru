@@ -2127,6 +2127,10 @@ fn through_path() { crate::unpack(); }
 #[test]
 fn free_case() { through_path(); }
 #[test]
+fn bare_case() { unpack(); }
+#[test]
+fn qualified_case() { Reader::unpack(&reader); }
+#[test]
 fn method_case() { reader.unpack(); }
 #[test]
 fn edited_case() { check(3); }
@@ -2143,7 +2147,9 @@ fn other_case() { check(4); }
     let free = tree().await;
     assert_eq!(
         select(&before, &free, "ok", 0).await,
-        [format!("{full} -- -- edited_case free_case")]
+        [format!(
+            "{full} -- -- bare_case edited_case free_case qualified_case"
+        )]
     );
     assert_eq!(
         select_for(&before, &free, task, "ok", 0).await,
@@ -2151,13 +2157,26 @@ fn other_case() { check(4); }
     );
     repo.write(source, &mixed.replace("check(2)", "check(9)"));
     let method = tree().await;
-    let selected = select(&before, &method, "ok", 0).await;
-    assert_eq!(selected.len(), 1);
-    assert!(
-        selected[0].contains("edited_case") && selected[0].contains("method_case"),
-        "{selected:?}"
+    assert_eq!(
+        select(&before, &method, "ok", 0).await,
+        [format!(
+            "{full} -- -- edited_case free_case method_case qualified_case"
+        )]
     );
-    assert!(!selected[0].contains("other_case"));
+    // Simultaneous edits require both call paths, as does uncertainty
+    // about whether an indented declaration has a receiver.
+    let all = format!("{full} -- -- bare_case edited_case free_case method_case qualified_case");
+    repo.write(
+        source,
+        &mixed
+            .replace("check(1)", "check(7)")
+            .replace("check(2)", "check(9)"),
+    );
+    let both = tree().await;
+    assert_eq!(select(&before, &both, "ok", 0).await, [all.as_str()]);
+    repo.write(source, &mixed.replace("&self,", "value: usize,"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [all]);
 
     // A subprocess test drives a command by argv, without naming its
     // implementation. A different variant uses the same dispatcher.

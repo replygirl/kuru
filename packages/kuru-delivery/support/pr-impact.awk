@@ -1,7 +1,7 @@
 # Walk from edited Rust declarations to tests, qualifying symbols by
 # package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
-    name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0
+    name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0; wrapped = ""
 }
 function mark(symbol) {
     if (!(symbol in affected)) {
@@ -17,14 +17,14 @@ function mark_edit() {
     if (arm) mark(arm)
     mark(name)
 }
-function reference(id, receiver,    symbol) {
+function reference(id, form,    symbol) {
     symbol = owner SUBSEP id
-    edge(symbol, name, receiver)
-    if (arm) edge(symbol, arm, receiver)
+    edge(symbol, name, form)
+    if (arm) edge(symbol, arm, form)
 }
-function edge(symbol, caller, receiver) {
-    if (symbol != caller && !seen[symbol, caller, receiver]++)
-        callers[symbol] = callers[symbol] " " (receiver ? "." : "") caller
+function edge(symbol, caller, form) {
+    if (symbol != caller && !seen[symbol, caller, form]++)
+        callers[symbol] = callers[symbol] " " form caller
 }
 # A Rust match arm like FileCommand::ReadBack may be the only link
 # between a library call and a client that runs .args(["file", "read-back"]).
@@ -43,7 +43,7 @@ function command_scope(line,    width, token, words) {
         split(substr(line, RSTART, RLENGTH), words, /"/)
         token = words[2] "/" words[4]
         gsub(/-/, "", token)
-        reference("@" token, 0)
+        reference("@" token, "")
     }
 }
 # An integration test may only see the text displayed by the binary.
@@ -87,7 +87,7 @@ function callback(rest,    id) {
     id = substr(rest, 1, RLENGTH)
     sub(/^ *|^.*::/, "", id)
     sub(/[^A-Za-z0-9_].*/, "", id)
-    reference(id, 0)
+    reference(id, "")
 }
 # Derives can observe an entire struct or enum through a single reference
 # to its outer type. Follow types in named fields, including generic arguments.
@@ -108,11 +108,20 @@ function field_types(line,    id, child) {
             # Keep containment separate from ordinary calls. A function
             # reading an unrelated field does not inspect this type's tree.
             member[child] = 1
-            edge("~" child, "~" container, 0)
+            edge("~" child, "~" container, "")
         }
     }
 }
-function scan(line, edited,    id, token, rest, receiver) {
+# Only an explicit self parameter proves a method. A nested function or
+# a wrapped signature we cannot read keeps all possible callers.
+function check_receiver(symbol, args) {
+    if (args ~ /^ *(& *)?(mut +)?self *[,:)]/) method[symbol] = 1
+}
+function scan(line, edited,    id, token, rest, before, form) {
+    if (wrapped) {
+        check_receiver(wrapped, line)
+        wrapped = ""
+    }
     if (line ~ /^ *#\[(tokio::)?test(\(|\])/) {
         reset_scope()
         annotated = 1
@@ -128,9 +137,9 @@ function scan(line, edited,    id, token, rest, receiver) {
         data = 0
         if (!diff) {
             declarations[name]++
-            # A rustfmt top-level function cannot have a receiver. Nested
-            # functions stay conservative since the signature can wrap.
             if (indent == 0) standalone[name]++
+            else if (line ~ /[(] *$/) wrapped = name
+            else check_receiver(name, substr(line, index(line, "(") + 1))
             if (line ~ /^ *pub +/) exported[name] = 1
         }
         if (annotated) {
@@ -167,14 +176,17 @@ function scan(line, edited,    id, token, rest, receiver) {
         # (e.g. a binding named "open") are not evidence of a call.
         rest = line
         while (match(rest, /[A-Za-z_][A-Za-z0-9_]* *(\(|::<)|[A-Z][A-Za-z0-9_]*/)) {
-            receiver = RSTART > 1 && substr(rest, RSTART - 1, 1) == "."
+            # Keep qualified paths (Reader::unpack) ambiguous. A bare
+            # call cannot invoke a method requiring self.
+            before = RSTART > 1 ? substr(rest, RSTART - 1, 1) : ""
+            form = before == "." ? "." : before == ":" ? "" : "!"
             token = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
-            reference(token, receiver)
+            reference(token, form)
             if (rest ~ /^::(command|command_for_update|try_parse_from|parse_from) *[(]/)
-                edge("~" owner SUBSEP token, name, 0)
-            if (receiver && token ~ /^(map|filter_map|flat_map|map_err|filter|find|find_map|any|all|and_then|or_else|for_each|position|take_while|skip_while)$/)
+                edge("~" owner SUBSEP token, name, "")
+            if (form == "." && token ~ /^(map|filter_map|flat_map|map_err|filter|find|find_map|any|all|and_then|or_else|for_each|position|take_while|skip_while)$/)
                 callback(rest)
         }
     }
@@ -246,6 +258,8 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
         count = split(callers[symbol], refs, " ")
         for (j = 1; j <= count; ++j) {
             if (sub(/^[.]/, "", refs[j]) && standalone[symbol] && !possible_method[symbol]) continue
+            if (sub(/^!/, "", refs[j]) && standalone[symbol] && method[symbol] &&
+                possible_method[symbol] && !free_edit[symbol]) continue
             mark(refs[j])
         }
         if (workspace && exported[symbol]) {
