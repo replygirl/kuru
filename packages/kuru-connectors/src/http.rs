@@ -4,14 +4,36 @@ use serde_json::Value;
 
 use crate::{IO_TIMEOUT, MAX_BYTES};
 
+/// Allow a partially written frame to keep moving, including the last flush.
+pub(crate) async fn write_frame(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    mut bytes: &[u8],
+    idle: std::time::Duration,
+) -> Result<()> {
+    use tokio::{io::AsyncWriteExt, time::timeout};
+    while !bytes.is_empty() {
+        let written = timeout(idle, writer.write(bytes)).await??;
+        ensure!(written > 0, "closed protocol input");
+        bytes = &bytes[written..];
+    }
+    timeout(idle, writer.flush()).await??;
+    Ok(())
+}
+
 pub(crate) fn client() -> Result<Client> {
+    Ok(client_builder()?.build()?)
+}
+
+pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder> {
     let builder = Client::builder()
-        .timeout(IO_TIMEOUT)
+        // An initial response or another body frame restarts the silence
+        // window. Connection setup has no intermediate result to observe.
+        .read_timeout(IO_TIMEOUT)
         .connect_timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     #[cfg(feature = "test-support")]
     let builder = with_fixture_root(builder)?;
-    Ok(builder.build()?)
+    Ok(builder)
 }
 
 // Only owned test children may add a synthetic CA. This keeps the normal
@@ -96,7 +118,7 @@ pub(crate) fn rpc_result(value: Value, id: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{HttpFixture, Reply};
+    use crate::test_support::{HttpFixture, Reply, advance_gap};
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -154,6 +176,42 @@ mod tests {
                 .to_string()
                 .contains("limit")
         );
+    }
+
+    #[tokio::test]
+    async fn advancing_body_resets_silence_but_an_unfinished_read_expires() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let serve = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut [0; 1024]).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n")
+                .await
+                .unwrap();
+            socket
+        };
+        let request = client().unwrap().get(url).send();
+        let (mut socket, response) =
+            tokio::time::timeout(IO_TIMEOUT, async { tokio::join!(serve, request) })
+                .await
+                .expect("loopback request never reached the response body");
+        let mut response = response.unwrap();
+        let started = tokio::time::Instant::now();
+        for byte in b"ab" {
+            let read = response.chunk();
+            tokio::pin!(read);
+            assert!(futures::poll!(read.as_mut()).is_pending());
+            advance_gap(IO_TIMEOUT * 3 / 4).await;
+            socket.write_all(&[*byte]).await.unwrap();
+            assert_eq!(read.await.unwrap().unwrap().as_ref(), &[*byte]);
+        }
+        assert!(started.elapsed() > IO_TIMEOUT);
+        let stalled = response.chunk();
+        tokio::pin!(stalled);
+        assert!(futures::poll!(stalled.as_mut()).is_pending());
+        advance_gap(IO_TIMEOUT + std::time::Duration::from_secs(1)).await;
+        assert!(stalled.await.unwrap_err().is_timeout());
     }
 
     #[tokio::test]

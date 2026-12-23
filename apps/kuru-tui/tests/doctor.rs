@@ -6,6 +6,17 @@ use kuru_delivery::command::BlockingCommand as Command;
 use kuru_memory::MemoryStore;
 use serde_json::Value;
 
+#[cfg(feature = "test-support")]
+#[path = "support/notice_https.rs"]
+#[allow(
+    dead_code,
+    reason = "the terminal suite exercises the held-response signals"
+)]
+mod notice_https;
+#[cfg(feature = "test-support")]
+#[path = "support/online_doctor.rs"]
+mod online_doctor;
+
 fn launch(project: &Path, data: &Path, config: &Path, args: &[&str]) -> Result<Output> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
     command

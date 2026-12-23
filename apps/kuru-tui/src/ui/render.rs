@@ -13,7 +13,7 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{Picker, View, editor_layout, scene, theme};
+use super::{Picker, View, editor_layout, scene, theme, transcript::Origin};
 use theme::{Role, Theme};
 
 const INK: Role = Role::Background;
@@ -792,16 +792,25 @@ fn visit_item_rows_with_source_at(
             &mut **visit.borrow_mut(),
         )
     };
-    let color = match speaker.as_str() {
-        "user" => BLUE,
-        "system" | "help" => AMBER,
-        "error" => ROSE,
-        _ => identity_color(speaker),
+    let origin = view.transcript.items[index].origin;
+    let (label, color) = match origin {
+        Origin::Person => ("you", BLUE),
+        Origin::Notice if matches!(speaker.as_str(), "system" | "help") => {
+            (speaker.as_str(), AMBER)
+        }
+        Origin::Notice if speaker == "error" => (speaker.as_str(), ROSE),
+        _ => (speaker.as_str(), identity_color(speaker)),
     };
-    let label = if speaker == "user" { "you" } else { speaker };
     if resume.is_none() {
         emit(Line::from(vec![
-            Span::styled("● ", style(theme, color)),
+            Span::styled(
+                if origin == Origin::Reply {
+                    "◆ "
+                } else {
+                    "● "
+                },
+                style(theme, color),
+            ),
             Span::styled(label, bold(theme, color)),
         ]));
     }
@@ -918,15 +927,15 @@ fn visit_item_rows_with_source_at(
     if index + 1 == view.transcript.len()
         && (!view.tool_cards.is_empty() || view.tool_cards_omitted > 0)
     {
-        let omitted = if view.tool_cards_omitted > 0 {
-            format!(" · {} older details unavailable", view.tool_cards_omitted)
+        let hint = if view.tool_cards_omitted > 0 {
+            format!(
+                "F6 select · F7 toggle · F8 stop read · {} older details unavailable",
+                view.tool_cards_omitted
+            )
         } else {
-            String::new()
+            "Tool cards · F6 select · F7 expand/collapse · F8 stop read".into()
         };
-        emit(Line::from(Span::styled(
-            format!("Tool cards · F6 select · F7 expand/collapse{omitted}"),
-            style(theme, MUTED),
-        )));
+        emit(Line::from(Span::styled(hint, style(theme, MUTED))));
     }
 }
 
@@ -1166,6 +1175,8 @@ fn draw_card_lines(
         ToolCardState::Settled(ToolOutcome::Error) => ("Failed", ROSE),
         ToolCardState::Settled(ToolOutcome::Denied) => ("Denied", AMBER),
         ToolCardState::Settled(ToolOutcome::Cancelled) => ("Cancelled", AMBER),
+        ToolCardState::Settled(ToolOutcome::NotStarted) => ("Not started", AMBER),
+        ToolCardState::Settled(ToolOutcome::Unknown) => ("Outcome unknown", AMBER),
         ToolCardState::Interrupted => ("Interrupted · exact outcome unavailable", AMBER),
     };
     let selected = view.selected_tool_card.as_deref() == Some(card.card.id.as_str());
@@ -1206,10 +1217,12 @@ fn draw_card_lines(
         card_detail(
             theme,
             lines,
-            if card.card.state == ToolCardState::Pending {
-                "Settled result not available yet"
-            } else {
-                "No settled output available; no outcome is inferred from a partial preview"
+            match card.card.state {
+                ToolCardState::Pending => "Settled result not available yet",
+                ToolCardState::Settled(ToolOutcome::Unknown) => {
+                    "Outcome unknown · Check effects before retrying"
+                }
+                _ => "No settled output available · Preview may be incomplete",
             },
             2,
             MUTED,
@@ -1575,6 +1588,17 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     let theme = &view.theme;
+    if view.naming_fork.is_some() {
+        let hint = if width >= 58 {
+            "Fork name · ↵ create · leave blank for default · Esc cancel"
+        } else {
+            "Fork name · ↵ create · Esc cancel"
+        };
+        return vec![Line::from(Span::styled(
+            clipped(hint, usize::from(width)),
+            style(theme, MINT),
+        ))];
+    }
     let identity = scene::identity(&view.mode);
     let chip = |symbol: &str, value: String, key: &str, color: Role| {
         vec![
@@ -2176,16 +2200,13 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Some(Picker::Modes) => ("Modes", LILAC),
         Some(Picker::SessionBoundaries) => (
             if view.session_boundaries_next.is_some() {
-                "Settled boundaries · Enter fork · PageDown older"
+                "Settled boundaries · ↵ name fork · PageDown older"
             } else {
-                "Settled boundaries · Enter fork"
+                "Settled boundaries · ↵ name fork"
             },
             MINT,
         ),
-        Some(Picker::Sessions) => (
-            "Sessions · Enter resume · Del remove · Ctrl+R restore · Ctrl+L rename · Ctrl+F fork",
-            MINT,
-        ),
+        Some(Picker::Sessions) => ("Sessions · ↵ resume · Ctrl+F fork", MINT),
         None => unreachable!("picker rendering requires an active picker"),
     };
     let block = panel(theme, format!(" {title} "), color)
@@ -2235,8 +2256,16 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 Some(Picker::Sessions) => label.starts_with(&view.session),
                 None => false,
             };
+            let compact;
             let value = if modes {
                 scene::identity(label).title
+            } else if view.picker == Some(Picker::Sessions)
+                && columns[0].width < 70
+                && let Some((id, rest)) = label.split_once(" · ")
+            {
+                // Keep the full ID in options for filtering and selection.
+                compact = format!("{id:.8} · {rest}");
+                &compact
             } else {
                 label
             };
@@ -2323,7 +2352,13 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             );
         }
     }
-    let guide = if rows[2].width >= 54 {
+    let guide = if view.picker == Some(Picker::Sessions) {
+        if rows[2].width >= 53 {
+            " Del remove · Ctrl+R restore · Ctrl+L rename · Esc back"
+        } else {
+            " Del remove · ^R restore\n ^L rename · Esc back"
+        }
+    } else if rows[2].width >= 54 {
         " ↑↓ move · Enter selects · Esc back · saved for project"
     } else {
         " Enter selects · Esc back"

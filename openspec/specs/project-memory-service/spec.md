@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the per-project private memory service that owns writable Dolt lifetime, validates compatible local attachments, retains checked authority through attached work and bounded idle reuse, and exposes exact candidate recovery while granting conversation-driving authority only through validated session claims.
+Define the per-project private memory service that owns writable Dolt lifetime, validates compatible local attachments, retains checked authority through accepted work and engine reap, and exposes exact candidate recovery while granting conversation-driving authority only through validated session claims.
 
 ## Requirements
 
@@ -36,32 +36,31 @@ The service SHALL expose only private local IPC and SHALL require a bounded, ver
 
 ### Requirement: Idle shutdown and safe recovery
 
-After the final attachment has released and every accepted operation has settled,
-the service SHALL retain its checked owner, listener and engine for
-`memory.service_idle_timeout_secs` seconds, default 30, bounded from 0 through
-300. Zero SHALL select immediate retirement. The idle deadline MUST use one
-monotonic absolute interval starting after the final attachment task joins and
-MUST NOT restart on lock rechecks. A newly accepted attachment SHALL prevent idle
-retirement, and its later final detach SHALL begin a fresh interval. A newly
-started service first waits, within the startup budget, for its starter.
-Explicit maintenance MAY ask an owner with no other attachment to retire while
-retaining the starter election gate, without waiting for idle expiry. Shutdown
-SHALL stop accepting and retire its endpoint, close pools, await its owned
-supervisor and Dolt reap, and release leases in that order. A client arriving
-during shutdown SHALL either attach to the still-live generation or wait for
-complete owned shutdown and start or attach to a successor within its startup
-budget; meeting a retiring owner SHALL NOT by itself produce an error. Following
-crash, a successor SHALL use the existing lifecycle locks and uncertain-operation
-reconciliation before further mutation and SHALL never infer authority to kill a
-process from a stale PID or occupied port.
+After startup handoff, the service SHALL begin shutdown as soon as the last attachment has released and every accepted operation has settled, with no idle window. Shutdown SHALL stop accepting and retire its endpoint, close pools, await its owned supervisor and Dolt reap, and release leases in that order.
+
+#### Scenario: Awaiting the starter
+- **WHEN** another client attaches and detaches before the client that started the service
+- **THEN** the service remains available for its starter within the startup budget and retires once empty after that budget if the starter never arrives.
+
+#### Scenario: Explicit maintenance
+- **WHEN** explicit maintenance retains the starter election gate
+- **THEN** it may ask an owner with no other attachment to retire.
 
 #### Scenario: Sequential completed commands
-- **WHEN** separate standalone commands complete and detach, then the next command attaches before idle expiry
-- **THEN** they reuse the same checked service generation and owned Dolt engine; after the final interval expires endpoint retirement and engine reap precede lease release.
+- **WHEN** a client arrives as the previous command finishes
+- **THEN** it may attach to the still-live generation or wait for complete owned shutdown and start or attach to a successor within its startup budget. Meeting a retiring owner alone MUST NOT produce an error.
 
 #### Scenario: Active client crosses idle interval
-- **WHEN** a checked client remains attached beyond the configured idle duration
-- **THEN** the owner stays available and no empty-interval deadline terminates its accepted work.
+- **WHEN** a checked client remains attached beyond the legacy configured idle duration
+- **THEN** the owner stays available and no idle deadline terminates its accepted work.
+
+#### Scenario: Accepted work outlives its client
+- **WHEN** the last client leaves with an accepted request pending
+- **THEN** the owner and engine stay available through settlement and start shutdown immediately afterwards.
+
+#### Scenario: Recovery after a crash
+- **WHEN** a successor recovers after a crash
+- **THEN** it SHALL use the existing lifecycle locks and uncertain-operation reconciliation before further mutation and SHALL never infer authority to kill a process from a stale PID or occupied port.
 
 #### Scenario: Abandoned client
 - **WHEN** a client crashes without explicit detach while another remains attached
@@ -271,3 +270,30 @@ The authenticated project memory service SHALL serve one typed backup request th
 
 - **WHEN** the dedicated backup connection reaches EOF during accepted work
 - **THEN** the owner settles or retains its exact native operation and stage without deleting history, retiring a peer or publishing from cancelled authority
+
+### Requirement: Consistent session reads and advancing history operations
+
+The private service SHALL admit bounded catalog and transcript reads on the owning immutable read handle and refuse foreign or expired handles. History operations MUST detect silence without a fixed total while verified predecessor reads advance. A progress report MUST NOT be accepted as a completed result, durable receipt or grant of authority.
+
+#### Scenario: Progress beyond the usual operation silence interval
+- **WHEN** a public history operation completes successive predecessor reads across that interval
+- **THEN** the attached client receives the checked result, and losing the owner or ceasing progress cannot masquerade as a successful result
+
+### Requirement: Clients declare their own protocol
+
+A memory client MUST declare the protocol it implements independently of the discovered endpoint. Both peers MUST reject incompatible protocol generations before any service operation or driver claim. The first generation with this rule SHALL be distinct from all clients that echoed the endpoint version. All existing project, generation, schema and authentication checks remain required.
+
+#### Scenario: A compatible major advertises a later minor
+
+- **WHEN** the client opens a newer same-major endpoint
+- **THEN** the hello carries the client's own minor so the owner can refuse it before dispatch
+
+#### Scenario: Earlier echoing client
+
+- **WHEN** a client built with the original echoing handshake discovers a new owner
+- **THEN** the advertised major fails that client's existing compatibility check before it sends a hello
+
+#### Scenario: Older owner stays live
+
+- **WHEN** the current client discovers an owner of the previous major
+- **THEN** it reports incompatibility without treating the endpoint as abandoned or attempting a takeover

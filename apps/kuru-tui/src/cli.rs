@@ -61,6 +61,7 @@ use crate::{
 pub use crate::headless::OutputFormat;
 
 mod help;
+mod legacy;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -166,15 +167,18 @@ pub enum Command {
         #[arg(long, conflicts_with = "device")]
         no_browser: bool,
     },
-    /// Clear Kuru's saved ChatGPT sign-in on this machine.
+    /// Request revocation of Kuru's ChatGPT grant and sign out locally.
     Logout,
     /// Show authentication status without displaying tokens.
     Auth,
-    /// Inspect local configuration, trust, authentication, memory, and bundled engine status.
+    /// Inspect local configuration, trust, authentication, memory and engine status, optionally online.
     Doctor {
         /// Emit the fixed diagnostic report as JSON.
         #[arg(long)]
         json: bool,
+        /// Also check the selected model catalog and host update without refreshing credentials.
+        #[arg(long)]
+        online: bool,
     },
     /// Check the fixed ChatGPT subscription route without opening workspace tools or memory.
     Canary {
@@ -502,9 +506,9 @@ pub enum SessionCommand {
         /// Set a new unique session ID instead of generating one.
         #[arg(long)]
         child_id: Option<String>,
-        /// Display label for the new session.
-        #[arg(long, default_value = "Fork")]
-        label: String,
+        /// Name the new session. Defaults to a label identifying the source.
+        #[arg(long)]
+        label: Option<String>,
     },
     /// Export one session's public transcript without private memory.
     Export {
@@ -593,7 +597,7 @@ pub fn canary_exit_code(error: &anyhow::Error) -> Option<i32> {
 pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::doctor::DoctorExit>()
-        .map(|exit| exit.0)
+        .map(|exit| i32::from(*exit))
 }
 
 /// Retention controls referenced by the first-run memory disclosure.
@@ -610,11 +614,14 @@ Memory and chat do not expire automatically.
 pub enum MemoryCommand {
     /// List bounded project scopes in the legacy SQLite source without opening Dolt.
     Inventory,
-    /// Import one inventoried source scope into this canonical project.
+    /// Import this legacy project, a moved scope, or all projects under their original identities.
     Import {
         /// Source scope from `kuru memory inventory`. Omit for an exact match.
         #[arg(long)]
         source_scope: Option<String>,
+        /// Import every eligible scope separately using user-level memory settings.
+        #[arg(long, conflicts_with = "source_scope")]
+        all_projects: bool,
     },
     /// Show the active project, engine version and revision.
     Status,
@@ -1048,8 +1055,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(command @ (Command::Completions { .. } | Command::Man)) = &cli.command {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
     }
-    if let Some(Command::Doctor { json }) = &cli.command {
-        return crate::doctor::run_from_cli(&cli, *json).await;
+    if let Some(Command::Doctor { json, online }) = &cli.command {
+        let signal = online.then(|| {
+            invocation_signal
+                .take()
+                .unwrap_or_else(|| Box::pin(ctrl_c_cancellation()))
+        });
+        return crate::doctor::run_from_cli(&cli, *json, signal).await;
     }
     if let Some(Command::Update {
         version,
@@ -1084,24 +1096,24 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             command: MemoryCommand::Inventory,
         })
     ) {
-        let inventory = match MemoryStore::legacy_inventory(&data) {
-            Ok(inventory) => inventory,
-            Err(error) => {
-                if let Some(refusal) = error.downcast_ref::<kuru_memory::LegacyInventoryRefusal>() {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "refusal": refusal,
-                        }))?
-                    );
-                }
-                return Err(error.context(
-                    "legacy inventory could not be verified; preserve the source and inspect it",
-                ));
-            }
-        };
+        let inventory = legacy::inventory(data).await?;
         println!("{}", serde_json::to_string_pretty(&inventory)?);
         return Ok(());
+    }
+
+    // No individual workspace controls maintenance of the whole legacy source.
+    if matches!(
+        cli.command,
+        Some(Command::Memory {
+            command: MemoryCommand::Import {
+                all_projects: true,
+                ..
+            },
+        })
+    ) {
+        let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
+        let config = ConfigSnapshot::user_memory(user.as_deref(), &cwd, managed.as_deref())?;
+        return legacy::import_all(&exclusion, config, &mut invocation_signal).await;
     }
 
     // Login and logout are fixed ChatGPT account operations. In particular,
@@ -1345,7 +1357,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let scope = kuru_runtime::project_scope(&cwd)?;
     let memory_config = snapshot.memory_config().clone();
     if let Some(Command::Memory {
-        command: MemoryCommand::Import { source_scope },
+        command:
+            MemoryCommand::Import {
+                source_scope,
+                all_projects: false,
+            },
     }) = &cli.command
     {
         let retained_data = Directory::open(&data, Privacy::OwnerOnly, NameRetention::Movable)
@@ -1664,13 +1680,14 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let child_id = child_id
                             .clone()
                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        let label = label.clone().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| kuru_runtime::SessionSummary::default_fork_label(&source));
                         memory
                             .fork_session(
                                 &source.session_id,
                                 source.lifecycle_generation,
                                 node,
                                 &child_id,
-                                label,
+                                &label,
                             )
                             .await?
                     }

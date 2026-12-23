@@ -41,7 +41,9 @@ use kuru_memory::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::{Notify, OnceCell, Semaphore, broadcast, oneshot, watch};
+#[cfg(test)]
+use tokio::sync::Notify;
+use tokio::sync::{OnceCell, Semaphore, broadcast, oneshot, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
@@ -52,7 +54,8 @@ use crate::{
     context_compaction::CompactionNotices,
     event::{Event, HookObservation, ToolObservation, ToolOutcome, TurnLimitReason},
     progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
-    tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards},
+    tool_batches::ToolBatches,
+    tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
     topology_state::{self, MembershipRecord, ReportInventory},
 };
 
@@ -140,6 +143,31 @@ pub struct SessionSummary {
     pub live_presence_known: bool,
 }
 
+impl SessionSummary {
+    /// Normalize only the listing projection. Export and lifecycle operations
+    /// retain the original catalog text.
+    fn display_label(label: &str) -> String {
+        let line = label
+            .split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.is_empty() {
+            "Untitled".into()
+        } else {
+            line
+        }
+    }
+
+    pub fn default_fork_label(source: &SessionCatalogRecord) -> String {
+        let label: String = Self::display_label(&source.label)
+            .chars()
+            .take(48)
+            .collect();
+        format!("Fork of {label} · {}", source.session_id)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnOutput {
     pub session: String,
@@ -192,24 +220,28 @@ struct TurnReviewChannels<'a> {
 #[derive(Clone, Default)]
 /// A cloneable signal used to settle one foreground operation explicitly.
 pub struct CancellationToken {
-    inner: Arc<CancellationState>,
-}
-
-#[derive(Default)]
-struct CancellationState {
-    cancelled: AtomicBool,
-    changed: Notify,
+    inner: ParallelReadCancellation,
 }
 
 #[derive(Debug)]
 struct TurnCancelled;
 
-struct CognitiveSettlement {
-    card: Option<ToolCardBinding>,
-    admitted: std::time::Instant,
-    observe: bool,
-    speaking: bool,
+#[derive(Debug)]
+enum ToolStop {
+    NotStarted,
+    Unknown,
 }
+
+impl std::fmt::Display for ToolStop {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::NotStarted => "tool call not started before turn interruption",
+            Self::Unknown => "tool outcome unknown after dispatch, check effects before retrying",
+        })
+    }
+}
+
+impl std::error::Error for ToolStop {}
 
 struct PreparedToolCall {
     position: usize,
@@ -268,14 +300,12 @@ impl CancellationToken {
 
     /// Signal cancellation to every clone.
     pub fn cancel(&self) {
-        if !self.inner.cancelled.swap(true, Ordering::AcqRel) {
-            self.inner.changed.notify_waiters();
-        }
+        self.inner.cancel();
     }
 
     /// Report whether cancellation has been signalled.
     pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::Acquire)
+        self.inner.is_cancelled()
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -286,14 +316,7 @@ impl CancellationToken {
     }
 
     pub(crate) async fn cancelled(&self) {
-        loop {
-            let changed = self.inner.changed.notified();
-            tokio::pin!(changed);
-            if self.is_cancelled() {
-                return;
-            }
-            changed.await;
-        }
+        self.inner.cancelled().await;
     }
 
     pub(crate) async fn wait<T>(&self, future: impl Future<Output = Result<T>>) -> Result<T> {
@@ -574,6 +597,8 @@ pub struct Harness {
     events: broadcast::Sender<Event>,
     compaction_notices: CompactionNotices,
     tool_cards: ToolCards,
+    tool_batches: ToolBatches,
+    tool_read_control: ToolReadControl,
     progress: watch::Sender<Option<FacingProgress>>,
     context: watch::Sender<ContextSnapshot>,
     context_epoch: Arc<AtomicU64>,
@@ -1054,6 +1079,8 @@ impl Harness {
             events,
             compaction_notices: CompactionNotices::default(),
             tool_cards: ToolCards::new(),
+            tool_batches: ToolBatches::default(),
+            tool_read_control: ToolReadControl::default(),
             progress,
             context,
             context_epoch: Arc::new(AtomicU64::new(0)),
@@ -1107,6 +1134,19 @@ impl Harness {
 
     pub fn tool_card_feed(&self) -> ToolCardFeed {
         self.tool_cards.feed()
+    }
+
+    pub fn tool_read_control(&self) -> ToolReadControl {
+        self.tool_read_control.clone()
+    }
+
+    /// Settlements from the most recent controlled turn, including failed
+    /// operations without a TurnOutput. This is independent of live feed lag.
+    pub fn settled_tools(&self) -> impl Iterator<Item = (&str, &ToolObservation)> {
+        self.trace.iter().filter_map(|event| match event {
+            Event::ToolSettled { actor, observation } => Some((actor.as_str(), observation)),
+            _ => None,
+        })
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -1674,6 +1714,13 @@ impl Harness {
             .await?
             .context("session is absent from this project")?;
         let child = Uuid::new_v4().to_string();
+        let default;
+        let label = if label.trim().is_empty() {
+            default = SessionSummary::default_fork_label(&source);
+            &default
+        } else {
+            label
+        };
         self.memory
             .fork_session(
                 source_session_id,
@@ -2105,6 +2152,7 @@ impl Harness {
         if !already_marked {
             journal.push(TurnTransition::Interrupted)?;
         }
+        self.close_tool_batches(&id).await?;
         let marker = Message::text(INTERRUPTION_ROLE, INTERRUPTION_TEXT);
         let messages = if already_marked { vec![] } else { vec![marker] };
         journal.interruption_marker = true;
@@ -2132,6 +2180,45 @@ impl Harness {
             )
             .await?;
         Ok(None)
+    }
+
+    async fn close_tool_batches(&mut self, turn_id: &str) -> Result<()> {
+        for actor in self.tool_batches.actors() {
+            let Some((invocation, pending, admitted)) = self
+                .tool_batches
+                .recover(&self.memory, &actor, &self.session.id)
+                .await?
+            else {
+                continue;
+            };
+            for (index, pending) in pending.into_iter().enumerate() {
+                let (card, error) = if index >= admitted {
+                    // Metadata only. This proposal never passed admission, so
+                    // neither arguments nor an invented start event are shown.
+                    let card =
+                        self.admit_tool_card(&actor, &invocation, turn_id, &pending.call, true);
+                    (card, anyhow::Error::new(ToolStop::NotStarted))
+                } else if pending
+                    .effect
+                    .is_some_and(|effect| effect.load(Ordering::Acquire))
+                {
+                    (pending.card, anyhow::Error::new(ToolStop::Unknown))
+                } else {
+                    (pending.card, anyhow::Error::new(TurnCancelled))
+                };
+                let (_, settled) = self.record_tool(
+                    &actor,
+                    &pending.call,
+                    &Err(error),
+                    std::time::Instant::now(),
+                    true,
+                    card.as_ref(),
+                );
+                self.emit_event(settled);
+            }
+            self.tool_batches.flush(&self.memory, &actor).await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn emit_event(&mut self, event: Event) {
@@ -2213,7 +2300,7 @@ impl Harness {
                 Err(anyhow::anyhow!("tool is not offered in this phase")),
             ));
         }
-        if !hook_host.configured(HookEvent::PreTool) {
+        if !hook_host.configured_for_tool(HookEvent::PreTool, &call.name) {
             return Ok(ToolHookAdmission::Dispatch(call));
         }
         let call_id = call.id.clone();
@@ -2447,86 +2534,77 @@ impl Harness {
         turn_id: &str,
         wave: Vec<PreparedToolCall>,
         cancellation: &CancellationToken,
-    ) -> Result<Vec<(ToolCall, Result<String>)>> {
+    ) -> Result<Vec<Message>> {
         let result_count = wave.len();
         let mut results = std::iter::repeat_with(|| None)
             .take(result_count)
             .collect::<Vec<_>>();
         let mut running = FuturesUnordered::new();
-        let wave_cancellation = ParallelReadCancellation::default();
         for prepared in wave {
             let card = self.admit_tool_card(actor, invocation_id, turn_id, &prepared.call, false);
+            let read_cancellation = cancellation.inner.for_read();
+            let active = card.as_ref().map(|card| {
+                self.tool_read_control
+                    .register(&card.id, read_cancellation.clone())
+            });
             self.emit_event(Event::ToolStarted {
                 actor: actor.into(),
                 call_id: prepared.call.id.clone(),
                 name: prepared.call.name.clone(),
             });
             let tools = self.tools.clone();
-            let hook_host = tools.hook_host();
-            let hook_actor = actor.to_owned();
-            let hook_invocation = invocation_id.to_owned();
-            let hook_turn = turn_id.to_owned();
-            let hook_budget = budget.clone();
-            let read_cancellation = wave_cancellation.clone();
             running.push(async move {
                 let outcome = prepared.read.execute(tools, read_cancellation).await;
-                let hooks = run_post_tool_hooks(
-                    hook_host,
-                    hook_budget,
-                    hook_actor,
-                    hook_invocation,
-                    Some(hook_turn),
-                    prepared.call.clone(),
-                    &outcome.result,
-                )
-                .await;
+                drop(active);
                 (
                     prepared.position,
                     prepared.call,
                     prepared.admitted,
                     outcome.result,
-                    hooks,
                     card,
                 )
             });
         }
 
-        let mut cancelled = false;
-        while !running.is_empty() {
-            let settled = if cancelled {
-                running.next().await
-            } else {
-                tokio::select! {
-                    biased;
-                    () = cancellation.cancelled() => {
-                        cancelled = true;
-                        wave_cancellation.cancel();
-                        None
-                    }
-                    settled = running.next() => settled,
+        let mut receipt_write = Ok(());
+        let mut annotating = FuturesUnordered::new();
+        while !running.is_empty() || !annotating.is_empty() {
+            let (position, call, admitted, result, card) = tokio::select! {
+                Some(read) = running.next(), if !running.is_empty() => read,
+                Some((position, annotated, settled)) = annotating.next(), if !annotating.is_empty() => {
+                    self.emit_event(settled);
+                    results[position] = Some(annotated);
+                    continue;
                 }
             };
-            let Some((position, call, admitted, result, hooks, card)) = settled else {
-                continue;
-            };
-            if cancelled {
-                let cancelled_result: Result<String> = Err(TurnCancelled.into());
-                self.observe_tool(
-                    actor,
-                    &call,
-                    &cancelled_result,
-                    admitted,
-                    false,
-                    card.as_ref(),
-                );
-            } else {
-                self.observe_tool(actor, &call, &result, admitted, false, card.as_ref());
+            // Capture the worker's actual outcome now, but keep the existing
+            // activity event at the end of that member's post-hook chain.
+            let (receipt, settled) =
+                self.record_tool(actor, &call, &result, admitted, false, card.as_ref());
+            let host = self.tools.hook_host();
+            annotating.push(async move {
+                let hooks = run_post_tool_hooks(
+                    host,
+                    budget.clone(),
+                    actor.into(),
+                    invocation_id.into(),
+                    Some(turn_id.into()),
+                    call.clone(),
+                    &result,
+                )
+                .await;
+                (position, (call, receipt, hooks), settled)
+            });
+            // A lost memory reply must not drop a sibling's worker. Retain
+            // every returned result and reconcile before any further write.
+            if receipt_write.is_ok() {
+                receipt_write = self.tool_batches.flush(&self.memory, actor).await;
             }
-            results[position] = Some((call, result, hooks));
         }
+        receipt_write?;
         let mut ordered = Vec::with_capacity(result_count);
         for result in results {
-            let (call, outcome, hooks) =
+            let (call, receipt, hooks) =
                 result.context("parallel tool wave lost a settled call")?;
             self.finish_post_tool_hooks(
                 &self.memory.clone(),
@@ -2537,11 +2615,9 @@ impl Harness {
                 hooks,
             )
             .await?;
-            ordered.push((call, outcome));
+            ordered.push(receipt);
         }
-        if cancelled || cancellation.is_cancelled() {
-            return Err(TurnCancelled.into());
-        }
+        cancellation.check()?;
         Ok(ordered)
     }
 
@@ -2553,7 +2629,7 @@ impl Harness {
         call: &ToolCall,
         metadata_only: bool,
     ) -> Option<ToolCardBinding> {
-        self.tool_cards.admit(
+        let card = self.tool_cards.admit(
             &kuru_connectors::ToolInvocationContext {
                 session_id: self.session.id.clone(),
                 turn_id: turn_id.into(),
@@ -2563,7 +2639,9 @@ impl Harness {
             },
             call,
             metadata_only || is_cognitive(&call.name),
-        )
+        );
+        self.tool_batches.admit(actor, call, card.clone());
+        card
     }
 
     /// Model a missing transient observation in the existing caller-drop
@@ -2581,7 +2659,7 @@ impl Harness {
             .map(|binding| binding.id)
     }
 
-    fn observe_tool(
+    fn record_tool(
         &mut self,
         actor: &str,
         call: &ToolCall,
@@ -2589,7 +2667,7 @@ impl Harness {
         admitted: std::time::Instant,
         project_receipt: bool,
         card: Option<&ToolCardBinding>,
-    ) {
+    ) -> (Message, Event) {
         let (outcome, receipt) = match result {
             Ok(output)
                 if call.name == "shell"
@@ -2607,19 +2685,39 @@ impl Harness {
                 ToolOutcome::Ok,
                 Some(projected_tool_receipt(result, project_receipt)),
             ),
-            Err(error) if turn_was_cancelled(error) => (ToolOutcome::Cancelled, None),
+            Err(error) if error.is::<ToolStop>() => (
+                match error.downcast_ref::<ToolStop>().expect("typed tool stop") {
+                    ToolStop::NotStarted => ToolOutcome::NotStarted,
+                    ToolStop::Unknown => ToolOutcome::Unknown,
+                },
+                None,
+            ),
+            Err(error)
+                if turn_was_cancelled(error)
+                    || error.is::<kuru_connectors::ParallelReadCancelled>() =>
+            {
+                (ToolOutcome::Cancelled, None)
+            }
             Err(error) if is_permission_denied(error) => (ToolOutcome::Denied, None),
             Err(_) => (
                 ToolOutcome::Error,
                 Some(projected_tool_receipt(result, project_receipt)),
             ),
         };
+        let message = Message::tool_result(
+            &call.id,
+            receipt
+                .clone()
+                .unwrap_or_else(|| projected_tool_receipt(result, project_receipt)),
+            result.is_err(),
+        );
+        self.tool_batches.record(actor, card, message.clone());
         self.tool_cards.settle(
             card,
             outcome,
             receipt.as_ref().and_then(Value::as_str).map(str::to_owned),
         );
-        self.emit_event(Event::ToolSettled {
+        let settled = Event::ToolSettled {
             actor: actor.into(),
             observation: ToolObservation::from_projected_receipt(
                 &call.id,
@@ -2629,7 +2727,8 @@ impl Harness {
                 receipt,
                 admitted.elapsed(),
             ),
-        });
+        };
+        (message, settled)
     }
 
     #[cfg(test)]
@@ -3177,7 +3276,7 @@ impl Harness {
     /// dream requires its exact candidate outcome; live values cannot prove a
     /// promotion because a sibling may have written the same values later.
     pub async fn reconcile(&mut self) -> Result<()> {
-        self.reconcile_with_refresh(true).await
+        self.reconcile_with_refresh(true).await.map(|_| ())
     }
 
     /// Explicitly reclaim the same session after owner loss. No provider/tool
@@ -3433,7 +3532,9 @@ impl Harness {
 
     /// Turn admission checks immutable completed output before loading a new
     /// shared topology; ordinary commands consume any deferred refresh here.
-    async fn reconcile_with_refresh(&mut self, refresh: bool) -> Result<()> {
+    /// Return only the store's exact pending write proof. Matching live
+    /// values may allow a topology refresh, but cannot prove who wrote them.
+    async fn reconcile_with_refresh(&mut self, refresh: bool) -> Result<Option<bool>> {
         if let Some(pending) = &self.pending_selection {
             let target = pending.session.id.clone();
             match self.driver.reconcile_selection().await {
@@ -3524,7 +3625,7 @@ impl Harness {
                     self.drive_dream_promotion(false, &CancellationToken::new())
                         .await?;
                     self.publish_recovered_dream(&report).await?;
-                    return Ok(());
+                    return Ok(None);
                 }
                 CandidatePromotionStatus::Reconciling { .. } => {
                     bail!("dream reconciliation must settle before abandonment")
@@ -3533,12 +3634,12 @@ impl Harness {
                     self.drive_dream_promotion(false, &CancellationToken::new())
                         .await?;
                     self.publish_recovered_dream(&report).await?;
-                    return Ok(());
+                    return Ok(None);
                 }
                 CandidatePromotionStatus::Confirmed(revision) => {
                     ensure!(revision == target, "dream promoted a different revision");
                     self.publish_recovered_dream(&report).await?;
-                    return Ok(());
+                    return Ok(None);
                 }
                 CandidatePromotionStatus::OpenUnchanged if !abandonment => {
                     return Err(CandidateResolutionRequired(
@@ -3599,7 +3700,7 @@ impl Harness {
                     );
                     ensure!(revision == target, "dream promoted a different revision");
                     self.publish_recovered_dream(&report).await?;
-                    return Ok(());
+                    return Ok(None);
                 }
                 CandidateTransitionResolution::Abandoned => {
                     self.pending_candidate = None;
@@ -3607,7 +3708,7 @@ impl Harness {
                         PendingCandidateResolution::AutomaticCleanup;
                     self.pending_publication = None;
                     if abandonment {
-                        return Ok(());
+                        return Ok(None);
                     }
                     bail!("dream candidate was resolved without promotion")
                 }
@@ -3782,7 +3883,7 @@ impl Harness {
         {
             self.refresh_topology_for_turn().await?;
         }
-        Ok(())
+        Ok(receipt)
     }
 
     async fn confirm_candidate_compaction_notices(&self) -> Result<()> {
@@ -4471,6 +4572,9 @@ impl Harness {
             events: self.events.clone(),
             scope: self.scope.clone(),
             ledger: self.memory.usage_ledger()?,
+            tool_batches: (self.active_turn.load(Ordering::Acquire)
+                && matches!(phase_kind, UsagePhase::Deliberate | UsagePhase::Speak))
+            .then(|| self.tool_batches.clone()),
             invocation,
             turn_id: turn_id.map(str::to_owned),
             context_sources,
@@ -4722,6 +4826,7 @@ impl Harness {
     ) -> Result<ControlledTurnOutput> {
         let driver_work = self.driver_work(cancellation)?;
         self.recover_aborted_turn().await?;
+        self.trace.clear();
         let mut guard = TurnDropGuard {
             slot: self.aborted_turn.clone(),
             active: self.active_turn.clone(),
@@ -4969,7 +5074,6 @@ impl Harness {
         native_hold: kuru_connectors::InvocationHold,
     ) -> Result<TurnOutput> {
         self.active_turn.store(true, Ordering::Release);
-        self.trace.clear();
         self.reset_context_snapshot();
         self.operation_id = journal.id.clone();
         let progress_turn = ProgressTurn::new(self.progress.clone(), journal.id.clone());
@@ -5175,7 +5279,12 @@ impl Harness {
             for ((id, _), result) in batch.into_iter().zip(results) {
                 let (completion, invocation_id) = match result {
                     Ok(c) => c,
-                    Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                    // A failed proposal write might already have applied. Stop
+                    // dispatch until its marker has been reconciled.
+                    Err(error)
+                        if error.is::<crate::actor::AccountingFailure>()
+                            || self.tool_batches.contains(&id) =>
+                    {
                         return Err(error);
                     }
                     Err(error) if turn_was_cancelled(&error) => return Err(error),
@@ -5201,6 +5310,7 @@ impl Harness {
                     detail: "contribution ready".into(),
                 });
                 for original in completion.calls() {
+                    cancellation.check()?;
                     let admitted = std::time::Instant::now();
                     let admission = if used >= self.config.max_tool_calls {
                         ToolHookAdmission::Dispatch(original)
@@ -5228,7 +5338,6 @@ impl Harness {
                             name: call.name.clone(),
                         });
                         trace_settled_admission(&call, &result, admitted);
-                        self.observe_tool(&id, &call, &result, admitted, true, card.as_ref());
                         result
                     } else if used >= self.config.max_tool_calls {
                         limited = true;
@@ -5239,9 +5348,7 @@ impl Harness {
                                 detail: None,
                             });
                         }
-                        let result = Err(anyhow::anyhow!("turn tool budget exhausted"));
-                        self.observe_tool(&id, &call, &result, admitted, true, card.as_ref());
-                        result
+                        Err(anyhow::anyhow!("turn tool budget exhausted"))
                     } else {
                         used += 1;
                         self.cognitive_call(
@@ -5249,16 +5356,15 @@ impl Harness {
                             &call,
                             &mut pending,
                             cancellation,
-                            CognitiveSettlement {
-                                card: card.clone(),
-                                admitted,
-                                observe: true,
-                                speaking: false,
-                            },
+                            false,
                             reviews.permission,
                         )
                         .await
                     };
+                    let (output, settled) =
+                        self.record_tool(&id, &call, &result, admitted, true, card.as_ref());
+                    self.emit_event(settled);
+                    self.tool_batches.flush(&self.memory, &id).await?;
                     self.settle_post_tool_hooks(
                         &hook_host,
                         &hook_budget,
@@ -5272,7 +5378,6 @@ impl Harness {
                     if result.as_ref().is_err_and(turn_was_cancelled) {
                         return Err(result.unwrap_err());
                     }
-                    let output = tool_result(&call, result, true);
                     pending.entry(id.clone()).or_default().push(output);
                 }
             }
@@ -5287,6 +5392,9 @@ impl Harness {
             });
             for (id, messages) in pending {
                 for message in messages {
+                    if message.role == "tool" {
+                        continue;
+                    }
                     cancellation.check()?;
                     self.memory
                         .append_session_message(
@@ -5373,7 +5481,8 @@ impl Harness {
                 });
             }
         }
-        tools.extend(catalog.into_tools());
+        let (catalog_tools, hook_host) = catalog.into_tools_with_hooks(hook_host);
+        tools.extend(catalog_tools);
         if !self.config.external_agents.is_empty() {
             tools.push(external_tool());
         }
@@ -5522,8 +5631,8 @@ impl Harness {
                                     read,
                                 });
                             }
-                            for (call, result) in self
-                                .execute_parallel_reads(
+                            inputs.extend(
+                                self.execute_parallel_reads(
                                     &hook_budget,
                                     &speaker,
                                     &invocation_id,
@@ -5531,10 +5640,8 @@ impl Harness {
                                     wave,
                                     cancellation,
                                 )
-                                .await?
-                            {
-                                inputs.push(tool_result(&call, result, false));
-                            }
+                                .await?,
+                            );
                             continue;
                         }
                     }
@@ -5549,15 +5656,12 @@ impl Harness {
                         (call, None)
                     }
                 };
-                let card = self.admit_tool_card(
-                    &speaker,
-                    &invocation_id,
-                    turn_id,
-                    &call,
-                    pre_settled.is_some()
-                        || used >= self.config.max_tool_calls
-                        || instructions_refreshed,
-                );
+                let project_receipt = pre_settled.is_some()
+                    || used >= self.config.max_tool_calls
+                    || instructions_refreshed
+                    || is_cognitive(&call.name);
+                let card =
+                    self.admit_tool_card(&speaker, &invocation_id, turn_id, &call, project_receipt);
                 let result = if let Some(result) = pre_settled {
                     used += 1;
                     self.emit_event(Event::ToolStarted {
@@ -5566,7 +5670,6 @@ impl Harness {
                         name: call.name.clone(),
                     });
                     trace_settled_admission(&call, &result, admitted);
-                    self.observe_tool(&speaker, &call, &result, admitted, true, card.as_ref());
                     result
                 } else if used >= self.config.max_tool_calls {
                     limited = true;
@@ -5577,11 +5680,9 @@ impl Harness {
                             detail: None,
                         });
                     }
-                    let result = Err(anyhow::anyhow!(
+                    Err(anyhow::anyhow!(
                         "turn tool budget exhausted; finish with available evidence"
-                    ));
-                    self.observe_tool(&speaker, &call, &result, admitted, true, card.as_ref());
-                    result
+                    ))
                 } else {
                     used += 1;
                     self.emit_event(Event::ToolStarted {
@@ -5590,9 +5691,7 @@ impl Harness {
                         name: call.name.clone(),
                     });
                     if instructions_refreshed {
-                        let result = Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned());
-                        self.observe_tool(&speaker, &call, &result, admitted, true, card.as_ref());
-                        result
+                        Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
                     } else if is_cognitive(&call.name) {
                         let mut mail = BTreeMap::new();
                         let mut result = self
@@ -5601,12 +5700,7 @@ impl Harness {
                                 &call,
                                 &mut mail,
                                 cancellation,
-                                CognitiveSettlement {
-                                    card: card.clone(),
-                                    admitted,
-                                    observe: false,
-                                    speaking: true,
-                                },
+                                true,
                                 reviews.permission,
                             )
                             .await;
@@ -5648,7 +5742,6 @@ impl Harness {
                                 }
                             }
                         }
-                        self.observe_tool(&speaker, &call, &result, admitted, true, card.as_ref());
                         result
                     } else {
                         let span = tracing::info_span!(
@@ -5658,11 +5751,12 @@ impl Harness {
                             operation = "external"
                         );
                         let started = std::time::Instant::now();
+                        let effect = self.tool_batches.serial_effect(&speaker);
                         let result = cancellation
                             .wait(async {
                                 Ok(self
                                     .tools
-                                    .execute_for_actor_with_context_progress_and_lifetime(
+                                    .execute_for_actor_observed(
                                         &call.name,
                                         call.arguments.clone(),
                                         reviews.permission,
@@ -5676,6 +5770,7 @@ impl Harness {
                                         },
                                         card.as_ref().and_then(|card| card.progress.as_ref()),
                                         Some(native_hold.clone()),
+                                        Some(&effect),
                                     )
                                     .await)
                             })
@@ -5687,13 +5782,29 @@ impl Harness {
                                     instructions_refreshed = true;
                                 }
                                 outcome.result
+                            })
+                            .map_err(|error| {
+                                if effect.load(Ordering::Acquire) {
+                                    error.context(ToolStop::Unknown)
+                                } else {
+                                    error
+                                }
                             });
                         let status = tool_diagnostic_status(&call, &result);
                         tracing::info!(target: "kuru.tool", parent: &span, status, elapsed_ms = started.elapsed().as_millis() as u64, "external tool finished");
-                        self.observe_tool(&speaker, &call, &result, admitted, false, card.as_ref());
                         result
                     }
                 };
+                let (receipt, settled) = self.record_tool(
+                    &speaker,
+                    &call,
+                    &result,
+                    admitted,
+                    project_receipt,
+                    card.as_ref(),
+                );
+                self.emit_event(settled);
+                self.tool_batches.flush(&self.memory, &speaker).await?;
                 self.settle_post_tool_hooks(
                     &hook_host,
                     &hook_budget,
@@ -5707,7 +5818,7 @@ impl Harness {
                 if result.as_ref().is_err_and(turn_was_cancelled) {
                     return Err(result.unwrap_err());
                 }
-                inputs.push(tool_result(&call, result, is_cognitive(&call.name)));
+                inputs.push(receipt);
             }
         }
         let response_outcome = if text.is_empty() {
@@ -5925,7 +6036,7 @@ impl Harness {
         call: &ToolCall,
         pending: &mut BTreeMap<String, Vec<Message>>,
         cancellation: &CancellationToken,
-        settlement: CognitiveSettlement,
+        speaking: bool,
         approval: Option<&ApprovalSender>,
     ) -> Result<String> {
         let span = tracing::info_span!(
@@ -5936,14 +6047,7 @@ impl Harness {
         );
         let started = std::time::Instant::now();
         let result = self
-            .cognitive_call_inner(
-                sender,
-                call,
-                pending,
-                cancellation,
-                settlement.speaking,
-                approval,
-            )
+            .cognitive_call_inner(sender, call, pending, cancellation, speaking, approval)
             .instrument(span.clone())
             .await;
         let status = tool_diagnostic_status(call, &result);
@@ -5954,17 +6058,17 @@ impl Harness {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "cognitive tool finished"
         );
-        if settlement.observe {
-            self.observe_tool(
-                sender,
-                call,
-                &result,
-                settlement.admitted,
-                true,
-                settlement.card.as_ref(),
-            );
-        }
         result
+    }
+
+    /// These writes are serialized after reconciliation. A failed exchange
+    /// can have an exact committed receipt even though the reply was lost.
+    pub(crate) async fn resolve_cognitive_write(&mut self, error: anyhow::Error) -> Result<()> {
+        match self.reconcile_with_refresh(false).await {
+            Ok(Some(true)) => Ok(()),
+            Ok(Some(false) | None) => Err(error),
+            Err(_) => Err(error.context(ToolStop::Unknown)),
+        }
     }
 
     async fn cognitive_call_inner(
@@ -6054,8 +6158,24 @@ impl Harness {
                         sender_members: sender_relation.members.clone(),
                     }
                 };
-                let relation = self.relate_from(origin, kind, resolved).await?;
-                cancellation.check()?;
+                self.tool_batches
+                    .serial_effect(sender)
+                    .store(true, Ordering::Release);
+                let relation = match self.relate_from(origin, kind, resolved).await {
+                    Ok(relation) => relation,
+                    Err(error) => {
+                        let Some(PendingPublication {
+                            scope: PublicationScope::Relationship(relation),
+                            ..
+                        }) = &self.pending_publication
+                        else {
+                            return Err(error);
+                        };
+                        let relation = relation.clone();
+                        self.resolve_cognitive_write(error).await?;
+                        relation
+                    }
+                };
                 self.emit_event(Event::Relationship {
                     actor: sender.into(),
                     relationship: relation.clone(),
@@ -6072,8 +6192,15 @@ impl Harness {
                 );
                 let mut topology = self.topology.clone();
                 topology.states.insert(sender.into(), report.clone());
-                self.persist_report(sender, topology, &report).await?;
-                cancellation.check()?;
+                self.tool_batches
+                    .serial_effect(sender)
+                    .store(true, Ordering::Release);
+                if let Err(error) = self.persist_report(sender, topology, &report).await {
+                    if self.pending_publication.is_none() {
+                        return Err(error);
+                    }
+                    self.resolve_cognitive_write(error).await?;
+                }
                 self.emit_event(Event::State {
                     actor: sender.into(),
                     report: report.clone(),
@@ -6083,14 +6210,20 @@ impl Harness {
             "remember" => {
                 let text = string_arg(&call.arguments, "text")?;
                 ensure!(text.len() <= 8192, "memory note too large");
-                self.memory
+                self.tool_batches
+                    .serial_effect(sender)
+                    .store(true, Ordering::Release);
+                if let Err(error) = self
+                    .memory
                     .append(
                         &format!("{}/notes", self.checked_namespace(sender)?),
                         "note",
                         text,
                     )
-                    .await?;
-                cancellation.check()?;
+                    .await
+                {
+                    self.resolve_cognitive_write(error).await?;
+                }
                 Ok("stored in your private durable notes".into())
             }
             "a2a_send" => {
@@ -6108,13 +6241,18 @@ impl Harness {
                     .await?;
                 cancellation.check()?;
                 self.tools.revalidate_root()?;
+                let message = string_arg(&call.arguments, "message")?;
+                self.tool_batches
+                    .serial_effect(sender)
+                    .store(true, Ordering::Release);
                 cancellation
                     .wait(a2a_send(
                         url,
-                        string_arg(&call.arguments, "message")?,
+                        message,
                         &format!("{}:{sender}", self.session.id),
                     ))
                     .await
+                    .context(ToolStop::Unknown)
             }
             _ => bail!("tool {} is unavailable in this phase", call.name),
         }
@@ -6158,24 +6296,15 @@ fn assistant(text: &str) -> Message {
 }
 
 async fn session_catalog(
-    memory: &MemoryStore,
+    cut: &kuru_memory::StateReadCut,
     lifecycle_state: Option<SessionLifecycleState>,
 ) -> Result<Vec<SessionCatalogRecord>> {
     let mut records = Vec::new();
     let mut cursor = None;
-    let mut revision = None;
     loop {
-        let page = memory
-            .session_catalog_page(lifecycle_state, cursor.as_ref(), revision.as_deref(), 1024)
+        let page = cut
+            .session_catalog_page(lifecycle_state, cursor.as_ref(), 1024)
             .await?;
-        if let Some(expected) = &revision {
-            ensure!(
-                &page.revision == expected,
-                "session catalog changed during traversal"
-            );
-        } else {
-            revision = Some(page.revision.clone());
-        }
         records.extend(page.records);
         cursor = page.next;
         if cursor.is_none() {
@@ -6207,68 +6336,78 @@ async fn session_summaries_inner(
 ) -> Result<Vec<SessionSummary>> {
     // Harness construction and list_sessions already checked canonical
     // attachment identity before selecting this persisted namespace.
-    let catalog = session_catalog(memory, lifecycle_state).await?;
-    #[cfg(test)]
-    if let Some(pause) = pause.take() {
-        let _ = pause.reached.send(());
-        pause
-            .release
-            .await
-            .context("session listing publication pause was dropped")?;
-    }
-    let live = memory.live_session_drivers().await?;
-    let mut summaries = Vec::with_capacity(catalog.len());
-    for record in &catalog {
-        let mut session = match memory
-            .get(&format!("{scope}/session/{}", record.session_id))
-            .await?
-        {
-            Some(value) => serde_json::from_value::<Session>(value)
-                .context("stored session runtime state is invalid")?,
-            None => session_from_catalog(memory, record.clone()).await?,
-        };
-        ensure!(
-            session.id == record.session_id && session.mode == record.mode,
-            "session catalog differs from its retained runtime state"
-        );
-        let current = memory
-            .session_catalog_record(&record.session_id)
-            .await?
-            .context("session changed while its listing was assembled")?;
-        ensure!(
-            current == *record,
-            "session catalog changed while its listing was assembled"
-        );
-        session.label = record.label.clone();
-        session.lifecycle_generation = record.lifecycle_generation;
-        summaries.push(SessionSummary {
-            id: session.id,
-            turns: session.turns,
-            last_completed_speaker: session.last_completed_speaker,
-            catalog: record.clone(),
-            live_presence_known: memory.session_presence_known(),
-            live_driver: live
-                .iter()
-                .find(|driver| driver.proof.session_id == record.session_id)
-                .cloned(),
-        });
-    }
-    ensure!(
-        session_catalog(memory, lifecycle_state).await? == catalog,
-        "session catalog changed while its listing was assembled"
-    );
-    Ok(summaries)
+    memory
+        .with_state_read_cut(async |cut| {
+            let catalog = session_catalog(cut, lifecycle_state).await?;
+            #[cfg(test)]
+            if let Some(pause) = pause.take() {
+                let _ = pause.reached.send(());
+                pause
+                    .release
+                    .await
+                    .context("session listing publication pause was dropped")?;
+            }
+            let live = memory.live_session_drivers().await?;
+            let mut summaries = Vec::with_capacity(catalog.len());
+            for mut record in catalog {
+                let session = match cut
+                    .get_versioned(&format!("{scope}/session/{}", record.session_id))
+                    .await?
+                {
+                    Some(value) => serde_json::from_value::<Session>(value.value)
+                        .context("stored session runtime state is invalid")?,
+                    None => session_from_cut(cut, record.clone()).await?,
+                };
+                ensure!(
+                    session.id == record.session_id && session.mode == record.mode,
+                    "session catalog differs from its retained runtime state"
+                );
+                record.label = SessionSummary::display_label(&record.label);
+                let live_driver = live
+                    .iter()
+                    .find(|driver| driver.proof.session_id == record.session_id)
+                    .cloned();
+                summaries.push(SessionSummary {
+                    id: session.id,
+                    turns: session.turns,
+                    last_completed_speaker: session.last_completed_speaker,
+                    catalog: record,
+                    live_presence_known: memory.session_presence_known(),
+                    live_driver,
+                });
+            }
+            Ok(summaries)
+        })
+        .await
 }
 
 async fn session_from_catalog(
     memory: &MemoryStore,
     catalog: SessionCatalogRecord,
 ) -> Result<Session> {
+    memory
+        .with_state_read_cut(async |cut| {
+            ensure!(
+                cut.session_catalog_record(&catalog.session_id)
+                    .await?
+                    .as_ref()
+                    == Some(&catalog),
+                "session changed before its public transcript was captured"
+            );
+            session_from_cut(cut, catalog).await
+        })
+        .await
+}
+
+async fn session_from_cut(
+    cut: &kuru_memory::StateReadCut,
+    catalog: SessionCatalogRecord,
+) -> Result<Session> {
     let mut cursor = None;
     let mut turns = 0_usize;
     let mut last_completed_speaker = None;
     loop {
-        let page = memory
+        let page = cut
             .public_transcript_page(&catalog.session_id, cursor.as_ref(), 1024)
             .await?;
         for entry in page.records {
@@ -6381,15 +6520,6 @@ pub(crate) fn prepared_actor_namespaces(
     })
     .collect()
 }
-fn tool_result(call: &ToolCall, result: Result<String>, project_receipt: bool) -> Message {
-    let is_error = result.is_err();
-    Message::tool_result(
-        &call.id,
-        projected_tool_receipt(&result, project_receipt),
-        is_error,
-    )
-}
-
 pub(crate) fn projected_tool_receipt(result: &Result<String>, project_receipt: bool) -> Value {
     let output = match result {
         Ok(output) => output.clone(),
@@ -6412,6 +6542,9 @@ pub(crate) async fn run_post_tool_hooks(
     call: ToolCall,
     result: &Result<String>,
 ) -> PostHookRun {
+    if !hook_host.configured_for_tool(HookEvent::PostTool, &call.name) {
+        return PostHookRun::default();
+    }
     hook_host
         .run_post(
             &budget,
@@ -8284,7 +8417,56 @@ mod publication_tests {
     }
 
     #[tokio::test]
-    async fn session_listing_rejects_a_catalog_change_during_projection() {
+    async fn session_listing_preserves_originals_and_resumes_every_mode() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let mut harness = Harness::new(
+                Config {
+                    dream_every: 0,
+                    dream_on_exit: false,
+                    ..Config::default()
+                },
+                project.path(),
+                memory.clone(),
+                Arc::new(CountingProvider::default()),
+                None,
+            )
+            .await?;
+            let long = "旅".repeat(341);
+            let labels = [
+                ("", "Untitled"),
+                ("\n  line one\t\r\nline two\u{7} ", "line one line two"),
+                (&long, &long),
+                ("أهلا こんにちは", "أهلا こんにちは"),
+            ];
+            for (index, mode) in Mode::ALL.into_iter().enumerate() {
+                let id = format!("label-{mode}");
+                let (original, expected) = labels[index % labels.len()];
+                memory.create_session(&id, mode, original).await?;
+                let rows = harness.sessions().await?;
+                let row = rows.iter().find(|row| row.id == id).unwrap();
+                assert_eq!(row.catalog.label, expected);
+                assert_eq!(row.catalog.mode, mode);
+                harness.resume_session(&id).await?;
+                assert_eq!(harness.session.id, id);
+                assert_eq!(harness.session.mode, mode);
+                assert_eq!(harness.session.label, original);
+                assert_eq!(
+                    memory.session_catalog_record(&id).await?.unwrap().label,
+                    original
+                );
+            }
+            harness.shutdown(false).await?;
+            drop(harness);
+            memory.close().await?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn session_listing_retains_the_captured_label_during_rename() {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir().unwrap();
             let scope = project_scope(project.path()).unwrap();
@@ -8310,12 +8492,7 @@ mod publication_tests {
                     .await
                 }
             });
-            // The listing reads one `session_catalog_page` before its pause
-            // (engine.rs:4887-4888; kuru-memory store.rs:2669-2759): under the store
-            // write lock, one transaction runs `DOLT_HASHOF('HEAD')`, `COUNT(*)` and
-            // the page query's row fetches, each under `QUERY_TIMEOUT`, then
-            // commits: memory statements under the budget `turn_admission_deadline`
-            // follows.
+            // Wait for the actual first page before committing a concurrent change.
             tokio::time::timeout(crate::tests::turn_admission_deadline(), reached)
                 .await
                 .unwrap()
@@ -8325,12 +8502,17 @@ mod publication_tests {
                 .await
                 .unwrap();
             release.send(()).unwrap();
-            let error = running.await.unwrap().unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("session catalog changed while its listing was assembled"),
-                "unexpected stale listing error: {error:#}"
+            let rows = running.await.unwrap().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].catalog.label, "captured");
+            assert_eq!(
+                memory
+                    .session_catalog_record("listing-race")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .label,
+                "advanced"
             );
             memory.close().await.unwrap();
         })
@@ -8338,7 +8520,7 @@ mod publication_tests {
     }
 
     #[tokio::test]
-    async fn session_listing_rejects_a_new_session_after_its_catalog_page() {
+    async fn session_listing_excludes_a_session_created_after_its_catalog_page() {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir().unwrap();
             let scope = project_scope(project.path()).unwrap();
@@ -8364,12 +8546,7 @@ mod publication_tests {
                     .await
                 }
             });
-            // The listing reads one `session_catalog_page` before its pause
-            // (engine.rs:4887-4888; kuru-memory store.rs:2669-2759): under the store
-            // write lock, one transaction runs `DOLT_HASHOF('HEAD')`, `COUNT(*)` and
-            // the page query's row fetches, each under `QUERY_TIMEOUT`, then
-            // commits: memory statements under the budget `turn_admission_deadline`
-            // follows.
+            // Wait for the actual first page before committing a concurrent change.
             tokio::time::timeout(crate::tests::turn_admission_deadline(), reached)
                 .await
                 .unwrap()
@@ -8379,12 +8556,15 @@ mod publication_tests {
                 .await
                 .unwrap();
             release.send(()).unwrap();
-            let error = running.await.unwrap().unwrap_err();
+            let rows = running.await.unwrap().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_ne!(rows[0].id, "second-listing");
             assert!(
-                error
-                    .to_string()
-                    .contains("session catalog changed while its listing was assembled"),
-                "unexpected stale listing error: {error:#}"
+                memory
+                    .session_catalog_record("second-listing")
+                    .await
+                    .unwrap()
+                    .is_some()
             );
             memory.close().await.unwrap();
         })
@@ -9555,12 +9735,7 @@ mod publication_tests {
                         },
                         &mut BTreeMap::new(),
                         &CancellationToken::new(),
-                        CognitiveSettlement {
-                            card: None,
-                            admitted: std::time::Instant::now(),
-                            observe: true,
-                            speaking: false,
-                        },
+                        false,
                         None,
                     )
                     .await
@@ -9614,7 +9789,8 @@ mod tool_result_tests {
         for cut in 1..REDACTION_MARKER.len() {
             let ordinary_prefix = "x".repeat(8192 - TRUNCATED.len() - cut);
             let output = format!("{ordinary_prefix}{}{}", REDACTION_MARKER, "tail".repeat(32));
-            let receipt = tool_result(&call, Ok(output), true);
+            let receipt =
+                Message::tool_result(&call.id, projected_tool_receipt(&Ok(output), true), false);
             let value: Value = crate::test_receipt(&receipt).unwrap();
             assert_eq!(value["call_id"], call.id);
             let output = value["output"].as_str().unwrap();

@@ -31,7 +31,7 @@ HTTPS requests to the subscription service. It does not launch Codex CLI or
 app-server. `kuru login` starts browser OAuth with PKCE and a checked local
 callback; `kuru login --no-browser` leaves opening the URL to you, and
 `kuru login --device` uses device authorization. `kuru auth` prints redacted
-local status as JSON; `kuru logout` clears Kuru's stored credentials.
+local status as JSON. `kuru logout` requests revocation and signs out locally.
 
 The private auth store is `auth/openai` beneath Kuru's data directory, outside
 the project tool root. Only Kuru's store participates in login and refresh;
@@ -46,8 +46,24 @@ Its browser/token and device paths are fixed connector literals. Kuru's
 loopback auth fixtures and subscription fixtures independently assert those
 wire values; update the literal and the applicable fixture together. This is
 not a public OpenAI support promise for Kuru, and it cannot detect an upstream
-service change. `kuru logout` removes only Kuru's local credentials; no remote
-revocation endpoint is established by this contract.
+service change.
+
+Logout waits for any active refresh to settle under the private credential
+lease. It posts the latest stored refresh token once to
+`https://auth.openai.com/oauth/revoke` with `token_type_hint=refresh_token`
+and the fixed client ID. This endpoint shares the same compatibility dependency.
+Kuru follows no redirects and makes no retry. With no grant it sends nothing.
+It writes a signed-out revision even if the issuer refuses, the network fails
+or you interrupt the wait with Ctrl-C. A local write failure that Kuru cannot
+reconcile fails the command.
+
+The remote result is separate. An acknowledgement can include a token the
+issuer did not recognize and gives no guarantee that issued access tokens
+stop working immediately. After an uncertain refresh the last saved token
+may already have rotated, so the result stays unknown. Refusal and unknown
+outcomes leave revocation unconfirmed. A second logout cannot retry a grant
+already removed. Kuru leaves environment keys, MCP credentials and other
+applications' stores alone.
 
 Subscription requests use the fixed ChatGPT backend with bearer and account
 headers. Kuru reads its model catalog, preserving advertised model IDs and
@@ -258,6 +274,12 @@ integer. Offset zero, a limit outside 1–10,000, an out-of-range page, binary
 text, more than 100,000 lines, or a file over 2 MiB fails without returning
 partial page metadata.
 
+`web_fetch` checks and pins public destinations again on every redirect, up
+to five hops. DNS lookup and each HTTP read can be silent for 20 seconds.
+Connection setup can stall for five seconds. A progressing response can take
+longer, within the 2 MiB response limit. Kuru returns up to 64 KiB of text
+marked as untrusted.
+
 When one provider response proposes several independent, already-authorized
 `file_read`, `file_list`, `grep`, `glob`, or `web_fetch` calls, Kuru may run a
 bounded group concurrently. It still evaluates each call's exact permission and
@@ -268,6 +290,15 @@ handled on the ordinary foreground path before later calls proceed. Writes,
 shell, MCP, skill activation, cognition and unknown tools remain serial. A
 permission, target, workspace or instruction change detected before a read
 returns a refusal/replan result rather than exposing data under stale authority.
+
+Each proposed call has one bounded receipt in the calling part's private
+session history. A failed or denied call retains its error, and a completed
+write retains its checkpoint ID even when the turn is interrupted. A stopped
+read returns a cancellation in its original place in a continuing batch.
+Turn interruption stops further admission and drains active work. Settled
+events distinguish `cancelled`, `not_started` and `unknown`. For example, an
+interrupted shell or MCP request may have changed external state before
+cleanup. Kuru never automatically repeats an uncertain effect.
 
 If a built-in shell cannot complete its normal capture or cleanup path, Kuru
 returns one fixed operational category and a 4 KiB credential-projected stderr
@@ -309,7 +340,12 @@ inherited environment and explicit configuration overrides.
 Kuru writes one JSON object followed by a newline to each lifecycle hook's
 stdin, then closes stdin. The version-1 request has `format`, `event`,
 `invocation_id`, `actor`, optional `turn_id`, optional `call_id`, and `payload`.
-Identifiers are opaque correlation values. The payload is limited to the event:
+Identifiers are opaque correlation values. Absent turn and call IDs are
+`null`. For a tool from the offered MCP catalog a top-level
+`"mcp": { "kind": "mcp", "alias": "repo", "tool": "search_files" }`
+identifies the server and original name for both tool events. Other requests
+omit `mcp`. A matcher selects on that identity or the non-MCP tool name
+before any launch, budget charge or observation. The event payloads are
 
 - `pre_turn`: `{ "input": string }`
 - `pre_tool`: `{ "name": string, "arguments": object }`
@@ -330,8 +366,9 @@ and forks. A retry that is no longer rewritten projects its original input.
 The user-facing transcript and session export keep the original; see
 [lifecycle hooks](configuration.md#lifecycle-hooks).
 A `pre_tool` rewrite value is `{ "name": string, "arguments": object }`, where
-`name` must repeat the proposed tool name exactly. Only `arguments` may change;
-a different `name` is an invalid response.
+`name` must repeat the proposed tool name exactly, including the `mcp_…`
+provider name for MCP calls. Only `arguments` may change. Keep `mcp` outside
+the rewrite value. A different `name` is an invalid response.
 
 The command must write exactly one JSON response and no trailing value. Pre
 events accept `{ "decision": "allow" }`,
@@ -400,13 +437,43 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+Shutdown stops new MCP work and closes aliases concurrently. Waiting for an
+alias or worker to accept closure can stall for 60 seconds. Once accepted,
+Kuru follows the HTTP session close or native owner through settlement.
+Normal [stdio shutdown](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#shutdown)
+starts by closing input. Kuru gives the peer 300 ms of inactivity to exit
+before starting owned termination. Native cleanup reports a stall after
+five seconds without progress toward tree absence. After confirmed exit,
+one second of silence stops a remaining stderr drain. At most 8 KiB of new
+diagnostic data can renew a close. If Kuru reports unconfirmed cleanup,
+the independent worker retains the process until it can verify settlement.
+
+For [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+an empty SSE event can prime the response. If the stream breaks or closes before
+the answer, Kuru waits the server's `retry` interval in milliseconds, then sends
+a GET to the same endpoint with the last complete event's `Last-Event-ID`,
+authorization, static headers, session ID and negotiated version. Kuru never
+redirects the request or repeats the original POST. A missing cursor, three
+consecutive GETs without cursor progress, cancellation or the shared 2 MiB
+response limit ends recovery. Resuming only reads the outstanding response.
+
+HTTP 404 on a request carrying a session ID retires that session. Kuru tries
+one new initialization without the expired ID and restarts discovery at page
+one. Only the complete, validated and filtered catalog restores routes. An
+expired tool call reports failure even when renewal succeeds. Check the effect
+before deciding whether to try it again.
+
 Each tool receives a stable namespaced identifier derived from the configured
 server alias and original tool name. Its description retains both names. This
 prevents collisions with built-ins and between servers. A server must advertise
-tools capability and valid input schemas. Calls are bounded to 60 seconds and
-2 MiB; pagination is bounded and repeated cursors are rejected. Tool mutations
-are not retried automatically after transport failure. Discovery validates and
-publishes each configured alias separately, so one failed server does not hide
+tools capability and valid input schemas. Kuru detects 60 seconds of silence
+on each HTTP read or stdio read, write or flush. HTTP connection setup has
+its own 10-second stall limit. A progressing call can last longer. The 2 MiB
+protocol limit still applies, and each stdio request admits at most 1,024
+notifications and server requests combined. Pagination is bounded and repeated
+cursors are rejected. Tool mutations are not retried automatically after
+transport failure. Discovery validates and publishes each configured alias
+separately, so one failed server does not hide
 built-in tools or tools from healthy servers. Failed aliases report fixed status
 and their prior routes dispatch nothing. A later explicit discovery can recover
 an alias after its complete catalog validates.
@@ -418,6 +485,24 @@ negotiated transport without claiming full 2026 stateless-wire support. It
 validates protected-resource and authorization-server discovery, resource
 binding, PKCE, state, RFC 9207 issuer responses, challenge-authoritative scopes,
 configured/CIMD/DCR client registration and advertised device flow.
+
+Browser login requires the callback state, code and issuer to validate within
+ten minutes of the URL becoming ready. Connecting early or sending partial
+data cannot extend authorization. Each read or write on an accepted
+loopback connection can stall for five seconds. Device login counts the
+issuer's lifetime from receipt of the grant, including time spent showing
+the code. Kuru follows the [device polling interval](https://www.rfc-editor.org/rfc/rfc8628#section-3.5)
+and adds five seconds on every `slow_down` response, even beyond a minute.
+If the alias credential lock stays busy for 30 seconds, the waiting operation
+reports contention and leaves the owner alone.
+
+For `client_metadata_url`, the operator hosts a public HTTPS document at a
+non-root path. It lists `client_name`, the exact configured URL as `client_id`
+and `redirect_uris` including `http://127.0.0.1/oauth/callback`. The issuer must
+accept Kuru's per-login loopback port. Kuru keeps that exact client ID through
+login, refresh and revocation. If the issuer does not advertise
+`client_id_metadata_document_supported`, login stops before authorization
+without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
 Refresh rotates the stored generation before use. An invalid-token discovery may
@@ -434,6 +519,8 @@ use `messageId`, `contextId`, `ROLE_USER` and text parts. Responses contain eith
 a message or a task; terminal task text is extracted from status messages and
 artifacts. The adapter sends `A2A-Version: 1.0`. Protocol errors, malformed
 responses, response-size excess and timeouts become observable call errors.
+Outbound HTTP detects stalled setup after ten seconds and a stalled read
+after 60 seconds. Each new response frame renews the read window.
 
 For inbound messages, `messageId` is the durable turn ID within the current
 project session. Repeating the same ID and exact request returns the stored answer

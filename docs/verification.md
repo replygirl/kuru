@@ -138,6 +138,21 @@ Windows Authenticode. The
 is the observed evidence for the current signing, staged publisher-signature and
 Homebrew path.
 
+## Opt-in ChatGPT logout check
+
+Run this manually in a private terminal with a browser available on the same
+machine. Keep the sign-in link and callback private.
+
+```sh
+mise run //packages/kuru-connectors:test -- --lib auth::tests::logout::native_logout_live -- --exact --ignored --nocapture
+```
+
+Follow the link to create a disposable Kuru session. The check uses a temporary
+data directory, confirms a working refresh, signs out and tries that rotated
+token once more. It requires an acknowledgement, local sign-out and issuer
+rejection of the refresh. It sends no inference request and never uses your
+ordinary Kuru login. Record only the result, separately from loopback evidence.
+
 ## Native OpenAI authentication (2026-09-11)
 
 Kuru completed a user-participating browser OAuth login, discovered eight

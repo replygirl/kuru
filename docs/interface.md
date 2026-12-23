@@ -41,6 +41,11 @@ relationship and a subdued input/output token line. That line names tool-call an
 peer-round limits independently. An empty model response appears as a separate
 response outcome rather than a budget, and an older limited result whose cause was
 not stored is labeled as an unspecified legacy limit.
+
+`● you` identifies a message you sent. Replies from peers and relationships
+start with `◆` even with colors disabled. A historic peer named `user` still
+appears as `◆ user`. A part's name cannot turn its reply into a runtime notice.
+
 Saved and reloaded replies, including older pages, restored sessions and search
 results, carry the same speaker name as the live reply: a part's name, or a
 relationship's kind and member names. They follow later part renames and
@@ -74,6 +79,13 @@ F5 or `/permissions` opens grant inspection; revocation acts on the selected
 scope itself. Up/Down selects a grant and PgUp/PgDn scrolls its complete scope;
 Delete revokes it. Pending replies belong to one foreground operation and are
 discarded on cancellation, completion or shutdown.
+
+F6 selects a tool card and F7 expands or collapses it. F8 requests a stop for
+the exact selected running parallel read. The other calls and the turn continue.
+Escape still cancels the whole turn. A finished call keeps its own result, and
+each card distinguishes a cancelled call, a proposal that never started and
+an unknown outcome after dispatch. Check an uncertain effect before repeating
+it. Private results stay with the calling part in that session.
 
 Conversation styling distinguishes speakers, headings, quotations, bullets, code
 fences, inline code and bold text. This is a small terminal presentation layer,

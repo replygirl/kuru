@@ -7,6 +7,7 @@ mod engine;
 mod event;
 mod progress;
 pub mod server;
+mod tool_batches;
 mod tool_cards;
 mod topology_state;
 
@@ -25,6 +26,7 @@ pub use event::{
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,
+    ToolReadControl,
 };
 
 #[cfg(test)]
@@ -111,7 +113,7 @@ mod public_test_support;
 #[cfg(test)]
 mod reasoning_summary_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod hook_tests;
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ pub(crate) use served_owner::{
 };
 /// Opt-in aged-store fixture for open-time measurement (`age-store`).
 pub mod aged_store;
+pub use crate::store::schema_fixture::NewerStore;
 /// The teardown scope that closes a test body's stores on every exit path.
 pub(crate) mod closing;
 /// Data-tree copy, byte scan and cross-OS capture format for the engine
@@ -726,8 +727,6 @@ pub fn open_options(data_dir: PathBuf, project_scope: String) -> Result<OpenOpti
     let mut options = OpenOptions::new(data_dir, project_scope);
     options.config.cache_dir = Some(crate::store::test_cache());
     options.config.offline = true;
-    // Isolated fixtures own teardown, rather than waiting for product retention.
-    options.config.service_idle_timeout_secs = 0;
     options.supervisor = Some(crate::store::test_supervisor()?);
     options.fixture = Some(crate::store::Fixture::Unwarmed);
     Ok(options)

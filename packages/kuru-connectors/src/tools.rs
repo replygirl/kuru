@@ -5,7 +5,10 @@ use std::{
     ffi::{OsStr, OsString},
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -225,7 +228,9 @@ use crate::{
 mod parallel;
 #[cfg(any(test, feature = "test-support"))]
 pub use parallel::ParallelReadTestGate;
-pub use parallel::{ParallelReadAdmission, ParallelReadCancellation, PreparedRead};
+pub use parallel::{
+    ParallelReadAdmission, ParallelReadCancellation, ParallelReadCancelled, PreparedRead,
+};
 
 /// File tools operate under an opened directory capability. Shell and MCP
 /// authorization grant process/server authority; cwd is not an OS sandbox.
@@ -256,6 +261,8 @@ pub struct ToolHost {
 pub struct ToolCatalog {
     tools: Vec<ToolSpec>,
     mcp: Vec<McpStatus>,
+    #[serde(skip)]
+    mcp_selectors: BTreeMap<String, PermissionSelector>,
 }
 
 /// One actor call and an optional reviewed prompt update. The runtime settles
@@ -327,6 +334,12 @@ impl ToolCatalog {
 
     pub fn into_tools(self) -> Vec<ToolSpec> {
         self.tools
+    }
+
+    /// Keep the same MCP identities for pre and post hooks even when a
+    /// connection fails or a later operation refreshes its catalog.
+    pub fn into_tools_with_hooks(self, hooks: Arc<HookHost>) -> (Vec<ToolSpec>, Arc<HookHost>) {
+        (self.tools, hooks.with_mcp_selectors(self.mcp_selectors))
     }
 }
 
@@ -807,23 +820,22 @@ impl ToolHost {
         }
         let McpCatalog {
             tools,
-            selectors,
+            mut selectors,
             statuses,
         } = match hold {
             Some(hold) => self.mcp.catalog_held(Some(hold)).await?,
             None => self.mcp.catalog().await?,
         };
-        for spec in tools {
-            if selectors
-                .get(&spec.name)
-                .is_some_and(|selector| self.permissions.advertises(selector))
-            {
-                specs.push(spec);
-            }
-        }
+        selectors.retain(|_, selector| self.permissions.advertises(selector));
+        specs.extend(
+            tools
+                .into_iter()
+                .filter(|spec| selectors.contains_key(&spec.name)),
+        );
         Ok(ToolCatalog {
             tools: specs,
             mcp: statuses,
+            mcp_selectors: selectors,
         })
     }
 
@@ -848,6 +860,7 @@ impl ToolHost {
             ToolInvocationOrigin::DirectUser,
             None,
             None,
+            None,
         )
         .await
         .result
@@ -868,6 +881,7 @@ impl ToolHost {
             instruction_approval,
             true,
             ToolInvocationOrigin::ActorUnattributed,
+            None,
             None,
             None,
         )
@@ -932,6 +946,36 @@ impl ToolHost {
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
     ) -> ActorToolOutcome {
+        self.execute_for_actor_observed(
+            name,
+            args,
+            permission_approval,
+            instruction_approval,
+            context,
+            progress,
+            hold,
+            None,
+        )
+        .await
+    }
+
+    /// A fresh, initially clear flag tracks a possible external effect until a
+    /// result confirms its outcome. Waiting for authorization never arms it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dispatch evidence remains separate from invocation identity and native ownership"
+    )]
+    pub async fn execute_for_actor_observed(
+        &self,
+        name: &str,
+        args: Value,
+        permission_approval: Option<&ApprovalSender>,
+        instruction_approval: Option<&InstructionReviewSender>,
+        context: &ToolInvocationContext,
+        progress: Option<&crate::ShellProgress>,
+        hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
+    ) -> ActorToolOutcome {
         self.execute_dispatch(
             name,
             args,
@@ -941,6 +985,7 @@ impl ToolHost {
             ToolInvocationOrigin::Actor(context),
             progress,
             hold,
+            effect,
         )
         .await
     }
@@ -959,6 +1004,7 @@ impl ToolHost {
         origin: ToolInvocationOrigin<'_>,
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
     ) -> ActorToolOutcome {
         let mut instructions = None;
         let mut replan_required = false;
@@ -1052,6 +1098,7 @@ impl ToolHost {
                     &mut instructions,
                     progress,
                     hold,
+                    None,
                 )
                 .await
             {
@@ -1164,7 +1211,7 @@ impl ToolHost {
                 _ => unreachable!("permission service returned an invalid outcome"),
             }
             let authorized_target = invocation.target().cloned();
-            self.execute_inner(name, args, approval, instruction_approval, actor, origin, authorized_target.as_ref(), &mut instructions, progress, hold).await
+            self.execute_inner(name, args, approval, instruction_approval, actor, origin, authorized_target.as_ref(), &mut instructions, progress, hold, effect).await
         }
         .await;
         let result = match result {
@@ -1331,6 +1378,7 @@ impl ToolHost {
         instructions: &mut Option<String>,
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
     ) -> std::result::Result<ToolExecution, ToolFailure> {
         if !args.is_object() {
             return Err(ToolFailure::built_in(anyhow::anyhow!(
@@ -1398,10 +1446,26 @@ impl ToolHost {
                 .grep(&args, approval, instruction_approval, actor, instructions)
                 .await
                 .map(ToolExecution::Json),
-            "file_write" | "file_edit" | "file_delete" => self
-                .file_mutation(name, &args, origin, authorized_target)
-                .map(ToolExecution::Text)
-                .map_err(ToolFailure::built_in),
+            "file_write" | "file_edit" | "file_delete" => {
+                let result = self.file_mutation(name, &args, origin, authorized_target);
+                // Publication can fail after the target changed. The exact
+                // retained checkpoint distinguishes this from a rejected edit.
+                if result.is_err()
+                    && let (Some(flag), Some(store), ToolInvocationOrigin::Actor(context)) =
+                        (effect, &self.checkpoints, origin)
+                    && let Ok(id) = context.file_checkpoint_id()
+                {
+                    let unresolved = match store.inspect(&id) {
+                        Ok(Some(receipt)) => receipt.state != crate::CheckpointState::Applied,
+                        Ok(None) => false,
+                        Err(_) => true,
+                    };
+                    flag.store(unresolved, Ordering::Release);
+                }
+                result
+                    .map(ToolExecution::Text)
+                    .map_err(ToolFailure::built_in)
+            }
             "file_list" => {
                 let execution = (|| -> Result<ToolExecution> {
                     let input_path = args
@@ -1475,12 +1539,16 @@ impl ToolHost {
                         (1..=120_000).contains(&duration),
                         "timeout_ms must be 1..120000"
                     );
+                    let command = string(&args, "command")?;
+                    if let Some(effect) = effect {
+                        effect.store(true, Ordering::Release);
+                    }
                     #[cfg(unix)]
                     let result = shell_with_progress(
                         self.shells(),
                         self.root_guard.clone(),
                         self.root.clone(),
-                        string(&args, "command")?,
+                        command,
                         Duration::from_millis(duration),
                         progress,
                         hold.clone(),
@@ -1492,7 +1560,7 @@ impl ToolHost {
                         .execute(
                             self.root_guard.clone(),
                             self.root.clone(),
-                            string(&args, "command")?.into(),
+                            command.into(),
                             Duration::from_millis(duration),
                             progress.cloned(),
                             hold.clone(),
@@ -1503,11 +1571,21 @@ impl ToolHost {
                     ))
                 }
                 .await;
+                // A normal result (including a nonzero exit) or a rejected
+                // launch is settled. Timeouts, lost capture and uncertain
+                // cleanup carry the shell's typed partial diagnostic.
+                if let Some(effect) = effect
+                    && !execution
+                        .as_ref()
+                        .is_err_and(|error| error.is::<ProjectedShellDiagnostic>())
+                {
+                    effect.store(false, Ordering::Release);
+                }
                 execution.map_err(ToolFailure::built_in)
             }
-            _ => match match hold {
-                Some(hold) => self.mcp.execute_held(name, args, Some(hold)).await,
-                None => self.mcp.execute(name, args).await,
+            _ => match match (hold, effect) {
+                (None, None) => self.mcp.execute(name, args).await,
+                (hold, effect) => self.mcp.execute_held(name, args, hold, effect).await,
             } {
                 Ok(McpExecution::Success(result)) => Ok(ToolExecution::Json(result)),
                 Ok(McpExecution::ApplicationError(content)) => {
@@ -3004,21 +3082,29 @@ mod tests {
             .result
             .unwrap();
         assert_eq!(retry, first);
+        let effect = AtomicBool::default();
         assert!(
-            host.execute_for_actor_with_context(
+            host.execute_for_actor_observed(
                 "file_edit",
                 json!({"path":"note.txt","hunks":[
                     {"before":"alpha\n","old":"one","after":"\n","replacement":"changed"}
                 ]}),
                 None,
                 None,
-                &context
+                &context,
+                None,
+                None,
+                Some(&effect),
             )
             .await
             .result
             .unwrap_err()
             .to_string()
             .contains("conflicts")
+        );
+        assert!(
+            !effect.load(Ordering::Acquire),
+            "a rejected edit dispatched no effect"
         );
         let undone = host.undo_file_checkpoint(id, None).await.unwrap();
         assert_eq!(undone.effect, FileEffect::Undo);
@@ -5191,12 +5277,34 @@ mod tests {
         assert_eq!(output["stderr"], "problem");
         assert_eq!(output["exit_code"], 7);
         assert_eq!(output["success"], false);
+        let context = ToolInvocationContext {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            actor_id: "actor".into(),
+            invocation_id: "invocation".into(),
+            call_id: "stall".into(),
+        };
+        let effect = AtomicBool::default();
         assert!(
-            host.execute("shell", json!({"command":stall,"timeout_ms":20}))
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
+            host.execute_for_actor_observed(
+                "shell",
+                json!({"command":stall,"timeout_ms":20}),
+                None,
+                None,
+                &context,
+                None,
+                None,
+                Some(&effect),
+            )
+            .await
+            .result
+            .unwrap_err()
+            .to_string()
+            .contains("timed out")
+        );
+        assert!(
+            effect.load(Ordering::Acquire),
+            "timeout cannot prove absence of effects"
         );
         for invalid in [json!(0), json!(120001), json!("1")] {
             assert!(
