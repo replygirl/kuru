@@ -202,7 +202,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru login --no-browser`                                      | Print the browser sign-in URL for you to open                                                                               |
 | `kuru login --device`                                          | Use device authorization                                                                                                    |
 | `kuru auth`                                                    | Print redacted local authentication status as JSON                                                                          |
-| `kuru doctor [--json]`                                         | Inspect bounded local configuration, routes, trust, memory, and embedded-engine status                                      |
+| `kuru doctor [--online] [--json]`                              | Inspect local configuration, routes, trust, memory and embedded engine. Optionally check catalog access and updates         |
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
 | `kuru canary --model MODEL_ID`                                 | Optionally check the fixed ChatGPT route with one bounded no-tool request                                                   |
@@ -261,6 +261,12 @@ is not validated. A valid cold memory store can remain unverified because the
 doctor only queries an already-published owner through a bounded read-only
 connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
 codes.
+
+`kuru doctor --online` adds [two checks](/guide/troubleshooting#online-checks).
+It requests the selected provider's model catalog once when authorized and
+reads the latest release manifest independently. It never sends a prompt,
+rotates credentials, writes a notice cache or installs an update. The JSON
+report adds `provider_catalog` and `release` to `checks` under schema 1.
 
 Commands that encounter a newer project or usage schema stop with
 `newer_memory_schema`. Keep the store as it is and open it with a newer Kuru.

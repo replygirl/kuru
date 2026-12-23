@@ -157,8 +157,16 @@ impl AuthManager {
         data_dir: PathBuf,
         tool_root: PathBuf,
     ) -> Result<()> {
+        Self::seed_test_subscription_with_expiry(data_dir, tool_root, now()? + 3600).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn seed_test_subscription_with_expiry(
+        data_dir: PathBuf,
+        tool_root: PathBuf,
+        expires_at: u64,
+    ) -> Result<()> {
         let manager = Self::new(data_dir, tool_root, None)?;
-        let expires_at = now()? + 3600;
         let session = store::Session {
             access_token: "synthetic-canary-access-token".into(),
             refresh_token: "synthetic-canary-refresh-token".into(),
@@ -309,6 +317,21 @@ impl AuthManager {
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")
             .map(|session| session.credentials())
+    }
+
+    /// Inspection never takes a write lease or rotates credentials. Decide
+    /// freshness and select the bearer from the same checked record.
+    pub(crate) fn observation_credentials(&self) -> Result<Option<RequestCredentials>> {
+        let session = self
+            .inner
+            .store
+            .read()?
+            .and_then(|record| record.session)
+            .context("ChatGPT is not authenticated")?;
+        if session.refresh_pending || session.expires_at <= now()?.saturating_add(REFRESH_SKEW) {
+            return Ok(None);
+        }
+        Ok(Some(session.credentials()))
     }
 
     pub(crate) async fn resolve_for_operation(
