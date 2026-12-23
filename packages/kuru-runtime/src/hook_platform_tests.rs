@@ -20,7 +20,7 @@ use serde_json::json;
 use crate::{CancellationToken, Event, Harness, turn_was_cancelled};
 
 #[cfg(unix)]
-fn fake_hook(unix: &str, _windows: &str) -> HookCommand {
+pub(super) fn fake_hook(unix: &str, _windows: &str) -> HookCommand {
     HookCommand {
         command: "/bin/sh".into(),
         args: vec!["-c".into(), unix.into()],
@@ -29,7 +29,7 @@ fn fake_hook(unix: &str, _windows: &str) -> HookCommand {
 }
 
 #[cfg(windows)]
-fn fake_hook(_unix: &str, windows: &str) -> HookCommand {
+pub(super) fn fake_hook(_unix: &str, windows: &str) -> HookCommand {
     let powershell = kuru_platform::windows::process::system_directory()
         .unwrap()
         .join("WindowsPowerShell")
@@ -50,7 +50,7 @@ fn fake_hook(_unix: &str, windows: &str) -> HookCommand {
     }
 }
 
-async fn warm_hook_launch() {
+pub(super) async fn warm_hook_launch() {
     kuru_connectors::shell_warmup::warm_up_stock_powershell_hook_launch()
         .await
         .unwrap();

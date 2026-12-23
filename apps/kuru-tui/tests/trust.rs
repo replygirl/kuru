@@ -619,6 +619,32 @@ fn lifecycle_hook_trust_preflight_binds_command_event_order_and_bounds() {
     }
 }
 
+#[test]
+fn changing_only_the_hook_matcher_requires_fresh_workspace_approval() {
+    let original = "provider = 'demo'\nmodel = 'demo'\n[[hooks.pre_tool]]\ncommand = 'private-command'\nargs = ['private-arg']\nmatcher = { tool = 'file_read' }\n";
+    let sandbox = Sandbox::new(original);
+    sandbox.success(&["trust", "approve", "--yes"]);
+    let approved = sandbox.success(&["trust", "status"]);
+    assert!(text(&approved.stdout).contains("Status: approved"));
+
+    sandbox.write_config(&original.replace("file_read", "file_*"));
+    let stale = sandbox.success(&["trust", "status"]);
+    assert!(text(&stale.stdout).contains("does not match"));
+    let refused = sandbox.run(&["run", "changed matcher"]);
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("workspace authority is not approved"));
+    assert!(!sandbox.data.join("memory").exists());
+
+    for malformed in ["'private-[pattern]'", "['private-array']"] {
+        sandbox.write_config(&original.replace("'file_read'", malformed));
+        let invalid = sandbox.run(&["config"]);
+        assert!(!invalid.status.success());
+        assert!(text(&invalid.stderr).contains("hooks.pre_tool entry 1"));
+        assert!(!text(&invalid.stderr).contains("private-"));
+        assert!(!text(&invalid.stdout).contains("private-"));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stdio_and_http_mcp_require_cli_approval_before_activation() {
     kuru_memory::test_support::closing(async {
@@ -1319,7 +1345,10 @@ fn malformed_configuration_diagnostics_do_not_echo_values_or_controls() {
     }
     let logout = logout.output().unwrap();
     assert!(logout.status.success(), "{}", text(&logout.stderr));
-    assert!(text(&logout.stdout).contains("Signed out"));
+    let message = text(&logout.stdout);
+    assert!(message.contains("Signed out of ChatGPT in Kuru."));
+    assert!(message.contains("no stored grant to revoke"));
+    assert!(message.contains("Environment API keys are unchanged"));
     let output = sandbox.run(&["config"]);
     assert!(!output.status.success());
     let error = text(&output.stderr);

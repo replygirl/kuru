@@ -56,6 +56,7 @@ export default defineConfig({
           { text: "Commands & shortcuts", link: "/reference/commands" },
           { text: "Configuration", link: "/reference/configuration" },
           { text: "Tools & permissions", link: "/reference/tools" },
+          { text: "Lifecycle hooks", link: "/reference/hooks" },
           { text: "MCP servers", link: "/reference/mcp" },
           { text: "A2A peers", link: "/reference/a2a" },
         ],
