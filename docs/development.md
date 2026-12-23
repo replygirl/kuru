@@ -2329,63 +2329,36 @@ that opens it.
 
 ### Bounds
 
-Once memory is open, an acquisition is bounded by the remaining budget of the
-statement or operation it serves, never by a shorter window of its own:
+After open, `QUERY_TIMEOUT` (30 s) measures silence within a SQL step.
+An authenticated checkout, a successful row or statement and a completed
+return let work continue. Each pool keeps the same SQLx `acquire_timeout`
+ceiling. TCP setup and both identity checks must finish within the
+checkout's window. Rejections remain terminal.
 
-- **Statement budget.** Memory statement and operation budgets run in a
-  budget scope, `pool::within(budget, work)` or
-  `pool::within_until(deadline, work)`, which behave like
-  `tokio::time::timeout` and `timeout_at`. A nested scope ends at the
-  earliest enclosing deadline. The pool funnel registers its pending
-  acquisition with the enclosing scope, so a budget that runs out while the
-  acquisition waits is reported as that acquisition's timeout.
-- **Pool ceiling.** Every store pool's lifetime SQLx `acquire_timeout` is
-  `QUERY_TIMEOUT` (30 s), the memory statement budget. It decides only an
-  acquisition outside any scope, or one whose scope deadline falls on the same
-  timer tick; nothing is set above the budget it serves.
-- **Write budget.** A receipt-bearing write takes one deadline,
-  `QUERY_TIMEOUT`, before its pool acquisition and spends it on the
-  acquisition, the `CONNECTION_ID()` identity statement, any validation
-  before its pending record (a session fork's source traversal), the write
-  and the session's return, so these end within one `QUERY_TIMEOUT` from
-  before the acquisition. A store mutation, a session catalog write, a
-  candidate creation and a usage ledger change take that deadline as soon as
-  they hold the store's write lock, so it also covers every read before their
-  pending record (reconciling an earlier uncertain write, the schema check, a
-  logical receipt's match and its recorded outcome, a candidate creation's
-  ref and base reads) and, for a candidate creation, the new branch's pool
-  creation. A candidate promotion merge, status transition, deletion and
-  session exclusion, and the usage ledger's validation record, take their
-  deadline at their acquisition; their earlier reads (promotion's
-  reconciliation, ref, revision and working-set reads, session retirement,
-  the validation record's bound check) keep their own statement budgets. A
-  contended acquisition therefore uses write time: a write that then runs out
-  after its pending record is an uncertain write, reconciled by the existing
-  fence. An acquisition that fails returns before any statement and before
-  the pending record, so it never makes a write uncertain.
-
-  The client waits `OPERATION_TIMEOUT` (35 s, `QUERY_TIMEOUT` plus
-  `REPLY_MARGIN` in `service/rpc.rs`) for a reply. A write's own budget fits
-  that wait, but a service write as a whole is not bounded by it: the wait
-  for the write lock (the previous write's end), the earlier reads of the
-  writers that take their deadline at the acquisition, reconciliation after
-  a write that ends without its receipt (the fence's own path), and candidate
-  promotion, abandonment and cleanup, which run session retirement, pool
-  retirement and several writes, each under its own write budget, all add to
-  it. Past the client's wait, the outcome query (see
-  [memory service protocol](#memory-service-protocol)) and the uncertain-write
-  fence recover the write's outcome.
-- **Creation budget.** A pool created after memory is open (a candidate's or
-  other branch's pool) runs its first acquisition, its first connection's
-  return and identity verification under one `QUERY_TIMEOUT` budget, nested
-  in any enclosing scope. If that budget runs out, creation fails with
-  `memory branch pool creation budget elapsed` and no pool is retained;
-  nothing is retried. `Server::pool` holds the server's pool map while it
-  creates a pool, so a stalled creation delays other `Server::pool` calls for
-  up to that budget.
-- **Read transactions.** `MemoryPool::begin` runs its acquisition and `BEGIN`
-  under one `QUERY_TIMEOUT` scope; each statement in the transaction keeps its
-  own budget.
+- **Nested queries** share one timestamp and in-flight acquisition slot.
+  `pool::within(interval, work)` observes the shortest active interval
+  and rechecks the latest progress when its timer fires. If a checkout
+  stalls, the slot supplies its typed diagnostic. Use `pool::Observed`
+  for statements on checked-out connections so streamed rows and
+  completed results count without extra SQL.
+- **Condition probes** use `pool::within_until(deadline, work)` to
+  preserve an explicit deadline. A repeated lookup of an unchanged
+  SQL session cannot advance the enclosing wait or the client's reply
+  count. Branch retirement can report a lower active-session count.
+  Only a verified zero allows the next step.
+- **Writes** keep the same short writer guard through preflight and
+  dispatch. Receipt and schema reads, candidate checks, acquisition,
+  `CONNECTION_ID()`, transaction statements and return each have a
+  full inactivity interval. An acquisition failure before recording a
+  pending effect leaves no uncertain write. A later failure ends that
+  session before reconciling the receipt. A stalled return after
+  receipted success closes the connection and preserves success.
+- **Branch pool creation** renews at the first authenticated checkout,
+  return and each checked identity query. A stalled step fails creation
+  without publishing the pool or retrying.
+- **Read transactions** renew after acquisition and `BEGIN`. Each
+  query, final commit or rollback, and session return has a silence
+  check.
 - **Opening.** Each opening pool, including the initial authenticated probe,
   gets `startup_timeout_secs` with a floor of `OPENING_POOL_FLOOR` (2 s)
   for its first authentication, then the same interval for its first
@@ -2394,17 +2367,12 @@ statement or operation it serves, never by a shorter window of its own:
   SQLx's 30 s ceiling while the opening interval is still running. The
   attach probe and its identity checks each keep their 2 s bound.
 
-Use `pool::within`/`within_until` for memory statement and operation
-budgets in `packages/kuru-memory`, not `tokio::time::timeout`, so an expiry
-during an acquisition is typed. A tokio timeout still cancels the work at its
-deadline, but the funnel cannot see it, so its expiry carries no cause. These
-stay tokio timeouts: service IPC frame timeouts, the outcome probe
-(`PROBE_BUDGET`, 2 s, positive evidence only) and the four guarded outcome
-reads in `service/rpc.rs` (their expiry is answered as still uncertain without
-its cause), the `DREAM_LEASE_WAIT` lease waits in `facade.rs`, pool closes
-(`CLOSE_GRACE` and the migration pool closes) and process or supervisor
-timeouts. A scope is task-local: work moved into `tokio::spawn`, or a stream
-polled after its scope ended, falls back to the pool ceiling.
+Keep acquisition work in a pool scope until the last row is consumed.
+An outer Tokio timeout cannot attach the pool's pending diagnostic.
+Service transport, outcome probes, pool closes and owned processes use
+their own observations. A pool scope is task-local. A retained writer
+starts a new SQL scope and shares only its caller's
+[request progress](#memory-service-protocol).
 
 ### Diagnostics
 
@@ -2553,11 +2521,15 @@ continuation from a different revision. A fork checks its predecessor chain
 on a pinned reader before reacquiring write access and rechecking the source,
 claim and receipt.
 
-Long public page and fork requests can send `OperationProgress` before their
-final reply. Only a strictly increasing count of completed steps for the
-same request and owner generation renews the silence window. Sampling by
-itself cannot extend it. The service settles accepted work even if writing
-progress fails. A progress frame carries no authority to infer an outcome.
+Long SQL-backed requests, including public history and fork operations,
+can send `OperationProgress` before their final reply. Both sides must
+negotiate support for the expanded set of calls before dispatch.
+The dispatch task and its retained writer share one counter. The owner
+coalesces completed steps into at most one update a second. Only a
+strictly increasing count for this request and generation renews the
+35 s reply wait. Neither elapsed time nor a sibling request can advance
+it. Accepted writes settle even if sending progress fails. Progress alone
+never proves an outcome.
 
 The private transport separately checks silence within an authenticated
 frame. Once its first byte arrives, reads and writes can continue while
@@ -2580,11 +2552,22 @@ Each typed memory service operation (`ServiceCall`, `ViewOperation` and
 `LedgerOperation` in `packages/kuru-memory/src/service/rpc.rs`) has one entry in
 its exhaustive `contract()` match. The entry states whether a lost reply may
 hide a write, which durable receipt proves the outcome, and the reply budget.
-An outcome query may wait for the original handler to settle, within
-`OPERATION_TIMEOUT` minus a reply margin (`REPLY_MARGIN`), and it ends the wait
-as soon as its client disconnects or cancels. The wait relies on the same
-assumption as the uncertain-write fence: Dolt removes a session's process-list
-entry only after the session's running command returns. The store test
+A query for a missing reply can inspect exact main-view or usage proof
+without taking the writer guard. Each such positive-only probe allows
+2 s of SQL silence. Otherwise, the owner observes the active workers
+registered under the exact key when the wait began. It holds no writer
+guard or database session during that wait. Fresh SQL steps renew a
+30 s silence interval and can advance the querying attachment's own
+progress count. Registrations, unrelated activity and polling alone
+cannot extend the wait. An active but silent worker returns `InFlight`.
+After registration ends a guarded read has its own SQL inactivity check.
+Neither a dropped handler nor an inconclusive lookup proves absence.
+
+The owner watches for client departure while awaiting settlement, even
+when the progress frame is only partly written. A disconnect ends this
+wait without a final response. As in the uncertain-write fence, recovery
+assumes Dolt removes a session's process-list entry only after that
+session's running command returns. The store test
 `receipt_is_hidden_before_dolt_commit_and_durable_without_sql_commit` measures
 the receipt visibility that the lock-free probe depends on.
 A new variant does not compile until it has an entry. A durable write must carry

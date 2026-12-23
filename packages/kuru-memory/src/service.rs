@@ -32,7 +32,8 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-pub const PROTOCOL_MINOR: u16 = 1;
+// Negotiate SQL progress outside history before accepting mutations.
+pub const PROTOCOL_MINOR: u16 = 2;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake
@@ -3735,8 +3736,8 @@ mod tests {
     /// An owner-side step of one write request that a test awaits: its
     /// receipt registration precedes its write, its settlement pause follows
     /// it, and its serving task ends after it (or at once on an abort or a
-    /// departed client). The write spends at most its write budget
-    /// (`QUERY_TIMEOUT`, taken by `write_deadline`).
+    /// departed client). The fixture allows one statement interval per
+    /// observed step.
     const OWNER_STEP_WITHIN: Duration = crate::store::QUERY_TIMEOUT;
 
     /// A failed start hands its owner's stderr, collected privately for its
@@ -7797,9 +7798,7 @@ mod tests {
             self.client.is_finished() || self.server.is_finished()
         }
 
-        /// One request round trip, which its client bounds by its reply
-        /// deadline (`OPERATION_TIMEOUT`): a write's budget and an outcome
-        /// handler's budget both fit inside it.
+        /// The fixture allows one reply interval per short round trip.
         async fn finish(mut self) -> Result<rpc::ServiceResponse> {
             let (client, server) = tokio::time::timeout(rpc::OPERATION_TIMEOUT, async {
                 tokio::join!(&mut self.client, &mut self.server)
@@ -7952,9 +7951,7 @@ mod tests {
         }
     }
 
-    /// Settlement wait events come from an outcome handler, which answers
-    /// within its handler budget of its entry, so every event precedes its
-    /// client's reply deadline (`OPERATION_TIMEOUT`).
+    /// Each fixture event should arrive within one silent reply interval.
     async fn next_wait_event(
         events: &mut tokio::sync::mpsc::UnboundedReceiver<rpc::WaitEvent>,
     ) -> Result<rpc::WaitEvent> {
@@ -8860,8 +8857,7 @@ mod tests {
                 .await;
             };
             ensure!(sibling.generation() == generation);
-            // The owner commits the accepted write within its write budget
-            // (`QUERY_TIMEOUT`, taken by `write_deadline`).
+            // Allow one statement interval to observe this fixture's commit.
             tokio::time::timeout(crate::store::QUERY_TIMEOUT, async {
                 loop {
                     let ServiceValue::HistoryWindow(window) = sibling
@@ -9331,10 +9327,8 @@ mod tests {
                     transition: CandidateTransitionKind::Promote,
                     branch: branch.clone(), base: base.clone(), target: target.clone(),
                 };
-                // No inner bound: each query answers within its handler budget,
-                // but an accepted promotion is a multi-step candidate operation
-                // with no single product budget and may answer `InFlight` more
-                // than once, so the enclosing `FixtureDeadline` bounds the poll.
+                // An accepted promotion may answer `InFlight` more than
+                // once. The enclosing `FixtureDeadline` bounds the poll.
                 async {
                     loop {
                         let mut observer = attach_existing(&options, &project).await?
