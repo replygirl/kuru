@@ -1,4 +1,4 @@
-//! Frozen pre-extraction behavior through the current engine loops.
+//! Reviewed built-in behavior through the current engine loops.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +21,7 @@ use crate::{Harness, StateReport};
 struct Scripted {
     requests: Mutex<Vec<CompletionRequest>>,
     peer_targets: Mutex<BTreeMap<String, String>>,
+    reports: Mutex<BTreeMap<String, f64>>,
 }
 
 #[derive(Default)]
@@ -123,6 +124,11 @@ async fn all_four_modes_allow_one_hop_speaking_consultation_with_a_relationship(
                 .filter(|event| event.kind() == "peer")
                 .collect::<Vec<_>>();
             assert_eq!(peers.len(), 1, "consultation must stay one hop");
+            assert!(output.events.iter().any(|event| matches!(event,
+                crate::Event::PeerWork {actor, route}
+                    if actor == &relation.id && route.recipient == ids[0]
+                        && route.movement == crate::WorkMovement::Advice(1)
+            )));
             let rpc: Value = serde_json::from_str(&peers[0].detail()).unwrap();
             assert_eq!(
                 rpc["params"]["message"]["metadata"]["recipient"],
@@ -169,7 +175,7 @@ impl Provider for Scripted {
             panic!("unexpected provider phase in mode baseline");
         };
         let identity = request.actor.rsplit('/').next().unwrap();
-        let calls = if phase == "draft" {
+        let mut calls = if phase == "draft" {
             self.peer_targets
                 .lock()
                 .unwrap()
@@ -185,6 +191,15 @@ impl Provider for Scripted {
         } else {
             vec![]
         };
+        if phase == "draft"
+            && let Some(level) = self.reports.lock().unwrap().get(identity)
+        {
+            calls.push(ToolCall {
+                id: format!("report-{identity}"),
+                name: "state_report".into(),
+                arguments: json!({"activation":level, "note":"mode baseline"}),
+            });
+        }
         let reply = Completion::from_legacy(format!("{phase}:{identity}"), calls, 2, 3);
         self.requests.lock().unwrap().push(request);
         Ok(reply)
@@ -317,7 +332,7 @@ fn selection(output: &crate::TurnOutput) -> String {
 }
 
 #[tokio::test]
-async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
+async fn all_four_modes_select_on_current_reports_and_preserve_request_boundaries() {
     kuru_memory::test_support::closing(async {
         for mode in Mode::ALL {
             let project = tempfile::tempdir().unwrap();
@@ -366,7 +381,17 @@ async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
                         "peer_send",
                         "relate",
                         "state_report",
-                        "remember"
+                        "remember",
+                        "peer_work",
+                        "file_read",
+                        "file_list",
+                        "grep",
+                        "glob",
+                        "file_write",
+                        "file_edit",
+                        "file_delete",
+                        "web_fetch",
+                        "shell",
                     ]
                 );
                 let reader = &request.tools[0].parameters;
@@ -395,9 +420,16 @@ async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
             )));
             assert!(speak.tools.iter().any(|tool| tool.name == "peer_send"));
 
-            let second = harness.run("baseline continuity").await.unwrap();
+            let second = harness.run("baseline silence").await.unwrap();
             assert_eq!(second.speaker, ids[0]);
-            assert_eq!(selection(&second), "previous-completed-speaker");
+            assert_eq!(selection(&second), "mode-authored-order");
+            assert!(second.events.iter().any(|event| matches!(
+                event,
+                crate::Event::SpeakerSelection {
+                    activation: None,
+                    ..
+                }
+            )));
 
             let before_target = provider.requests.lock().unwrap().len();
             let target = harness
@@ -446,11 +478,11 @@ async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
             harness.focus(None).await.unwrap();
             let report = StateReport {
                 activation: 0.9,
-                note: "baseline unique maximum".into(),
+                note: "stale high report".into(),
             };
             let keys = crate::engine::checked_state_keys(&harness.scope, &harness.profile).unwrap();
-            // Session saves no longer publish the complete shared topology.
-            // Seed the report's owned row so turn admission reloads this maximum.
+            // A durable project maximum is visible as modeled state, but
+            // it does not enter this turn's speaker election.
             harness
                 .save_with(vec![(
                     keys.state_report(&ids[1]),
@@ -458,9 +490,24 @@ async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
                 )])
                 .await
                 .unwrap();
+            let silent = harness.run("silent after a stored report").await.unwrap();
+            assert_eq!(silent.speaker, ids[0]);
+            assert_eq!(selection(&silent), "mode-authored-order");
+            provider.reports.lock().unwrap().insert(ids[1].clone(), 0.0);
             let activated = harness.run("baseline activation").await.unwrap();
             assert_eq!(activated.speaker, ids[1]);
             assert_eq!(selection(&activated), "maximum-activation");
+            assert!(activated.events.iter().any(|event| matches!(
+                event,
+                crate::Event::SpeakerSelection {
+                    activation: Some(0.0),
+                    ..
+                }
+            )));
+            provider.reports.lock().unwrap().insert(ids[0].clone(), 0.0);
+            let tied = harness.run("baseline continuity").await.unwrap();
+            assert_eq!(tied.speaker, ids[1]);
+            assert_eq!(selection(&tied), "previous-completed-speaker");
             let dream_only = BTreeMap::from([
                 ("dream-z".to_string(), "candidate z".to_string()),
                 ("dream-a".to_string(), "candidate a".to_string()),
@@ -485,7 +532,8 @@ async fn all_four_modes_keep_pre_extraction_requests_and_facing_outcomes() {
                 harness.namespace(&ids[0]),
                 format!("{}/{mode}/identity/{}", harness.scope, ids[0])
             );
-            assert_eq!(harness.history().await.unwrap().len(), 10);
+            // Seven settled turns, each with one user and one speaker entry.
+            assert_eq!(harness.history().await.unwrap().len(), 14);
             let requests = provider.requests.lock().unwrap().clone();
             let prefix = requests[0]
                 .instructions

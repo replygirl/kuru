@@ -14,7 +14,36 @@ kuru --continue
 ```
 
 Session listing does not create a session. Resuming restores the chosen transcript and its framework, even when a different `--mode` was supplied. It does not change the remembered framework for future fresh conversations.
-`--continue` chooses the latest nonremoved session by durable catalog order. A fresh process asks again for session-only tool permissions.
+`--continue` chooses the latest nonremoved session started in the directory
+you opened. It uses durable catalog order. If there is no match, use
+`kuru sessions` to see the project's other sessions. A fresh process asks
+again for session-only tool permissions.
+
+### Sessions in Git worktrees
+
+[Linked worktrees share memory](./memory.md#project-scope). Each session
+keeps its own checkout for tools, configuration, instructions, workspace
+trust, permission grants and file checkpoints. Earlier sessions without a
+recorded checkout belong to the project's original directory.
+
+The session list and picker name each checkout. A moved checkout keeps
+its sessions when its physical identity and Git records still match. If
+the checkout is unavailable, you can still export the conversation or
+fork it into the directory you opened. Kuru refuses to resume it on
+different files.
+
+When you resume from another checkout, Kuru shows where tools will run.
+It checks the destination's configuration and trust separately. Explicit
+command-line settings still apply. A one-time trust choice stays with
+its original directory. Before a headless resume, review any destination
+claims with `kuru -C DESTINATION trust approve`.
+
+If a switch fails, the terminal keeps your original session. When it
+succeeds, unsent text returns to the draft and queued commands stay
+withdrawn.
+
+If your worktree has [earlier separate memory](./memory.md#earlier-worktree-stores),
+use `kuru sessions --separate-store DIRECTORY` to list that catalog.
 
 ## Manage and export sessions
 
@@ -95,12 +124,12 @@ retired, its session clears the focus when it next loads current membership;
 another session's focus is unchanged. Archived parts and their reports remain
 available for inspection.
 
-When Kuru chooses a speaker automatically, it selects an eligible peer with the
-highest reported activation. Equal activations keep the session's previously
-completed speaker when that peer is still tied; otherwise the first stable
-identity wins. A caller target and active focus still take precedence. The
-completed speaker is saved with the session, and the event trace records the
-fixed reason for each selection.
+When Kuru chooses a speaker automatically, it compares reports made during
+this turn. Stored reports remain available for inspection. They never decide a
+later turn on their own. The built-ins use the previous completed speaker to
+break a tie at the highest current score and use [framework order](./frameworks.md#who-speaks)
+when no peer reports. An explicit target and active focus still take precedence.
+The trace shows the reason for each selection and the score when one exists.
 
 You can resume from a script too:
 

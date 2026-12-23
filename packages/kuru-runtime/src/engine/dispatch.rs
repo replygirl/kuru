@@ -1,0 +1,458 @@
+//! Shared per-turn tool admission and settlement. Parallel provider
+//! proposals are consumed in identity order, never in completion order.
+use super::*;
+use kuru_core::WorkspaceTools;
+
+pub(super) type Mail = BTreeMap<String, Vec<Message>>;
+
+pub(super) enum Origin<'a> {
+    Deliberation(&'a mut Mail),
+    PeerWork,
+    Speaking,
+}
+
+pub(super) struct Dispatch<'a> {
+    pub(super) turn_id: &'a str,
+    pub(super) cancellation: &'a CancellationToken,
+    pub(super) reviews: TurnReviewChannels<'a>,
+    pub(super) native_hold: &'a kuru_connectors::InvocationHold,
+    pub(super) public_input_override: Option<&'a PublicInputOverride>,
+    pub(super) hook_host: &'a Arc<HookHost>,
+    pub(super) hook_budget: &'a Arc<HookBudget>,
+    pub(super) tools: &'a [ToolSpec],
+    pub(super) peer_tools: &'a [ToolSpec],
+    pub(super) used: usize,
+    pub(super) jobs: Vec<work::Assignment>,
+    pub(super) speaker_results: Vec<work::Reply>,
+    pub(super) input_tokens: u64,
+    pub(super) output_tokens: u64,
+    pub(super) limit_reasons: BTreeSet<TurnLimitReason>,
+    /// A new project instruction invalidates all proposals from the
+    /// previous view, including those from the same deliberation wave.
+    pub(super) instruction_generation: usize,
+}
+
+impl Dispatch<'_> {
+    pub(super) fn charge(&mut self, completion: &Completion) {
+        self.input_tokens = self.input_tokens.saturating_add(completion.input_tokens());
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(completion.output_tokens());
+    }
+
+    pub(super) fn available(
+        &self,
+        harness: &Harness,
+        actor: &str,
+        phase: ActorPhase,
+    ) -> Vec<ToolSpec> {
+        if self.used >= harness.config.max_tool_calls {
+            return vec![];
+        }
+        let catalog = if phase == ActorPhase::Speak {
+            self.tools
+        } else {
+            self.peer_tools
+        };
+        harness.finding_tools(actor, catalog).into_owned()
+    }
+}
+
+impl Harness {
+    pub(super) async fn dispatch_calls(
+        &mut self,
+        turn: &mut Dispatch<'_>,
+        identity: (&str, &str),
+        calls: Vec<ToolCall>,
+        proposed_at: usize,
+        origin: Origin<'_>,
+    ) -> Result<Vec<Message>> {
+        // Keep the full hook, tool and receipt state out of each calling
+        // phase. A turn that proposes no tools never needs this allocation.
+        Box::pin(self.dispatch_batch(turn, identity, calls, proposed_at, origin)).await
+    }
+
+    async fn dispatch_batch(
+        &mut self,
+        turn: &mut Dispatch<'_>,
+        (actor, invocation_id): (&str, &str),
+        calls: Vec<ToolCall>,
+        proposed_at: usize,
+        origin: Origin<'_>,
+    ) -> Result<Vec<Message>> {
+        let turn_id = turn.turn_id;
+        let cancellation = turn.cancellation;
+        let reviews = turn.reviews;
+        let native_hold = turn.native_hold;
+        let hook_host = turn.hook_host;
+        let hook_budget = turn.hook_budget;
+        let (catalog, mut pending) = match origin {
+            Origin::Deliberation(mail) => (turn.peer_tools, Some(mail)),
+            Origin::PeerWork => (turn.peer_tools, None),
+            Origin::Speaking => (turn.tools, None),
+        };
+        let catalog = self.finding_tools(actor, catalog);
+        let offered = match self.profile.work.workspace {
+            WorkspaceTools::EveryPart => OfferedTools::Workspace(&catalog),
+            WorkspaceTools::None => OfferedTools::Exact(&catalog),
+        };
+        let mut inputs = Vec::new();
+        let mut instructions_refreshed = proposed_at != turn.instruction_generation;
+        let mut call_index = 0;
+        let mut pending_admission: Option<(ToolHookAdmission, tokio::time::Instant)> = None;
+        while call_index < calls.len() || pending_admission.is_some() {
+            cancellation.check()?;
+            let admitted = pending_admission
+                .as_ref()
+                .map_or_else(tokio::time::Instant::now, |(_, admitted)| *admitted);
+            if pending_admission.is_none()
+                && turn.used < self.config.max_tool_calls
+                && !instructions_refreshed
+            {
+                let original = calls[call_index].clone();
+                call_index += 1;
+                pending_admission = Some((
+                    self.run_pre_tool_hooks(
+                        hook_host,
+                        hook_budget,
+                        (actor, invocation_id, Some(turn_id)),
+                        offered,
+                        original,
+                        cancellation,
+                    )
+                    .await?,
+                    admitted,
+                ));
+            }
+            if let Some((ToolHookAdmission::Dispatch(call), admitted)) = pending_admission
+                .take_if(|(admission, _)| matches!(admission, ToolHookAdmission::Dispatch(_)))
+            {
+                if !is_cognitive(&call.name) && !instructions_refreshed {
+                    let context = kuru_connectors::ToolInvocationContext {
+                        session_id: self.session.id.clone(),
+                        turn_id: turn_id.to_owned(),
+                        actor_id: actor.to_owned(),
+                        invocation_id: invocation_id.to_owned(),
+                        call_id: call.id.clone(),
+                    };
+                    if let ParallelReadAdmission::Ready(read) = self
+                        .tools
+                        .prepare_parallel_read(&call.name, call.arguments.clone(), context)
+                        .await
+                    {
+                        cancellation.check()?;
+                        let mut wave = vec![PreparedToolCall {
+                            position: 0,
+                            call,
+                            admitted,
+                            read,
+                        }];
+                        turn.used += 1;
+                        while call_index < calls.len()
+                            && turn.used < self.config.max_tool_calls
+                            && wave.len() < self.config.max_parallel
+                        {
+                            let original = calls[call_index].clone();
+                            call_index += 1;
+                            let next_admitted = tokio::time::Instant::now();
+                            let next = self
+                                .run_pre_tool_hooks(
+                                    hook_host,
+                                    hook_budget,
+                                    (actor, invocation_id, Some(turn_id)),
+                                    offered,
+                                    original,
+                                    cancellation,
+                                )
+                                .await?;
+                            let ToolHookAdmission::Dispatch(next_call) = next else {
+                                pending_admission = Some((next, next_admitted));
+                                break;
+                            };
+                            if is_cognitive(&next_call.name) {
+                                pending_admission =
+                                    Some((ToolHookAdmission::Dispatch(next_call), next_admitted));
+                                break;
+                            }
+                            let ParallelReadAdmission::Ready(read) = self
+                                .tools
+                                .prepare_parallel_read(
+                                    &next_call.name,
+                                    next_call.arguments.clone(),
+                                    kuru_connectors::ToolInvocationContext {
+                                        session_id: self.session.id.clone(),
+                                        turn_id: turn_id.to_owned(),
+                                        actor_id: actor.to_owned(),
+                                        invocation_id: invocation_id.to_owned(),
+                                        call_id: next_call.id.clone(),
+                                    },
+                                )
+                                .await
+                            else {
+                                pending_admission =
+                                    Some((ToolHookAdmission::Dispatch(next_call), next_admitted));
+                                break;
+                            };
+                            cancellation.check()?;
+                            turn.used += 1;
+                            wave.push(PreparedToolCall {
+                                position: wave.len(),
+                                call: next_call,
+                                admitted: next_admitted,
+                                read,
+                            });
+                        }
+                        inputs.extend(
+                            self.execute_parallel_reads(
+                                hook_budget,
+                                actor,
+                                invocation_id,
+                                turn_id,
+                                wave,
+                                cancellation,
+                            )
+                            .await?,
+                        );
+                        continue;
+                    }
+                }
+                pending_admission = Some((ToolHookAdmission::Dispatch(call), admitted));
+            }
+            let (call, pre_settled) = match pending_admission.take() {
+                Some((ToolHookAdmission::Dispatch(call), _)) => (call, None),
+                Some((ToolHookAdmission::Settled(call, result), _)) => (call, Some(result)),
+                None => {
+                    let call = calls[call_index].clone();
+                    call_index += 1;
+                    (call, None)
+                }
+            };
+            let project_receipt = pre_settled.is_some()
+                || turn.used >= self.config.max_tool_calls
+                || instructions_refreshed
+                || is_cognitive(&call.name);
+            let card = self.admit_tool_card(
+                actor,
+                invocation_id,
+                turn_id,
+                &call,
+                project_receipt,
+                admitted,
+            );
+            let mut origin = if project_receipt {
+                ResultOrigin::Runtime
+            } else {
+                ResultOrigin::ToolHost
+            };
+            let result = if let Some(result) = pre_settled {
+                turn.used += 1;
+                self.emit_event(Event::ToolStarted {
+                    actor: actor.to_owned(),
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                });
+                trace_settled_admission(&call, &result, admitted);
+                result
+            } else if turn.used >= self.config.max_tool_calls {
+                if turn.limit_reasons.insert(TurnLimitReason::ToolCalls) {
+                    self.emit_event(Event::Budget {
+                        actor: "pool".into(),
+                        reason: TurnLimitReason::ToolCalls,
+                        detail: None,
+                    });
+                }
+                Err(anyhow::anyhow!(
+                    "turn tool budget exhausted; finish with available evidence"
+                ))
+            } else {
+                turn.used += 1;
+                self.emit_event(Event::ToolStarted {
+                    actor: actor.to_owned(),
+                    call_id: call.id.clone(),
+                    name: call.name.clone(),
+                });
+                if instructions_refreshed {
+                    Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
+                } else if call.name == "peer_work" {
+                    self.reconcile().await?;
+                    cancellation.check()?;
+                    let queued = self.queue_work(turn, actor, &call);
+                    trace_settled_admission(&call, &queued, admitted);
+                    queued
+                } else if let Some(mail) =
+                    pending.as_deref_mut().filter(|_| is_cognitive(&call.name))
+                {
+                    self.cognitive_call(actor, &call, mail, cancellation, false, reviews.permission)
+                        .await
+                } else if is_cognitive(&call.name) {
+                    let mut mail = BTreeMap::new();
+                    let mut result = self
+                        .cognitive_call(
+                            actor,
+                            &call,
+                            &mut mail,
+                            cancellation,
+                            true,
+                            reviews.permission,
+                        )
+                        .await;
+                    // Advisory consultation is separate from a peer work request.
+                    if !result.as_ref().is_err_and(turn_was_cancelled) {
+                        for (id, messages) in mail {
+                            let reply_from = self.admit_flow(actor, &id, Flow::Consultation);
+                            match self
+                                .ask_controlled(
+                                    &id,
+                                    messages,
+                                    "peer consultation: answer the sender briefly",
+                                    ActorPhase::Consult,
+                                    vec![],
+                                    cancellation,
+                                    turn.public_input_override,
+                                )
+                                .await
+                            {
+                                Ok(reply) => {
+                                    turn.charge(&reply);
+                                    let (Ok(delivered), Some(named)) = (&mut result, reply_from)
+                                    else {
+                                        continue;
+                                    };
+                                    let label = if named {
+                                        format!("Peer {id}")
+                                    } else {
+                                        "A peer".into()
+                                    };
+                                    self.record_delivery(
+                                        &id,
+                                        actor,
+                                        WorkMovement::Advice(turn.used),
+                                    );
+                                    delivered.push_str(&format!(
+                                        "\n{label} replied: {}",
+                                        reply.text_projection()
+                                    ));
+                                }
+                                Err(error) if turn_was_cancelled(&error) => {
+                                    result = Err(error);
+                                    break;
+                                }
+                                Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                                    return Err(error);
+                                }
+                                Err(error) => {
+                                    if let (Ok(delivered), Some(named)) = (&mut result, reply_from)
+                                    {
+                                        if named {
+                                            delivered
+                                                .push_str(&format!("\nPeer {id} failed: {error}"));
+                                        } else {
+                                            delivered.push_str("\nA peer could not reply.");
+                                        }
+                                    }
+                                }
+                            }
+                            if result.is_ok()
+                                && let Some(named) = reply_from
+                            {
+                                origin = ResultOrigin::Consultation { peer: id, named };
+                            }
+                        }
+                    }
+                    result
+                } else {
+                    let span = tracing::info_span!(
+                        target: "kuru.tool",
+                        "tool",
+                        tool = "external",
+                        operation = "external"
+                    );
+                    let started = tokio::time::Instant::now();
+                    let effect = self.tool_batches.serial_effect(actor);
+                    let result = async {
+                        let execution = async {
+                            Ok(self
+                                .tools
+                                .execute_for_actor_observed(
+                                    &call.name,
+                                    call.arguments.clone(),
+                                    reviews.permission,
+                                    reviews.instructions,
+                                    &kuru_connectors::ToolInvocationContext {
+                                        session_id: self.session.id.clone(),
+                                        turn_id: turn_id.to_owned(),
+                                        actor_id: actor.to_owned(),
+                                        invocation_id: invocation_id.to_owned(),
+                                        call_id: call.id.clone(),
+                                    },
+                                    card.as_ref().and_then(|card| card.progress.as_ref()),
+                                    Some(native_hold.clone()),
+                                    Some(&effect),
+                                )
+                                .await)
+                        };
+                        tokio::pin!(execution);
+                        let outcome = cancellation.wait(&mut execution).await;
+                        // Permission prompts remain cancellable. Once a file
+                        // mutation has been issued we can still obtain its
+                        // actual outcome, including a committed checkpoint.
+                        if outcome.is_err()
+                            && effect.load(Ordering::Acquire)
+                            && matches!(
+                                call.name.as_str(),
+                                "file_write" | "file_edit" | "file_delete"
+                            )
+                        {
+                            execution.await
+                        } else {
+                            outcome
+                        }
+                    }
+                    .instrument(span.clone())
+                    .await;
+                    if result.is_err() {
+                        self.tools.drain_file_workers().await;
+                    }
+                    let result = result
+                        .and_then(|outcome| {
+                            if let Some(instructions) = outcome.instructions {
+                                self.instructions = instructions;
+                                turn.instruction_generation += 1;
+                                instructions_refreshed = true;
+                            }
+                            outcome.result
+                        })
+                        .map_err(|error| {
+                            if effect.load(Ordering::Acquire) {
+                                error.context(ToolStop::Unknown)
+                            } else {
+                                error
+                            }
+                        });
+                    let status = tool_diagnostic_status(&call, &result);
+                    tracing::info!(target: "kuru.tool", parent: &span, status, elapsed_ms = started.elapsed().as_millis() as u64, "external tool finished");
+                    result
+                }
+            };
+            let (receipt, settled, post) =
+                self.record_tool(actor, &call, &result, admitted, origin, card.as_ref());
+            self.emit_event(settled);
+            self.tool_batches.flush(&self.memory, actor).await?;
+            self.settle_post_tool_hooks(
+                hook_host,
+                hook_budget,
+                actor,
+                invocation_id,
+                turn_id,
+                &call,
+                &post,
+            )
+            .await?;
+            if result.as_ref().is_err_and(turn_was_cancelled) {
+                return Err(result.unwrap_err());
+            }
+            inputs.push(receipt);
+        }
+        Ok(inputs)
+    }
+}

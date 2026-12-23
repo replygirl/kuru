@@ -103,6 +103,21 @@ effects, retained mandatory input, restricted optional context, private namespac
 selection and candidate-safe dreaming. Permission denial, exact retry, deferred
 publication and undo preserving later history remain part of the same suite.
 
+The visibility fixtures use real Dolt and recorded requests. They compare a
+reader's fit estimate before, during and after withdrawal, verify one-way store
+access and inspect automatic and manual summaries for marked content. Separate
+tests corrupt source selection and the receiving worker, checking for zero
+provider calls and zero usage. Hidden members, roles, mail, consultation replies
+and shared drafts are checked against the speaker's requests and private
+history. Human activity and answer metadata are checked apart from transcript
+content. Storage inspection still has broader read access than an actor.
+
+Development fixtures replay the same declared steps with controlled time and
+check that only scoped finding codes affect a plan. Real stores exercise both
+stage-only and joint membership compensation, including a private staged
+candidate, a moved live base and a reopened session. Request capture checks
+the effect on the visibility policy before promotion and after undo.
+
 Observed local results are recorded in the archived change ledgers. Hosted CI
 and release results are recorded separately; the dated release evidence below
 retains its stated version and platform scope.

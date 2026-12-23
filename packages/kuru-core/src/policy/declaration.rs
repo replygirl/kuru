@@ -1,0 +1,741 @@
+//! Resolve independent, serializable choices into the ordinary policy objects.
+//! The account is human-facing. Only statement keys and rule names enter events.
+use super::*;
+use crate::{ActivationPolicy, ActivationSource, DirectionPriority, SilentChoice, SpeakerPassing};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::sync::LazyLock;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "standing",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Statement {
+    Value(Value),
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModeDeclaration {
+    pub mode: Mode,
+    #[serde(default)]
+    pub statements: BTreeMap<String, Statement>,
+    #[serde(default)]
+    pub claims: BTreeMap<String, Claim>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub sources: Vec<String>,
+    pub disputed_because: Option<String>,
+    pub departure: Option<Departure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Departure {
+    pub rule: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultChoice {
+    pub source: String,
+    pub choice: Statement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeInspection {
+    pub declaration: ModeDeclaration,
+    pub defaults: BTreeMap<String, DefaultChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleOrigin {
+    Declaration,
+    Runtime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub statement: String,
+    pub origin: RuleOrigin,
+    pub rule: String,
+    pub reason: String,
+}
+
+impl Refusal {
+    fn new(statement: &str, rule: &str, reason: &str) -> Self {
+        Self {
+            statement: statement.into(),
+            rule: rule.into(),
+            origin: if rule.starts_with("runtime.") {
+                RuleOrigin::Runtime
+            } else {
+                RuleOrigin::Declaration
+            },
+            reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusals(pub Vec<Refusal>);
+
+impl std::fmt::Display for Refusals {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for fault in &self.0 {
+            writeln!(fmt, "{} [{}] {}", fault.statement, fault.rule, fault.reason)?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for Refusals {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModeNotice {
+    pub defaults: BTreeMap<String, String>,
+    pub departures: BTreeMap<String, String>,
+}
+
+impl ModeNotice {
+    /// Event payloads contain only known statement, rule and default names.
+    /// Reject free text when replaying an untrusted or old journal.
+    pub fn valid(&self) -> bool {
+        static SOURCES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+            let profile = ModeDeclaration::empty(Mode::default())
+                .resolve(usize::MAX)
+                .expect("reference defaults");
+            profile
+                .inspection
+                .defaults
+                .iter()
+                .map(|(key, value)| (key.clone(), value.source.clone()))
+                .collect()
+        });
+        !(self.defaults.is_empty() && self.departures.is_empty())
+            && self
+                .defaults
+                .iter()
+                .all(|(key, source)| SOURCES.get(key) == Some(source))
+            && self
+                .departures
+                .iter()
+                .all(|(key, rule)| departure_applies(key, rule) && !self.defaults.contains_key(key))
+    }
+}
+
+impl ModeInspection {
+    pub fn notice(&self) -> Option<ModeNotice> {
+        let departures: BTreeMap<_, _> = self
+            .declaration
+            .claims
+            .iter()
+            .filter_map(|(key, claim)| Some((key.clone(), claim.departure.as_ref()?.rule.clone())))
+            .collect();
+        if self.defaults.is_empty() && departures.is_empty() {
+            return None;
+        }
+        Some(ModeNotice {
+            defaults: self
+                .defaults
+                .iter()
+                .map(|(key, value)| (key.clone(), value.source.clone()))
+                .collect(),
+            departures,
+        })
+    }
+}
+
+struct Reader<'a> {
+    declaration: &'a ModeDeclaration,
+    defaults: BTreeMap<String, DefaultChoice>,
+    known: BTreeSet<&'static str>,
+    errors: Vec<Refusal>,
+}
+
+impl Reader<'_> {
+    /// A missing entry uses its named default. Supplying none only works for
+    /// statements with a defined absence behavior. Continue after a bad value
+    /// to diagnose independent entries, and never release a partial profile.
+    fn choice<T: DeserializeOwned + Serialize>(
+        &mut self,
+        key: &'static str,
+        source: &'static str,
+        default: T,
+        none: Option<T>,
+    ) -> T {
+        self.known.insert(key);
+        match self.declaration.statements.get(key) {
+            None => {
+                let value = serde_json::to_value(&default).expect("serializable mode default");
+                let choice = if value.is_null() {
+                    Statement::None
+                } else {
+                    Statement::Value(value)
+                };
+                self.defaults.insert(
+                    key.into(),
+                    DefaultChoice {
+                        source: source.into(),
+                        choice,
+                    },
+                );
+            }
+            Some(Statement::None) => match none {
+                Some(value) => return value,
+                None => self.errors.push(Refusal::new(
+                    key,
+                    "declaration.required",
+                    "this choice cannot be disabled",
+                )),
+            },
+            Some(Statement::Value(value)) => {
+                if !value.is_null() && let Ok(decoded) = serde_json::from_value::<T>(value.clone())
+                    // Persisted parts accept future fields, but an authored
+                    // seed must not silently request an unsupported ability.
+                    && (key != "roles.seeds" || serde_json::to_value(&decoded).ok().as_ref() == Some(value))
+                {
+                    return decoded;
+                }
+                self.errors.push(Refusal::new(
+                    key,
+                    "declaration.value",
+                    "unsupported statement value",
+                ));
+            }
+        }
+        default
+    }
+
+    fn work_policy(&mut self) -> crate::WorkPolicy {
+        let defaults = crate::WorkPolicy::default();
+        let work = crate::WorkPolicy {
+            order: self.choice("work.order", "deliberate_then_speak", defaults.order, None),
+            workspace: self.choice(
+                "work.workspace",
+                "all_parts",
+                defaults.workspace,
+                Some(crate::WorkspaceTools::None),
+            ),
+            handoffs: self.choice(
+                "work.handoffs",
+                "parts",
+                defaults.handoffs,
+                Some(crate::Handoffs::None),
+            ),
+            results: self.choice("work.results", "requester", defaults.results, None),
+            speaker_inputs: self.choice(
+                "work.speaker_inputs",
+                "own_or_members",
+                defaults.speaker_inputs,
+                Some(crate::SpeakerInputs::None),
+            ),
+            background_results: self.choice(
+                "work.background_results",
+                "initiator_only",
+                defaults.background_results,
+                Some(crate::BackgroundAccess::InitiatorOnly),
+            ),
+            background_takeover: self.choice(
+                "work.background_takeover",
+                "initiator_only",
+                defaults.background_takeover,
+                Some(crate::BackgroundAccess::InitiatorOnly),
+            ),
+        };
+        if let Err(error) = work.validate() {
+            self.errors.push(Refusal::new(
+                "work.handoffs",
+                "runtime.available_workers",
+                &error.to_string(),
+            ));
+        }
+        work
+    }
+
+    fn scoped_memory(&mut self, seeds: &[Part]) -> DeclaredMemory {
+        let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
+        let consolidation: Option<ConsolidationPlan> =
+            self.choice("memory.consolidation", "own_history", None, Some(None));
+        let development: Vec<development::DevelopmentTrack> =
+            self.choice("memory.development", "no_tracks", vec![], Some(vec![]));
+        let roster = seeds.iter().map(|part| part.id.clone()).collect();
+        let ceiling = consolidation
+            .as_ref()
+            .map_or(MAX_PROPOSALS, |plan| plan.max_proposals_per_part);
+        let proposals = self.choice("memory.proposals", "bounded_proposals", ceiling, Some(0));
+        if let Some(plan) = &consolidation
+            && let Err(error) = validate_consolidation_plan(plan, &roster)
+        {
+            self.errors.push(Refusal::new(
+                "memory.consolidation",
+                "runtime.consolidation",
+                &error.to_string(),
+            ));
+        }
+        if proposals > MAX_PROPOSALS || consolidation.is_some() && proposals != ceiling {
+            self.errors.push(Refusal::new("memory.proposals", "runtime.proposal_limit",
+                "the proposal limit must match the selected plan and remain within the runtime ceiling"));
+        }
+        if let Err(error) = development::validate(&development, &roster) {
+            self.errors.push(Refusal::new(
+                "memory.development",
+                "runtime.development",
+                &error.to_string(),
+            ));
+        } else if self.declaration.statements.contains_key("memory.proposals")
+            && development
+                .iter()
+                .flat_map(|track| &track.steps)
+                .filter_map(|step| step.plan.as_ref())
+                .any(|plan| plan.max_proposals_per_part > proposals)
+        {
+            self.errors.push(Refusal::new(
+                "memory.development",
+                "runtime.development",
+                "a stage plan exceeds the declared proposal limit",
+            ));
+        }
+        DeclaredMemory {
+            stores,
+            consolidation,
+            development,
+            proposal_limit: Some(proposals),
+        }
+    }
+
+    fn check_claims(&mut self) {
+        for key in self.declaration.statements.keys() {
+            if !self.known.contains(key.as_str()) {
+                self.errors.push(Refusal::new(
+                    key,
+                    "declaration.known",
+                    "unsupported statement",
+                ));
+            }
+        }
+        for (key, account) in &self.declaration.claims {
+            if !self.declaration.statements.contains_key(key) || !self.known.contains(key.as_str())
+            {
+                self.errors.push(Refusal::new(
+                    key,
+                    "declaration.claim",
+                    "claim must identify a declared choice",
+                ));
+            }
+            if account.sources.is_empty()
+                || account.sources.iter().any(|s| s.trim().is_empty())
+                || account
+                    .disputed_because
+                    .as_ref()
+                    .is_some_and(|s| s.trim().is_empty())
+            {
+                self.errors.push(Refusal::new(
+                    key,
+                    "declaration.sources",
+                    "name the source and grounds for any dispute",
+                ));
+            }
+            if let Some(departure) = &account.departure
+                && (departure.reason.trim().is_empty() || !departure_applies(key, &departure.rule))
+            {
+                self.errors.push(Refusal::new(
+                    key,
+                    "declaration.departure",
+                    "name an applicable rule and explain the departure",
+                ));
+            }
+        }
+    }
+}
+
+fn departure_applies(key: &str, rule: &str) -> bool {
+    match key {
+        "roles.seeds" => matches!(
+            rule,
+            "runtime.equal_peers" | "runtime.part_limit" | "runtime.identity"
+        ),
+        "roles.required" => rule == "runtime.role_coverage",
+        "roles.order" => rule == "runtime.order",
+        "facing.source" | "facing.history" => rule == "runtime.current_signal",
+        "memory.proposals" => rule == "runtime.proposal_limit",
+        "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
+        "memory.development" => rule == "runtime.development",
+        "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
+        "work.handoffs" => rule == "runtime.available_workers",
+        "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
+        "memory.consolidation" => rule == "runtime.consolidation",
+        "peering.direct" | "flow.contributions" => rule == "runtime.equal_peers",
+        "peering.relationships" => rule == "runtime.valid_edges",
+        "visibility.history" | "visibility.notes" | "visibility.transcript" => {
+            rule == "runtime.isolation"
+        }
+        _ => false,
+    }
+}
+
+impl ModeDeclaration {
+    pub fn empty(mode: Mode) -> Self {
+        Self {
+            mode,
+            statements: BTreeMap::new(),
+            claims: BTreeMap::new(),
+        }
+    }
+
+    /// Spell out every choice, including deliberate absences. New statements
+    /// are registered only once, at the point that supplies them to a policy.
+    pub fn builtin(mode: Mode) -> Self {
+        let empty = Self::empty(mode);
+        let reference = empty.resolve(usize::MAX).expect("valid reference defaults");
+        let statements = reference
+            .inspection
+            .defaults
+            .iter()
+            .map(|(key, default)| (key.clone(), default.choice.clone()))
+            .collect();
+        Self {
+            statements,
+            ..empty
+        }
+    }
+
+    pub fn replace_contested(
+        &self,
+        key: &str,
+        statement: Statement,
+        account: Claim,
+        max_parts: usize,
+    ) -> Result<ModeProfile, Refusals> {
+        if !self
+            .claims
+            .get(key)
+            .is_some_and(|claim| claim.disputed_because.is_some())
+        {
+            return Err(Refusals(vec![Refusal::new(
+                key,
+                "declaration.contested",
+                "no dispute was declared for this choice",
+            )]));
+        }
+        let mut next = self.clone();
+        next.statements.insert(key.into(), statement);
+        next.claims.insert(key.into(), account);
+        next.resolve(max_parts)
+    }
+
+    pub fn resolve(&self, max_parts: usize) -> Result<ModeProfile, Refusals> {
+        let mut reader = Reader {
+            declaration: self,
+            defaults: BTreeMap::new(),
+            known: BTreeSet::new(),
+            errors: Vec::new(),
+        };
+        let seeds = reader.choice(
+            "roles.seeds",
+            "framework_seeds",
+            crate::framework::builtin_seed_parts(self.mode),
+            None,
+        );
+        let order = reader.choice(
+            "roles.order",
+            "seed_order",
+            seeds.iter().map(|part| part.id.clone()).collect::<Vec<_>>(),
+            None,
+        );
+        let required = reader.choice(
+            "roles.required",
+            "seed_roles",
+            seeds
+                .iter()
+                .map(|part| part.role.clone())
+                .collect::<BTreeSet<_>>(),
+            None,
+        );
+        reader
+            .errors
+            .extend(role_faults(&seeds, &order, &required, max_parts));
+        let direct = reader.choice("peering.direct", "active_peers", true, Some(false));
+        let edges = reader.choice(
+            "peering.relationships",
+            "reference_relationships",
+            edges::Edges::default(),
+            Some(edges::Edges(BTreeMap::new())),
+        );
+        if let Err(error) = edges.validate() {
+            reader.errors.push(Refusal::new(
+                "peering.relationships",
+                "runtime.valid_edges",
+                &format!("{error:#}"),
+            ));
+        }
+        let contributions = reader.choice(
+            "flow.contributions",
+            "own_and_member_drafts",
+            true,
+            Some(false),
+        );
+        let activation = ActivationPolicy {
+            source: reader.choice(
+                "facing.source",
+                "current_report",
+                ActivationSource::Report,
+                None,
+            ),
+            history: reader.choice("facing.history", "no_carryover", None, Some(None)),
+            precedence: reader.choice(
+                "facing.precedence",
+                "target_then_focus",
+                DirectionPriority::TargetThenFocus,
+                None,
+            ),
+            fallback: reader.choice(
+                "facing.fallback",
+                "authored_order",
+                SilentChoice::AuthoredOrder,
+                Some(SilentChoice::StableId),
+            ),
+            passing: reader.choice(
+                "facing.passing",
+                "fixed",
+                SpeakerPassing::Fixed,
+                Some(SpeakerPassing::Fixed),
+            ),
+        };
+        for (key, check) in [
+            (
+                "facing.source",
+                ActivationPolicy {
+                    source: activation.source,
+                    ..Default::default()
+                },
+            ),
+            (
+                "facing.history",
+                ActivationPolicy {
+                    history: activation.history,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            if let Err(error) = check.validate() {
+                reader.errors.push(Refusal::new(
+                    key,
+                    "runtime.current_signal",
+                    &error.to_string(),
+                ));
+            }
+        }
+        let work = reader.work_policy();
+        if !contributions && work.speaker_inputs == crate::SpeakerInputs::AllContributions {
+            reader.errors.push(Refusal::new(
+                "work.speaker_inputs",
+                "flow.contributions",
+                "cannot share all contributions when the flow withholds them",
+            ));
+        }
+        let eligible = reader.choice(
+            "facing.eligible",
+            "all_active",
+            facing::SpeakerEligibility::All,
+            None,
+        );
+        let dynamic = reader.choice(
+            "facing.dynamic",
+            "peer_choice",
+            facing::FacingDynamic::Peers,
+            Some(facing::FacingDynamic::Peers),
+        );
+        for (key, result) in [
+            ("facing.eligible", eligible.validate(&seeds)),
+            (
+                "facing.dynamic",
+                facing::validate_policy(&dynamic, &seeds, &eligible),
+            ),
+        ] {
+            if let Err(error) = result {
+                reader.errors.push(Refusal::new(
+                    key,
+                    "runtime.speaker_eligibility",
+                    &error.to_string(),
+                ));
+            }
+        }
+        let memory = reader.scoped_memory(&seeds);
+        let withhold: Vec<VisibilityRule> = reader.choice(
+            "visibility.withhold",
+            "no_withdrawals",
+            vec![],
+            Some(vec![]),
+        );
+        let actors = seeds.iter().map(|part| part.id.as_str()).collect();
+        let names = visibility::store_names(&memory.stores, &actors).unwrap_or_else(|error| {
+            reader.errors.push(Refusal::new(
+                "memory.stores",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+            memory
+                .stores
+                .iter()
+                .map(|store| store.name.as_str())
+                .collect()
+        });
+        if let Err(error) = visibility::validate_rules(&withhold, &names, &actors) {
+            reader.errors.push(Refusal::new(
+                "visibility.withhold",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+        }
+        let visibility = ReferenceVisibility {
+            withhold,
+            history: reader.choice("visibility.history", "own_history", true, Some(false)),
+            notes: reader.choice("visibility.notes", "own_notes", true, Some(false)),
+            transcript: reader.choice(
+                "visibility.transcript",
+                "public_transcript",
+                true,
+                Some(false),
+            ),
+        };
+        reader.check_claims();
+        if !reader.errors.is_empty() {
+            return Err(Refusals(reader.errors));
+        }
+        let profile = ModeProfile {
+            mode: self.mode,
+            roles: Arc::new(ReferenceRoles {
+                seeds,
+                order,
+                required,
+            }),
+            peering: Arc::new(ReferencePeering { direct, edges }),
+            flow: Arc::new(ReferenceFlow { contributions }),
+            facing: Arc::new(dynamic),
+            eligible,
+            work,
+            activation,
+            visibility: Arc::new(visibility),
+            memory: Arc::new(memory),
+            inspection: Arc::new(ModeInspection {
+                declaration: self.clone(),
+                defaults: reader.defaults,
+            }),
+        };
+        profile.validate(max_parts).map_err(|error| {
+            Refusals(vec![Refusal::new(
+                "roles.seeds",
+                "runtime.identity",
+                &error.to_string(),
+            )])
+        })?;
+        Ok(profile)
+    }
+}
+
+pub(super) fn builtin(mode: Mode) -> ModeProfile {
+    static PROFILES: LazyLock<Vec<ModeProfile>> = LazyLock::new(|| {
+        Mode::ALL
+            .into_iter()
+            .map(|mode| {
+                ModeDeclaration::builtin(mode)
+                    .resolve(usize::MAX)
+                    .expect("valid built-in statements")
+            })
+            .collect()
+    });
+    PROFILES
+        .iter()
+        .find(|profile| profile.mode == mode)
+        .expect("registered mode")
+        .clone()
+}
+
+pub(super) fn role_faults(
+    seeds: &[Part],
+    authored: &[String],
+    required: &BTreeSet<String>,
+    max_parts: usize,
+) -> Vec<Refusal> {
+    let mut errors = Vec::new();
+    if seeds.is_empty() || seeds.len() > max_parts {
+        errors.push(Refusal::new(
+            "roles.seeds",
+            "runtime.part_limit",
+            "invalid mode seed count",
+        ));
+    }
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for (index, part) in seeds.iter().enumerate() {
+        let key = format!("roles.seeds[{index}]");
+        if part.id.contains('/') || matches!(part.id.as_str(), "." | "..") {
+            errors.push(Refusal::new(
+                &key,
+                "runtime.identity",
+                "invalid identity namespace subject",
+            ));
+        }
+        if !ids.insert(part.id.as_str()) {
+            errors.push(Refusal::new(
+                &key,
+                "runtime.identity",
+                "duplicate mode seed ID",
+            ));
+        }
+        if !names.insert(part.name.to_ascii_lowercase()) {
+            errors.push(Refusal::new(
+                &key,
+                "runtime.identity",
+                "duplicate mode seed name",
+            ));
+        }
+        if !part.active
+            || part.id.trim().is_empty()
+            || part.id.contains('\0')
+            || part.name.trim().is_empty()
+            || part.name.contains('\0')
+            || part.role.trim().is_empty()
+            || part.instruction.trim().is_empty()
+            || !crate::canonical_peer_instruction(&part.instruction)
+                .is_ok_and(|wrapped| wrapped == part.instruction)
+        {
+            errors.push(Refusal::new(
+                &key,
+                "runtime.equal_peers",
+                "invalid mode seed identity or instruction",
+            ));
+        }
+    }
+    if authored.len() != seeds.len()
+        || authored.iter().collect::<BTreeSet<_>>().len() != seeds.len()
+        || !authored.iter().all(|id| ids.contains(id.as_str()))
+    {
+        errors.push(Refusal::new(
+            "roles.order",
+            "runtime.order",
+            "invalid authored seed order",
+        ));
+    }
+    if required.is_empty()
+        || !required
+            .iter()
+            .all(|role| seeds.iter().any(|part| &part.role == role))
+    {
+        errors.push(Refusal::new(
+            "roles.required",
+            "runtime.role_coverage",
+            "required mode role is uncovered",
+        ));
+    }
+    errors
+}

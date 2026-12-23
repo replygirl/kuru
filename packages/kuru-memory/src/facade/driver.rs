@@ -64,7 +64,8 @@ struct DriverInner {
     serial: AsyncMutex<()>,
     state: Mutex<State>,
     data: PathBuf,
-    project: PathBuf,
+    project: crate::project::Project,
+    remapped_from: Option<String>,
     presence: Arc<PresenceState>,
     proof: Arc<Mutex<Option<SessionDriverProof>>>,
     factory: Option<AttachmentFactory>,
@@ -130,6 +131,38 @@ enum Presence {
 }
 
 impl MemoryStore {
+    fn remapped_from(&self, project: &crate::project::Project) -> Result<Option<String>> {
+        let scope = project.scope();
+        let history = self.history_scope(&scope)?;
+        Ok((history != scope).then(|| history.to_owned()))
+    }
+
+    /// Compare a row from this catalog with the opened workspace. This
+    /// lookup reads no files and confers no session-driving authority.
+    pub fn session_in_workspace(
+        &self,
+        project: &crate::project::Project,
+        record: &crate::SessionCatalogRecord,
+    ) -> Result<bool> {
+        Ok(project.accepts(
+            record.workspace_origin.as_deref(),
+            self.remapped_from(project)?.as_deref(),
+        ))
+    }
+
+    /// Resolve a checked catalog origin for display or a new admission.
+    /// The caller still needs the target workspace's own trust and grants.
+    pub fn session_workspace(
+        &self,
+        project: &crate::project::Project,
+        record: &crate::SessionCatalogRecord,
+    ) -> Result<crate::project::Project> {
+        project.session_workspace(
+            record.workspace_origin.as_deref(),
+            self.remapped_from(project)?.as_deref(),
+        )
+    }
+
     /// Bind a conversation driver using this checked store's own data root.
     /// This performs no provider/tool launch and grants no selected session.
     pub async fn bind_project_driver(&self, project: &Path) -> Result<(Self, SessionDriver)> {
@@ -158,10 +191,10 @@ impl MemoryStore {
         independent: bool,
     ) -> Result<(Self, SessionDriver)> {
         self.reconcile().await?;
-        let project = tokio::fs::canonicalize(project)
+        let project = crate::project::Project::from_cwd(project)
             .await
             .context("canonical driver project")?;
-        self.ensure_project_scope(&crate::service::canonical_project_scope(&project)?)?;
+        let remapped_from = self.remapped_from(&project)?;
         let proof = Arc::new(Mutex::new(None));
         let (backend, presence, factory) = match &self.backend {
             Backend::Local(local) => {
@@ -204,10 +237,7 @@ impl MemoryStore {
                     remote.session.options.data_dir == data,
                     "driver data directory differs from the checked memory view"
                 );
-                ensure!(
-                    project == tokio::fs::canonicalize(&remote.session.project).await?,
-                    "driver project differs from the checked memory owner"
-                );
+                remote.session.factory.ensure_project(&project)?;
                 remote.ensure_writable()?;
                 let factory = if independent {
                     remote.session.factory.for_new_driver()
@@ -218,7 +248,7 @@ impl MemoryStore {
                 let view = RemoteSession::new_view(
                     attachment,
                     remote.session.options.clone(),
-                    remote.session.project.clone(),
+                    project.workspace().to_owned(),
                     remote.session.executable.clone(),
                 )?;
                 let mut attachment = factory.connect().await?;
@@ -242,6 +272,7 @@ impl MemoryStore {
             state: Mutex::new(State::default()),
             data: data.into(),
             project,
+            remapped_from,
             presence: Arc::new(PresenceState::default()),
             proof,
             factory,
@@ -282,6 +313,12 @@ impl MemoryStore {
 }
 
 impl SessionDriver {
+    /// The exact workspace retained at admission. A reconnect cannot select
+    /// a different tool root when creating, forking or resuming a session.
+    pub fn project(&self) -> &crate::project::Project {
+        &self.inner.project
+    }
+
     /// Hold the next presence exchange after its completed owner reply.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn pause_next_selection_reply_for_test(
@@ -369,9 +406,10 @@ impl SessionDriver {
             #[cfg(any(test, feature = "test-support"))]
             reject_next_state_write: memory.reject_next_state_write.clone(),
         };
+        self.inner.project.revalidate_async().await?;
         self.close().await?;
         reopened
-            .bind_session_driver_identity(&self.inner.data, &self.inner.project, false)
+            .bind_session_driver_identity(&self.inner.data, self.inner.project.workspace(), false)
             .await
     }
 
@@ -472,6 +510,16 @@ impl SessionDriver {
     /// Cancellation retains the complete tuple and both barriers for recovery.
     pub async fn select(&self, target: SessionDriverTarget) -> Result<SessionDriverProof> {
         let _serial = self.inner.serial.lock().await;
+        self.inner.project.revalidate_async().await?;
+        if let SessionDriverTarget::Catalog(row) = &target {
+            ensure!(
+                self.inner.project.accepts(
+                    row.workspace_origin.as_deref(),
+                    self.inner.remapped_from.as_deref()
+                ),
+                "the selected session belongs to another workspace"
+            );
+        }
         {
             let mut state = self
                 .inner
@@ -494,7 +542,7 @@ impl SessionDriver {
                 }
                 _ => Arc::new(NativeSessionLease::acquire(
                     &self.inner.data,
-                    &self.inner.project,
+                    &self.inner.project.scope(),
                     target.session_id(),
                 )?),
             };
@@ -1174,7 +1222,8 @@ mod tests {
                     .select(SessionDriverTarget::Absent("existing".into()))
                     .await;
                 ensure!(refused.is_err(), "existing session was admitted as absent");
-                let reacquired = NativeSessionLease::acquire(&data, &project, "existing")
+                let scope = crate::service::canonical_project_scope(&project.canonicalize()?)?;
+                let reacquired = NativeSessionLease::acquire(&data, &scope, "existing")
                     .context("completed refusal still retains its worker's native lease")?;
                 drop(reacquired);
                 Ok(())

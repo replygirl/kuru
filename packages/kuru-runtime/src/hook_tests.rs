@@ -307,7 +307,7 @@ fn timeout_hook() -> HookCommand {
     hook
 }
 
-fn retry_hook(first: &str, later: &str) -> HookCommand {
+pub(super) fn retry_hook(first: &str, later: &str) -> HookCommand {
     fake_hook(
         &format!(
             "cat >/dev/null; if test -e attempted; then printf '%s' '{later}'; else : > attempted; printf '%s' '{first}'; fi"
@@ -1828,6 +1828,7 @@ async fn speaker_stop_preserves_the_selected_peer_and_makes_no_speaking_dispatch
             .await
             .unwrap();
             let target = harness.topology.parts[0].id.clone();
+            let mut stream = harness.subscribe();
             let error = harness
                 .run_for("stop before speaking", Some(&target))
                 .await
@@ -1836,6 +1837,11 @@ async fn speaker_stop_preserves_the_selected_peer_and_makes_no_speaking_dispatch
                 error.to_string().contains("fixture stopped speaker"),
                 "{mode}: {error:#}"
             );
+            let live = std::iter::from_fn(|| stream.try_recv().ok()).collect::<Vec<_>>();
+            assert!(live.iter().any(|event| matches!(event, crate::Event::Hook { actor, observation }
+                if actor == &target && observation.event == "speaker_selected" && observation.outcome == "stopped")));
+            assert!(!live.iter().any(|event| matches!(event, crate::Event::SpeakerSelection { .. })));
+            assert!(harness.session.last_completed_speaker.is_none());
             let requests = provider.requests.lock().unwrap().clone();
             assert_eq!(requests.len(), 1, "{mode}");
             assert!(requests[0].instructions.contains("Phase: deliberate"));

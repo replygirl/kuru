@@ -111,15 +111,23 @@ Session export SHALL stream one selected session's complete captured public tran
 
 ### Requirement: Deterministic resume and continue
 
-Exact resume SHALL accept only a stored nonremoved session in the canonical project and MUST acquire its checked driver claim before actor/provider/tool work. `--continue` SHALL select the most recently updated nonremoved session by durable catalog order, with a stable identity tie-break, and SHALL fail clearly when none exists. A busy selected session MUST produce an actionable refusal rather than silently select another session. Every ordinary new process invocation without an explicit selector MUST create a fresh session. Every new process invocation, including resume, continue and a forked session, MUST start a new permission-grant session and MUST NOT inherit session-only grants. Distinct sessions MAY be driven concurrently; a second surface for the same driven session MUST be refused.
+Exact resume MUST select a nonremoved session in the canonical project and obtain its checked driver before actor, provider or tool work. `--continue` MUST select the most recently updated nonremoved session of the opened workspace by durable catalog order with a stable identity tie-break. A session MAY only run on its checked workspace. Every new invocation MUST start a fresh permission-grant session.
 
 #### Scenario: Continue chooses the durable latest session
-- **WHEN** multiple stored sessions exist, including a newer removed session
-- **THEN** continue deterministically selects the most recently updated ordinary session and does not restore or select the removed session.
+- **WHEN** the project contains newer removed sessions and newer sessions from another checkout
+- **THEN** continue deterministically selects the most recently updated active session of the opened workspace and never restores a removed session.
+
+#### Scenario: Continue finds no match
+- **WHEN** no active session belongs to the opened directory
+- **THEN** continue fails clearly and points to the project's other sessions. Earlier rows without a workspace count only for the project's own directory.
 
 #### Scenario: Resume does not inherit authority
-- **WHEN** a fresh process resumes or continues a session whose previous process held session-only tool permission
+- **WHEN** a fresh process resumes, continues or runs a fork whose previous process held session-only tool permission
 - **THEN** the transcript and session mode resume after checked claim acceptance but the permission requires fresh admission under the new process.
+
+#### Scenario: Fresh and concurrent sessions
+- **WHEN** ordinary new invocations have no explicit selector
+- **THEN** each creates a fresh session, distinct sessions may run concurrently and a second driver for the same session is refused.
 
 #### Scenario: Busy explicit selector
 - **WHEN** resume or continue selects a session driven by another process
@@ -217,3 +225,43 @@ The checked session checkpoint SHALL attach each accepted message to the exact p
 #### Scenario: Mixed revisions
 - **WHEN** one session holds ordinary records beside turns with additions
 - **THEN** ordinary records retain their original encoding. A reader that understands only the old format cannot read and silently replace a turn containing additions.
+
+### Requirement: Durable session workspace identity
+
+Creation and fork in a checked workspace MUST include that workspace's origin in the same catalog transaction as the new session. The origin SHALL be immutable across later mutations and participate in exact driver selection. A stored path MUST NOT supply filesystem, configuration or permission authority. Catalogs and historical exports MUST preserve older records without assigning a guessed identity.
+
+#### Scenario: Fork at the caller's checkout
+- **WHEN** a session started in one checkout is forked into another checked workspace of the same project
+- **THEN** the child records the destination origin and its public fork boundary, while the source retains its own origin and generation.
+
+#### Scenario: Reject a mismatched workspace
+- **WHEN** creation is requested with a changed directory or a workspace belonging to a different project
+- **THEN** creation fails before any new catalog record or revision becomes visible.
+
+#### Scenario: Upgrade a catalog with earlier sessions
+- **WHEN** the owner upgrades a project with existing sessions
+- **THEN** their catalog, public history and older revisions remain readable with absent workspace metadata and a record requiring an origin cannot silently lose it.
+
+### Requirement: Session workspace labels
+
+The session list and picker SHALL identify the workspace of every displayed session. An unavailable checkout MUST remain visible for inspection, export and fork into the caller's workspace. Missing or substituted workspaces MUST NOT authorize session execution in another directory.
+
+#### Scenario: Checkout disappears or moves
+- **WHEN** the repository record and matching checkout move together or the linked directory disappears
+- **THEN** the listing shows the checked new location or identifies the missing checkout. A failed selection keeps the original driver and tools.
+
+### Requirement: Checked cross-workspace resume
+
+An exact CLI or TUI resume in another available worktree SHALL name and use the session's verified workspace. Kuru MUST review that workspace's own configuration, instructions, tools, grants and account destination before dispatch. The target MUST match the current project, store, live generation and selected catalog row. Refusal MUST preserve an existing terminal's active session.
+
+#### Scenario: An invocation crosses checkouts
+- **WHEN** a session stored in another checkout is selected by ID or through the picker
+- **THEN** the tool root, configuration, commands, instructions, file checkpoints and trust belong to the target. Explicit invocation overrides remain in force. A one-time source approval and source grants confer no target permission.
+
+#### Scenario: Changed or denied destination
+- **WHEN** a target disappears, its Git identity or catalog changes, or the target review is refused
+- **THEN** no substitute workspace, driver, store or provider may proceed. A running terminal keeps its original claim and authority.
+
+#### Scenario: Successful terminal handoff
+- **WHEN** a reviewed target is admitted while the terminal already holds another session
+- **THEN** the former session releases its claim after the new admission. New subscriptions use the selected session. Unsent input stays available without becoming a turn.

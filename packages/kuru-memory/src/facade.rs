@@ -20,7 +20,9 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use uuid::Uuid;
 
 use crate::service::rpc::{CandidateTransitionKind, LedgerOperation, ViewOperation};
+mod actor;
 mod driver;
+mod separate;
 use crate::{
     ExportProvenance, HistoryWindow, MemoryOpenProgress, MemoryOpenStage, MemoryStatus,
     OpenOptions, Revision, StorageRecord, StoredNote,
@@ -28,6 +30,7 @@ use crate::{
     service::{self, AttachmentFactory, ServiceAttachment, ServiceCall, ServiceValue},
     store,
 };
+pub use actor::{ActorMemory, addition_rewrite_key, pre_turn_rewrite_key};
 pub use driver::{DriverPresence, SessionDriver};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -2587,15 +2590,53 @@ impl MemoryStore {
         }
     }
 
+    async fn checked_session_origin(
+        &self,
+        project: &crate::project::Project,
+    ) -> Result<Box<crate::project::WorkspaceOrigin>> {
+        project.revalidate_async().await?;
+        self.ensure_project_scope(&project.scope())?;
+        Ok(Box::new(project.origin()))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_session(
         &self,
         session_id: &str,
         mode: Mode,
         label: &str,
     ) -> Result<store::SessionLifecycleOutcome> {
+        self.create_session_with_origin(session_id, mode, label, None)
+            .await
+    }
+
+    /// Record the checked destination workspace on the new session.
+    pub async fn create_session_at(
+        &self,
+        project: &crate::project::Project,
+        session_id: &str,
+        mode: Mode,
+        label: &str,
+    ) -> Result<store::SessionLifecycleOutcome> {
+        let origin = self.checked_session_origin(project).await?;
+        self.create_session_with_origin(session_id, mode, label, Some(origin))
+            .await
+    }
+
+    async fn create_session_with_origin(
+        &self,
+        session_id: &str,
+        mode: Mode,
+        label: &str,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
+    ) -> Result<store::SessionLifecycleOutcome> {
         store::validate_session_lifecycle_input(session_id, None, Some(label))?;
         match &self.backend {
-            Backend::Local(store) => store.create_session_catalog(session_id, mode, label).await,
+            Backend::Local(store) => {
+                store
+                    .create_session_catalog_with_origin(session_id, mode, label, workspace_origin)
+                    .await
+            }
             Backend::Remote(remote) => {
                 remote.ensure_writable()?;
                 session_lifecycle_outcome(
@@ -2604,6 +2645,7 @@ impl MemoryStore {
                             session_id: session_id.into(),
                             mode,
                             label: label.into(),
+                            workspace_origin,
                         })
                         .await?,
                 )
@@ -2695,6 +2737,7 @@ impl MemoryStore {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn fork_session(
         &self,
         source_session_id: &str,
@@ -2702,6 +2745,48 @@ impl MemoryStore {
         source_node_id: &str,
         child_session_id: &str,
         label: &str,
+    ) -> Result<store::SessionLifecycleOutcome> {
+        self.fork_session_with_origin(
+            source_session_id,
+            expected_source_generation,
+            source_node_id,
+            child_session_id,
+            label,
+            None,
+        )
+        .await
+    }
+
+    /// Record the checked destination workspace on the new session.
+    pub async fn fork_session_at(
+        &self,
+        project: &crate::project::Project,
+        source_session_id: &str,
+        expected_source_generation: u64,
+        source_node_id: &str,
+        child_session_id: &str,
+        label: &str,
+    ) -> Result<store::SessionLifecycleOutcome> {
+        let origin = self.checked_session_origin(project).await?;
+        self.fork_session_with_origin(
+            source_session_id,
+            expected_source_generation,
+            source_node_id,
+            child_session_id,
+            label,
+            Some(origin),
+        )
+        .await
+    }
+
+    async fn fork_session_with_origin(
+        &self,
+        source_session_id: &str,
+        expected_source_generation: u64,
+        source_node_id: &str,
+        child_session_id: &str,
+        label: &str,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     ) -> Result<store::SessionLifecycleOutcome> {
         store::validate_session_fork_input(
             source_session_id,
@@ -2713,12 +2798,13 @@ impl MemoryStore {
         match &self.backend {
             Backend::Local(store) => {
                 store
-                    .fork_session_catalog(
+                    .fork_session_catalog_with_origin(
                         source_session_id,
                         expected_source_generation,
                         source_node_id,
                         child_session_id,
                         label,
+                        workspace_origin,
                     )
                     .await
             }
@@ -2732,6 +2818,7 @@ impl MemoryStore {
                             source_node_id: source_node_id.into(),
                             child_session_id: child_session_id.into(),
                             label: label.into(),
+                            workspace_origin,
                         })
                         .await?,
                 )
@@ -3497,6 +3584,10 @@ impl MemoryStore {
                     project == remote.session.project,
                     "backup project differs from the authenticated owner"
                 );
+                let resolved =
+                    service::ensure_project_scope(project, &remote.session.options.project_scope)
+                        .await?;
+                remote.session.factory.ensure_project(&resolved)?;
                 ensure!(
                     !cancellation.is_cancelled(),
                     "backup cancelled before dispatch"
@@ -3506,6 +3597,7 @@ impl MemoryStore {
                 let dedicated = Arc::new(AsyncMutex::new(remote.session.factory.connect().await?));
                 remote.session.register(&dedicated)?;
                 let mut attachment = dedicated.lock().await;
+                resolved.revalidate_async().await?;
                 let reply = {
                     let operation = attachment.call(ServiceCall::Backup {
                         target: target.to_owned(),
@@ -4360,6 +4452,7 @@ mod tests {
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: store::SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         let outcome = async {
@@ -4959,14 +5052,9 @@ mod tests {
         let project = root.path().join("project");
         std::fs::create_dir(&project)?;
         let project = project.canonicalize()?;
-        let digest = Sha256::digest(project.as_os_str().as_encoded_bytes());
-        let scope = format!(
-            "project/{}",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
+        let destination = Arc::new(crate::test_support::linked_checkout(&project)?);
+        let source = crate::project::Project::resolve(&project)?;
+        let scope = source.scope();
         let options =
             crate::test_support::warmed_open_options(root.path().join("private"), scope).await?;
         let outcome = deadline
@@ -4990,8 +5078,17 @@ mod tests {
                         let session = "managed-fork-parent";
                         let namespace =
                             format!("{}/transcript/managed-fork-parent", options.project_scope);
+                        let foreign = crate::project::Project::resolve(project.parent().unwrap())?;
+                        let empty = memory.revision().await?;
+                        ensure!(
+                            memory
+                                .create_session_at(&foreign, "foreign", Mode::Ifs, "")
+                                .await
+                                .is_err()
+                        );
+                        ensure!(memory.revision().await? == empty);
                         memory
-                            .create_session(session, Mode::Ifs, "fork parent")
+                            .create_session_at(&source, session, Mode::Ifs, "fork parent")
                             .await?;
                         let (claimed, driver) = memory.bind_project_driver(&project).await?;
                         memory.close().await?;
@@ -5070,9 +5167,11 @@ mod tests {
                         let fork = tokio::spawn({
                             let memory = memory.clone();
                             let node_id = selected.node_id.clone();
+                            let destination = Arc::clone(&destination);
                             async move {
                                 memory
-                                    .fork_session(
+                                    .fork_session_at(
+                                        &destination,
                                         session,
                                         0,
                                         &node_id,
@@ -5127,6 +5226,28 @@ mod tests {
                             .collect();
                         ensure!(children.len() == 1, "lost fork reply duplicated its child");
                         let child = children[0];
+                        let parent = sibling.session_catalog_record(session).await?.unwrap();
+                        ensure!(parent.workspace_origin.as_deref() == Some(&source.origin()));
+                        ensure!(child.workspace_origin.as_deref() == Some(&destination.origin()));
+                        let mut changed = child.clone();
+                        changed.workspace_origin = parent.workspace_origin;
+                        let proof = driver.proof()?;
+                        ensure!(
+                            driver
+                                .select(crate::SessionDriverTarget::Catalog(Box::new(changed)))
+                                .await
+                                .is_err()
+                        );
+                        ensure!(driver.proof()? == proof && proof.is_some());
+                        let revision = sibling.revision().await?;
+                        std::fs::write(project.join(".git/worktrees/topic/gitdir"), "invalid\n")?;
+                        ensure!(
+                            memory
+                                .create_session_at(&destination, "changed", Mode::Ifs, "")
+                                .await
+                                .is_err()
+                        );
+                        ensure!(sibling.revision().await? == revision);
                         ensure!(
                             child.head_node_id.as_deref() == Some(selected.node_id.as_str())
                                 && child.fork_provenance.as_ref().is_some_and(|fork| {
@@ -5972,6 +6093,7 @@ mod tests {
                     pending_node_id: None,
                     legacy_prefix: Some(prefix.clone()),
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: store::SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 &[],

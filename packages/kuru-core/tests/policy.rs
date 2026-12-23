@@ -149,7 +149,7 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
                     target,
                     focus,
                     live: &live,
-                    drafts: &draft_ids,
+                    candidates: &draft_ids,
                     activation: &activation,
                     previous_completed: previous,
                     authored_order: &authored,
@@ -163,12 +163,13 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
         );
         assert_eq!(
             choose(None, None, Some(&ids[1])).reason,
-            "previous-completed-speaker"
+            "mode-authored-order"
         );
         assert_eq!(
             choose(None, None, None),
             FacingDecision {
                 speaker: ids[0].clone(),
+                public_rule: "mode-authored-order",
                 reason: "mode-authored-order"
             }
         );
@@ -379,7 +380,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
                     target,
                     focus,
                     live: &live,
-                    drafts,
+                    candidates: drafts,
                     activation,
                     previous_completed: previous,
                     authored_order: &authored,
@@ -390,6 +391,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
         choose(None, None, Some(&authored[0]), &drafts, &activation),
         FacingDecision {
             speaker: authored[1].clone(),
+            public_rule: "maximum-activation",
             reason: "maximum-activation"
         }
     );
@@ -412,7 +414,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
             target: None,
             focus: None,
             live: &dream_live,
-            drafts: &dream_ids,
+            candidates: &dream_ids,
             activation: &BTreeMap::new(),
             previous_completed: None,
             authored_order: &authored,
@@ -422,6 +424,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
         dream,
         FacingDecision {
             speaker: "dream-a".into(),
+            public_rule: "stable-id-order",
             reason: "stable-id-order"
         }
     );
@@ -465,7 +468,8 @@ struct OtherFacing;
 impl FacingPolicy for OtherFacing {
     fn choose(&self, input: FacingInput<'_>) -> anyhow::Result<FacingDecision> {
         Ok(FacingDecision {
-            speaker: input.drafts.iter().next_back().unwrap().clone(),
+            speaker: input.candidates.iter().next_back().unwrap().clone(),
+            public_rule: "test-alternative",
             reason: "test-alternative",
         })
     }
@@ -575,7 +579,7 @@ fn components_can_be_replaced_independently_and_invalid_results_refuse() {
                 target: None,
                 focus: None,
                 live: &live,
-                drafts: &drafts,
+                candidates: &drafts,
                 activation: &BTreeMap::new(),
                 previous_completed: None,
                 authored_order: &ids
@@ -629,6 +633,7 @@ fn components_can_be_replaced_independently_and_invalid_results_refuse() {
         validate_facing(
             &FacingDecision {
                 speaker: "inactive".into(),
+                public_rule: "test",
                 reason: "test"
             },
             &live

@@ -32,7 +32,7 @@ use kuru_memory::{
 use kuru_runtime::{
     CancellationToken, ContextSnapshot, ControlledTurnOutput, Event, FacingProgress, Harness,
     INTERRUPTION_ROLE, INTERRUPTION_TEXT, RequestContext, ResponseOutcome, SessionSummary,
-    TurnLimitReason, TurnOutput, turn_was_cancelled,
+    TurnLimitReason, TurnOutput, WorkMovement, turn_was_cancelled,
 };
 use ratatui::{
     Terminal,
@@ -68,6 +68,8 @@ mod queue;
 mod render;
 #[cfg(test)]
 mod runtime_tests;
+#[cfg(test)]
+mod safety_evals;
 mod scene;
 mod selection;
 mod syntax;
@@ -106,6 +108,24 @@ pub struct InstructionPrompt {
 }
 
 type SavedDraft = (String, usize, composer::PasteChips);
+
+/// A cross-worktree selection changes every workspace-bound part of the
+/// terminal. Only unsent user input follows the session across that boundary.
+pub(crate) struct WorkspaceSwitch {
+    launcher: crate::cli::session::Launcher,
+    pub(crate) next: Option<Box<crate::cli::session::Ready>>,
+    carry: Option<queue::WorkspaceDraft>,
+}
+
+impl WorkspaceSwitch {
+    pub(crate) fn new(launcher: crate::cli::session::Launcher) -> Self {
+        Self {
+            launcher,
+            next: None,
+            carry: None,
+        }
+    }
+}
 
 use history::Recall;
 
@@ -236,17 +256,25 @@ fn session_picker_label(session: &SessionSummary) -> String {
     } else {
         &session.catalog.label
     };
-    format!(
-        "{} · {}{} · {}",
-        session.id,
-        state,
-        if session.catalog.fork_provenance.is_some() {
-            " fork"
-        } else {
-            ""
-        },
-        label
-    )
+    let location = match session.workspace.status {
+        kuru_runtime::WorkspaceStatus::Available => "",
+        kuru_runtime::WorkspaceStatus::Moved => "moved ",
+        kuru_runtime::WorkspaceStatus::Unavailable => "unavailable ",
+    };
+    let checkout = session.workspace.checkout.escape_debug().to_string();
+    let fork = if session.catalog.fork_provenance.is_some() {
+        " fork"
+    } else {
+        ""
+    };
+    // Keep the running shell's destination or a location warning visible
+    // before a long title. Saved sessions need their names at 80 columns.
+    let id = &session.id;
+    if session.live_driver.is_some() || !location.is_empty() {
+        format!("{id} · {state}{fork} · {location}{checkout} · {label}")
+    } else {
+        format!("{id} · {state}{fork} · {label} · {checkout}")
+    }
 }
 
 #[derive(Debug)]
@@ -259,6 +287,7 @@ pub(crate) enum DispatchOutcome {
         notice: String,
     },
     Sessions(Vec<SessionSummary>),
+    Workspace(Box<crate::cli::session::Destination>),
     SessionBoundaries {
         session_id: String,
         boundaries: Vec<SessionBoundary>,
@@ -275,7 +304,10 @@ impl DispatchOutcome {
             Self::Command(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
-            Self::Session { .. } | Self::Sessions(_) | Self::SessionBoundaries { .. } => false,
+            Self::Session { .. }
+            | Self::Sessions(_)
+            | Self::SessionBoundaries { .. }
+            | Self::Workspace(_) => false,
         }
     }
 }
@@ -766,11 +798,33 @@ impl View {
             .unwrap_or(0);
     }
 
+    fn route_to(&mut self, from: &str, to: &str) -> String {
+        self.routes.push((from.into(), to.into()));
+        if self.routes.len() > 6 {
+            self.routes.remove(0);
+        }
+        format!("→ {}", self.actor_name(to))
+    }
+
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
             // The inbox receipt binds the exact draft, including when the
             // event stream lagged or projected its text for the trace.
             Event::InputAdded { .. } => return,
+            Event::ModePolicy { actor, notice } => {
+                let entries = notice
+                    .departures
+                    .iter()
+                    .map(|(key, rule)| format!("{key} limited by {rule}"))
+                    .chain(
+                        notice
+                            .defaults
+                            .iter()
+                            .map(|(key, source)| format!("{key} defaults to {source}")),
+                    )
+                    .collect::<Vec<_>>();
+                ("mode".into(), actor, entries.join(" · "))
+            }
             Event::ActorLifecycle { actor, notice } => {
                 let text = format!("{} {notice}", self.actor_name(&actor));
                 self.transcript.push(("kuru".into(), text));
@@ -801,8 +855,50 @@ impl View {
                 self.part_activity.insert(actor.clone(), "idle".into());
                 ("idle".into(), actor, detail)
             }
-            Event::SpeakerSelection { actor, reason } => {
-                ("speaker-selection".into(), actor, reason)
+            Event::Visibility {
+                actor,
+                source,
+                rule,
+            } => (
+                "visibility".into(),
+                actor,
+                format!("withheld {source} by {rule}"),
+            ),
+            Event::SpeakerSelection {
+                actor,
+                reason,
+                activation,
+                evidence,
+            } => {
+                // Put the decision first. The activity column is only 29 cells.
+                let mut detail = reason;
+                let title = match evidence {
+                    Some(labels) => {
+                        if let Some(cause) = labels.fallback {
+                            let why = match cause {
+                                kuru_core::FallbackCause::Unavailable => "unavailable",
+                                kuru_core::FallbackCause::RequiredDraftFailed => {
+                                    "required draft failed"
+                                }
+                            };
+                            detail = format!("{} · {why}", labels.rule);
+                            format!("{} · fallback", labels.dynamic)
+                        } else {
+                            if labels.rule == detail {
+                                detail.clear();
+                            }
+                            format!("{} · {}", labels.dynamic, labels.rule)
+                        }
+                    }
+                    None => "dynamic unrecorded".into(),
+                };
+                if let Some(level) = activation {
+                    if !detail.is_empty() {
+                        detail.push_str(" · ");
+                    }
+                    detail.push_str(&format!("activation {level:.2}"));
+                }
+                (title, actor, detail)
             }
             Event::Speaker {
                 actor,
@@ -894,6 +990,19 @@ impl View {
             ),
             Event::Mcp { actor, detail } => ("mcp".into(), actor, detail),
             Event::Dream { actor, detail } => ("dream".into(), actor, detail),
+            Event::PeerWork { actor, route } => {
+                if actor == route.recipient {
+                    return;
+                }
+                let action = match route.movement {
+                    WorkMovement::Task(_) => "task",
+                    WorkMovement::Result(_) => "result",
+                    WorkMovement::Advice(_) => "advice",
+                    WorkMovement::Contribution => "contribution",
+                };
+                let to = self.route_to(&actor, &route.recipient);
+                ("peer".into(), actor, format!("{action} {to}"))
+            }
             Event::Peer { actor, envelope } => {
                 // Show routing, never the private message contained in the envelope.
                 let mut detail = "peer message".into();
@@ -901,11 +1010,7 @@ impl View {
                     .pointer("/params/message/metadata/recipient")
                     .and_then(|value| value.as_str())
                 {
-                    detail = format!("→ {}", self.actor_name(to));
-                    self.routes.push((actor.clone(), to.into()));
-                    if self.routes.len() > 6 {
-                        self.routes.remove(0);
-                    }
+                    detail = self.route_to(&actor, to);
                 }
                 ("peer".into(), actor, detail)
             }
@@ -965,7 +1070,11 @@ impl View {
             .filter(|c| !c.is_control())
             .take(140)
             .collect();
-        self.activity.push(format!("{activity_status} · {detail}"));
+        self.activity.push(if detail.is_empty() {
+            activity_status
+        } else {
+            format!("{activity_status} · {detail}")
+        });
         if self.activity.len() > 100 {
             self.activity.remove(0);
         }
@@ -1001,19 +1110,39 @@ impl View {
         self.completion_metadata
             .retain(|id, _| self.transcript.items.iter().any(|item| &item.id == id));
         if let Some(id) = id {
-            self.completion_metadata.insert(
-                id,
-                match &outcome {
-                    Some(outcome) => format!(
-                        "{} input tokens · {} output tokens · {outcome}",
-                        output.input_tokens, output.output_tokens
-                    ),
-                    None => format!(
-                        "{} input tokens · {} output tokens",
-                        output.input_tokens, output.output_tokens
-                    ),
-                },
-            );
+            let mut metadata = match &outcome {
+                Some(outcome) => format!(
+                    "{} input tokens · {} output tokens · {outcome}",
+                    output.input_tokens, output.output_tokens
+                ),
+                None => format!(
+                    "{} input tokens · {} output tokens",
+                    output.input_tokens, output.output_tokens
+                ),
+            };
+            // Completed metadata survives a lagging activity feed. It has no
+            // transcript body, search text or model-facing representation.
+            let mut withheld = BTreeMap::new();
+            for event in &output.events {
+                if let Event::Visibility {
+                    actor,
+                    source,
+                    rule,
+                } = event
+                {
+                    withheld
+                        .entry((source, rule))
+                        .or_insert_with(Vec::new)
+                        .push(self.actor_name(actor));
+                }
+            }
+            for ((source, rule), actors) in withheld {
+                metadata.push_str(&format!(
+                    "\nWithheld {source} from {} · {rule}",
+                    actors.join(", ")
+                ));
+            }
+            self.completion_metadata.insert(id, metadata);
         }
         self.show_scene = false;
         self.status =
@@ -2362,25 +2491,45 @@ pub(crate) async fn run_with_notice_and_commands(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
 ) -> Result<()> {
-    run_with_notice_commands_and_config(harness, models, notice, registry, None, None, None).await
+    run_session(
+        harness,
+        crate::cli::session::Controls {
+            models,
+            notice,
+            registry,
+            projection: None,
+            accounts: None,
+            directory: None,
+            separate: None,
+        },
+        None,
+        None,
+    )
+    .await
 }
 
-pub(crate) async fn run_with_notice_commands_and_config(
+pub(crate) async fn run_session(
     harness: Harness,
-    models: Vec<ModelInfo>,
-    notice: Option<MemoryNotice>,
-    registry: commands::Registry,
-    config_projection: Option<ConfigDisplayProjection>,
-    accounts: Option<crate::authentication::session::Terminal>,
+    controls: crate::cli::session::Controls,
+    switches: Option<&mut WorkspaceSwitch>,
     exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
+    let crate::cli::session::Controls {
+        models,
+        notice,
+        registry,
+        projection: config_projection,
+        accounts,
+        directory,
+        separate,
+    } = controls;
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "interactive mode requires a terminal; use kuru run PROMPT"
     );
     let mut guard = TerminalSession::enter(&mut io::stdout())?;
     let color_depth = ColorDepth::from_environment();
-    let signals = terminal_integration::Signals::interactive(
+    let mut signals = terminal_integration::Signals::interactive(
         &mut guard,
         color_depth,
         harness.config.ui.notifications,
@@ -2390,6 +2539,9 @@ pub(crate) async fn run_with_notice_commands_and_config(
         io::stdout(),
         color_depth == ColorDepth::Ansi16,
     )))?;
+    signals.switches = switches;
+    signals.directory = directory;
+    signals.separate = separate;
     let result = run_loop_with_stream_and_notice(
         &mut terminal,
         harness,
@@ -2935,6 +3087,9 @@ async fn apply_completion(
         });
     }
     match message {
+        Ok(DispatchOutcome::Workspace(_)) => {
+            view.notify("Use kuru --resume SESSION to open this workspace.");
+        }
         Ok(DispatchOutcome::Account(feedback)) => {
             view.account_feedback(feedback);
             view.status = "Ready".into();
@@ -3161,6 +3316,22 @@ where
     let initial = project_initial_view(&harness).await?;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
+    if let Some(directory) = terminal_signals.directory.take() {
+        view.transcript.push(("kuru".into(), directory));
+        view.show_scene = false;
+    }
+    if let Some(separate) = &terminal_signals.separate {
+        view.transcript
+            .push(("kuru".into(), separate.text().to_owned()));
+        view.show_scene = false;
+    }
+    if let Some(draft) = terminal_signals
+        .switches
+        .as_deref_mut()
+        .and_then(|s| s.carry.take())
+    {
+        view.restore_workspace_draft(draft);
+    }
     let account = terminal_signals.accounts.take().map(|terminal| {
         view.account_feedback(terminal.notice);
         terminal.account
@@ -3309,6 +3480,9 @@ where
                     if let Some(account) = &account {
                         account.opened(harness.lock().await.memory()).await?;
                     }
+                }
+                if let Some(separate) = terminal_signals.separate.take() {
+                    separate.record().await?;
                 }
                 // A captured native console answer can be ready immediately.
                 // Paint it even if animation and all input sources are idle.
@@ -3510,7 +3684,7 @@ where
                     input_open = false;
                     anyhow::bail!("terminal input closed");
                 }
-                Wake::Completion(Some(completion)) => {
+                Wake::Completion(Some(mut completion)) => {
                     scheduler.served(WakeSource::Completion);
                     if completion.0 == generation {
                         public_source = crate::public_transcript::Source::capture(&*harness.lock().await);
@@ -3524,6 +3698,35 @@ where
                         cancellation = None;
                         preview_fence.clear();
                         preview_paint.clear();
+                    }
+                    if completion.0 == generation && !quit_pending
+                        && terminal_signals.switches.is_some()
+                        && let Ok(DispatchOutcome::Workspace(destination)) = completion.1
+                    {
+                        // Workspace preflight reads a normal terminal. Stop the raw
+                        // input reader before offering any new trust decision.
+                        drop(input);
+                        terminal.show_cursor().context("release terminal cursor")?;
+                        terminal_signals.suspend()?;
+                        let switch = terminal_signals.switches.as_deref_mut().context("workspace switch unavailable")?;
+                        let source = harness.lock().await.memory().clone();
+                        match Box::pin(switch.launcher.transfer(&source, *destination)).await {
+                            Ok(next) => {
+                                switch.next = Some(next);
+                                switch.carry = Some(view.take_workspace_draft());
+                                if let Some(dispatch) = job.take() {
+                                    dispatch.await.context("workspace lookup task failed")?;
+                                }
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                terminal_signals.resume(view.mouse_released)?;
+                                let area = terminal.size().context("size after workspace review")?;
+                                terminal.resize(area.into()).context("redraw after workspace review")?;
+                                input = streams.next().context("resume terminal input")?;
+                                completion.1 = Err(error);
+                            }
+                        }
                     }
                     match apply_completion(
                         completion,
@@ -3943,6 +4146,13 @@ where
     drop(approval_rx);
     drop(pending_instruction);
     drop(instruction_rx);
+    if result.is_ok()
+        && terminal_signals
+            .switches
+            .is_some_and(|switch| switch.next.is_some())
+    {
+        return harness.lock().await.shutdown(false).await;
+    }
     finish_loop(
         result,
         &mut job,
@@ -4280,7 +4490,15 @@ async fn dispatch_controlled_inner(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
             );
-            harness.resume_session(args).await?;
+            if let Some(selected) = harness.resume_or_redirect(args).await? {
+                let destination = crate::cli::session::Destination::resolve(
+                    harness.memory(),
+                    harness.workspace_project(),
+                    selected,
+                )
+                .await?;
+                return Ok(DispatchOutcome::Workspace(destination));
+            }
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
@@ -4707,6 +4925,81 @@ mod tests {
     }
 
     #[test]
+    fn visibility_notice_is_answer_metadata_even_without_the_live_activity_feed() {
+        let mut view = fixture();
+        let speaker = view.parts[0].0.clone();
+        let notice = Event::from_wire_v2(
+            "visibility".into(),
+            speaker.clone(),
+            r#"{"source":"notes","rule":"restricted-stage"}"#.into(),
+        );
+        view.complete_turn(TurnOutput {
+            session: view.session.clone(),
+            speaker,
+            text: "Final answer".into(),
+            relationship: None,
+            input_tokens: 1,
+            output_tokens: 1,
+            limited: false,
+            limit_reasons: Some(vec![]),
+            response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
+            events: vec![notice.clone()],
+        });
+        assert!(view.activity.is_empty());
+        for width in [80, 120] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 35)).unwrap();
+            terminal.draw(|f| draw(f, &view)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(
+                text.contains("Withheld notes from Self") && text.contains("restricted-stage"),
+                "{text}"
+            );
+        }
+        view.event(notice);
+        assert!(view.activity[0].contains("withheld notes by restricted-stage"));
+        assert_eq!(view.transcript.len(), 1);
+        assert_eq!(view.transcript.iter().next().unwrap().1, "Final answer");
+    }
+
+    #[test]
+    fn speaker_activity_shows_each_rule_once_and_distinguishes_old_records() {
+        let mut view = fixture();
+        let selection = |evidence| Event::SpeakerSelection {
+            actor: "voice".into(),
+            reason: "maximum-activation".into(),
+            activation: Some(0.45),
+            evidence,
+        };
+        view.event(selection(Some(kuru_core::SelectionEvidence {
+            dynamic: "peers".into(),
+            rule: "maximum-activation".into(),
+            fallback: None,
+        })));
+        let line = view.activity.last().unwrap();
+        assert!(line.starts_with("peers · maximum-activation"));
+        assert!(line.ends_with("activation 0.45"));
+        view.show_scene = false;
+        assert!(rendered(&view).contains("peers · maximum-activation"));
+        assert_eq!(line.matches("maximum-activation").count(), 1);
+        view.event(selection(Some(kuru_core::SelectionEvidence {
+            dynamic: "designated".into(),
+            rule: "declared-fallback".into(),
+            fallback: Some(kuru_core::FallbackCause::Unavailable),
+        })));
+        let line = view.activity.last().unwrap();
+        assert!(line.contains("declared-fallback · unavailable"));
+        assert!(rendered(&view).contains("designated · fallback"));
+        view.event(selection(None));
+        assert!(view.activity.last().unwrap().contains("dynamic unrecorded"));
+    }
+
+    #[test]
     fn hook_activity_shows_only_projected_identity_and_outcome() {
         let mut view = fixture();
         view.event(Event::Hook {
@@ -4893,6 +5186,23 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn mode_activity_explains_defaults_and_departures_outside_the_transcript() {
+        let mut view = fixture();
+        view.transcript.clear();
+        view.event(Event::ModePolicy {
+            actor: "fixture".into(),
+            notice: kuru_core::declaration::ModeNotice {
+                defaults: [("roles.order".into(), "seed_order".into())].into(),
+                departures: [("peering.direct".into(), "runtime.equal_peers".into())].into(),
+            },
+        });
+        let status = view.activity.last().unwrap();
+        assert!(status.contains("peering.direct limited by runtime.equal_peers"));
+        assert!(status.contains("roles.order defaults to seed_order"));
+        assert!(view.transcript.is_empty());
     }
 
     #[test]
@@ -5309,6 +5619,35 @@ mod tests {
         view.key(key(KeyCode::Enter));
         assert_eq!(view.queue.waiting(), 0);
         assert_eq!(view.queue.selected(), Some((0, "during a dream")));
+    }
+
+    #[test]
+    fn cross_worktree_resume_carries_drafts_without_dispatching_a_queue() {
+        let mut source = fixture();
+        source.begin_operation();
+        let paste = "first\nsecond\nthird\n猫";
+        for draft in [paste, "/model later"] {
+            source.paste(draft);
+            assert!(source.key(key(KeyCode::F(9))).is_none());
+        }
+        source.insert("unfinished");
+        let mut target = fixture();
+        target.restore_workspace_draft(source.take_workspace_draft());
+        assert_eq!(target.input, format!("{paste}\nunfinished"));
+        assert!(
+            target
+                .paste_chips
+                .project(&target.input, target.cursor)
+                .0
+                .contains("[paste")
+        );
+        assert_eq!(
+            target.transcript.last().unwrap().1,
+            "Withdrawn commands (not run)\n/model later"
+        );
+        assert!(target.next_queued_input().is_none());
+        target.insert("!");
+        assert_eq!(target.input, format!("{paste}!\nunfinished"));
     }
 
     #[test]
@@ -5737,6 +6076,11 @@ mod tests {
         head: Option<&str>,
     ) -> SessionSummary {
         SessionSummary {
+            workspace: kuru_runtime::SessionWorkspace {
+                directory: "/workspace/demo".into(),
+                checkout: "demo".into(),
+                status: kuru_runtime::WorkspaceStatus::Available,
+            },
             live_driver: None,
             live_presence_known: true,
             id: id.into(),
@@ -5754,9 +6098,59 @@ mod tests {
                 pending_node_id: None,
                 legacy_prefix: None,
                 fork_provenance: None,
+                workspace_origin: None,
                 record_format: kuru_memory::SESSION_CATALOG_RECORD_FORMAT.into(),
             },
         }
+    }
+
+    #[test]
+    fn session_picker_names_checked_moved_and_missing_workspaces() {
+        let mut view = fixture();
+        let mut moved = session_summary("left", SessionLifecycleState::Active, None);
+        moved.workspace.checkout = "枝 left".into();
+        moved.workspace.status = kuru_runtime::WorkspaceStatus::Moved;
+        let mut removed = session_summary("right", SessionLifecycleState::Active, None);
+        removed.workspace.checkout = "old\nname".into();
+        removed.workspace.status = kuru_runtime::WorkspaceStatus::Unavailable;
+        let id = uuid::Uuid::nil().to_string();
+        let mut live = session_summary(&id, SessionLifecycleState::Active, None);
+        live.catalog.label = "long session title ".repeat(4);
+        live.workspace.checkout = "project with spaces".into();
+        live.live_driver = Some(kuru_memory::LiveSessionDriver {
+            proof: kuru_memory::SessionDriverProof {
+                session_id: id,
+                claim_id: uuid::Uuid::from_u128(1),
+                service_generation: "generation".into(),
+            },
+            age_millis: 0,
+            reserved: false,
+        });
+        view.sessions = vec![
+            session_summary("root", SessionLifecycleState::Active, None),
+            live,
+            moved,
+            removed,
+        ];
+        view.open_picker(Picker::Sessions);
+        // The test backend reserves one extra cell for the wide character.
+        let frame = rendered(&view)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for label in [
+            "active · label-root · demo",
+            "live · project with spaces",
+            "moved 枝 left · label-left",
+            "unavailable old\\nname · label-right",
+        ] {
+            assert!(frame.contains(label), "missing {label} in {frame}");
+        }
+        view.query = "old".into();
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/resume right")
+        );
     }
 
     #[test]
@@ -7244,6 +7638,37 @@ mod tests {
         }
         assert_eq!(view.routes.len(), 6);
         assert_eq!(view.routes.last(), Some(&(from.clone(), to.clone())));
+        for (movement, kind) in [
+            (WorkMovement::Task(1), "task"),
+            (WorkMovement::Result(1), "result"),
+            (WorkMovement::Advice(1), "advice"),
+            (WorkMovement::Contribution, "contribution"),
+        ] {
+            view.event(Event::PeerWork {
+                actor: to.clone(),
+                route: kuru_runtime::WorkRoute {
+                    recipient: from.clone(),
+                    movement,
+                },
+            });
+            assert!(
+                view.activity
+                    .last()
+                    .unwrap()
+                    .contains(&format!("{kind} → "))
+            );
+            assert_eq!(view.routes.last(), Some(&(to.clone(), from.clone())));
+            assert_eq!(view.routes.len(), 6);
+        }
+        let activity = view.activity.clone();
+        view.event(Event::PeerWork {
+            actor: from.clone(),
+            route: kuru_runtime::WorkRoute {
+                recipient: from.clone(),
+                movement: WorkMovement::Contribution,
+            },
+        });
+        assert_eq!(view.activity, activity);
         view.event(Event::State {
             actor: to.clone(),
             report: kuru_runtime::StateReport {

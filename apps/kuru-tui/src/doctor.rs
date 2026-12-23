@@ -477,7 +477,7 @@ async fn run(
         }
     }
 
-    checks.push(memory(&exclusion, root.path()).await);
+    checks.push(memory(&exclusion, root).await);
     checks.push(if kuru_memory::provision::verify_embedded_asset().is_ok() {
         Finding::new(
             CheckId::EmbeddedEngine,
@@ -754,7 +754,7 @@ async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool
     }
 }
 
-async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
+async fn memory(exclusion: &DirectoryExclusion, root: &Arc<Directory>) -> Finding {
     let id = CheckId::Memory;
     let data = exclusion.path();
     // blocking-review: Confirm the excluded state identity before inspecting its project.
@@ -766,7 +766,7 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Action::RetryInspection,
         );
     }
-    let Ok(scope) = kuru_runtime::project_scope(cwd) else {
+    let Ok(project) = kuru_memory::project::Project::from_root(root.clone()).await else {
         return Finding::new(
             id,
             State::Unverified,
@@ -774,6 +774,7 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Action::RetryInspection,
         );
     };
+    let scope = project.scope();
     match MemoryStore::inspect_project_structure(data, &scope) {
         ProjectStructure::Absent => {
             return Finding::new(
@@ -814,7 +815,8 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             );
         }
     };
-    match MemoryStore::attach_existing_for_inspection(options, cwd.to_path_buf(), executable).await
+    match MemoryStore::attach_existing_for_inspection(options, root.path().to_owned(), executable)
+        .await
     {
         Ok(Some(store)) => {
             let observed = store.status().await;

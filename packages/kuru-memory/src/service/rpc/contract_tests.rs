@@ -87,6 +87,22 @@ fn driver_proof() -> crate::SessionDriverProof {
     }
 }
 
+fn workspace_origin() -> Box<crate::project::WorkspaceOrigin> {
+    serde_json::from_value(json!({
+        "started_in": {"text": "/worktree"},
+        "workspace": vec![1; 24],
+        "link": {
+            "name": {"text": "checkout"},
+            "record": vec![2; 24],
+            "checkout": vec![3; 24],
+            "bare": false,
+            "depth": 0,
+            "projected": vec![4; 24]
+        }
+    }))
+    .expect("typed workspace origin sample")
+}
+
 fn driver_targets() -> Vec<crate::SessionDriverTarget> {
     vec![
         crate::SessionDriverTarget::Absent("session".into()),
@@ -117,7 +133,8 @@ fn driver_targets() -> Vec<crate::SessionDriverTarget> {
                 shares_current_project_memory: true,
                 record_format: "session_fork.v1".into(),
             }),
-            record_format: "session_catalog.v1".into(),
+            workspace_origin: Some(workspace_origin()),
+            record_format: "session_catalog.v2".into(),
         })),
     ]
 }
@@ -253,6 +270,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             session_id: "session".into(),
             mode: Mode::Ifs,
             label: "label".into(),
+            workspace_origin: Some(workspace_origin()),
         },
         ViewOperation::RenameSession {
             session_id: "session".into(),
@@ -273,6 +291,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             source_node_id: "node".into(),
             child_session_id: "child".into(),
             label: "label".into(),
+            workspace_origin: Some(workspace_origin()),
         },
         ViewOperation::PublicTranscriptPage {
             session_id: "session".into(),
@@ -1480,7 +1499,7 @@ fn wire_surface() -> Result<String> {
         "projection backup_result {}",
         shape(&serde_json::to_value(crate::BackupResult {
             dataset_root: "a".repeat(32),
-            schema_version: 10,
+            schema_version: 11,
             refs: 1,
         })?)
     ));

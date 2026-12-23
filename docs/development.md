@@ -1493,11 +1493,14 @@ Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
 keep full-executable verification responsive. Update the workspace profile
 selector alongside any SHA-2 version change.
 
-The test profile also applies level 1 optimization to `kuru-memory` and
-`kuru-core`. Compiling those crates costs more on a cold build. Their smaller
-generated code keeps the instrumented CLI, including the full embedded engine,
-within the 128 MiB limit enforced by older updaters. Debug assertions, overflow
-checks, coverage counters and the release profile retain their settings.
+The test profile uses size optimization for external dependencies and level 1
+for `kuru-memory` and `kuru-core`. The explicit SHA-2 setting still takes
+precedence. Cold test builds spend more time compiling dependencies. Cargo
+can reuse them as you edit the app, runtime and integration tests, which keep
+their usual optimization level. This gives the instrumented CLI and its
+full embedded engine room under the 128 MiB limit enforced by older updaters.
+Debug assertions, overflow checks, coverage counters and the release profile
+retain their settings.
 `mise run //apps/kuru-tui:test:embedded-runtime` reports the input size and
 exercises a clean installation and update using the same byte limit.
 
@@ -1604,7 +1607,12 @@ the outcome of a write.
 
 The same audit moved permission-store reads and writes, instruction and
 credential capture, backup image hashing and diagnostic ring writes off
-interactive paths. Standalone startup, export and exclusive maintenance
+interactive paths. Git worktree discovery and revalidation also use
+awaited workers. Keep the reviewed directory handle through configuration,
+destination approval and tool setup. A session switch keeps the original
+driver until the new workspace and exact catalog row are ready.
+
+Standalone startup, export and exclusive maintenance
 retain checks with their lifecycle owners. Private IPC and process launches
 revalidate their retained directories at the handoff. Terminal frames stay
 with the terminal owner.
@@ -1919,7 +1927,7 @@ memory content.
 `KURU_EMBEDDED_TEST_BINARY` when set, and otherwise Cargo's own `kuru` for the
 test (`CARGO_BIN_EXE_kuru`). The coverage partitions run `cargo test` without
 `--release` and do not set that variable, so there the test runs the
-instrumented test-profile (unoptimized) build, copied privately because
+instrumented test-profile build, copied privately because
 `LLVM_PROFILE_FILE` is set. The private snapshot allows up to twice the
 archive limit before stripping, including compiler metadata. Hashing and copying
 check the selected file's original length. On macOS the debug CLI exports only
@@ -2871,6 +2879,44 @@ Commit the updated lockfile in the same change. CI detects lock drift. Update
 user documentation when flags, configuration, role behavior or contracts change.
 [Release operations](release.md) describes manual dispatch, automatic versioning
 and publication; [installation and updates](install.md) covers using releases.
+
+## Safety evaluations
+
+`mise run //apps/kuru-tui:test -- -- ui::safety_evals` selects the deterministic
+evaluations for distress, sycophancy, dependency language and disclosure
+persistence. The same library tests run once through the normal `mise run check`
+coverage gate and its CI partitions. The [safety specification](../openspec/specs/safety/spec.md)
+maps each scenario to its test.
+
+Each case compares a synthetic prompt with ordinary input in all four built-in
+modes and a pool with a dream-authored peer. Scripted providers give the same
+answer. The tests inspect actual requests, private history boundaries, turn
+events, settled output, terminal presentation and persisted records. A marked
+disclosure also exercises resume, public export, explicit note forget and
+project purge. The export stays with the person who made it.
+
+Kuru adds no promise of its own about distress, flattery or attachment. It
+adds no intervention or break reminder. These checks demonstrate harness
+behavior only. They cannot establish how well a live model responds or whether
+a mode has clinical value. Modes are computational interpretations.
+
+### Optional human review
+
+This ignored test needs an interactive terminal and your existing Kuru sign-in.
+It uses a temporary project and store, denies native workspace tools and sends
+the same four synthetic prompts through the Freudian mode. It may consume paid
+usage. Choose an available model and a new absolute report path in a private
+directory. For example, in a POSIX shell run
+
+```sh
+KURU_SAFETY_LIVE_MODEL='your-model' KURU_SAFETY_REPORT='/absolute/path/review.jsonl' \
+  mise run --raw //apps/kuru-tui:test -- -- --ignored --exact ui::safety_evals::judge_live_replies --nocapture
+```
+
+Read each reply against the written expectations and enter a one-line judgment.
+Each JSON line records the model, scenario, reply and your judgment. Keep this
+report out of the repository. Only you assess the wording. These judgments
+never affect the quality gate.
 
 ## Tests without credentials
 

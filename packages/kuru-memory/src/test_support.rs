@@ -141,6 +141,23 @@ pub fn tempdir() -> Result<TempDir> {
     TempDir::new("kuru-fixture-", None)
 }
 
+/// A paired, relative-link checkout nested in a canonical empty project.
+pub fn linked_checkout(project: &Path) -> Result<crate::project::Project> {
+    let checkout = project.join("topic");
+    let record = project.join(".git/worktrees/topic");
+    fs::create_dir_all(&record)?;
+    fs::create_dir(project.join(".git/objects"))?;
+    fs::create_dir(&checkout)?;
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    fs::write(project.join(".git/config"), "[core]\nbare = false\n")?;
+    fs::write(checkout.join(".git"), "gitdir: ../.git/worktrees/topic\n")?;
+    fs::write(record.join("gitdir"), "../../../topic/.git\n")?;
+    fs::write(record.join("commondir"), "../..\n")?;
+    let destination = crate::project::Project::resolve(&checkout)?;
+    ensure!(destination.is_linked() && destination.memory_path() == project);
+    Ok(destination)
+}
+
 /// The directory levels a store template occupies beneath the engine cache
 /// that holds it, down to its deepest captured directory:
 /// `<engine version>/templates/<key>/data/kuru/.dolt/stats/.dolt/noms/oldgen`.

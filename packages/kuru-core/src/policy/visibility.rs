@@ -1,0 +1,441 @@
+//! Declarative restrictions on an actor's private and shared sources.
+//! Inputs come from the runtime. No rule receives prompt text or a store.
+
+use std::collections::BTreeSet;
+
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    ActorPhase, ContextSource, ModeProfile, validate_context_sources, validate_identity_namespace,
+};
+
+/// Shared data always lives outside private identity namespaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedStore {
+    pub name: String,
+    pub readers: BTreeSet<String>,
+    pub writers: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Flow {
+    Mail,
+    Consultation,
+    Contribution,
+}
+
+/// The receiving actor's policy decides access separately from attribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Source {
+    History {},
+    Notes {},
+    Transcript {},
+    CrossSessionSummaries {},
+    Read { store: String },
+    Write { store: String },
+    Peer { id: String },
+    Receive { sender: String, flow: Flow },
+    Attribution { sender: String, flow: Flow },
+}
+
+/// Withhold from one actor, or every actor when omitted. A half-open
+/// interval of completed turns supports withdrawal and later restoration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisibilityRule {
+    pub id: String,
+    pub actor: Option<String>,
+    pub source: Source,
+    #[serde(default)]
+    pub from_turn: usize,
+    pub until_turn: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisibilityRules {
+    pub withhold: Vec<VisibilityRule>,
+}
+
+pub(super) fn identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) fn store_names<'a>(
+    declared: &'a [SharedStore],
+    actors: &BTreeSet<&str>,
+) -> Result<BTreeSet<&'a str>> {
+    let mut stores = BTreeSet::new();
+    for store in declared {
+        ensure!(
+            identifier(&store.name) && stores.insert(store.name.as_str()),
+            "invalid or duplicate mode store"
+        );
+        ensure!(
+            !store.readers.is_empty()
+                && !store.writers.is_empty()
+                && store
+                    .readers
+                    .iter()
+                    .chain(&store.writers)
+                    .all(|id| actors.contains(id.as_str())),
+            "shared store needs named readers and writers"
+        );
+    }
+    Ok(stores)
+}
+
+pub(super) fn validate_rules(
+    declared: &[VisibilityRule],
+    stores: &BTreeSet<&str>,
+    actors: &BTreeSet<&str>,
+) -> Result<()> {
+    let mut rules = BTreeSet::new();
+    for rule in declared {
+        ensure!(
+            identifier(&rule.id) && rules.insert(rule.id.as_str()),
+            "invalid or duplicate visibility rule"
+        );
+        ensure!(
+            rule.actor.as_deref().is_none_or(|id| actors.contains(id))
+                && rule.until_turn.is_none_or(|end| rule.from_turn < end),
+            "invalid visibility subject or interval"
+        );
+        match &rule.source {
+            Source::Read { store } | Source::Write { store } => ensure!(
+                stores.contains(store.as_str()),
+                "visibility names an unknown store"
+            ),
+            Source::Peer { id }
+            | Source::Receive { sender: id, .. }
+            | Source::Attribution { sender: id, .. } => ensure!(
+                actors.contains(id.as_str()),
+                "visibility names an unknown peer"
+            ),
+            Source::History {}
+            | Source::Notes {}
+            | Source::Transcript {}
+            | Source::CrossSessionSummaries {} => {}
+        }
+    }
+    Ok(())
+}
+
+impl ModeProfile {
+    pub(super) fn validate_visibility(&self, actors: &BTreeSet<&str>) -> Result<()> {
+        let names = store_names(self.memory.declared_stores(), actors)?;
+        validate_rules(self.visibility.rules(), &names, actors)
+    }
+
+    pub fn knowledge<'a>(&'a self, actor: &'a str, completed_turns: usize) -> Knowledge<'a> {
+        Knowledge {
+            actor,
+            completed_turns,
+            rules: self.visibility.rules(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Knowledge<'a> {
+    actor: &'a str,
+    completed_turns: usize,
+    rules: &'a [VisibilityRule],
+}
+
+impl<'a> Knowledge<'a> {
+    fn withheld(&self, matches: impl Fn(&Source) -> bool) -> Option<&'a str> {
+        self.rules
+            .iter()
+            .find(|rule| {
+                rule.actor.as_deref().is_none_or(|id| id == self.actor)
+                    && rule.from_turn <= self.completed_turns
+                    && rule.until_turn.is_none_or(|end| self.completed_turns < end)
+                    && matches(&rule.source)
+            })
+            .map(|rule| rule.id.as_str())
+    }
+
+    pub fn knows(&self, peer: &str) -> bool {
+        self.hidden(peer).is_none()
+    }
+
+    pub fn hidden(&self, peer: &str) -> Option<&'a str> {
+        self.withheld(|s| peer != self.actor && matches!(s, Source::Peer { id } if id == peer))
+    }
+
+    pub fn denied(&self, sender: &str, flow: Flow) -> Option<&'a str> {
+        self.withheld(|s| matches!(s, Source::Receive { sender: id, flow: kind } if id == sender && *kind == flow))
+    }
+
+    pub fn anonymous(&self, sender: &str, flow: Flow) -> Option<&'a str> {
+        self.hidden(sender).or_else(|| {
+            self.withheld(|s| {
+                matches!(s,
+            Source::Attribution { sender: id, flow: kind } if id == sender && *kind == flow)
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request<'a> {
+    pub scope: &'a str,
+    pub session: &'a str,
+    pub view: &'a str,
+    pub actor: &'a str,
+    pub phase: ActorPhase,
+    pub completed_turns: usize,
+}
+
+/// A capability for a single actor request. Only the profile issues it.
+/// No deserialization, mutable access, or independent namespace setter.
+#[derive(Debug)]
+pub struct NamespaceGrant {
+    scope: String,
+    session: String,
+    view: String,
+    actor: String,
+    phase: ActorPhase,
+    completed_turns: usize,
+    namespace: String,
+    sources: Vec<ContextSource>,
+    cross_session: bool,
+    can_compact: bool,
+    stores: Vec<StoreGrant>,
+    withheld: Vec<(&'static str, String)>,
+}
+
+#[derive(Debug)]
+struct StoreGrant {
+    name: String,
+    namespace: String,
+    read: bool,
+    write: bool,
+}
+
+impl ModeProfile {
+    pub fn grant(&self, request: Request<'_>) -> Result<NamespaceGrant> {
+        self.grant_at(request, &super::development::Stages::default())
+    }
+
+    pub fn grant_at(
+        &self,
+        request: Request<'_>,
+        stages: &super::development::Stages,
+    ) -> Result<NamespaceGrant> {
+        super::development::validate_stages(self.memory.development(), stages)?;
+        let Request {
+            scope,
+            session,
+            view,
+            actor,
+            phase,
+            completed_turns,
+        } = request;
+        ensure!(
+            !scope.is_empty() && !session.is_empty() && !view.is_empty(),
+            "incomplete actor memory scope"
+        );
+        if !self.visibility.rules().is_empty() || !self.memory.declared_stores().is_empty() {
+            let seeds = self.roles.seeds();
+            self.validate_visibility(&seeds.iter().map(|part| part.id.as_str()).collect())?;
+        }
+        let namespace = self.memory.identity_namespace(scope, self.mode, actor);
+        validate_identity_namespace(scope, self.mode, actor, &namespace)?;
+        let mut sources = self.visibility.context_sources_at(actor, phase, stages);
+        validate_context_sources(actor, &sources)?;
+        let knowledge = self.knowledge(actor, completed_turns);
+        let mut withheld = Vec::new();
+        let mut allowed = |kind, denial: Option<&str>| {
+            if let Some(rule) = denial {
+                withheld.push((kind, rule.to_owned()));
+                return false;
+            }
+            true
+        };
+        for (source, target, kind) in [
+            (
+                ContextSource::OwnHistory(actor.into()),
+                Source::History {},
+                "private-history",
+            ),
+            (
+                ContextSource::OwnNotes(actor.into()),
+                Source::Notes {},
+                "notes",
+            ),
+            (
+                ContextSource::PublicTranscript,
+                Source::Transcript {},
+                "public-transcript",
+            ),
+        ] {
+            let denial = if sources.contains(&source) {
+                knowledge.withheld(|s| s == &target)
+            } else {
+                Some("source-selection")
+            };
+            if !allowed(kind, denial) {
+                sources.retain(|s| s != &source);
+            }
+        }
+        let cross_session = sources
+            .iter()
+            .any(|s| matches!(s, ContextSource::OwnHistory(_)))
+            && allowed(
+                "cross-session-summaries",
+                knowledge.withheld(|s| s == &Source::CrossSessionSummaries {}),
+            );
+        let has_history = sources
+            .iter()
+            .any(|s| matches!(s, ContextSource::OwnHistory(_)));
+        let can_compact = if has_history && phase != ActorPhase::Compact {
+            let compact = self
+                .visibility
+                .context_sources_at(actor, ActorPhase::Compact, stages);
+            validate_context_sources(actor, &compact)?;
+            compact
+                .iter()
+                .any(|s| matches!(s, ContextSource::OwnHistory(_)))
+        } else {
+            has_history
+        };
+        let mut stores = Vec::new();
+        for store in self.memory.declared_stores() {
+            let read = allowed(
+                "shared-read",
+                if store.readers.contains(actor) {
+                    knowledge.withheld(
+                        |s| matches!(s, Source::Read {store: name} if name == &store.name),
+                    )
+                } else {
+                    Some("store-readers")
+                },
+            );
+            let write = allowed(
+                "shared-write",
+                if store.writers.contains(actor) {
+                    knowledge.withheld(
+                        |s| matches!(s, Source::Write {store: name} if name == &store.name),
+                    )
+                } else {
+                    Some("store-writers")
+                },
+            );
+            if read || write {
+                stores.push(StoreGrant {
+                    name: store.name.clone(),
+                    namespace: format!("{scope}/{}/stores/{}", self.mode, store.name),
+                    read,
+                    write,
+                });
+            }
+        }
+        Ok(NamespaceGrant {
+            scope: scope.into(),
+            session: session.into(),
+            view: view.into(),
+            actor: actor.into(),
+            phase,
+            completed_turns,
+            namespace,
+            sources,
+            cross_session,
+            can_compact,
+            stores,
+            withheld,
+        })
+    }
+}
+
+impl NamespaceGrant {
+    pub fn request(&self) -> Request<'_> {
+        Request {
+            scope: &self.scope,
+            session: &self.session,
+            view: &self.view,
+            actor: &self.actor,
+            phase: self.phase,
+            completed_turns: self.completed_turns,
+        }
+    }
+
+    pub fn check(&self, expected: Request<'_>, namespace: &str) -> Result<()> {
+        ensure!(
+            expected == self.request() && self.namespace == namespace,
+            "actor memory grant mismatch"
+        );
+        validate_context_sources(expected.actor, &self.sources)
+    }
+
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+    pub fn notes_namespace(&self) -> String {
+        format!("{}/notes", self.namespace)
+    }
+    pub fn can_compact(&self) -> bool {
+        self.can_compact
+    }
+    pub fn history(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|s| matches!(s, ContextSource::OwnHistory(_)))
+    }
+    pub fn notes(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|s| matches!(s, ContextSource::OwnNotes(_)))
+    }
+    pub fn transcript(&self) -> bool {
+        self.sources.contains(&ContextSource::PublicTranscript)
+    }
+    pub fn cross_session(&self) -> bool {
+        self.cross_session
+    }
+    pub fn readable_stores(&self) -> impl Iterator<Item = &str> {
+        self.stores
+            .iter()
+            .filter(|entry| entry.read)
+            .map(|entry| entry.name.as_str())
+    }
+    pub fn writable_stores(&self) -> impl Iterator<Item = &str> {
+        self.stores
+            .iter()
+            .filter(|entry| entry.write)
+            .map(|entry| entry.name.as_str())
+    }
+    pub fn shared_store(&self, name: &str, writing: bool) -> Result<&str> {
+        self.stores
+            .iter()
+            .find(|entry| entry.name == name && if writing { entry.write } else { entry.read })
+            .map(|entry| entry.namespace.as_str())
+            .ok_or_else(|| anyhow::anyhow!("shared store access denied"))
+    }
+    pub fn withheld(&self) -> &[(&'static str, String)] {
+        &self.withheld
+    }
+}
+
+pub fn summary_namespace(actor_namespace: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"kuru-context-summary-namespace-v1");
+    digest.update((actor_namespace.len() as u64).to_be_bytes());
+    digest.update(actor_namespace.as_bytes());
+    let suffix = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("context-summary/{suffix}")
+}

@@ -114,6 +114,11 @@ opt-level = 3
 
 # Keep the instrumented native installer fixture within the same archive
 # limit as an update from an older release. Retain test assertions and counters.
+# Optimize external dependencies for size once per toolchain and feature set.
+# Keep application and integration-test edits on the ordinary fast test path.
+[profile.test.package."*"]
+opt-level = "s"
+
 [profile.test.package.kuru-memory]
 opt-level = 1
 

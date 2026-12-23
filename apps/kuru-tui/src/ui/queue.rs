@@ -15,6 +15,13 @@ pub(super) const RUN_SHELL: KeyCode = KeyCode::F(9);
 #[cfg(unix)]
 pub(super) const RUN_SHELL: KeyCode = KeyCode::Enter;
 
+/// A fresh workspace must never inherit a turn inbox, a pending input
+/// ticket, or permission to dispatch anything queued in the old workspace.
+pub(super) struct WorkspaceDraft {
+    draft: SavedDraft,
+    unsent: VecDeque<SavedDraft>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
     entries: VecDeque<SavedDraft>,
@@ -292,6 +299,22 @@ impl View {
             let entries = std::mem::take(&mut self.queue).entries;
             self.restore_entries(entries, "Queue stopped · unsent messages returned to draft");
         }
+    }
+
+    pub(super) fn take_workspace_draft(&mut self) -> WorkspaceDraft {
+        self.drain_inputs();
+        WorkspaceDraft {
+            draft: self.take_draft(),
+            unsent: std::mem::take(&mut self.queue).entries,
+        }
+    }
+
+    pub(super) fn restore_workspace_draft(&mut self, saved: WorkspaceDraft) {
+        (self.input, self.cursor, self.paste_chips) = saved.draft;
+        self.restore_entries(
+            saved.unsent,
+            "Queue stopped · unsent messages returned to draft",
+        );
     }
 
     /// Build the prefix in one pass. Repeatedly inserting at the front of
