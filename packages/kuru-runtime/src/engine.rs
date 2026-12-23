@@ -143,6 +143,31 @@ pub struct SessionSummary {
     pub live_presence_known: bool,
 }
 
+impl SessionSummary {
+    /// Normalize only the listing projection. Export and lifecycle operations
+    /// retain the original catalog text.
+    fn display_label(label: &str) -> String {
+        let line = label
+            .split(|c: char| c.is_control() || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.is_empty() {
+            "Untitled".into()
+        } else {
+            line
+        }
+    }
+
+    pub fn default_fork_label(source: &SessionCatalogRecord) -> String {
+        let label: String = Self::display_label(&source.label)
+            .chars()
+            .take(48)
+            .collect();
+        format!("Fork of {label} · {}", source.session_id)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnOutput {
     pub session: String,
@@ -1689,6 +1714,13 @@ impl Harness {
             .await?
             .context("session is absent from this project")?;
         let child = Uuid::new_v4().to_string();
+        let default;
+        let label = if label.trim().is_empty() {
+            default = SessionSummary::default_fork_label(&source);
+            &default
+        } else {
+            label
+        };
         self.memory
             .fork_session(
                 source_session_id,
@@ -6264,24 +6296,15 @@ fn assistant(text: &str) -> Message {
 }
 
 async fn session_catalog(
-    memory: &MemoryStore,
+    cut: &kuru_memory::StateReadCut,
     lifecycle_state: Option<SessionLifecycleState>,
 ) -> Result<Vec<SessionCatalogRecord>> {
     let mut records = Vec::new();
     let mut cursor = None;
-    let mut revision = None;
     loop {
-        let page = memory
-            .session_catalog_page(lifecycle_state, cursor.as_ref(), revision.as_deref(), 1024)
+        let page = cut
+            .session_catalog_page(lifecycle_state, cursor.as_ref(), 1024)
             .await?;
-        if let Some(expected) = &revision {
-            ensure!(
-                &page.revision == expected,
-                "session catalog changed during traversal"
-            );
-        } else {
-            revision = Some(page.revision.clone());
-        }
         records.extend(page.records);
         cursor = page.next;
         if cursor.is_none() {
@@ -6313,68 +6336,78 @@ async fn session_summaries_inner(
 ) -> Result<Vec<SessionSummary>> {
     // Harness construction and list_sessions already checked canonical
     // attachment identity before selecting this persisted namespace.
-    let catalog = session_catalog(memory, lifecycle_state).await?;
-    #[cfg(test)]
-    if let Some(pause) = pause.take() {
-        let _ = pause.reached.send(());
-        pause
-            .release
-            .await
-            .context("session listing publication pause was dropped")?;
-    }
-    let live = memory.live_session_drivers().await?;
-    let mut summaries = Vec::with_capacity(catalog.len());
-    for record in &catalog {
-        let mut session = match memory
-            .get(&format!("{scope}/session/{}", record.session_id))
-            .await?
-        {
-            Some(value) => serde_json::from_value::<Session>(value)
-                .context("stored session runtime state is invalid")?,
-            None => session_from_catalog(memory, record.clone()).await?,
-        };
-        ensure!(
-            session.id == record.session_id && session.mode == record.mode,
-            "session catalog differs from its retained runtime state"
-        );
-        let current = memory
-            .session_catalog_record(&record.session_id)
-            .await?
-            .context("session changed while its listing was assembled")?;
-        ensure!(
-            current == *record,
-            "session catalog changed while its listing was assembled"
-        );
-        session.label = record.label.clone();
-        session.lifecycle_generation = record.lifecycle_generation;
-        summaries.push(SessionSummary {
-            id: session.id,
-            turns: session.turns,
-            last_completed_speaker: session.last_completed_speaker,
-            catalog: record.clone(),
-            live_presence_known: memory.session_presence_known(),
-            live_driver: live
-                .iter()
-                .find(|driver| driver.proof.session_id == record.session_id)
-                .cloned(),
-        });
-    }
-    ensure!(
-        session_catalog(memory, lifecycle_state).await? == catalog,
-        "session catalog changed while its listing was assembled"
-    );
-    Ok(summaries)
+    memory
+        .with_state_read_cut(async |cut| {
+            let catalog = session_catalog(cut, lifecycle_state).await?;
+            #[cfg(test)]
+            if let Some(pause) = pause.take() {
+                let _ = pause.reached.send(());
+                pause
+                    .release
+                    .await
+                    .context("session listing publication pause was dropped")?;
+            }
+            let live = memory.live_session_drivers().await?;
+            let mut summaries = Vec::with_capacity(catalog.len());
+            for mut record in catalog {
+                let session = match cut
+                    .get_versioned(&format!("{scope}/session/{}", record.session_id))
+                    .await?
+                {
+                    Some(value) => serde_json::from_value::<Session>(value.value)
+                        .context("stored session runtime state is invalid")?,
+                    None => session_from_cut(cut, record.clone()).await?,
+                };
+                ensure!(
+                    session.id == record.session_id && session.mode == record.mode,
+                    "session catalog differs from its retained runtime state"
+                );
+                record.label = SessionSummary::display_label(&record.label);
+                let live_driver = live
+                    .iter()
+                    .find(|driver| driver.proof.session_id == record.session_id)
+                    .cloned();
+                summaries.push(SessionSummary {
+                    id: session.id,
+                    turns: session.turns,
+                    last_completed_speaker: session.last_completed_speaker,
+                    catalog: record,
+                    live_presence_known: memory.session_presence_known(),
+                    live_driver,
+                });
+            }
+            Ok(summaries)
+        })
+        .await
 }
 
 async fn session_from_catalog(
     memory: &MemoryStore,
     catalog: SessionCatalogRecord,
 ) -> Result<Session> {
+    memory
+        .with_state_read_cut(async |cut| {
+            ensure!(
+                cut.session_catalog_record(&catalog.session_id)
+                    .await?
+                    .as_ref()
+                    == Some(&catalog),
+                "session changed before its public transcript was captured"
+            );
+            session_from_cut(cut, catalog).await
+        })
+        .await
+}
+
+async fn session_from_cut(
+    cut: &kuru_memory::StateReadCut,
+    catalog: SessionCatalogRecord,
+) -> Result<Session> {
     let mut cursor = None;
     let mut turns = 0_usize;
     let mut last_completed_speaker = None;
     loop {
-        let page = memory
+        let page = cut
             .public_transcript_page(&catalog.session_id, cursor.as_ref(), 1024)
             .await?;
         for entry in page.records {
@@ -8384,7 +8417,56 @@ mod publication_tests {
     }
 
     #[tokio::test]
-    async fn session_listing_rejects_a_catalog_change_during_projection() {
+    async fn session_listing_preserves_originals_and_resumes_every_mode() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let mut harness = Harness::new(
+                Config {
+                    dream_every: 0,
+                    dream_on_exit: false,
+                    ..Config::default()
+                },
+                project.path(),
+                memory.clone(),
+                Arc::new(CountingProvider::default()),
+                None,
+            )
+            .await?;
+            let long = "旅".repeat(341);
+            let labels = [
+                ("", "Untitled"),
+                ("\n  line one\t\r\nline two\u{7} ", "line one line two"),
+                (&long, &long),
+                ("أهلا こんにちは", "أهلا こんにちは"),
+            ];
+            for (index, mode) in Mode::ALL.into_iter().enumerate() {
+                let id = format!("label-{mode}");
+                let (original, expected) = labels[index % labels.len()];
+                memory.create_session(&id, mode, original).await?;
+                let rows = harness.sessions().await?;
+                let row = rows.iter().find(|row| row.id == id).unwrap();
+                assert_eq!(row.catalog.label, expected);
+                assert_eq!(row.catalog.mode, mode);
+                harness.resume_session(&id).await?;
+                assert_eq!(harness.session.id, id);
+                assert_eq!(harness.session.mode, mode);
+                assert_eq!(harness.session.label, original);
+                assert_eq!(
+                    memory.session_catalog_record(&id).await?.unwrap().label,
+                    original
+                );
+            }
+            harness.shutdown(false).await?;
+            drop(harness);
+            memory.close().await?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn session_listing_retains_the_captured_label_during_rename() {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir().unwrap();
             let scope = project_scope(project.path()).unwrap();
@@ -8410,12 +8492,7 @@ mod publication_tests {
                     .await
                 }
             });
-            // The listing reads one `session_catalog_page` before its pause
-            // (engine.rs:4887-4888; kuru-memory store.rs:2669-2759): under the store
-            // write lock, one transaction runs `DOLT_HASHOF('HEAD')`, `COUNT(*)` and
-            // the page query's row fetches, each under `QUERY_TIMEOUT`, then
-            // commits: memory statements under the budget `turn_admission_deadline`
-            // follows.
+            // Wait for the actual first page before committing a concurrent change.
             tokio::time::timeout(crate::tests::turn_admission_deadline(), reached)
                 .await
                 .unwrap()
@@ -8425,12 +8502,17 @@ mod publication_tests {
                 .await
                 .unwrap();
             release.send(()).unwrap();
-            let error = running.await.unwrap().unwrap_err();
-            assert!(
-                error
-                    .to_string()
-                    .contains("session catalog changed while its listing was assembled"),
-                "unexpected stale listing error: {error:#}"
+            let rows = running.await.unwrap().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].catalog.label, "captured");
+            assert_eq!(
+                memory
+                    .session_catalog_record("listing-race")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .label,
+                "advanced"
             );
             memory.close().await.unwrap();
         })
@@ -8438,7 +8520,7 @@ mod publication_tests {
     }
 
     #[tokio::test]
-    async fn session_listing_rejects_a_new_session_after_its_catalog_page() {
+    async fn session_listing_excludes_a_session_created_after_its_catalog_page() {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir().unwrap();
             let scope = project_scope(project.path()).unwrap();
@@ -8464,12 +8546,7 @@ mod publication_tests {
                     .await
                 }
             });
-            // The listing reads one `session_catalog_page` before its pause
-            // (engine.rs:4887-4888; kuru-memory store.rs:2669-2759): under the store
-            // write lock, one transaction runs `DOLT_HASHOF('HEAD')`, `COUNT(*)` and
-            // the page query's row fetches, each under `QUERY_TIMEOUT`, then
-            // commits: memory statements under the budget `turn_admission_deadline`
-            // follows.
+            // Wait for the actual first page before committing a concurrent change.
             tokio::time::timeout(crate::tests::turn_admission_deadline(), reached)
                 .await
                 .unwrap()
@@ -8479,12 +8556,15 @@ mod publication_tests {
                 .await
                 .unwrap();
             release.send(()).unwrap();
-            let error = running.await.unwrap().unwrap_err();
+            let rows = running.await.unwrap().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_ne!(rows[0].id, "second-listing");
             assert!(
-                error
-                    .to_string()
-                    .contains("session catalog changed while its listing was assembled"),
-                "unexpected stale listing error: {error:#}"
+                memory
+                    .session_catalog_record("second-listing")
+                    .await
+                    .unwrap()
+                    .is_some()
             );
             memory.close().await.unwrap();
         })
