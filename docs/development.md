@@ -133,11 +133,13 @@ tests in the package and its direct Cargo dependents. The field and value
 must be on one line. The match is exact and case sensitive. A plain string
 in a different field won't count. Computed method names can escape this check.
 
-When filtering a changed package, the selector also retains
-tests that reference both the package root and a Rust source tree. This
-covers checks that read source files as data, including fixture cleanup
-checks. These extra matches cannot replace the full-package fallback when
-there are no ordinary matches.
+A test can read Rust source files as data. The selector follows calls to
+helpers that use both the package root and a Rust source path, including
+reads after a nested function. When a helper also goes up to the workspace
+root and names the apps or packages directory, a change under another
+crate's `src` can affect its callers even without a Cargo dependency.
+These extra matches cannot replace the full-package fallback when there are
+no ordinary matches.
 A second pass follows public names across the workspace dependencies declared
 in the proposed Cargo manifests. A change inside a library can therefore
 select an unchanged test through a chain of callers in other packages.
