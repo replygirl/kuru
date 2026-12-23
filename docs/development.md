@@ -60,8 +60,11 @@ Workflow and script edits select repository tooling and delivery tests.
 Each changed Rust package runs all-target Clippy. Rust changes and native
 build inputs also run the selected tests on macOS and Windows in parallel
 with Linux. Even shared tests can encounter host-specific paths and process
-behavior. Each host runs up to four package suites per worker. Larger
-selections distribute the same tasks round-robin across more workers.
+behavior. On each host, a package with at least 200 test names in the
+workspace impact analysis gets a dedicated worker. Full Cargo selections
+use the number of test declarations in the proposed tree as an estimate.
+Other tasks share a worker in groups of up to four. The estimate affects
+scheduling only. The runner still computes the actual filters and fallbacks.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
 The required `ci-gate` checks the plan and every worker on every host.
 
@@ -74,9 +77,32 @@ This includes plain and qualified function paths used as the sole argument
 of common Rust adapters on one line, such as `.filter_map(decode)` or
 `.and_then(kuru_core::decode)`. Other function values can escape detection.
 An edit to a field, variant or initializer counts even if the declaration
-header is unchanged. When the owner defines a unique top-level function,
-a receiver call like `items.contains(x)` does not count as a call to that
-free function. When filtering a changed package, the selector also retains
+header is unchanged. A top-level function and an indented method can share
+a name. When an edit identifies a unique declaration in its group, the
+selector follows its callers. A top-level-only edit ignores receiver
+calls like `items.contains(x)`. Indented declarations may also have
+qualified callers. Ambiguous names can still stop an indirect trace.
+
+For CLI subprocess tests, the selector can connect a library call inside
+a match arm such as `FileCommand::ReadBack` to a test or helper using
+`.args(["file", "read-back"])`. This checks the literal leading pair on
+one line. Dynamically built arguments and renamed commands can escape it.
+
+A test that drives the compiled program can also refer to an edited
+catalog through its visible text. Within a package, the selector looks
+for matching double-quoted strings from the expanded declaration,
+including deleted labels and neighboring entries that can change search
+results. It compares whole, unescaped strings of at least five bytes
+containing a space or slash. Constructed strings can escape this check.
+Shared labels can match more than one test.
+
+For JSON-RPC fixtures the selector compares quoted identifiers in added
+and removed Rust lines with literal `"method": "items/read"` fields in
+tests in the package and its direct Cargo dependents. The field and value
+must be on one line. The match is exact and case sensitive. A plain string
+in a different field won't count. Computed method names can escape this check.
+
+When filtering a changed package, the selector also retains
 tests that reference both the package root and a Rust source tree. This
 covers checks that read source files as data, including fixture cleanup
 checks. These extra matches cannot replace the full-package fallback when
@@ -95,7 +121,9 @@ printed in the job log when changing a shared API.
 Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
 use the full package. The filter list is split into batches of at most
 6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
-on Windows. A single name over that limit, no matches, or no passing test
+on Windows. Each filtered task receives empty standard input so commands that
+read piped data cannot consume the remaining test names.
+A single name over that limit, no matches, or no passing test
 across the batches on that host triggers a full package run. A failed task
 stops the job immediately.
 
