@@ -31,7 +31,7 @@ HTTPS requests to the subscription service. It does not launch Codex CLI or
 app-server. `kuru login` starts browser OAuth with PKCE and a checked local
 callback; `kuru login --no-browser` leaves opening the URL to you, and
 `kuru login --device` uses device authorization. `kuru auth` prints redacted
-local status as JSON; `kuru logout` clears Kuru's stored credentials.
+local status as JSON. `kuru logout` requests revocation and signs out locally.
 
 The private auth store is `auth/openai` beneath Kuru's data directory, outside
 the project tool root. Only Kuru's store participates in login and refresh;
@@ -46,8 +46,24 @@ Its browser/token and device paths are fixed connector literals. Kuru's
 loopback auth fixtures and subscription fixtures independently assert those
 wire values; update the literal and the applicable fixture together. This is
 not a public OpenAI support promise for Kuru, and it cannot detect an upstream
-service change. `kuru logout` removes only Kuru's local credentials; no remote
-revocation endpoint is established by this contract.
+service change.
+
+Logout waits for any active refresh to settle under the private credential
+lease. It posts the latest stored refresh token once to
+`https://auth.openai.com/oauth/revoke` with `token_type_hint=refresh_token`
+and the fixed client ID. This endpoint shares the same compatibility dependency.
+Kuru follows no redirects and makes no retry. With no grant it sends nothing.
+It writes a signed-out revision even if the issuer refuses, the network fails
+or you interrupt the wait with Ctrl-C. A local write failure that Kuru cannot
+reconcile fails the command.
+
+The remote result is separate. An acknowledgement can include a token the
+issuer did not recognize and gives no guarantee that issued access tokens
+stop working immediately. After an uncertain refresh the last saved token
+may already have rotated, so the result stays unknown. Refusal and unknown
+outcomes leave revocation unconfirmed. A second logout cannot retry a grant
+already removed. Kuru leaves environment keys, MCP credentials and other
+applications' stores alone.
 
 Subscription requests use the fixed ChatGPT backend with bearer and account
 headers. Kuru reads its model catalog, preserving advertised model IDs and
@@ -281,6 +297,15 @@ shell, MCP, skill activation, cognition and unknown tools remain serial. A
 permission, target, workspace or instruction change detected before a read
 returns a refusal/replan result rather than exposing data under stale authority.
 
+Each proposed call has one bounded receipt in the calling part's private
+session history. A failed or denied call retains its error, and a completed
+write retains its checkpoint ID even when the turn is interrupted. A stopped
+read returns a cancellation in its original place in a continuing batch.
+Turn interruption stops further admission and drains active work. Settled
+events distinguish `cancelled`, `not_started` and `unknown`. For example, an
+interrupted shell or MCP request may have changed external state before
+cleanup. Kuru never automatically repeats an uncertain effect.
+
 If a built-in shell cannot complete its normal capture or cleanup path, Kuru
 returns one fixed operational category and a 4 KiB credential-projected stderr
 excerpt. A pipe that has not reached EOF is reported as `stderr: <pending EOF>`;
@@ -315,6 +340,50 @@ initializes the shipped `Microsoft.PowerShell.Management` and
 `Microsoft.PowerShell.Utility` modules from `$PSHOME`; ordinary module
 autoloading remains available. Configured stdio MCP servers keep their own
 inherited environment and explicit configuration overrides.
+
+### Result sizing and private recovery
+
+Producer bounds apply before the part's result allowance. Plain file reads and
+each shell stream keep independent 2 MiB redacted excerpts. Web fetch accepts
+up to 2 MiB and captures up to 64 KiB of redacted UTF-8, preserving both ends.
+The 10,000-entry listing, search and file page bounds above still apply.
+Exceeding the 2 MiB MCP record or A2A response limit fails the call. A direct
+`kuru tool` invocation uses the producer result.
+
+The runtime gives every built-in, cognitive, peer, skill and MCP result or
+error up to 8,192 UTF-8 bytes in its JSON-escaped output string, excluding the
+outer quotes. Direct consultation replies stay inside `peer_send`. Before
+dispatching a batch, Kuru estimates the mandatory continuation using empty
+results for every proposed ID. It subtracts the mandatory input and output
+reserve from the model window and divides the remainder among all calls,
+using two bytes per remaining token for byte-estimated requests and one for
+tokenizer estimates. The minimum allowance of 256 bytes fits essential
+metadata. Normal preflight still rejects an impossible mandatory request.
+
+Plain text cuts use `[truncated]` and a count of omitted projected bytes.
+Structured cuts keep valid JSON, status, exit and cursor fields, and add
+`omitted_bytes`. Short listings place filenames under `entries`. MCP
+application errors carry `isError: true` and the server's projected `content`.
+Paged `file_read` keeps only complete lines and computes `next_offset` and
+`omitted_lines` from delivery. If even the first line cannot fit, byte
+recovery is available and the line cursor stays put.
+
+The actor-only `tool_result_read` takes a `result_id` from a cut, an optional
+one-based UTF-8 byte `offset` (default 1) and optional `limit` (1–8,192,
+default 8,192). It returns `text`, `offset`, `total_bytes`, `next_offset` (null
+at EOF) and trailing `omitted_bytes`. Follow that cursor to avoid splitting a
+character or redaction marker. The source is the producer's projected text
+or serialized JSON, or the selected file text for an oversized line.
+Recovery never dispatches the source tool or restores pre-redaction bytes.
+
+Kuru keeps at most 256 captures and 32 MiB of projected payload in memory.
+Oldest-first eviction, session selection and shutdown can make a reference
+unavailable. Lookup also checks the exact private actor namespace and session.
+The current continuation alone receives a recovered page's text. Private
+history and post hooks receive metadata for that read and the ordinary bounded
+receipt for other calls. The complete hook request must fit 256 KiB. Later
+requests use the usual context window, history and compaction rules. The
+public transcript never includes these receipts or retained captures.
 
 ## Lifecycle hook protocol
 

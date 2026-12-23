@@ -978,3 +978,51 @@ MCP and outbound A2A requests SHALL end on completion, failure, cancellation or 
 
 - **WHEN** an MCP peer keeps sending side messages without a matching result
 - **THEN** the exchange remains bounded by the protocol's existing response bytes or side-message count and can still be cancelled
+
+### Requirement: Native ChatGPT logout reports remote and local outcomes
+
+Kuru SHALL serialize sign-out with credential publication and attempt exactly one revocation of the latest stored refresh token with the fixed ChatGPT client at the fixed issuer before clearing local credentials. It MUST disable redirects and retries, bound receipt processing and keep all secret and remote text out of results and diagnostics. An absent grant SHALL make no HTTP request. Local sign-out SHALL retain its revision fence for every remote outcome, including cancellation. The command MUST distinguish local failure from provider refusal or uncertainty and MUST NOT affect API keys, MCP credentials or other applications' stores.
+
+#### Scenario: Rotation settles first
+- **WHEN** logout arrives during a successful refresh
+- **THEN** the connector sends the rotated refresh token once, publishes the local sign-out revision under the same lease, and reports a complete successful response as an acknowledgement only.
+
+#### Scenario: Unconfirmed revocation
+- **WHEN** the issuer refuses, the reply cannot be completed, the attempt is cancelled or rotation was left pending
+- **THEN** local sign-out still completes and the result distinguishes a definite refusal from an unknown outcome, without claiming invalidation or replaying the request.
+
+#### Scenario: No local grant
+- **WHEN** logout runs with no stored session, including during a first login
+- **THEN** the command reports there was nothing to revoke, sends nothing and invalidates the pending login.
+
+#### Scenario: Local failure
+- **WHEN** the connector cannot establish local sign-out
+- **THEN** the command reports failure without claiming the local grant is gone or exposing its contents.
+
+### Requirement: Bounded actor tool results
+
+Every tool result and error delivered to a part SHALL use a single byte allowance after credential projection. Cuts MUST report omitted amounts, keep UTF-8 and redaction markers whole and preserve structured status, exit and paging fields. Shortened text SHALL keep its head and tail. Producer safety limits and protocol rejections SHALL remain independent.
+
+#### Scenario: Structured and plain results cross the allowance
+
+- **WHEN** a built-in, cognitive, peer or MCP result exceeds its allowance
+- **THEN** the part receives a bounded result with an omission count, complete text boundaries and valid JSON for structured results, and the corresponding hook receives only bounded projected data
+
+#### Scenario: A producer reaches its safety limit
+
+- **WHEN** a file, shell stream or web body reaches its capture limit or an MCP record exceeds its hard limit
+- **THEN** Kuru identifies capture loss before any actor cut or rejects the oversized protocol record without offering it for recovery
+
+### Requirement: Private recovery during an open session
+
+A part SHALL be able to read omitted, redacted output of an effectful tool using bounded pages during the current session, subject to bounded retention. Recovery MUST NOT repeat the effect, restore secrets, expose the payload to another part, hooks or the public transcript, or persist the retained data. Evicted and foreign references SHALL be unavailable.
+
+#### Scenario: Read a shell or MCP result
+
+- **WHEN** the calling part follows a retained result reference
+- **THEN** the live continuation receives a page of the projected result with a byte cursor, and the private receipt and post-tool hook retain only page metadata
+
+#### Scenario: Session or reader changes
+
+- **WHEN** another part requests a result or the caller switches or closes its session
+- **THEN** the result cannot be read from that other part, session or a later reopen

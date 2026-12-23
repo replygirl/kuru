@@ -5,7 +5,10 @@ use std::{
     ffi::{OsStr, OsString},
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -38,7 +41,6 @@ use kuru_platform::fs::{regular_file_info, validate_component};
 use serde_json::{Value, json};
 #[cfg(all(unix, test))]
 use std::process::Stdio;
-use tokio::io::AsyncReadExt;
 #[cfg(all(unix, test))]
 use tokio::process::Command;
 #[cfg(test)]
@@ -228,23 +230,20 @@ use crate::{
 mod parallel;
 #[cfg(any(test, feature = "test-support"))]
 pub use parallel::ParallelReadTestGate;
-pub use parallel::{ParallelReadAdmission, ParallelReadCancellation, PreparedRead};
+pub use parallel::{
+    ParallelReadAdmission, ParallelReadCancellation, ParallelReadCancelled, PreparedRead,
+};
 
 /// File tools operate under an opened directory capability. Shell and MCP
 /// authorization grant process/server authority; cwd is not an OS sandbox.
 pub struct ToolHost {
-    root: PathBuf,
-    directory: Dir,
-    root_guard: Arc<Directory>,
-    exclusion: Option<Arc<DirectoryExclusion>>,
+    files: FileTools,
     root_excluded: bool,
     hooks: Arc<HookHost>,
     permissions: Arc<PermissionService>,
-    checkpoints: Option<Arc<CheckpointStore>>,
     instruction_gate: Option<Arc<dyn InstructionGate>>,
     skill_gate: Option<Arc<dyn SkillGate>>,
     has_skills: bool,
-    parallel_read_handles: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(test, feature = "test-support"))]
     parallel_read_barrier: Option<Arc<tokio::sync::Barrier>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -253,6 +252,42 @@ pub struct ToolHost {
     web_fetch_test_route: Option<(String, std::net::SocketAddr)>,
     mcp: McpHosts,
     shells: ShellRegistry,
+}
+
+/// A worker receives only checked file capabilities. Transport and prompt
+/// authority stay with the host polling the invocation.
+#[derive(Clone)]
+struct FileTools {
+    root: PathBuf,
+    directory: Arc<Dir>,
+    root_guard: Arc<Directory>,
+    exclusion: Option<Arc<DirectoryExclusion>>,
+    checkpoints: Option<Arc<CheckpointStore>>,
+    parallel_read_handles: Arc<std::sync::atomic::AtomicUsize>,
+    workers: crate::permissions::FileWorkers,
+    #[cfg(any(test, feature = "test-support"))]
+    mutation_gate: Option<ParallelReadTestGate>,
+}
+
+impl FileTools {
+    async fn run_blocking<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let files = self.clone();
+        self.workers.run_blocking(move || operation(&files)).await
+    }
+
+    async fn check_root(&self) -> Result<()> {
+        self.run_blocking(|files| Ok(files.root_guard.revalidate()?))
+            .await
+    }
+
+    fn store(&self) -> Result<&CheckpointStore> {
+        self.checkpoints
+            .as_deref()
+            .context("private file checkpoint store is unavailable")
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -314,10 +349,9 @@ impl ToolInvocationContext {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ToolInvocationOrigin<'a> {
+enum ToolInvocationOrigin {
     DirectUser,
-    Actor(&'a ToolInvocationContext),
+    Actor(ToolInvocationContext),
     ActorUnattributed,
 }
 
@@ -376,18 +410,23 @@ impl ToolHost {
         root_guard.revalidate()?;
         Ok(Self {
             mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?,
-            root,
-            directory,
+            files: FileTools {
+                root,
+                directory: Arc::new(directory),
+                root_guard: root_guard.clone(),
+                workers: permissions.workers.clone(),
+                exclusion: None,
+                checkpoints: None,
+                parallel_read_handles: Arc::default(),
+                #[cfg(any(test, feature = "test-support"))]
+                mutation_gate: None,
+            },
             hooks: Arc::new(HookHost::new(root_guard.clone(), config.hooks.clone())),
-            root_guard,
             permissions,
-            exclusion: None,
             root_excluded: false,
-            checkpoints: None,
             instruction_gate: None,
             skill_gate: None,
             has_skills: false,
-            parallel_read_handles: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             #[cfg(any(test, feature = "test-support"))]
             parallel_read_barrier: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -400,23 +439,13 @@ impl ToolHost {
 
     /// Protect a retained private directory from all native file tools.
     pub fn with_directory_exclusion(mut self, exclusion: Arc<DirectoryExclusion>) -> Result<Self> {
-        self.root_excluded = exclusion.excludes_directory(&self.root_guard)?;
-        self.exclusion = Some(exclusion);
+        self.root_excluded = exclusion.excludes_directory(&self.files.root_guard)?;
+        self.files.exclusion = Some(exclusion);
         Ok(self)
     }
 
     pub fn directory_exclusion(&self) -> Option<&Arc<DirectoryExclusion>> {
-        self.exclusion.as_ref()
-    }
-
-    fn check_exclusion(&self, path: &Path) -> Result<()> {
-        if let Some(exclusion) = &self.exclusion {
-            ensure!(
-                !exclusion.excludes_path(path)?,
-                "private state path is protected"
-            );
-        }
-        Ok(())
+        self.files.exclusion.as_ref()
     }
 
     /// The lifecycle hook authority bound to this host's retained workspace.
@@ -432,8 +461,8 @@ impl ToolHost {
     /// Attach the app's checked private file checkpoint store. A mutating file
     /// tool refuses to run when this store is unavailable.
     pub fn with_checkpoint_store(mut self, store: Arc<CheckpointStore>) -> Result<Self> {
-        store.validate_root(&self.root_guard)?;
-        self.checkpoints = Some(store);
+        store.validate_root(&self.files.root_guard)?;
+        self.files.checkpoints = Some(store);
         Ok(self)
     }
 
@@ -445,7 +474,10 @@ impl ToolHost {
     }
 
     /// Attach app-owned private nonsecret locks for native MCP credentials.
-    pub fn with_mcp_credential_store(self, store: Arc<McpCredentialStore>) -> Result<Self> {
+    pub fn with_mcp_credential_store(self, mut store: Arc<McpCredentialStore>) -> Result<Self> {
+        // Creating a private alias lock is also a file effect. Include it
+        // in this host's drain without changing a different holder's store.
+        Arc::make_mut(&mut store).workers = self.files.workers.clone();
         self.mcp.install_credentials(store)?;
         Ok(self)
     }
@@ -474,12 +506,20 @@ impl ToolHost {
         self
     }
 
+    /// Test-only hold inside an authorized mutation's blocking worker.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_file_change_test_gate(mut self, gate: ParallelReadTestGate) -> Self {
+        self.files.mutation_gate = Some(gate);
+        self
+    }
+
     /// Current and maximum retained native handles available to prepared
     /// reads. Tests use this to prove partial admission releases its permits.
     #[cfg(any(test, feature = "test-support"))]
     pub fn parallel_read_handle_usage_for_test(&self) -> (usize, usize) {
         (
-            self.parallel_read_handles
+            self.files
+                .parallel_read_handles
                 .load(std::sync::atomic::Ordering::Acquire),
             parallel::MAX_PREPARED_READ_HANDLES,
         )
@@ -499,14 +539,14 @@ impl ToolHost {
 
     /// Verify the held workspace identity without reopening a replacement.
     pub fn revalidate_root(&self) -> Result<()> {
-        Ok(self.root_guard.revalidate()?)
+        Ok(self.files.root_guard.revalidate()?)
     }
 
     /// Confirm that a runtime configuration still matches this host's retained
     /// workspace and immutable permission service before it dispatches tools.
     pub fn validate_permission_context(&self, config: &Config) -> Result<()> {
         self.permissions
-            .validate_context(self.root_guard.as_ref(), config)
+            .validate_context(self.files.root_guard.as_ref(), config)
     }
 
     /// Shared with the runtime for outbound A2A admission. The service itself
@@ -515,38 +555,35 @@ impl ToolHost {
         Arc::clone(&self.permissions)
     }
 
-    pub fn inspect_file_checkpoint(&self, id: &str) -> Result<Option<CheckpointSummary>> {
-        self.checkpoints
-            .as_ref()
-            .context("private file checkpoint store is unavailable")?
-            .inspect(id)
+    pub async fn inspect_file_checkpoint(&self, id: &str) -> Result<Option<CheckpointSummary>> {
+        let id = id.to_owned();
+        self.files
+            .run_blocking(move |files| files.store()?.inspect(&id))
+            .await
     }
 
     pub fn file_checkpoint_diff(&self, id: &str) -> Result<CheckpointDiff> {
-        self.checkpoints
-            .as_ref()
-            .context("private file checkpoint store is unavailable")?
-            .diff(id)
+        self.files.store()?.diff(id)
     }
 
     pub fn file_checkpoint_diff_reader(&self) -> Option<crate::CheckpointDiffReader> {
-        self.checkpoints
+        self.files
+            .checkpoints
             .as_ref()
             .map(|store| crate::CheckpointDiffReader::new(store.clone()))
     }
 
-    pub fn list_file_checkpoints(&self, limit: usize) -> Result<Vec<CheckpointSummary>> {
-        self.checkpoints
-            .as_ref()
-            .context("private file checkpoint store is unavailable")?
-            .list(limit)
+    pub async fn list_file_checkpoints(&self, limit: usize) -> Result<Vec<CheckpointSummary>> {
+        self.files
+            .run_blocking(move |files| files.store()?.list(limit))
+            .await
     }
 
-    pub fn prune_file_checkpoint(&self, id: &str, discard_uncertain: bool) -> Result<bool> {
-        self.checkpoints
-            .as_ref()
-            .context("private file checkpoint store is unavailable")?
-            .prune(id, discard_uncertain)
+    pub async fn prune_file_checkpoint(&self, id: &str, discard_uncertain: bool) -> Result<bool> {
+        let id = id.to_owned();
+        self.files
+            .run_blocking(move |files| files.store()?.prune(&id, discard_uncertain))
+            .await
     }
 
     /// Explicit user action; this is deliberately absent from the model tool
@@ -556,14 +593,18 @@ impl ToolHost {
         id: &str,
         approval: Option<&ApprovalSender>,
     ) -> Result<CheckpointSummary> {
-        let store = self
-            .checkpoints
-            .as_ref()
-            .context("private file checkpoint store is unavailable")?;
-        let selected = store
-            .inspect(id)?
-            .context("selected file checkpoint does not exist")?;
-        let target = self.validated_permission_target(&selected.path, true)?;
+        let id = id.to_owned();
+        let (selected, target) = self
+            .files
+            .run_blocking(move |files| {
+                let selected = files
+                    .store()?
+                    .inspect(&id)?
+                    .context("selected file checkpoint does not exist")?;
+                let target = files.validated_permission_target(&selected.path, true)?;
+                Ok((selected, target))
+            })
+            .await?;
         let selector = PermissionSelector::native(if selected.created {
             NativeTool::FileDelete
         } else {
@@ -578,43 +619,54 @@ impl ToolHost {
                 .is_authorized(),
             "file undo requires exact target permission"
         );
-        self.root_guard.revalidate()?;
-        let now = store
-            .inspect(id)?
-            .context("selected file checkpoint disappeared")?;
-        ensure!(
-            now.id == selected.id
-                && now.path == selected.path
-                && now.effect == selected.effect
-                && now.state == selected.state
-                && now.created == selected.created,
-            "selected file checkpoint changed during permission review"
-        );
-        ensure!(
-            self.validated_permission_target(&now.path, true)? == target,
-            "file undo target changed during permission review"
-        );
-        #[cfg(windows)]
-        let (_, final_name, path_guard) = self.path(&now.path, true)?;
-        #[cfg(unix)]
-        let (_, final_name, _) = self.path(&now.path, true)?;
-        #[cfg(windows)]
-        let parent_identity = path_guard.identity();
-        #[cfg(windows)]
-        drop(path_guard);
-        let parent_path = self
-            .root
-            .join(Path::new(&now.path).parent().unwrap_or(Path::new(".")));
-        #[cfg(windows)]
-        let parent =
-            reopen_movable_parent(&self.root_guard, &parent_path, parent_identity, "file undo")?;
-        #[cfg(unix)]
-        let parent = Directory::open(&parent_path, Privacy::Inherited, NameRetention::Movable)?;
-        ensure!(
-            parent.is_within(&self.root_guard)?,
-            "file undo parent changed outside project root"
-        );
-        store.lease()?.undo(id, &parent, final_name.as_os_str())
+        self.files
+            .run_blocking(move |files| {
+                let store = files.store()?;
+                let id = selected.id.as_str();
+                files.root_guard.revalidate()?;
+                let now = store
+                    .inspect(id)?
+                    .context("selected file checkpoint disappeared")?;
+                ensure!(
+                    now.id == selected.id
+                        && now.path == selected.path
+                        && now.effect == selected.effect
+                        && now.state == selected.state
+                        && now.created == selected.created,
+                    "selected file checkpoint changed during permission review"
+                );
+                ensure!(
+                    files.validated_permission_target(&now.path, true)? == target,
+                    "file undo target changed during permission review"
+                );
+                #[cfg(windows)]
+                let (_, final_name, path_guard) = files.path(&now.path, true)?;
+                #[cfg(unix)]
+                let (_, final_name, _) = files.path(&now.path, true)?;
+                #[cfg(windows)]
+                let parent_identity = path_guard.identity();
+                #[cfg(windows)]
+                drop(path_guard);
+                let parent_path = files
+                    .root
+                    .join(Path::new(&now.path).parent().unwrap_or(Path::new(".")));
+                #[cfg(windows)]
+                let parent = reopen_movable_parent(
+                    &files.root_guard,
+                    &parent_path,
+                    parent_identity,
+                    "file undo",
+                )?;
+                #[cfg(unix)]
+                let parent =
+                    Directory::open(&parent_path, Privacy::Inherited, NameRetention::Movable)?;
+                ensure!(
+                    parent.is_within(&files.root_guard)?,
+                    "file undo parent changed outside project root"
+                );
+                store.lease()?.undo(id, &parent, final_name.as_os_str())
+            })
+            .await
     }
 
     /// Admit one configured outbound A2A call using the same immutable service
@@ -632,7 +684,7 @@ impl ToolHost {
         let invocation = PermissionInvocation::new(selector, None, arguments)?;
         match self.permissions.authorize(&invocation, approval).await? {
             outcome if outcome.is_authorized() => {
-                self.root_guard.revalidate()?;
+                self.files.check_root().await?;
                 Ok(())
             }
             PermissionOutcome::Denied => Err(ProjectedToolError::new(
@@ -651,7 +703,7 @@ impl ToolHost {
 
     /// Canonical pathname paired with the retained root capability.
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.files.root
     }
 
     pub async fn begin_mcp_oauth_browser(&self, alias: &str) -> Result<McpBrowserLogin> {
@@ -858,6 +910,7 @@ impl ToolHost {
             ToolInvocationOrigin::DirectUser,
             None,
             None,
+            None,
         )
         .await
         .result
@@ -878,6 +931,7 @@ impl ToolHost {
             instruction_approval,
             true,
             ToolInvocationOrigin::ActorUnattributed,
+            None,
             None,
             None,
         )
@@ -942,15 +996,46 @@ impl ToolHost {
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
     ) -> ActorToolOutcome {
+        self.execute_for_actor_observed(
+            name,
+            args,
+            permission_approval,
+            instruction_approval,
+            context,
+            progress,
+            hold,
+            None,
+        )
+        .await
+    }
+
+    /// A fresh, initially clear flag tracks a possible external effect until a
+    /// result confirms its outcome. Waiting for authorization never arms it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "dispatch evidence remains separate from invocation identity and native ownership"
+    )]
+    pub async fn execute_for_actor_observed(
+        &self,
+        name: &str,
+        args: Value,
+        permission_approval: Option<&ApprovalSender>,
+        instruction_approval: Option<&InstructionReviewSender>,
+        context: &ToolInvocationContext,
+        progress: Option<&crate::ShellProgress>,
+        hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
+    ) -> ActorToolOutcome {
         self.execute_dispatch(
             name,
             args,
             permission_approval,
             instruction_approval,
             true,
-            ToolInvocationOrigin::Actor(context),
+            ToolInvocationOrigin::Actor(context.clone()),
             progress,
             hold,
+            effect,
         )
         .await
     }
@@ -966,9 +1051,10 @@ impl ToolHost {
         approval: Option<&ApprovalSender>,
         instruction_approval: Option<&InstructionReviewSender>,
         actor: bool,
-        origin: ToolInvocationOrigin<'_>,
+        origin: ToolInvocationOrigin,
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
     ) -> ActorToolOutcome {
         let mut instructions = None;
         let mut replan_required = false;
@@ -1002,9 +1088,10 @@ impl ToolHost {
                 {
                     InstructionGateOutcome::Unchanged => {}
                     InstructionGateOutcome::Proposed(proposal) => {
-                        self.root_guard
-                            .revalidate()
-                            .map_err(|error| ToolFailure::built_in(error.into()))?;
+                        self.files
+                            .check_root()
+                            .await
+                            .map_err(ToolFailure::built_in)?;
                         instructions =
                             Some(proposal.publish().await.map_err(ToolFailure::built_in)?);
                     }
@@ -1062,6 +1149,7 @@ impl ToolHost {
                     &mut instructions,
                     progress,
                     hold,
+                    None,
                 )
                 .await
             {
@@ -1102,9 +1190,9 @@ impl ToolHost {
                     // the reviewed workspace identity immediately before its
                     // effect, including an operation backed by a held file
                     // capability.
-                    self.root_guard
-                        .revalidate()
-                        .map_err(|error| ToolFailure::built_in(error.into()))?;
+                    if invocation.target().is_none() {
+                        self.files.check_root().await.map_err(ToolFailure::built_in)?;
+                    }
                     if actor && let (Some(gate), Some(target)) =
                         (&self.instruction_gate, invocation.target())
                     {
@@ -1142,9 +1230,6 @@ impl ToolHost {
                                 "tool permission target changed while instruction review was pending"
                             )));
                         }
-                        self.root_guard
-                            .revalidate()
-                            .map_err(|error| ToolFailure::built_in(error.into()))?;
                         if let Some(proposal) = proposed {
                             instructions = Some(proposal.publish().await.map_err(ToolFailure::built_in)?);
                             if matches!(
@@ -1174,7 +1259,7 @@ impl ToolHost {
                 _ => unreachable!("permission service returned an invalid outcome"),
             }
             let authorized_target = invocation.target().cloned();
-            self.execute_inner(name, args, approval, instruction_approval, actor, origin, authorized_target.as_ref(), &mut instructions, progress, hold).await
+            self.execute_inner(name, args, approval, instruction_approval, actor, origin, authorized_target.as_ref(), &mut instructions, progress, hold, effect).await
         }
         .await;
         let result = match result {
@@ -1195,51 +1280,27 @@ impl ToolHost {
     ) -> std::result::Result<(PermissionSelector, Option<ProjectRelativeTarget>), ToolFailure> {
         let native = |tool| PermissionSelector::native(tool);
         let facts = match name {
-            "file_read" => (
-                native(NativeTool::FileRead),
-                Some(
-                    self.validated_permission_target(
-                        string(args, "path").map_err(ToolFailure::built_in)?,
-                        false,
-                    )
-                    .map_err(ToolFailure::built_in)?,
-                ),
-            ),
-            "file_list" => {
-                let path = args
-                    .get("path")
-                    .map(|value| value.as_str().context("path must be a string"))
-                    .transpose()
-                    .map_err(ToolFailure::built_in)?
-                    .unwrap_or(".");
-                (
-                    native(NativeTool::FileList),
-                    Some(
-                        self.validated_permission_target(path, false)
-                            .map_err(ToolFailure::built_in)?,
-                    ),
-                )
+            "file_read" | "file_list" | "file_write" | "file_edit" | "file_delete" => {
+                let (tool, writing) = match name {
+                    "file_read" => (NativeTool::FileRead, false),
+                    "file_list" => (NativeTool::FileList, false),
+                    "file_delete" => (NativeTool::FileDelete, true),
+                    _ => (NativeTool::FileWrite, true),
+                };
+                let path = if name == "file_list" {
+                    optional_path(args)
+                } else {
+                    string(args, "path")
+                }
+                .map_err(ToolFailure::built_in)?
+                .to_owned();
+                let target = self
+                    .files
+                    .run_blocking(move |files| files.validated_permission_target(&path, writing))
+                    .await
+                    .map_err(ToolFailure::built_in)?;
+                (native(tool), Some(target))
             }
-            "file_write" | "file_edit" => (
-                native(NativeTool::FileWrite),
-                Some(
-                    self.validated_permission_target(
-                        string(args, "path").map_err(ToolFailure::built_in)?,
-                        true,
-                    )
-                    .map_err(ToolFailure::built_in)?,
-                ),
-            ),
-            "file_delete" => (
-                native(NativeTool::FileDelete),
-                Some(
-                    self.validated_permission_target(
-                        string(args, "path").map_err(ToolFailure::built_in)?,
-                        true,
-                    )
-                    .map_err(ToolFailure::built_in)?,
-                ),
-            ),
             "shell" => (native(NativeTool::Shell), None),
             "web_fetch" => (native(NativeTool::WebFetch), None),
             _ => (
@@ -1254,6 +1315,18 @@ impl ToolHost {
             ),
         };
         Ok(facts)
+    }
+}
+
+impl FileTools {
+    fn check_exclusion(&self, path: &Path) -> Result<()> {
+        if let Some(exclusion) = &self.exclusion {
+            ensure!(
+                !exclusion.excludes_path(path)?,
+                "private state path is protected"
+            );
+        }
+        Ok(())
     }
 
     fn validated_permission_target(
@@ -1324,7 +1397,9 @@ impl ToolHost {
             components.join("/")
         })
     }
+}
 
+impl ToolHost {
     #[expect(
         clippy::too_many_arguments,
         reason = "native and MCP dispatch keeps approval, authority and result projection explicit"
@@ -1336,11 +1411,12 @@ impl ToolHost {
         approval: Option<&ApprovalSender>,
         instruction_approval: Option<&InstructionReviewSender>,
         actor: bool,
-        origin: ToolInvocationOrigin<'_>,
+        origin: ToolInvocationOrigin,
         authorized_target: Option<&ProjectRelativeTarget>,
         instructions: &mut Option<String>,
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
     ) -> std::result::Result<ToolExecution, ToolFailure> {
         if !args.is_object() {
             return Err(ToolFailure::built_in(anyhow::anyhow!(
@@ -1348,57 +1424,28 @@ impl ToolHost {
             )));
         }
         match name {
-            "file_read" => {
-                let execution = async {
-                    let (directory, path, _guard) = self.path(string(&args, "path")?, false)?;
-                    let mut options = OpenOptions::new();
-                    options.read(true).follow(FollowSymlinks::No);
-                    #[cfg(unix)]
-                    {
-                        use cap_std::fs::OpenOptionsExt;
-                        options.custom_flags(nix::libc::O_NONBLOCK);
-                    }
-                    let file = directory.open_with(path, &options)?;
-                    #[cfg(windows)]
-                    let file = {
-                        let file = file.into_std();
+            "file_read" | "file_list" => {
+                let listing = name == "file_list";
+                let target = authorized_target.cloned();
+                self.files
+                    .run_blocking(move |files| {
+                        let path = if listing {
+                            optional_path(&args)?
+                        } else {
+                            string(&args, "path")?
+                        };
                         ensure!(
-                            regular_file_info(&file)?.links == 1,
-                            "hard-linked files are not readable through file tools"
+                            Some(files.validated_permission_target(path, false)?) == target,
+                            "file permission target changed before read"
                         );
-                        file
-                    };
-                    ensure!(
-                        file.metadata()?.is_file(),
-                        "file_read requires a regular file"
-                    );
-                    #[cfg(unix)]
-                    {
-                        use cap_std::fs::MetadataExt;
-                        ensure!(
-                            file.metadata()?.nlink() == 1,
-                            "hard-linked files are not readable through file tools"
-                        );
-                    }
-                    // Bound the stream to the initially checked regular-file extent. A
-                    // concurrent append cannot keep the scanner reading indefinitely.
-                    let extent = file.metadata()?.len();
-                    #[cfg(unix)]
-                    let file = file.into_std();
-                    if args.get("offset").is_some() || args.get("limit").is_some() {
-                        return Ok(ToolExecution::Json(page_file_read(
-                            file,
-                            extent,
-                            page_offset(&args)?,
-                            page_limit(&args)?,
-                        )?));
-                    }
-                    Ok(ToolExecution::ProjectedText(
-                        read_file_output(tokio::fs::File::from_std(file), extent).await?,
-                    ))
-                }
-                .await;
-                execution.map_err(ToolFailure::built_in)
+                        if listing {
+                            files.list(&args)
+                        } else {
+                            files.read(&args)
+                        }
+                    })
+                    .await
+                    .map_err(ToolFailure::built_in)
             }
             "glob" => self
                 .glob(&args, approval, instruction_approval, actor, instructions)
@@ -1408,53 +1455,38 @@ impl ToolHost {
                 .grep(&args, approval, instruction_approval, actor, instructions)
                 .await
                 .map(ToolExecution::Json),
-            "file_write" | "file_edit" | "file_delete" => self
-                .file_mutation(name, &args, origin, authorized_target)
-                .map(ToolExecution::Text)
-                .map_err(ToolFailure::built_in),
-            "file_list" => {
-                let execution = (|| -> Result<ToolExecution> {
-                    let input_path = args
-                        .get("path")
-                        .map(|value| value.as_str().context("path must be a string"))
-                        .transpose()?
-                        .unwrap_or(".");
-                    let (directory, path, _guard) = self.path(input_path, false)?;
-                    #[cfg(windows)]
-                    let _listing_guard = Directory::open(
-                        &_guard.path().join(&path),
-                        Privacy::Inherited,
-                        NameRetention::Pinned,
-                    )?;
-                    let directory = directory.open_dir_nofollow(path)?;
-                    let mut entries = BTreeMap::new();
-                    for entry in directory.entries()? {
-                        let entry = entry?;
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if protected_component(&name, false)
-                            || entry.file_type()?.is_symlink()
-                            || self
-                                .check_exclusion(&self.root.join(input_path).join(&name))
-                                .is_err()
+            "file_write" | "file_edit" | "file_delete" => {
+                let target = authorized_target.cloned();
+                let name = name.to_owned();
+                // No approval waits remain. Cancellation must now retain the
+                // worker through the actual file and checkpoint outcome.
+                if let Some(flag) = effect {
+                    flag.store(true, Ordering::Release);
+                }
+                let (result, unresolved) = self
+                    .files
+                    .run_blocking(move |files| {
+                        let _hold = hold;
+                        #[cfg(any(test, feature = "test-support"))]
+                        if let (Some(gate), ToolInvocationOrigin::Actor(context)) =
+                            (&files.mutation_gate, &origin)
                         {
-                            continue;
+                            tokio::runtime::Handle::current().block_on(gate.enter(&name, context));
                         }
-                        entries.insert(
-                            name,
-                            if entry.file_type()?.is_dir() {
-                                "directory"
-                            } else {
-                                "file"
-                            },
-                        );
-                        ensure!(
-                            entries.len() <= 10_000,
-                            "directory exceeds 10000 entries; select a narrower path"
-                        );
-                    }
-                    Ok(ToolExecution::Json(serde_json::to_value(entries)?))
-                })();
-                execution.map_err(ToolFailure::built_in)
+                        let result = files.file_mutation(&name, &args, &origin, target.as_ref());
+                        // Publication can fail after changing the target. The exact
+                        // checkpoint distinguishes this from a rejected edit.
+                        let unresolved = result.is_err() && files.unresolved_mutation(&origin);
+                        Ok((result, unresolved))
+                    })
+                    .await
+                    .map_err(ToolFailure::built_in)?;
+                if let Some(flag) = effect {
+                    flag.store(unresolved, Ordering::Release);
+                }
+                result
+                    .map(ToolExecution::Text)
+                    .map_err(ToolFailure::built_in)
             }
             "web_fetch" => {
                 let execution = async {
@@ -1463,15 +1495,17 @@ impl ToolHost {
                     if let Some((host, address)) = &self.web_fetch_test_route {
                         return web_fetch::fetch_with_test_route(url, host, *address)
                             .await
-                            .map(ToolExecution::Json);
+                            .map(ToolExecution::ProjectedJson);
                     }
-                    web_fetch::fetch(url).await.map(ToolExecution::Json)
+                    web_fetch::fetch(url)
+                        .await
+                        .map(ToolExecution::ProjectedJson)
                 }
                 .await;
                 execution.map_err(ToolFailure::built_in)
             }
             "shell" => {
-                let execution = async {
+                let execution: Result<_> = async {
                     let limit = args
                         .get("timeout_ms")
                         .map(|value| {
@@ -1483,12 +1517,16 @@ impl ToolHost {
                         })
                         .transpose()?
                         .unwrap_or(Limit::Idle(SHELL_IDLE));
+                    let command = string(&args, "command")?;
+                    if let Some(effect) = effect {
+                        effect.store(true, Ordering::Release);
+                    }
                     #[cfg(unix)]
                     let result = shell_with_progress(
                         self.shells(),
-                        self.root_guard.clone(),
-                        self.root.clone(),
-                        string(&args, "command")?,
+                        self.files.root_guard.clone(),
+                        self.files.root.clone(),
+                        command,
                         limit,
                         progress,
                         hold.clone(),
@@ -1498,9 +1536,9 @@ impl ToolHost {
                     let result = self
                         .shells
                         .execute(
-                            self.root_guard.clone(),
-                            self.root.clone(),
-                            string(&args, "command")?.into(),
+                            self.files.root_guard.clone(),
+                            self.files.root.clone(),
+                            command.into(),
                             limit,
                             progress.cloned(),
                             hold.clone(),
@@ -1511,11 +1549,21 @@ impl ToolHost {
                     ))
                 }
                 .await;
+                // A normal result (including a nonzero exit) or a rejected
+                // launch is settled. Timeouts, lost capture and uncertain
+                // cleanup carry the shell's typed partial diagnostic.
+                if let Some(effect) = effect
+                    && !execution
+                        .as_ref()
+                        .is_err_and(|error| error.is::<ProjectedShellDiagnostic>())
+                {
+                    effect.store(false, Ordering::Release);
+                }
                 execution.map_err(ToolFailure::built_in)
             }
-            _ => match match hold {
-                Some(hold) => self.mcp.execute_held(name, args, Some(hold)).await,
-                None => self.mcp.execute(name, args).await,
+            _ => match match (hold, effect) {
+                (None, None) => self.mcp.execute(name, args).await,
+                (hold, effect) => self.mcp.execute_held(name, args, hold, effect).await,
             } {
                 Ok(McpExecution::Success(result)) => Ok(ToolExecution::Json(result)),
                 Ok(McpExecution::ApplicationError(content)) => {
@@ -1584,10 +1632,14 @@ impl ToolHost {
             .map_err(ToolFailure::built_in)?;
         self.review_search_targets(&targets, instruction_approval, actor, instructions)
             .await?;
-        self.grep_targets(&matcher, targets, omitted)
+        self.files
+            .run_blocking(move |files| files.grep_targets(&matcher, targets, omitted))
+            .await
             .map_err(ToolFailure::built_in)
     }
+}
 
+impl FileTools {
     fn grep_targets(
         &self,
         matcher: &RegexMatcher,
@@ -1647,6 +1699,28 @@ impl ToolHost {
             Ok(json!({"matches": matches, "omitted": omitted.into_json()}))
         })()
     }
+}
+
+impl ToolHost {
+    async fn discover_targets(
+        &self,
+        args: &Value,
+        pattern: Option<&str>,
+        omitted: &mut SearchOmissions,
+    ) -> Result<Vec<ProjectRelativeTarget>> {
+        let args = args.clone();
+        let pattern = pattern.map(str::to_owned);
+        let (targets, counts) = self
+            .files
+            .run_blocking(move |files| {
+                let mut counts = SearchOmissions::default();
+                let targets = files.search_candidates(&args, pattern.as_deref(), &mut counts)?;
+                Ok((targets, counts))
+            })
+            .await?;
+        *omitted = counts;
+        Ok(targets)
+    }
 
     async fn admitted_search_targets(
         &self,
@@ -1657,7 +1731,7 @@ impl ToolHost {
         omitted: &mut SearchOmissions,
     ) -> Result<Vec<ProjectRelativeTarget>> {
         let mut allowed = Vec::new();
-        for target in self.search_candidates(args, pattern, omitted)? {
+        for target in self.discover_targets(args, pattern, omitted).await? {
             match self
                 .authorize_search_candidate(tool, &target, args, approval)
                 .await?
@@ -1671,6 +1745,7 @@ impl ToolHost {
                 break;
             }
         }
+        self.files.check_root().await?;
         Ok(allowed)
     }
 
@@ -1710,25 +1785,33 @@ impl ToolHost {
         };
         // The foreground answer can span a link or parent replacement. Never
         // publish reviewed bytes from a path whose checked target has changed.
-        for target in targets {
-            let current = self
-                .validated_permission_target(target.as_str(), false)
-                .map_err(ToolFailure::built_in)?;
-            if current != *target {
-                return Err(ToolFailure::permission_denied(anyhow::anyhow!(
-                    "search candidate changed while instruction review was pending"
-                )));
-            }
+        let targets = targets.to_vec();
+        let unchanged = self
+            .files
+            .run_blocking(move |files| {
+                for target in targets {
+                    if files.validated_permission_target(target.as_str(), false)? != target {
+                        return Ok(false);
+                    }
+                }
+                files.root_guard.revalidate()?;
+                Ok(true)
+            })
+            .await
+            .map_err(ToolFailure::built_in)?;
+        if !unchanged {
+            return Err(ToolFailure::permission_denied(anyhow::anyhow!(
+                "search candidate changed while instruction review was pending"
+            )));
         }
-        self.root_guard
-            .revalidate()
-            .map_err(|error| ToolFailure::built_in(error.into()))?;
         if let Some(proposal) = proposed {
             *instructions = Some(proposal.publish().await.map_err(ToolFailure::built_in)?);
         }
         Ok(())
     }
+}
 
+impl FileTools {
     fn search_candidates(
         &self,
         args: &Value,
@@ -1809,7 +1892,9 @@ impl ToolHost {
         }
         Ok(candidates)
     }
+}
 
+impl ToolHost {
     async fn authorize_search_candidate(
         &self,
         tool: NativeTool,
@@ -1824,13 +1909,22 @@ impl ToolHost {
         )?;
         match self.permissions.authorize(&invocation, approval).await? {
             outcome if outcome.is_authorized() => {
-                self.root_guard.revalidate()?;
+                // Automatic decisions are checked together at the capture or
+                // result boundary. Recheck immediately after a foreground wait.
+                if !matches!(outcome, PermissionOutcome::Authorized) {
+                    self.files.check_root().await?;
+                }
                 Ok(SearchCandidateAccess::Allowed)
             }
             PermissionOutcome::Denied => Ok(SearchCandidateAccess::Denied),
             PermissionOutcome::PermissionRequired => Ok(SearchCandidateAccess::PermissionRequired),
             _ => unreachable!("permission service returned an invalid outcome"),
         }
+    }
+
+    /// Wait for accepted file and grant work even when its caller was dropped.
+    pub async fn drain_file_workers(&self) {
+        self.files.workers.drain().await;
     }
 
     pub async fn shutdown(&self) -> Result<()> {
@@ -1849,8 +1943,12 @@ impl ToolHost {
                 None => self.mcp.shutdown().await,
             }
         };
-        let (shell, mcp, hooks) =
-            tokio::join!(self.shells.shutdown(), mcp_close, self.hooks.quiesce());
+        let (shell, mcp, hooks, ()) = tokio::join!(
+            self.shells.shutdown(),
+            mcp_close,
+            self.hooks.quiesce(),
+            self.drain_file_workers()
+        );
         let mut failures = [
             shell.err(),
             mcp.err(),
@@ -1882,12 +1980,116 @@ impl ToolHost {
     fn test_shells(&self) -> &ShellRegistry {
         &self.shells
     }
+}
+
+impl FileTools {
+    fn read(&self, args: &Value) -> Result<ToolExecution> {
+        let (directory, path, _guard) = self.path(string(args, "path")?, false)?;
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(nix::libc::O_NONBLOCK);
+        }
+        let file = directory.open_with(path, &options)?;
+        #[cfg(windows)]
+        let file = {
+            let file = file.into_std();
+            ensure!(
+                regular_file_info(&file)?.links == 1,
+                "hard-linked files are not readable through file tools"
+            );
+            file
+        };
+        ensure!(
+            file.metadata()?.is_file(),
+            "file_read requires a regular file"
+        );
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt;
+            ensure!(
+                file.metadata()?.nlink() == 1,
+                "hard-linked files are not readable through file tools"
+            );
+        }
+        // Bound the stream to the initially checked regular-file extent. A
+        // concurrent append cannot keep the scanner reading indefinitely.
+        let extent = file.metadata()?.len();
+        #[cfg(unix)]
+        let file = file.into_std();
+        if args.get("offset").is_some() || args.get("limit").is_some() {
+            return Ok(ToolExecution::ProjectedJson(page_file_read(
+                file,
+                extent,
+                page_offset(args)?,
+                page_limit(args)?,
+            )?));
+        }
+        Ok(ToolExecution::ProjectedText(read_file_output(
+            file, extent,
+        )?))
+    }
+
+    fn list(&self, args: &Value) -> Result<ToolExecution> {
+        let input_path = optional_path(args)?;
+        let (directory, path, _guard) = self.path(input_path, false)?;
+        #[cfg(windows)]
+        let _listing_guard = Directory::open(
+            &_guard.path().join(&path),
+            Privacy::Inherited,
+            NameRetention::Pinned,
+        )?;
+        let directory = directory.open_dir_nofollow(path)?;
+        let mut entries = BTreeMap::new();
+        for entry in directory.entries()? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if protected_component(&name, false)
+                || entry.file_type()?.is_symlink()
+                || self
+                    .check_exclusion(&self.root.join(input_path).join(&name))
+                    .is_err()
+            {
+                continue;
+            }
+            entries.insert(
+                name,
+                if entry.file_type()?.is_dir() {
+                    "directory"
+                } else {
+                    "file"
+                },
+            );
+            ensure!(
+                entries.len() <= 10_000,
+                "directory exceeds 10000 entries; select a narrower path"
+            );
+        }
+        Ok(ToolExecution::Json(serde_json::to_value(entries)?))
+    }
+
+    fn unresolved_mutation(&self, origin: &ToolInvocationOrigin) -> bool {
+        let (Some(store), ToolInvocationOrigin::Actor(context)) = (&self.checkpoints, origin)
+        else {
+            return false;
+        };
+        let Ok(id) = context.file_checkpoint_id() else {
+            return false;
+        };
+        match store.inspect(&id) {
+            Ok(Some(receipt)) => receipt.state != crate::CheckpointState::Applied,
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
 
     fn file_mutation(
         &self,
         name: &str,
         args: &Value,
-        origin: ToolInvocationOrigin<'_>,
+        origin: &ToolInvocationOrigin,
         authorized_target: Option<&ProjectRelativeTarget>,
     ) -> Result<String> {
         let value = string(args, "path")?;
@@ -2170,14 +2372,14 @@ fn project_json(value: Value) -> Result<String> {
     redaction::json(value).map_err(|_| ProjectedToolError::output_withheld().into())
 }
 
-async fn read_file_output(mut file: tokio::fs::File, extent: u64) -> Result<String> {
+fn read_file_output(mut file: std::fs::File, extent: u64) -> Result<String> {
     let mut output = redaction::StreamingProjection::new(MAX_BYTES);
     let mut pending = Vec::new();
     let mut buffer = [0; 8192];
     let mut remaining = extent;
     while remaining > 0 {
         let read = buffer.len().min(remaining.try_into().unwrap_or(usize::MAX));
-        let count = file.read(&mut buffer[..read]).await?;
+        let count = file.read(&mut buffer[..read])?;
         if count == 0 {
             break;
         }
@@ -2309,7 +2511,7 @@ fn page_file_read(
     );
     let start = offset - 1;
     let end = start.saturating_add(limit).min(lines.len());
-    let selected = lines[start..end].concat();
+    let selected = redaction::line_page(&lines[..start], &lines[start..end])?;
     Ok(json!({
         "text": selected,
         "offset": offset,
@@ -2490,6 +2692,7 @@ pub(crate) async fn windows_shell_owned(
     );
     // Use the same identity-checked launch spelling as other configured native
     // commands. PowerShell's .NET file APIs cannot use an introduced verbatim cwd.
+    // blocking-review: Pin the checked working directory through Windows shell creation.
     let root_pin = Directory::open(root, Privacy::Inherited, NameRetention::Pinned)?;
     let system_directory = system_directory()?;
     let program = system_directory.join("WindowsPowerShell/v1.0/powershell.exe");
@@ -2500,6 +2703,7 @@ pub(crate) async fn windows_shell_owned(
     let mut spec = configured_command(program.as_os_str(), &args, root, environment)?;
     spec.stdout = Stdio::Pipe;
     spec.stderr = Stdio::Pipe;
+    // blocking-review: Reject a swapped root at the last point before handing off the spawn.
     root_guard.revalidate()?;
     control.check_launch()?;
     *retained = Some(
@@ -2617,7 +2821,7 @@ mod tests {
     const SHELL_MAX_TIMEOUT_MS: u64 = 120_000;
 
     fn with_test_checkpoints(host: ToolHost, private: &tempfile::TempDir) -> ToolHost {
-        let root = host.root_guard.clone();
+        let root = host.files.root_guard.clone();
         host.with_checkpoint_store(Arc::new(
             CheckpointStore::new(&private.path().join("state"), root).unwrap(),
         ))
@@ -2742,7 +2946,12 @@ mod tests {
         assert!(text.len() <= MAX_BYTES);
         assert!(text.starts_with('x'));
         assert!(text.ends_with('x'));
-        assert!(text.contains("[truncated]"));
+        let (head, marker) = text.split_once("[truncated] ").unwrap();
+        let (omitted, tail) = marker.split_once("B omitted").unwrap();
+        assert_eq!(
+            omitted.parse::<usize>().unwrap(),
+            bytes.len() - head.len() - tail.len()
+        );
         assert!(capture.eof());
     }
 
@@ -3011,21 +3220,29 @@ mod tests {
             .result
             .unwrap();
         assert_eq!(retry, first);
+        let effect = AtomicBool::default();
         assert!(
-            host.execute_for_actor_with_context(
+            host.execute_for_actor_observed(
                 "file_edit",
                 json!({"path":"note.txt","hunks":[
                     {"before":"alpha\n","old":"one","after":"\n","replacement":"changed"}
                 ]}),
                 None,
                 None,
-                &context
+                &context,
+                None,
+                None,
+                Some(&effect),
             )
             .await
             .result
             .unwrap_err()
             .to_string()
             .contains("conflicts")
+        );
+        assert!(
+            !effect.load(Ordering::Acquire),
+            "a rejected edit dispatched no effect"
         );
         let undone = host.undo_file_checkpoint(id, None).await.unwrap();
         assert_eq!(undone.effect, FileEffect::Undo);
@@ -3228,6 +3445,27 @@ mod tests {
         assert_eq!(page["text"], "βeta needle\n");
         assert_eq!(page["next_offset"], 3);
         assert_eq!(page["omitted_lines"], 1);
+        std::fs::write(root.path().join("multiline.txt"),
+            "token=\"first\nsecond\nthird\"\n-----BEGIN PRIVATE KEY-----\nprivate\n-----END PRIVATE KEY-----\nend"
+        ).unwrap();
+        for offset in [1, 2, 3, 5] {
+            let page: Value = serde_json::from_str(
+                &host
+                    .execute(
+                        "file_read",
+                        json!({"path":"multiline.txt","offset":offset,"limit":3}),
+                    )
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            let text = page["text"].as_str().unwrap();
+            assert_eq!(text.split_inclusive('\n').count(), 3);
+            assert!(text.contains(redaction::MARKER));
+            for hidden in ["first", "second", "third", "private"] {
+                assert!(!text.contains(hidden));
+            }
+        }
         assert!(
             host.execute("file_read", json!({"path":"binary.bin","limit":1}))
                 .await
@@ -4520,6 +4758,33 @@ mod tests {
         assert_eq!(error.chain().count(), 1);
     }
 
+    fn large_mcp_text(prefix: &str) -> String {
+        format!("{prefix} sk-abcdefghijklmnop {}:TAIL", "🪶".repeat(2100))
+    }
+
+    fn assert_mcp_actor_result(name: &str, result: Result<String>) {
+        let call = kuru_core::ToolCall {
+            id: "fixture".into(),
+            name: name.into(),
+            arguments: json!({}),
+        };
+        let projection = crate::ToolResultBudget::default().project(
+            &call,
+            &result,
+            true,
+            Some(uuid::Uuid::nil()),
+        );
+        assert!(serde_json::to_string(&projection.output).unwrap().len() <= 8192 + 2);
+        let content: Value = serde_json::from_str(&projection.output).unwrap();
+        assert_eq!(content["isError"] == true, result.is_err());
+        assert!(content["omitted_bytes"].as_u64().unwrap() > 0);
+        let text = content["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("[REDACTED:recognized-secret]"));
+        assert!(text.contains("[truncated]"));
+        assert!(text.ends_with(":TAIL"));
+        assert!(!projection.retained.unwrap().contains("sk-abcdefghijklmnop"));
+    }
+
     #[tokio::test]
     async fn toolhost_stdio_mcp_projects_application_success_and_protocol_results() {
         const SECRET: &str = "sk-abcdefghijklmnop";
@@ -4535,11 +4800,11 @@ mod tests {
             ),
             Step::Read,
             Step::Write(
-                json!({"jsonrpc":"2.0","id":3,"result":{"isError":true,"content":[{"type":"text","text":format!("denied {SECRET}")}]}}),
+                json!({"jsonrpc":"2.0","id":3,"result":{"isError":true,"content":[{"type":"text","text":large_mcp_text("denied")}]}}),
             ),
             Step::Read,
             Step::Write(
-                json!({"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":format!("usable {SECRET}")}]}}),
+                json!({"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":large_mcp_text("usable")}]}}),
             ),
             Step::Read,
             Step::Write(
@@ -4587,6 +4852,8 @@ mod tests {
         let success = host.execute(&name, json!({})).await.unwrap();
         assert!(success.contains("[REDACTED:recognized-secret]"));
         assert!(!success.contains(SECRET));
+        assert_mcp_actor_result(&name, Err(application));
+        assert_mcp_actor_result(&name, Ok(success));
         let failure = host.execute(&name, json!({})).await.unwrap_err();
         assert_eq!(
             failure.to_string(),
@@ -4767,8 +5034,8 @@ mod tests {
             initialized,
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[{"name":"remote","description":"fixture","inputSchema":{"type":"object"}}]})),
-            Reply::rpc(json!({"isError":true,"content":[{"type":"text","text":format!("denied {SECRET}")}]})),
-            Reply::rpc(json!({"content":[{"type":"text","text":format!("usable {SECRET}")}],"structuredContent":{"nested":{"value":7}}})),
+            Reply::rpc(json!({"isError":true,"content":[{"type":"text","text":large_mcp_text("denied")}]})),
+            Reply::rpc(json!({"content":[{"type":"text","text":large_mcp_text("usable")}],"structuredContent":{"nested":{"value":7}}})),
             Reply::json(json!({"id":"$ID","error":{"code":-32000,"message":format!("failed {SECRET}")}})),
             Reply::json(json!({})),
         ]).await;
@@ -4815,10 +5082,14 @@ mod tests {
         let success: Value =
             serde_json::from_str(&host.execute(&name, json!({})).await.unwrap()).unwrap();
         assert_eq!(success["structuredContent"]["nested"]["value"], 7);
-        assert_eq!(
-            success["content"][0]["text"],
-            "usable [REDACTED:recognized-secret]"
+        assert!(
+            success["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("usable [REDACTED:recognized-secret]")
         );
+        assert_mcp_actor_result(&name, Err(application));
+        assert_mcp_actor_result(&name, Ok(success.to_string()));
         let failure = host.execute(&name, json!({})).await.unwrap_err();
         for rendered in [
             failure.to_string(),
@@ -4946,6 +5217,7 @@ mod tests {
         assert!(large.starts_with("HEAD:"));
         assert!(large.ends_with(":TAIL"));
         assert!(large.contains("[truncated]"));
+        assert!(large.contains("B omitted"));
         assert!(
             read_only
                 .execute("file_read", json!({"path":"binary"}))
@@ -5198,12 +5470,34 @@ mod tests {
         assert_eq!(output["stderr"], "problem");
         assert_eq!(output["exit_code"], 7);
         assert_eq!(output["success"], false);
+        let context = ToolInvocationContext {
+            session_id: "session".into(),
+            turn_id: "turn".into(),
+            actor_id: "actor".into(),
+            invocation_id: "invocation".into(),
+            call_id: "stall".into(),
+        };
+        let effect = AtomicBool::default();
         assert!(
-            host.execute("shell", json!({"command":stall,"timeout_ms":20}))
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
+            host.execute_for_actor_observed(
+                "shell",
+                json!({"command":stall,"timeout_ms":20}),
+                None,
+                None,
+                &context,
+                None,
+                None,
+                Some(&effect),
+            )
+            .await
+            .result
+            .unwrap_err()
+            .to_string()
+            .contains("timed out")
+        );
+        assert!(
+            effect.load(Ordering::Acquire),
+            "timeout cannot prove absence of effects"
         );
         for invalid in [json!(0), json!(120001), json!("1")] {
             assert!(

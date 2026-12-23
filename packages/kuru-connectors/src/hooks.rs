@@ -1149,6 +1149,7 @@ async fn spawn(
         .envs(crate::tools::unix_shell_environment(std::env::vars_os()))
         .env(HOOK_ORIGIN_ENV, "1")
         .current_dir(root.path());
+    // blocking-review: Check identity at the Unix launch boundary before assigning the process owner.
     root.revalidate()
         .context("workspace changed before lifecycle hook launch")?;
     let piped = StdioPlan::new(StdioSlot::Pipe, StdioSlot::Pipe, StdioSlot::Pipe);
@@ -1197,6 +1198,7 @@ async fn spawn(
     spec.stdin = NativeStdio::Pipe;
     spec.stdout = NativeStdio::Pipe;
     spec.stderr = NativeStdio::Pipe;
+    // blocking-review: Check identity at Windows launch before transferring ownership to the job.
     root.revalidate()
         .context("workspace changed before lifecycle hook launch")?;
     ensure!(!reply.is_closed(), "lifecycle hook caller cancelled");

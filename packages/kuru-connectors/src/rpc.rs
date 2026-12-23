@@ -483,10 +483,12 @@ impl Session {
         // Windows' verbatim-path open, which does not normalize dot components.
         // Parent components remain for Directory::open to reject.
         let cwd = cwd.components().collect::<PathBuf>();
+        // blocking-review: Keep the configured working directory pinned through process creation.
         let cwd_pin = match Directory::open(&cwd, Privacy::Inherited, NameRetention::Pinned) {
             Ok(cwd_pin) => cwd_pin,
             Err(_) => return Startup::Rejected,
         };
+        // blocking-review: Check containment on the retained handle before admitting this launch.
         match cwd_pin.is_within(&root_guard) {
             Ok(true) => {}
             Ok(false) => return Startup::Rejected,
@@ -497,6 +499,7 @@ impl Session {
         let (owner, input, output, error) = {
             let mut command = std::process::Command::new(program);
             command.args(args).envs(env).current_dir(&cwd);
+            // blocking-review: Check the retained root immediately before Unix process admission.
             if root_guard.revalidate().is_err() {
                 return Startup::Rejected;
             }
@@ -546,6 +549,7 @@ impl Session {
             spec.stdin = NativeStdio::Pipe;
             spec.stdout = NativeStdio::Pipe;
             spec.stderr = NativeStdio::Pipe;
+            // blocking-review: Check the retained root immediately before Windows process admission.
             if root_guard.revalidate().is_err() {
                 return Startup::Rejected;
             }

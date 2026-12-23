@@ -35,7 +35,9 @@ impl Plan {
             request.len() <= MAX_REQUEST,
             "exit dream handoff exceeds size limit"
         );
+        // blocking-review: Check the retained workspace immediately before child launch.
         root.revalidate()?;
+        // blocking-review: Check the retained private directory at the same launch boundary.
         state.revalidate()?;
         let mut child = spawn(root.path(), state.path()).await?;
         let admission = async {
@@ -56,7 +58,9 @@ impl Plan {
             input.flush().await?;
             let mut bytes = [0; 16];
             output.read_exact(&mut bytes).await?;
+            // blocking-review: Reject workspace replacement before authorizing the admitted child.
             root.revalidate()?;
+            // blocking-review: Send final approval only while the captured state name still matches.
             state.revalidate()?;
             input.write_u8(1).await?;
             input.flush().await?;

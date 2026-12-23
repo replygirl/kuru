@@ -701,6 +701,7 @@ impl Server {
             "invalid memory quiescence timeout"
         );
         prepare_directory(directory, true)?;
+        // blocking-review: Bind the prepared directory to its lifecycle lease before checking contention.
         let directory = fs::canonicalize(directory)?;
         let lease = LifecycleLease::new(&directory, lifecycle_root)?;
         let deadline = Instant::now() + wait;
@@ -781,6 +782,7 @@ impl Server {
             options.read_only || options.expected_instance.is_some(),
         )
         .context("prepare private memory directory before startup")?;
+        // blocking-review: Validate the startup root and instance against the same resolved directory.
         let directory = fs::canonicalize(&options.directory)
             .context("resolve private memory directory before startup")?;
         LifecycleLease::validate_root(&directory, options.lifecycle_root.as_deref())
@@ -1520,8 +1522,10 @@ impl Server {
         directory: impl Into<Arc<tempfile::TempDir>>,
     ) -> Result<()> {
         let directory = directory.into();
+        // blocking-review: Retain an ephemeral parent only after checking its current identity.
         let ancestor =
             Directory::open(directory.path(), Privacy::Inherited, NameRetention::Movable)?;
+        // blocking-review: Verify containment before transferring deletion responsibility to the owner.
         ensure!(
             files::directory(&self.0.directory)?.is_within(&ancestor)?,
             "retained directory does not own memory storage"
@@ -3198,6 +3202,7 @@ async fn supervise_with_port_hook<
         &request.directory,
         request.read_only || request.expected_instance.is_some(),
     )?;
+    // blocking-review: The standalone supervisor checks the exact requested name before acquiring its lease.
     ensure!(
         fs::canonicalize(&request.directory)? == request.directory,
         "memory directory must be canonical"

@@ -109,7 +109,9 @@ impl Request {
                 admission.matches_session(&plan.session),
                 "exit dream session changed"
             );
+            // blocking-review: Match the workspace retained through session admission before loading authority.
             root.revalidate()?;
+            // blocking-review: Check the captured private state at the provider handoff.
             state.revalidate()?;
             let provider = provider_for_private_state(&plan.config, exclusion.clone()).await?;
             ensure!(
@@ -157,7 +159,9 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     request.plan.config.validate()?;
     let data = data.context("missing exit dream state path")?;
     let (root, state) = request.directories(&std::env::current_dir()?, Path::new(&data))?;
+    // blocking-review: Bind the native worker's exclusion to the directory captured by the foreground.
     let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
+    // blocking-review: Verify that binding before acquiring the project startup lease.
     exclusion.verify_directory(&state)?;
     crate::trust::check_state_path(state.path(), &root, Some(&exclusion))?;
     let lease = project_startup_lease(state.path(), root.path())?;

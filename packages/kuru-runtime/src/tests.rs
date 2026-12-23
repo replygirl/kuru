@@ -35,6 +35,9 @@ use crate::{
 
 type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
+mod batch_outcomes;
+mod tool_results;
+
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
 /// not strand a checked read's spawn_blocking worker inside the gate, because
 /// Tokio waits for that worker before the test runtime can finish shutting down.
@@ -1969,6 +1972,7 @@ async fn refused_parallel_read_does_not_replay_a_later_accepted_serial_effect() 
         assert!(crate::turn_was_cancelled(&result.unwrap_err()));
         let checkpoint = harness
             .file_checkpoint(&checkpoint)
+            .await
             .unwrap()
             .expect("accepted serial write checkpoint disappeared");
         assert_eq!(checkpoint.state, CheckpointState::Applied);
