@@ -88,6 +88,8 @@ jobs:
           if [[ $KEYRING == success ]]; then
             runner=(bash packages/kuru-delivery/support/with-secret-service.sh)
           fi
-          for task in "${tasks[@]}"; do "${runner[@]}" mise run "$task"; done
+          for task in "${tasks[@]}"; do
+            "${runner[@]}" bash packages/kuru-delivery/support/pr-tests.sh HEAD^1 HEAD "$task"
+          done
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock packages/kuru-memory/mise.lock Cargo.lock

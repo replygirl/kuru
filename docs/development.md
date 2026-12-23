@@ -59,9 +59,17 @@ in the merge checkout. The script prints task names without running them.
 Every PR checks Cospec and generated files. Rust and TOML edits select code
 formatting. Public docs select the site build and link checks. Workflow and
 script edits select repository tooling and delivery tests. Each changed Rust
-package runs its all-target Clippy and ordinary test tasks, including its
-integration tests. Shared Cargo inputs and the Rust toolchain select all Rust
-packages. Native secret-store tests run in an isolated D-Bus session. The
+package runs all-target Clippy. For Rust-only changes,
+`packages/kuru-delivery/support/pr-tests.sh` gives the ordinary package task
+libtest filters for edited unit and integration tests. It recognizes simple
+`#[test]` and `#[tokio::test]` functions in Git's expanded diff. Filters use
+substring matching, so related names can run together. This is a heuristic
+for directly edited tests. It cannot infer every caller of changed code.
+
+The full package runs for delivery, removals, build scripts, non-Rust inputs,
+fixture executables, more than 128 filters or no recognized or runnable test.
+A failure stops the job. Shared Cargo inputs and the Rust toolchain select all
+packages and their full suites. Native secret-store tests run in an isolated D-Bus session. The
 separate PR title check and path-filtered engine reproducibility job still run.
 
 Package selection cannot prove that unchanged callers still work. Exercise
