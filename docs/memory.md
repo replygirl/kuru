@@ -272,17 +272,32 @@ stalls or is an older client without a pipe, the service logs a warning and
 retires once empty after `memory.startup_timeout_secs` of silence since it
 published its endpoint.
 
-A command that starts while the previous service is still
-shutting down waits for that shutdown, shows the waiting sentence while it does,
-and then starts or attaches to a successor, within the same timeout; meeting a
-retiring service is not an error in itself. If the shutdown outlasts the timeout, the error says the previous
-service was still shutting down. If a successor's record replaces the endpoint
+Once a command wins election it gets a fresh startup interval to wait for
+the previous service to release its owner lock. It shows the waiting
+sentence during shutdown and then starts or attaches to a successor.
+If the lock stays held, the error names the previous service's shutdown.
+If a successor's record replaces the endpoint
 record after a command reads it and before the command verifies it, the command
 treats the endpoint as not yet published and keeps waiting as it does for any
 unpublished endpoint; a replacement that is not a private regular file is still
 refused. On Windows as on Unix, a held record that the replacement unlinks
 reads as unlinked rather than as an access denial, so a command whose held
 record was replaced reads it as not yet published on both platforms.
+
+For ordinary reads and writes the owner detects 30 seconds of SQL
+inactivity. Successive queries, fetched rows and checked connection
+changes can keep an operation moving for longer. The client waits up to
+35 seconds for a reply or fresh progress from its own operation. Another
+session's activity cannot extend that wait. A progress report never proves
+that a write committed.
+
+If a write reply disappears, Kuru checks the original request's exact
+receipt. A matching main-view or usage receipt can confirm success before
+the writer returns. Otherwise, recovery waits while the registered writer
+makes progress. If that worker goes silent, Kuru can report the write as
+still in flight. A missing receipt cannot establish failure while a worker
+may still be running. Further writes stay blocked until the outcome is
+known.
 
 A writable session keeps at least one attachment across a cancelled or failed
 memory call. Kuru does not resend the request; the reply is still recovered from
@@ -297,16 +312,20 @@ while this read-only command was disconnected; run the command again". Read-only
 commands never start a service, and a writable command's service retires as soon
 as the command exits.
 
-This covers the cases where the client can keep the service. Three cases it does
-not cover fail the next call with a truthful error instead of hiding the fault:
-the service closes a live client's only connection on its own, for example after
-a malformed request frame; the replacement connection is refused (the service is
-at its attachment limit, or is settling an explicit candidate abandonment) and
-the service then ends the abandoned connection after its 35-second operation
-timeout; and a call dropped outside an async runtime, which opens no
-replacement until the next call. An explicit candidate abandonment issued from
-the same session in the moments after a cancelled call can be refused as active
-until the cancelled request finishes; running it again succeeds.
+A cancelled request can still leave the next call disconnected in three
+cases.
+
+- The service closes a live client's only connection, for example after
+  a malformed request frame.
+- The owner refuses the replacement while at its attachment limit or
+  settling an explicit candidate abandonment, then ends the abandoned
+  transfer after 35 seconds of silence.
+- A call drops outside an async runtime, so the next call must open the
+  replacement itself.
+
+Immediately after cancellation, explicit candidate abandonment from
+the same session may report an active client. It can proceed once the
+cancelled request finishes.
 
 After the first conversation/runtime command (`kuru run`, `kuru dream`,
 `kuru undo-dream`, the TUI, or `kuru serve`) opens a writable project store, the
@@ -780,11 +799,12 @@ reports an error. The service may still be finishing accepted work and reaping
 Dolt after the command exits.
 Migration, recovery, purge, and other maintenance use explicit quiescence gates
 and hold the lifecycle lock through directory activation, so an active database
-cannot be moved underneath another process. Maintenance that meets a service
-still starting or shutting down waits for it, within the longer of
-`memory.startup_timeout_secs` and the service's own shutdown allowance (about 32
-seconds: pool drain, engine stop and reap, and a final drain), and then fails
-naming the still-active service.
+cannot be moved underneath another process. Maintenance waits for election,
+then for the owner to release its lock. Each wait uses the longer of
+`memory.startup_timeout_secs` and the service's own shutdown allowance
+(about 32 seconds). A verified acceptance of retirement starts a fresh
+interval to observe actual release. A busy service with active clients
+can refuse maintenance sooner.
 
 Within Kuru, dropping or explicitly closing a managed memory view releases that
 client attachment; it never abandons a candidate or kills the shared owner. If a

@@ -51,7 +51,7 @@ pub(super) async fn catalog_page(
     let mut transaction = pool.begin().await?;
     let captured_revision: String = crate::pool::within(
         QUERY_TIMEOUT,
-        sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')").fetch_one(&mut *transaction),
+        sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')").fetch_one(Observed(&mut transaction)),
     )
     .await
     .context("session catalog revision deadline exceeded")??;
@@ -80,7 +80,7 @@ pub(super) async fn catalog_page(
         .bind(cursor_order)
         .bind(cursor_id)
         .bind(query_limit)
-        .fetch(&mut *transaction);
+        .fetch(Observed(&mut transaction));
     let mut records = Vec::new();
     let mut budget = SessionSourceBudget::new(limit);
     let mut has_more = false;
@@ -177,7 +177,7 @@ pub(super) async fn transcript_page(
         QUERY_TIMEOUT,
         sqlx::query(session_queries::SESSION)
             .bind(session_id.as_bytes())
-            .fetch_optional(&mut *transaction),
+            .fetch_optional(Observed(&mut transaction)),
     )
     .await
     .context("public transcript catalog deadline exceeded")??
@@ -330,7 +330,7 @@ pub(super) async fn transcript_page(
                 .bind(prefix.namespace.as_bytes())
                 .bind(prefix.first_sequence)
                 .bind(legacy_start)
-                .fetch(&mut *transaction);
+                .fetch(Observed(&mut transaction));
         while let Some(row) = crate::pool::within(QUERY_TIMEOUT, source.try_next())
             .await
             .context("legacy public transcript row deadline exceeded")??

@@ -22,9 +22,8 @@ async fn fixture() -> Result<MemoryStore> {
 
 async fn native_merge(candidate: &Candidate, live: &str) -> Result<(bool, i64)> {
     let view = candidate.view();
-    let deadline = write_deadline();
-    let (mut connection, id) = owned_connection(&view.pool, deadline).await?;
-    let result = crate::pool::within_until(deadline, async {
+    let (mut connection, id) = owned_connection(&view.pool).await?;
+    let result = crate::pool::within(QUERY_TIMEOUT, async {
         let rows = sqlx::query("CALL DOLT_MERGE(?)")
             .bind(live)
             .fetch_all(&mut connection)
@@ -40,8 +39,11 @@ async fn native_merge(candidate: &Candidate, live: &str) -> Result<(bool, i64)> 
     // transaction before releasing the selected branch session; no force,
     // conflict sysvar or extra commit changes the observed engine policy.
     if !matches!(result, Ok(Ok((_, 0)))) {
-        crate::pool::within_until(deadline, sqlx::query("ROLLBACK").execute(&mut connection))
-            .await??;
+        crate::pool::within(
+            QUERY_TIMEOUT,
+            sqlx::query("ROLLBACK").execute(&mut connection),
+        )
+        .await??;
     }
     drop(connection);
     await_session_end(&view.pool, id, QUERY_TIMEOUT).await?;

@@ -1201,12 +1201,9 @@ impl Server {
             .context("verify memory branch pool identity")?;
             pool
         } else {
-            // Once open, the first acquire, the first release and identity
-            // verification share one creation budget, nested in any
-            // enclosing budget scope. Its expiry fails the creation and
-            // retains no pool; nothing is retried.
-            let deadline = Instant::now() + crate::store::QUERY_TIMEOUT;
-            crate::pool::within_until(deadline, async {
+            // An authenticated checkout, its return and each identity
+            // query renew this wait. A stalled step retains no pool.
+            crate::pool::within(crate::store::QUERY_TIMEOUT, async {
                 let pool = self.create_pool(branch, None).await?;
                 verify_identity(
                     &pool,
@@ -1262,7 +1259,7 @@ impl Server {
     }
 
     /// End the opening phase once the store that started this server is
-    /// ready. Later pools are created under one creation budget.
+    /// ready. Later pools use the ordinary statement silence interval.
     pub(crate) fn finish_opening(&self) {
         *self.0.opening_window.lock().expect("opening window lock") = None;
     }
@@ -1430,33 +1427,40 @@ impl Server {
         Ok(SessionsEnded { admission })
     }
 
-    /// Wait, within `duration`, until the server lists no session on
-    /// `kuru/<branch>`. Observation alone; it grants no branch procedure.
+    /// Wait until no session remains on `kuru/<branch>`. Only a reduction
+    /// below the lowest observed count renews the silence interval.
     pub(crate) async fn await_branch_sessions_end(
         &self,
         observer: &MemoryPool,
         branch: &str,
         duration: Duration,
     ) -> Result<()> {
+        const ELAPSED: &str = "candidate source session retirement deadline exceeded";
         let database = format!("kuru/{branch}");
         crate::pool::within(duration, async {
+            let mut fewest = None;
             loop {
-                let active: i64 = sqlx::query_scalar(
+                let active: i64 = crate::pool::within_until(Instant::now() + duration, sqlx::query_scalar(
                     "SELECT COUNT(*) FROM information_schema.processlist WHERE BINARY DB = BINARY ?",
                 )
                 .bind(&database)
-                .fetch_one(observer)
-                .await?;
+                .fetch_one(observer))
+                .await
+                .context(ELAPSED)??;
+                if active == 0 || fewest.is_some_and(|count| active < count) {
+                    crate::pool::advanced();
+                }
                 if active == 0 {
                     return Ok::<_, anyhow::Error>(());
                 }
+                fewest = Some(fewest.map_or(active, |count| active.min(count)));
                 #[cfg(test)]
                 self.notify_candidate_wait().await;
                 sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .context("candidate source session retirement deadline exceeded")?
+        .context(ELAPSED)?
     }
 
     /// The raw pool close. Private: outside this module a pool is released
@@ -2941,6 +2945,7 @@ async fn connect_pool_attempt(
     };
     let result = match acquired {
         Ok(mut connection) => {
+            crate::pool::advanced();
             if let Some(ticks) = &attempt.ticks {
                 ticks.advance();
             }
@@ -2960,6 +2965,7 @@ async fn connect_pool_attempt(
                 Some(window) => timeout(window, returning).await.is_ok(),
                 None => {
                     returning.await;
+                    crate::pool::advanced();
                     true
                 }
             };
@@ -2986,7 +2992,7 @@ async fn connect_pool_attempt(
 }
 
 /// Check both identities in order. Each completed query advances its own
-/// open. Any enclosing post-open creation budget still bounds the pair.
+/// open or branch pool creation.
 async fn verify_identity<'p, P>(
     pool: P,
     directory: &Path,
