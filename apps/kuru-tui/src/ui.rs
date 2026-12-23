@@ -262,17 +262,19 @@ fn session_picker_label(session: &SessionSummary) -> String {
         kuru_runtime::WorkspaceStatus::Unavailable => "unavailable ",
     };
     let checkout = session.workspace.checkout.escape_debug().to_string();
-    format!(
-        "{} · {}{} · {location}{} · {checkout}",
-        session.id,
-        state,
-        if session.catalog.fork_provenance.is_some() {
-            " fork"
-        } else {
-            ""
-        },
-        label
-    )
+    let fork = if session.catalog.fork_provenance.is_some() {
+        " fork"
+    } else {
+        ""
+    };
+    // Keep the running shell's destination or a location warning visible
+    // before a long title. Saved sessions need their names at 80 columns.
+    let id = &session.id;
+    if session.live_driver.is_some() || !location.is_empty() {
+        format!("{id} · {state}{fork} · {location}{checkout} · {label}")
+    } else {
+        format!("{id} · {state}{fork} · {label} · {checkout}")
+    }
 }
 
 #[derive(Debug)]
@@ -6111,8 +6113,22 @@ mod tests {
         let mut removed = session_summary("right", SessionLifecycleState::Active, None);
         removed.workspace.checkout = "old\nname".into();
         removed.workspace.status = kuru_runtime::WorkspaceStatus::Unavailable;
+        let id = uuid::Uuid::nil().to_string();
+        let mut live = session_summary(&id, SessionLifecycleState::Active, None);
+        live.catalog.label = "long session title ".repeat(4);
+        live.workspace.checkout = "project with spaces".into();
+        live.live_driver = Some(kuru_memory::LiveSessionDriver {
+            proof: kuru_memory::SessionDriverProof {
+                session_id: id,
+                claim_id: uuid::Uuid::from_u128(1),
+                service_generation: "generation".into(),
+            },
+            age_millis: 0,
+            reserved: false,
+        });
         view.sessions = vec![
             session_summary("root", SessionLifecycleState::Active, None),
+            live,
             moved,
             removed,
         ];
@@ -6124,8 +6140,9 @@ mod tests {
             .join(" ");
         for label in [
             "active · label-root · demo",
-            "moved label-left · 枝 left",
-            "unavailable label-right · old\\nname",
+            "live · project with spaces",
+            "moved 枝 left · label-left",
+            "unavailable old\\nname · label-right",
         ] {
             assert!(frame.contains(label), "missing {label} in {frame}");
         }
