@@ -60,7 +60,10 @@ Workflow and script edits select repository tooling and delivery tests.
 Each changed Rust package runs all-target Clippy. Rust changes and native
 build inputs also run the selected tests on macOS and Windows in parallel
 with Linux. Even shared tests can encounter host-specific paths and process
-behavior. The required `ci-gate` checks the plan and every scheduled host.
+behavior. Each host runs up to four package suites per worker. Larger
+selections distribute the same tasks round-robin across more workers.
+The first Ubuntu worker runs the static checks, even on a docs-only PR.
+The required `ci-gate` checks the plan and every worker on every host.
 
 For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
 filters to the ordinary package task. The selector identifies edited
