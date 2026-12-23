@@ -43,7 +43,11 @@ pub(super) fn draw(
         Paragraph::new(safe_preview_line(&data.notice))
             .style(style(theme, AMBER))
             .wrap(Wrap { trim: false }),
-        layout[2],
+        if data.rows.is_empty() {
+            layout[1]
+        } else {
+            layout[2]
+        },
     );
     frame.render_widget(
         Paragraph::new(help)
@@ -61,10 +65,14 @@ pub(super) fn draw(
         }
         return;
     };
-    let guide = format!(
-        "{} of {count} · ↑↓ select · PgUp/PgDn read",
-        data.selected + 1
-    );
+    let guide = if count == 1 {
+        "PgUp/PgDn read".into()
+    } else {
+        format!(
+            "{} of {count} · ↑↓ select · PgUp/PgDn read",
+            data.selected + 1
+        )
+    };
     frame.render_widget(
         Paragraph::new(single(&guide)).style(style(theme, MUTED)),
         layout[3],

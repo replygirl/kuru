@@ -190,7 +190,8 @@ Queue controls pause during an instruction or permission review.
 
 - `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
-- Session commands, `/login`, `/logout` and other pickers are refused while busy. The draft stays editable.
+- While busy, Kuru refuses session commands and pickers, including `/login`,
+  `/logout`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
 - Other commands and custom prompts wait alongside messages. A queued
   `/model`, `/mode` or `/effort` with a value affects only the entries after it.
@@ -285,8 +286,9 @@ the session and select the saved text.
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                         |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                          |
 | `/memory-history`                            | List committed memory revisions                                                                                  |
-| `/dream`                                     | Run bounded consolidation                                                                                        |
-| `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
+| `/dream`                                     | Run consolidation and report the published counts                                                                |
+| `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                            |
+| `/undo-dream`                                | Review and confirm undo of the latest eligible membership or stage change                                        |
 | `/quit`                                      | End the session                                                                                                  |
 | `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                   |
 
@@ -306,6 +308,17 @@ PgUp/PgDn scroll its details. Inside a relationship, press **a** for activity,
 ← for the relationship list and Esc to close. While a turn is running,
 `/parts` shows the active roster immediately. Wait for idle to open a full
 relationship view.
+
+Use `/dreams` or press **d** from either list to see [dream history](../concepts/sessions#dreaming).
+Use ↑ and ↓ to select, PgUp/PgDn to read, → for another page and Esc to close.
+Press **u**, then **F2** to undo the change marked **can undo**. Only
+the latest membership or stage change is eligible.
+
+Tab switches to the candidate list. Press Enter to inspect one or use
+`/dreams BRANCH` directly. On a verified open proposal, **F3** accepts the
+whole dream. To discard the whole candidate including its summaries, press
+**r**, then **F2**. Esc cancels either confirmation. If a result is
+unresolved, **F2** checks the original decision without sending it again.
 
 `/config` is read-only and uses the configuration snapshot captured when the TUI started; it does not reread configuration files or activate new workspace authority. It shows bounded per-layer and final-leaf sources, redacts secret-bearing values, and leaves named environment-variable references visible without resolving them. The captured saved mode/model/effort and the current live runtime selection are labeled separately. `/config` takes no arguments and does not open an editor.
 
@@ -374,7 +387,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru memory restore PATH [--remap-project]`                   | Restore into an absent memory target; explicitly select remapping for a different canonical project                         |
 | `kuru dream`                                                   | Run explicit consolidation                                                                                                  |
 | `kuru cancel-dream ID`                                         | Cancel one finishing exit dream using the ID in its closing notice and wait for cleanup                                     |
-| `kuru undo-dream`                                              | Restore the previous topology change                                                                                        |
+| `kuru undo-dream`                                              | Restore the previous membership and developmental stages                                                                    |
 | `kuru tools`                                                   | Inspect filtered tools and disabled/live/stale/degraded MCP aliases                                                         |
 | `kuru mcp login ALIAS`                                         | Sign in to one OAuth-enabled MCP alias with a loopback browser callback                                                     |
 | `kuru mcp login ALIAS --no-browser`                            | Print browser and same-host/forwarded-callback guidance                                                                     |
@@ -605,8 +618,9 @@ Candidate inventory and status are read-only and remain available when a prior
 dream transition needs explicit resolution. A missing candidate reports its
 operation outcome as unproved; reopening does not settle it. Explicit abandon
 requires the exact inspected branch, base, and head and rechecks them under the
-memory owner. Changed, active, stale, or uncertain refs remain intact. No
-candidate command promotes, merges, retries, or automatically abandons work.
+memory owner. Changed, active, stale, or uncertain refs remain intact.
+These memory commands never promote or replay work. To accept a completed
+open dream, use the separate `/dreams` review.
 After a lost abandonment reply the CLI asks the owner once for the original
 outcome. If that check cannot confirm success, inspect the exact branch with
 `kuru memory candidate-status BRANCH` before taking another action.

@@ -6,10 +6,13 @@ use kuru_runtime::{
     OlderActivity, RelationshipContent, RelationshipProposer, RelationshipStream, StateReport,
 };
 
+mod dreams;
+
 const PAGE: usize = 24;
 
 #[derive(Clone, Debug)]
 pub(super) enum Request {
+    Dream(dreams::Action),
     Activity(String, Option<Arc<OlderActivity>>),
     Rows(String, RelationshipStream, Option<MessageCursor>),
 }
@@ -17,6 +20,7 @@ pub(super) enum Request {
 #[derive(Clone, Debug)]
 enum Screen {
     Live,
+    Dreams(dreams::Page),
     Parts,
     Relationships,
     Relationship(String),
@@ -85,11 +89,12 @@ impl Panel {
     }
 
     pub(super) async fn open(
-        harness: &Harness,
+        harness: &mut Harness,
         command: commands::CommandRequest<'_>,
         request: Option<Request>,
+        cancellation: &CancellationToken,
     ) -> Self {
-        Self::read(harness, command, request)
+        Self::read(harness, command, request, cancellation)
             .await
             .unwrap_or_else(|_| {
                 let mut panel =
@@ -102,11 +107,16 @@ impl Panel {
     }
 
     async fn read(
-        harness: &Harness,
+        harness: &mut Harness,
         command: commands::CommandRequest<'_>,
         request: Option<Request>,
+        cancellation: &CancellationToken,
     ) -> Result<Self> {
         match request {
+            Some(Request::Dream(action)) => action.run(harness, cancellation).await,
+            None if matches!(command.id, CommandId::Dreams | CommandId::UndoDream) => {
+                dreams::Action::open(harness, command, cancellation).await
+            }
             Some(Request::Activity(id, cursor)) => {
                 let page = match cursor {
                     Some(cursor) => {
@@ -250,9 +260,10 @@ impl Panel {
     pub(super) fn help(&self) -> String {
         let actions = match self.screen {
             Screen::Live | Screen::Unavailable => "",
-            Screen::Parts => "Tab relationships · ",
-            Screen::Relationships if self.rows.is_empty() => "Tab parts · ",
-            Screen::Relationships => "Tab parts · a activity · h history · n notes · ",
+            Screen::Dreams(ref page) => return page.help(self),
+            Screen::Parts => "Tab relationships · d dreams · ",
+            Screen::Relationships if self.rows.is_empty() => "Tab parts · d dreams · ",
+            Screen::Relationships => "Tab parts · a activity · h history · n notes · d dreams · ",
             Screen::Relationship(_) => "← list · a activity · h history · n notes · ",
         };
         let older = if self.older.is_some() {
@@ -272,6 +283,24 @@ impl Panel {
         if !key.modifiers.is_empty() {
             return None;
         }
+        if let Screen::Dreams(page) = &mut self.screen {
+            match key.code {
+                KeyCode::PageUp | KeyCode::PageDown => {}
+                KeyCode::Right if !page.confirming() => {
+                    self.request = self.older.take();
+                    return self.request.as_ref().map(|_| "/dreams".into());
+                }
+                KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+                    if !page.confirming() => {}
+                _ => {
+                    if key.kind == KeyEventKind::Press {
+                        let row = self.rows.get(self.selected);
+                        self.request = page.key(key.code, self.selected, row).map(Request::Dream);
+                    }
+                    return self.request.as_ref().map(|_| "/dreams".into());
+                }
+            }
+        }
         let id = match &self.screen {
             Screen::Relationships => self.rows.get(self.selected).and_then(|row| row.id.clone()),
             Screen::Relationship(id) => Some(id.clone()),
@@ -286,6 +315,9 @@ impl Panel {
             KeyCode::PageDown => self.offset = self.offset.saturating_add(5),
             KeyCode::Tab if matches!(self.screen, Screen::Parts) => {
                 return Some("/relationships".into());
+            }
+            KeyCode::Char('d') if matches!(self.screen, Screen::Parts | Screen::Relationships) => {
+                return Some("/dreams".into());
             }
             KeyCode::Tab if matches!(self.screen, Screen::Relationships) => {
                 return Some("/parts".into());
@@ -307,11 +339,17 @@ impl Panel {
         }
         self.request.as_ref().map(|_| "/relationships".into())
     }
+
+    pub(super) fn roster_changed(&self) -> bool {
+        matches!(&self.screen, Screen::Dreams(page) if page.roster_changed())
+    }
 }
 
 impl View {
     pub(super) fn review_key(&mut self, key: KeyEvent) -> Option<String> {
-        if key.code == KeyCode::Esc {
+        if key.code == KeyCode::Esc
+            && !matches!(&self.review.as_ref()?.screen, Screen::Dreams(page) if page.confirming())
+        {
             self.review = None;
             if !self.busy {
                 self.status = "Ready".into();

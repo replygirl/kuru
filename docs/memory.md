@@ -213,8 +213,10 @@ of checked merges. A log inherited from an earlier live dream, a later
 unrelated write or an unfinished branch cannot prove completion. Earlier
 live reports remain readable with the details they actually recorded.
 
-The read-only review lists additions, retirements, developmental stage
-changes, screened refusal reasons and summary counts. It omits private
+Open `/dreams` to see published changes or `/dreams BRANCH` to inspect a
+selected candidate. The read-only review lists additions, retirements,
+developmental stage changes, screened refusal reasons and summary counts.
+It omits private
 instructions, summary text and raw provider errors. Reading a report leaves
 both revisions alone. Automatic dreams still publish as soon as they validate.
 
@@ -244,8 +246,9 @@ compensating revision, archives added peers and preserves subsequent
 conversation, modeled reports, summaries, episodes, digests and private
 records. An older selection cannot undo a newer change.
 
-If a reply is lost, Kuru blocks further changes while it checks the original
-outcome. An absent branch alone proves neither acceptance nor rejection.
+If a reply is lost, Kuru blocks further changes. Reopen `/dreams` and
+press F2 to check the original outcome without retrying. An absent branch
+alone proves neither acceptance nor rejection.
 An incomplete candidate stays with the existing inspection and explicit
 abandonment commands.
 

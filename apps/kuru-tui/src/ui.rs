@@ -3176,6 +3176,9 @@ async fn apply_completion(
             view.completion_locked = true;
         }
         Ok(DispatchOutcome::Review(panel)) => {
+            if panel.roster_changed() {
+                view.apply_runtime(project_runtime(harness).await);
+            }
             view.review = Some(panel);
             view.status = "Inspecting memory".into();
             view.completion_locked = true;
@@ -3281,8 +3284,11 @@ async fn apply_completion(
         present_settled_compactions(events, view, notices);
     }
     if !inspecting {
-        view.apply_runtime(project_runtime(harness).await);
-        view.usage = Some(harness.lock().await.session_usage().await?);
+        let harness = harness.lock().await;
+        view.apply_runtime(project_runtime_snapshot(&harness));
+        if !harness.review_pending() {
+            view.usage = Some(harness.session_usage().await?);
+        }
     }
     if !can_continue {
         view.withdraw_queue();
@@ -4319,9 +4325,12 @@ async fn dispatch_controlled_inner(
         anyhow::bail!("unknown command; use /help");
     }
     if let Some(request) = registered
-        && matches!(request.id, CommandId::Parts | CommandId::Relationships)
+        && matches!(
+            request.id,
+            CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream
+        )
     {
-        let panel = inspection::Panel::open(harness, request, inspection).await;
+        let panel = inspection::Panel::open(harness, request, inspection, cancellation).await;
         return Ok(DispatchOutcome::Review(Box::new(panel)));
     }
     // Candidate and file-checkpoint recovery and tool inspection use their
@@ -4352,7 +4361,9 @@ async fn dispatch_controlled_inner(
         Some(CommandId::Theme) => anyhow::bail!("/theme requires an interactive terminal"),
         Some(CommandId::Copy) => anyhow::bail!("/copy requires an interactive terminal"),
         Some(CommandId::Config) => anyhow::bail!("/config is a local read-only TUI command"),
-        Some(CommandId::Parts | CommandId::Relationships) => unreachable!("handled above"),
+        Some(
+            CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream,
+        ) => unreachable!("handled above"),
         Some(CommandId::Mode) => {
             harness.set_mode(args.parse::<Mode>()?).await?;
             format!("Mode: {args}")
@@ -4738,11 +4749,14 @@ async fn dispatch_controlled_inner(
             ));
         }
         Some(CommandId::Dream) => {
-            serde_json::to_string_pretty(&harness.dream_controlled(cancellation).await?)?
-        }
-        Some(CommandId::UndoDream) => {
-            harness.undo_dream().await?;
-            "Previous membership restored.".into()
+            ensure!(args.is_empty(), "usage: /dream");
+            let report = harness.dream_controlled(cancellation).await?;
+            format!(
+                "Dream published · {} accepted · {} refused · {} summaries · /dreams for details",
+                report.accepted.len(),
+                report.rejected.len(),
+                report.summaries
+            )
         }
         Some(
             CommandId::Auth

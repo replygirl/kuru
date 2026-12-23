@@ -71,8 +71,9 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/cost` | Inspect this session's reported usage and estimated API cost |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
-| `/dream` | Run bounded memory/topology consolidation |
-| `/undo-dream` | Restore the previous topology change |
+| `/dream` | Run consolidation and show the published counts |
+| `/dreams [BRANCH]` | Read published changes or inspect a retained dream candidate |
+| `/undo-dream` | Review and confirm undo of the latest membership or stage change |
 | `/quit` | End the session |
 
 Ctrl+P preserves an idle draft. Tab switches between the parts and
@@ -81,6 +82,15 @@ relationship lists. Select with ↑ or ↓, then press **a** for activity,
 to load an older page, ← to return to the list and Esc to close.
 See [inspection and privacy](memory.md#inspecting-parts-and-relationships).
 During a turn `/parts` shows the active roster immediately.
+
+Press **d** in either list or submit `/dreams` while idle to review published
+dreams. Use ↑ and ↓ to select, → for the next page and PgUp/PgDn to read.
+Press **u** on a dream marked **can undo** to restore membership and changed
+stages, keeping summaries and later work. Tab switches to retained candidates.
+Press Enter to inspect one. On a verified open proposal, F3 accepts the
+whole dream and **r** asks to discard it with its summaries. F2 confirms
+undo or rejection and Esc cancels. On an unresolved outcome F2 checks the
+original decision. See [candidate recovery](memory.md#pending-dream-candidates).
 
 Supported relationship kinds are `protection`, `polarization` and `alliance`.
 The four reference profiles let a relationship speak for three completed
@@ -127,8 +137,9 @@ it. Take back a command only into an empty draft. The queue and draft share
 128 KiB. Wait for any review prompt to clear before submitting text.
 
 `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
-Session changes, `/login`, `/logout` and other pickers must wait until idle. Other commands join the
-queue. Each result, even a limited answer, starts the next entry with its
+Session changes, `/login`, `/logout` and pickers such as `/dreams` and
+`/undo-dream` must wait until idle. Other commands join the queue.
+Each result, even a limited answer, starts the next entry with its
 own permission checks. Cancellation, failure, switching sessions or opening
 a session picker restores queued messages above your draft and lists withdrawn
 commands. Quitting drops waiting entries and reports how many were unsent.
@@ -531,7 +542,7 @@ active, stale, or uncertain refs remain intact. These commands never promote,
 merge, replay, or automatically abandon a candidate.
 
 `kuru --resume SESSION_ID dream` runs explicit consolidation and
-`kuru --resume SESSION_ID undo-dream` restores the previous accepted topology.
+`kuru --resume SESSION_ID undo-dream` directly restores membership and stages.
 Periodic dreaming follows `dream_every`; session-end dreaming follows
 `dream_on_exit`. `--no-dream` disables automatic dreaming for that invocation.
 
