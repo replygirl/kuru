@@ -1616,6 +1616,17 @@ fn queue_line(view: &View, width: u16) -> Line<'static> {
 
 fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     let theme = &view.theme;
+    if view.naming_fork.is_some() {
+        let hint = if width >= 58 {
+            "Fork name · ↵ create · leave blank for default · Esc cancel"
+        } else {
+            "Fork name · ↵ create · Esc cancel"
+        };
+        return vec![Line::from(Span::styled(
+            clipped(hint, usize::from(width)),
+            style(theme, MINT),
+        ))];
+    }
     let identity = scene::identity(&view.mode);
     let chip = |symbol: &str, value: String, key: &str, color: Role| {
         vec![
@@ -2222,16 +2233,13 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Some(Picker::Modes) => ("Modes", LILAC),
         Some(Picker::SessionBoundaries) => (
             if view.session_boundaries_next.is_some() {
-                "Settled boundaries · Enter fork · PageDown older"
+                "Settled boundaries · ↵ name fork · PageDown older"
             } else {
-                "Settled boundaries · Enter fork"
+                "Settled boundaries · ↵ name fork"
             },
             MINT,
         ),
-        Some(Picker::Sessions) => (
-            "Sessions · Enter resume · Del remove · Ctrl+R restore · Ctrl+L rename · Ctrl+F fork",
-            MINT,
-        ),
+        Some(Picker::Sessions) => ("Sessions · ↵ resume · Ctrl+F fork", MINT),
         None => unreachable!("picker rendering requires an active picker"),
     };
     let block = panel(theme, format!(" {title} "), color)
@@ -2281,8 +2289,16 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 Some(Picker::Sessions) => label.starts_with(&view.session),
                 None => false,
             };
+            let compact;
             let value = if modes {
                 scene::identity(label).title
+            } else if view.picker == Some(Picker::Sessions)
+                && columns[0].width < 70
+                && let Some((id, rest)) = label.split_once(" · ")
+            {
+                // Keep the full ID in options for filtering and selection.
+                compact = format!("{id:.8} · {rest}");
+                &compact
             } else {
                 label
             };
@@ -2369,7 +2385,13 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             );
         }
     }
-    let guide = if rows[2].width >= 54 {
+    let guide = if view.picker == Some(Picker::Sessions) {
+        if rows[2].width >= 53 {
+            " Del remove · Ctrl+R restore · Ctrl+L rename · Esc back"
+        } else {
+            " Del remove · ^R restore\n ^L rename · Esc back"
+        }
+    } else if rows[2].width >= 54 {
         " ↑↓ move · Enter selects · Esc back · saved for project"
     } else {
         " Enter selects · Esc back"
