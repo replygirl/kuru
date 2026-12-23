@@ -1648,4 +1648,63 @@ fn adjacent() {
     );
     // The local helper has no local test. Its owner still runs in full.
     assert_eq!(select(&original, &mixed, "ok", 0).await, [full]);
+
+    // A separate test edit must not mask a change within a declaration.
+    // An ordinary free helper is unrelated to the same word after a dot.
+    let definitions = r#"pub enum Choice {
+    Keep,
+    Pause,
+    Retry,
+    Skip,
+    Cancel,
+    Replace,
+}
+struct Page {
+    size: u32,
+}
+const DEFAULT_SIZE: u32 =
+    80;
+fn contains() -> bool { false }
+#[test]
+fn plain() { assert!(contains()); }
+#[test]
+fn receiver() { assert!("abc".contains("ab")); }
+#[test]
+fn inspect() { check(Choice::Keep); }
+#[test]
+fn layout() { check(Page { size: 1 }); }
+#[test]
+fn width() { check(DEFAULT_SIZE); }
+#[test]
+fn edited_case() { check(5); }
+"#;
+    repo.write(source, definitions);
+    repo.write(
+        consumer,
+        "#[test]\nfn render() { show(kuru_core::Choice::Keep); }\n",
+    );
+    let before = tree().await;
+    repo.write(source, &definitions.replace("false", "true"));
+    let helper = tree().await;
+    assert_eq!(
+        select(&before, &helper, "ok", 0).await,
+        [format!("{full} -- -- plain")]
+    );
+    repo.write(
+        source,
+        &definitions
+            .replace("Replace,", "Update,")
+            .replace("size: u32", "size: u64")
+            .replace("80;", "96;")
+            .replace("check(5)", "check(6)"),
+    );
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- edited_case inspect layout width")]
+    );
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- render")]
+    );
 }
