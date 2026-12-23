@@ -69,7 +69,7 @@ const SUMMARY: &str = "summary.md";
 /// Holds the gate's second series' `records.jsonl`, beside the first's.
 const RETRY: &str = "retry";
 /// kuru-core `MemoryConfig::default().startup_timeout_secs` (config.rs): one
-/// engine's startup timeout, and the owner's wait for a starter to attach.
+/// startup silence interval, also used when a live starter stalls.
 ///
 /// This and the product budgets below are restated from the crates that own
 /// them, because the delivery tool does not depend on kuru-memory (the
@@ -108,15 +108,14 @@ const FIRST_PROJECT_CLOSES: u64 = FIRST_PROJECT_STARTS - 1;
 /// Bound on one measured command (and on `kuru --version`); past it the
 /// command is stopped and the run recorded `timed_out`. The longest case is
 /// the first launch, which creates the per-machine store template. Its store
-/// creation, at every one of its own bounds, is kuru-memory's fresh-open
-/// budget for a first project (`test_support::starts_budget`): the startup
+/// creation allowance comes from kuru-memory's fresh-open budget for a
+/// first project (`test_support::starts_budget`). This counts the startup
 /// lock wait, each engine start (startup timeout and transport allowance)
 /// with one statement, each owned close, and the staged directory's
 /// quiescence wait: 30 + 3 x (32 + 30) + 2 x 32 + 30 = 310 s. The run's memory
-/// requests add one reply budget (35 s), under the single-stall model of
-/// kuru-memory's `fixture_deadline`: a request past its own bound fails the
-/// run before this one. 345 s. Engine extraction and process start have no
-/// product bound of their own and rely on this one.
+/// requests add one reply interval (35 s), under the single-stall model of
+/// kuru-memory's `fixture_deadline`. This 345 s measurement backstop is
+/// independent of actual product progress.
 const RUN_BOUND: Duration = Duration::from_secs(
     STARTUP.as_secs()
         + FIRST_PROJECT_STARTS
@@ -130,13 +129,11 @@ const RUN_BOUND: Duration = Duration::from_secs(
 /// Bound on the wait for every process from a scratch root to retire. The
 /// owner retires as soon as its last client detaches (kuru-memory
 /// `service.rs`, `owner_retires_at_once_when_its_starter_detaches`); it has
-/// no idle window. Retirement is then its store close: the write drain
-/// behind at most one in-flight statement (`QUERY_TIMEOUT`, 30 s) and the
-/// owned server close (`close_budget()`, 32 s), which reaps the supervisor and
-/// engine. An owner whose starter never attached (a run that failed or timed
-/// out first) instead waits the startup timeout (30 s) for it, with no write
-/// in flight, then closes. The longer of the two paths: max(30, 30) + 32 =
-/// 62 s. Past it the series stops with an infrastructure error naming what is
+/// no idle window. A starter lost before handoff closes its private writer.
+/// This measurement reserves one statement interval for pending work
+/// (`QUERY_TIMEOUT`, 30 s) or a starter silence interval (30 s) for a
+/// stalled starter, plus one owned close (`close_budget()`, 32 s).
+/// Past 62 s the series stops with an infrastructure error naming what is
 /// still alive; nothing is killed.
 const RETIRE_BOUND: Duration = Duration::from_secs(
     if QUERY_TIMEOUT.as_secs() > STARTUP.as_secs() {

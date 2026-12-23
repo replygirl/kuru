@@ -1,5 +1,60 @@
 # Verification record
 
+## Application duration review (2026-12-22)
+
+The review covered fixed and derived deadlines, native waits, clock comparisons
+and installer settings. Paths are relative to each crate's `src/`. Tests, CI and
+measurement tools have separate backstops. A silence check observes the stated
+operation. Expiry never grants ownership or proves an accepted effect.
+
+### Runtime and terminal
+
+| Source | Classification and observation |
+| --- | --- |
+| Runtime `engine.rs`, `dream.rs`, memory `facade.rs` | Held workers and a 661 s dream lease crossed former 30/660 s totals. Cleanup needs acknowledgement and leasing needs release. Lease retries at 100 ms and model-list fallback at 30 s are pacing. |
+| Runtime `actor.rs`, `server.rs`, connectors `providers.rs`, `lib.rs` | 600 s header silence, 300 s stream or actor silence excluding observer work and scheduled retries. Advancing streams and A2A turns finished. Disconnects cancel and accepted work settles without a 35 s cutoff. |
+| Terminal `cli.rs` | One typed candidate outcome replaces the 35 s loop and 100 ms poll. `selected_abandon_waits_for_proof_and_returns_uncertainty_immediately` accepted proof at 36 s and reported uncertainty immediately. |
+| Terminal `exit_dream/{control,launch}.rs` | 5 s without handshake or failed Windows worker exit. Acknowledged work can outlive the foreground. |
+| Terminal `ui.rs`, connectors `file_edits/diff.rs` | Display only. 25/100 ms input polls, 80/250 ms paints, 1 s counters, 5 s notices. Preview fallback limits grouping to 2 s and inline work to 75 ms. |
+
+### Memory
+
+| Source | Classification and observation |
+| --- | --- |
+| Core `config.rs`, `service.rs`, `service/activity.rs` | Startup silence 1–300 s, default 30 s. Tagged advances renewed it. Starter EOF and final detach retire idle owners. The 0–300 s legacy setting is inert. Pacing uses 10/100/250 ms for readiness or records, 35 s for lock rechecks and 1 h for repeated Windows waits. |
+| `service.rs`, `store.rs`, `store/purge.rs`, `server.rs`, `facade.rs` | Election, inspection and lifecycle contention use separate startup intervals and 10/20/25/100 ms polls. Maintenance allows at least 32 s per unchanged lock. Failed legacy import rechecks exact quiescence in 300 s intervals with 250 ms pacing. |
+| `service.rs`, `service/rpc.rs`, `service/rpc/progress.rs` | 5 s handshake, 35 s transfer or reply silence, 30 s stalled writer, 2 s receipt probe, 1 s sampling. Fragmented frames completed. Lost readers left accepted writes owned. |
+| `pool.rs`, `store.rs`, `store/*`, `server.rs` | 30 s checkout or SQL inactivity. Rows, returns and fewer active sessions renew waits. Drains sample every quarter of a silence interval, minimum 1 ms. A quiet sibling expired. 2 s warnings and 30 s idle recycling leave active transactions intact. |
+| `server.rs`, `server/startup.rs` | Startup silence plus 2 s transport margin, 2 s opening floor, 5 s configuration silence, 250 ms TCP probe. Dolt allows 1 s connection saturation, ≥30 s read and 5 s write stalls. Foreign listeners failed identity checks. |
+| `server.rs`, `engine.rs`, `server/log_reader.rs` | Stalls during drain or graceful stop 8 s, forced cleanup or channel close 3 s, supervisor exit 13 s, warning margin 1 s. Final readers independently detect 1 s silence. Collision retries required complete logs. |
+| `migration.rs` | 30 s snapshot or read stall, 5 s locked source, 10 ms retry pacing. Progressing imports preserved committed WAL data. |
+| `provision.rs`, `files.rs`, `store/creation_template.rs` | 180 s contended lock, 15 s silent probe, 10 ms quiescence check, 20/25 ms retries. Proven no-move or held-name recovery allows 2 s, shared during synchronous cancellation. Continued refusal preserves evidence. |
+| `backup.rs`, `backup/{capture,native,progress}.rs` | 4 h worker inactivity plus 35 s reply margin, 30 s stalled validation start, 13 s cleanup inactivity, 10 ms polling. Image growth renewed the wait. Published output survived a lost reply. |
+
+### Connectors and native platform
+
+| Source | Classification and observation |
+| --- | --- |
+| `providers.rs`, `providers/{canary,diagnostics}.rs`, `retry.rs` | 10 s connect, 60 s catalog and 2 s diagnostic silence. Delayed canaries completed. Jitter bases 500 ms/1 s and whole-second rounding pace retries. Two 700 s issuer delays fit the send budget. |
+| `auth.rs`, `auth/{http,login,store}.rs`, terminal `authentication.rs`, platform `windows/browser.rs` | 3 s desktop silence, 600 s authorization or device fallback expiry, 300 s refresh skew, 5 s callback silence and default poll. 10 s connect, 60 s stalled transfers, lock contention or refresh dispatch grant, 10 ms polling. Accepted transfers survived grant expiry. |
+| `http.rs`, `mcp.rs`, `rpc.rs`, `a2a.rs`, `web_fetch.rs` | MCP and outbound A2A use 10 s connect and 60 s I/O silence. Web fetch uses 5 s connect and 20 s DNS/read silence. Fragmented transfers completed. SSE retry delays pace resumption. |
+| `mcp_oauth.rs`, `mcp_credentials.rs` | 600 s callback state, 5 s callback silence, 30 s lock contention, 25 ms polls. Issuer device timing, default 5 s interval and 5 s slowdown increments. 31,536,000 s validates token metadata. |
+| `command_time.rs`, `hooks.rs`, `tools.rs`, core `config.rs` | Default hook/shell silence 5/30 s. Configured per-call limits up to 120 s and optional hook aggregate up to 600 s are explicit policy. Active commands passed defaults. |
+| `native_cleanup.rs`, `rpc.rs`, `process.rs`, `{unix,windows}_shell.rs`, `hooks.rs` | 5 s stalled cleanup, 300 ms stdio exit and 1 s stderr inactivity. 10/50 ms polling and 100 ms–1 s retained-owner backoff. Actual exit and shrinking groups or Jobs advance cleanup. |
+| Platform `unix.rs`, `unix/{snapshot,attached}.rs`, `windows/{pipe,process,attached}.rs`, `fs/windows.rs` | 2 s without a complete process listing. Partial membership grants no authority. 5 s stalled pipe rendezvous or Unix editor cleanup. 5/10/25 ms polling. Editing waits for child exit. |
+
+### Delivery
+
+| Source | Classification and observation |
+| --- | --- |
+| `archive.rs`, `notice.rs` | Connect/read silence 15/30 s for downloads and 3/5 s for notices. 24 h cache freshness, 5 min future skew. Slow notices completed. |
+| `packages/kuru-delivery/support/install.sh` and `install.ps1` | Unix curl uses 15 s connect and 60 s below 1 byte/s. Windows uses 15 s request/stream stalls. Native curl distinguished moving and stalled transfers. |
+| `command.rs`, `unix_source.rs`, terminal `cli.rs` | 1,800 s build output inactivity, 5 s stalled cleanup, 10 ms polling, 10 s diagnostic sampling. The 180 s Windows utility fallback is outside source builds. |
+| `update.rs`, `update_budget.rs` | Windows helper review remains open. Baseline startup 10 s, publication 120 s, cleanup 10 s. Publication still needs a progress check and native acknowledgement evidence. |
+
+The archived change ledgers distinguish macOS fixtures and source review
+from native Linux and Windows execution, release acceptance and live accounts.
+
 ## Native tool permissions (2026-10-08)
 
 One bounded direct ChatGPT subscription run with `gpt-5.6-luna` / low exercised

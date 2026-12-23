@@ -394,6 +394,13 @@ operation outcome as unproved; reopening does not settle it. Explicit abandon
 requires the exact inspected branch, base, and head and rechecks them under the
 memory owner. Changed, active, stale, or uncertain refs remain intact. No
 candidate command promotes, merges, retries, or automatically abandons work.
+After a lost abandonment reply the CLI asks the owner once for the original
+outcome. If that check cannot confirm success, inspect the exact branch with
+`kuru memory candidate-status BRANCH` before taking another action.
+
+Legacy inventory and import scope checks can run longer than 30 seconds
+while SQLite keeps advancing. If the read stalls, close older writers and
+retry. Both checks require ordinary `messages` and `state` tables.
 
 `kuru memory purge --yes` explicitly removes the selected canonical project's
 managed current Dolt store, all of its managed revisions, and recognised managed

@@ -464,11 +464,12 @@ async fn cold_probe_gated_refusal_observes_real_child_without_output_bodies() {
         let stderr = child.stderr().unwrap();
         let stdout_facts = PipeFacts::default();
         let stderr_facts = PipeFacts::default();
+        let activity = Activity::new(None);
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::try_join!(
                 async { Ok::<_, anyhow::Error>(child.wait().await?) },
-                bounded_output(stdout, &stdout_facts),
-                bounded_output(stderr, &stderr_facts),
+                bounded_output(stdout, &stdout_facts, &activity),
+                bounded_output(stderr, &stderr_facts, &activity),
             )
         })
         .await;

@@ -1784,6 +1784,8 @@ impl MemoryStore {
                     unreachable!();
                 };
                 loop {
+                    // One lock-contention observation at a time. Only a
+                    // lease on the retained directory releases admission.
                     if let Ok(lease) = crate::server::Server::quiescence_at(
                         &quiescence_store,
                         lifecycle_root.as_deref(),
@@ -4215,9 +4217,8 @@ mod tests {
         }
     }
 
-    /// A poll for a write the owner accepted before the client paused: the
-    /// owner commits it within its write budget (`QUERY_TIMEOUT`, taken by
-    /// `write_deadline`), so the commit is visible within that budget.
+    /// Allow one statement interval for a sibling to observe the fixture's
+    /// write after the client pauses.
     const OWNER_COMMIT_WITHIN: Duration = store::QUERY_TIMEOUT;
 
     /// A served owner's reap once its retirement permit is held: the owner

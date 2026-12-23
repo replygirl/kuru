@@ -1,7 +1,170 @@
 use super::*;
 
+fn legacy_startup_request() -> Request {
+    serde_json::from_value(serde_json::json!({
+        "binary": "unused",
+        "directory": "private",
+        "project_scope": "project/startup",
+        "timeout_millis": 8000,
+        "read_only": false,
+        "lifecycle_root": null
+    }))
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn bootstrap_steps_renew_both_ends_of_the_private_exchange() -> Result<()> {
+    let mut request = legacy_startup_request();
+    request.observe_progress = true;
+    let window = Duration::from_millis(request.timeout_millis);
+    let (mut client, channel) = tokio::io::duplex(1024);
+    let mut startup = Startup::new(channel, window, true);
+    let (ticks, observed) = crate::progress::OpenTicks::new();
+    let began = Instant::now();
+    let supervisor = async {
+        let (phase, completed) = BootstrapPhase::new();
+        startup
+            .bootstrap(completed, async {
+                for _ in 0..5 {
+                    sleep(window / 2).await;
+                    phase.advanced();
+                }
+                Ok(())
+            })
+            .await?;
+        startup
+            .ready(
+                Endpoint {
+                    instance: "checked".into(),
+                    port: 3131,
+                },
+                true,
+            )
+            .await
+    };
+    let (sent, received) = tokio::join!(
+        supervisor,
+        request.readiness(&mut client, began, Some(&ticks))
+    );
+    sent?;
+    let (endpoint, owned) = received?;
+    assert!(owned);
+    assert_eq!(endpoint.instance, "checked");
+    assert!(began.elapsed() > request.transport_window());
+    assert!(observed.borrow().count >= 5);
+
+    // One completed step cannot keep an otherwise stalled open alive.
+    let (mut client, channel) = tokio::io::duplex(1024);
+    let mut startup = Startup::new(channel, window, true);
+    let (phase, completed) = BootstrapPhase::new();
+    let began = Instant::now();
+    let error = startup
+        .bootstrap(completed, async {
+            // Finish the first step in the same poll as the timer.
+            sleep(window).await;
+            phase.advanced();
+            std::future::pending().await
+        })
+        .await
+        .unwrap_err();
+    assert!(error.is::<tokio::time::error::Elapsed>(), "{error:#}");
+    assert!(began.elapsed() >= window * 2);
+    let error = request
+        .readiness(&mut client, began, None)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("supervisor's Ready frame"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn supervisor_progress_requires_opt_in_and_strictly_increasing_counts() -> Result<()> {
+    let mut request = legacy_startup_request();
+    assert!(!request.observe_progress);
+    let mut bytes = Vec::new();
+    let mut startup = Startup::new(&mut bytes, Duration::from_secs(8), request.observe_progress);
+    startup.advanced().await?;
+    startup
+        .ready(
+            Endpoint {
+                instance: "legacy".into(),
+                port: 3131,
+            },
+            true,
+        )
+        .await?;
+    let mut input = bytes.as_slice();
+    assert!(matches!(
+        read_frame::<_, Response>(&mut input).await?,
+        Response::Ready { .. }
+    ));
+    assert!(input.is_empty());
+    for (enabled, counts) in [
+        (false, &[1][..]),
+        (true, &[0]),
+        (true, &[1, 1]),
+        (true, &[3, 2]),
+    ] {
+        request.observe_progress = enabled;
+        let mut bytes = Vec::new();
+        for &count in counts {
+            write_frame(&mut bytes, &Response::Progress(count)).await?;
+        }
+        let error = request
+            .readiness(&mut bytes.as_slice(), Instant::now(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid memory supervisor progress"),
+            "{error:#}"
+        );
+    }
+    let mut malformed = Vec::new();
+    write_frame(&mut malformed, &serde_json::json!({"Progress": "one"})).await?;
+    let error = request
+        .readiness(&mut malformed.as_slice(), Instant::now(), None)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("invalid memory supervisor frame"),
+        "{error:#}"
+    );
+
+    let (mut partial, mut channel) = tokio::io::duplex(1);
+    let began = Instant::now();
+    let (sending, receiving) = tokio::join!(
+        async {
+            sleep(request.transport_window() / 2).await;
+            channel.write_all(&[0]).await
+        },
+        request.readiness(&mut partial, began, None)
+    );
+    sending?;
+    let error = receiving.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("supervisor's Ready frame"),
+        "{error:#}"
+    );
+    assert!(began.elapsed() < request.transport_window() * 3 / 2);
+    let (_blocked, mut channel) = tokio::io::duplex(1);
+    let error = request
+        .send(&mut channel, Instant::now())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("startup request write"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
-async fn initial_authentication_uses_remaining_startup_budget_and_reaps_on_expiry() -> Result<()> {
+async fn initial_authentication_observes_progress_and_reaps_on_silence() -> Result<()> {
     let root = crate::test_support::tempdir()?;
     let config = kuru_core::MemoryConfig {
         offline: true,
@@ -27,17 +190,27 @@ async fn initial_authentication_uses_remaining_startup_budget_and_reaps_on_expir
     };
 
     // This delay runs inside SQLx acquisition after a real Dolt connection.
-    // The old fixed two-second acquisition fails; one remaining startup
-    // deadline permits this bounded authenticated probe and identity check.
+    // Waiting past the opening floor must still allow an authenticated probe.
     let success_dir = root.path().join("within-budget");
     let entered = Arc::new(AtomicBool::new(false));
+    let (ticks, activity) = crate::progress::OpenTicks::new();
+    let mut observed = options(success_dir, Duration::from_secs(30));
+    observed.ticks = Some(ticks);
     let success = Server::open_with_initial_probe_delay(
-        options(success_dir, Duration::from_secs(30)),
+        observed,
         Duration::from_millis(2300),
         entered.clone(),
     )
     .await?;
+    let opening = activity.borrow().count;
+    let pool = success.pool("main").await?;
+    let with_pool = activity.borrow().count;
+    drop(pool);
     success.close().await?;
+    // Spawn call, spawn, Ready and final verification plus native steps,
+    // authenticated acquisition, first release and directory verification.
+    assert!(opening >= 9, "missing engine progress: {opening}");
+    assert!(with_pool > opening, "opening pool did not advance the open");
     assert!(
         entered.load(Ordering::SeqCst),
         "initial callback was not entered"
@@ -115,7 +288,7 @@ async fn opening_pool_identity_rejection_is_terminal() -> Result<()> {
         .await?
     };
     assert!(
-        server.opening_deadline().is_some(),
+        server.opening_window().is_some(),
         "an owned start did not enter its opening phase"
     );
 
@@ -193,8 +366,7 @@ fn an_accept_timeout_at_the_deadline_is_the_accept_part() {
         (ReadinessPart::Read, "the supervisor's Ready frame"),
     ] {
         assert_eq!(part.to_string(), text);
-        let step = ReadinessStep::new(ReadinessPart::Accept);
-        step.set(part);
-        assert_eq!(step.get(), part);
+        let error = readiness_deadline(anyhow!("stalled"), part, Instant::now());
+        assert!(format!("{error:#}").contains(text));
     }
 }
