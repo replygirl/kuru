@@ -8927,6 +8927,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn physical_store_identity_survives_reopen_and_refuses_another_project() -> Result<()> {
+        crate::test_support::closing(async {
+            let (_root, _project, options) = retiring_fixture().await?;
+            let scope = &options.project_scope;
+            let store = MemoryStore::open(options.clone()).await?;
+            let instance = store.store_instance(scope)?.to_owned();
+            ensure!(!instance.is_empty() && instance != store.history_scope(scope)?);
+            ensure!(store.store_instance("project/elsewhere").is_err());
+            store.close().await?;
+
+            let reopened = MemoryStore::open(options.clone()).await?;
+            ensure!(reopened.store_instance(scope)? == instance);
+            reopened.close().await
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn managed_facade_preserves_views_ledger_export_and_independent_clients() -> Result<()> {
         crate::test_support::warm_runtime_cache().await?;
         // Real lifecycles: one fresh service owner. The competing local open is refused by the
@@ -9017,6 +9035,10 @@ mod tests {
                             executable,
                         );
                         let second = opening.await?;
+                        let instance = first.store_instance(&options.project_scope)?;
+                        ensure!(instance == remote.attachment.lock().await.store_instance());
+                        ensure!(instance == second.store_instance(&options.project_scope)?);
+                        ensure!(second.store_instance("project/elsewhere").is_err());
                         ensure!(
                             second.history("private/actor", 10).await?.len() == 1,
                             "second client did not read the first client's committed history"
