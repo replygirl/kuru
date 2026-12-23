@@ -1562,19 +1562,23 @@ mod tests {
                 let parent = crate::files::directory(root.path())?;
                 let project = parent.create_private_directory(OsStr::new("source"))?;
                 let target = parent.create_private_directory(OsStr::new("target"))?;
+                // Windows canonicalization also supplies the verbatim path
+                // prefix used in the service's byte-for-byte project scope.
+                let source_path = project.path().canonicalize()?;
+                let target_path = target.path().canonicalize()?;
                 let backup = parent.create_private_directory(OsStr::new("backup"))?;
                 let image = backup.create_private_directory(OsStr::new("image"))?;
                 let mut options = crate::test_support::warmed_open_options(
                     root.path().join("state"),
-                    crate::service::canonical_project_scope(project.path())?,
+                    crate::service::canonical_project_scope(&source_path)?,
                 )
                 .await?;
                 let fixture = NewerStore::commit(options.clone(), schema).await?;
                 let cancel = BackupCancellation::default();
-                let manifest = newer_image(&fixture, project.path(), image.path(), &cancel).await?;
+                let manifest = newer_image(&fixture, &source_path, image.path(), &cancel).await?;
                 manifest.write(&backup.path().join("backup.json"))?;
-                options.project_scope = crate::service::canonical_project_scope(target.path())?;
-                let error = restore(options.clone(), target.path(), backup.path(), true, &cancel)
+                options.project_scope = crate::service::canonical_project_scope(&target_path)?;
+                let error = restore(options.clone(), &target_path, backup.path(), true, &cancel)
                     .await
                     .err()
                     .context("restored a newer schema")?;

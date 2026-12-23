@@ -1508,11 +1508,14 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         "{result}"
     );
     assert!(!result.contains("bogus"));
+    assert!(result.starts_with("hosts=[\"ubuntu-latest\"]\n"));
     assert!(plan("missing", &docs).await.is_empty());
 
     fs::remove_file(original).unwrap();
     let deletion = tree().await;
     let result = plan(&docs, &deletion).await;
+    let native = "hosts=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]\n";
+    assert!(result.starts_with(native), "{result}");
     assert!(
         result.ends_with("tests=//packages/kuru-core:test\n"),
         "{result}"
@@ -1525,9 +1528,213 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     repo.write("Cargo.lock", "shared");
     let shared = tree().await;
     assert!(plan(&moved, &shared).await.ends_with(both));
+    assert!(plan(&moved, &shared).await.starts_with(native));
+    repo.write(
+        "apps/kuru-tui/Cargo.toml",
+        "[package]\nname='kuru'\n[dependencies]\nkuru-runtime.workspace = true\n",
+    );
+    repo.write(
+        "packages/kuru-runtime/Cargo.toml",
+        "[package]\nname='kuru-runtime'\n[dependencies]\nkuru-core = { workspace = true }\n",
+    );
+    let library = "packages/kuru-core/src/lib.rs";
+    let api = "fn score() { calculate(1); }\npub fn decide() { score(); }\n";
+    repo.write(library, api);
+    repo.write(
+        "packages/kuru-runtime/src/lib.rs",
+        "pub fn choose() { kuru_core::decide(); }\n",
+    );
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        "#[test]\nfn trace() { kuru_runtime::choose(); }\n#[test]\nfn other() { score(); }\n",
+    );
+    // A same-named call in a crate without a dependency is unrelated.
+    repo.write(
+        "packages/independent/Cargo.toml",
+        "[package]\nname='independent'\n",
+    );
+    repo.write(
+        "packages/independent/tests/fake.rs",
+        "#[test]\nfn collision() { decide(); }\n",
+    );
+    let initial = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let revised = tree().await;
+    let result = plan(&initial, &revised).await;
+    assert!(result.ends_with(both), "{result}");
+    assert!(result.starts_with(native));
+
+    repo.write(library, &api.replace("pub fn", "fn"));
+    let private = tree().await;
+    let result = plan(&initial, &private).await;
+    assert!(
+        result.ends_with("tests=//packages/kuru-core:test\n"),
+        "{result}"
+    );
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
-        "tools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
+        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repository::new();
+    let root = repo.0.path();
+    let git = fixture_git::FixtureGit::new();
+    git.git(root, &["init", "-q"]).await;
+    // Capture the exact argument vector before libtest. No fixture text
+    // should be interpreted as commands or as cargo options.
+    let stub = repo.write(
+        "bin/mise",
+        r#"#!/bin/sh
+echo "invoke $*"
+case "$OUTCOME" in
+  fail) exit 23 ;;
+  empty) echo 'test result: ok. 0 passed; 0 failed' ;;
+  *) echo 'test result: ok. 1 passed; 0 failed' ;;
+esac
+"#,
+    );
+    fs::set_permissions(stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let tree = || async {
+        git.git(root, &["add", "-A"]).await;
+        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let select_for = async |base: &str, head: &str, task: &str, outcome: &str, expected: i32| {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-tests.sh");
+        let mut command = command::rooted(root, "bash");
+        command
+            .args([script, base, head, task])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("OUTCOME", outcome)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    root.join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            );
+        let result =
+            command::bounded_output(&mut command, launch_budget::until_job_deadline(), 65536)
+                .await
+                .unwrap();
+        assert_eq!(result.status.code(), Some(expected), "{result:?}");
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("invoke ").map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let select = async |base: &str, head: &str, outcome: &str, expected: i32| {
+        select_for(base, head, "//packages/kuru-core:test", outcome, expected).await
+    };
+    let source = "packages/kuru-core/src/lib.rs";
+    let old = "#[test]\nfn adjacent() {\n    assert!(true);\n}\n#[test]\nfn changed() {\n    assert!(false);\n}\n";
+    repo.write(source, old);
+    let base = tree().await;
+    repo.write(source, &old.replace("false", "true"));
+    repo.write(
+        "packages/kuru-core/tests/unusual\n--ignored.rs",
+        "#[tokio::test(flavor = \"current_thread\")]\nasync fn added() {}\n",
+    );
+    let edited = tree().await;
+    let full = "run //packages/kuru-core:test";
+    let filtered = "run //packages/kuru-core:test -- -- added changed";
+    assert_eq!(select(&base, &edited, "ok", 0).await, [filtered]);
+    assert_eq!(select(&base, &edited, "empty", 0).await, [filtered, full]);
+    assert_eq!(select(&base, &edited, "fail", 23).await, [filtered]);
+    assert_eq!(select(&edited, &base, "ok", 0).await, [full]);
+    repo.write("packages/kuru-core/src/helper.rs", "fn helper() {}");
+    let helper = tree().await;
+    assert_eq!(select(&edited, &helper, "ok", 0).await, [full]);
+    repo.write("Cargo.lock", "# shared dependency input");
+    let shared = tree().await;
+    assert_eq!(select(&base, &shared, "ok", 0).await, [full]);
+    assert!(select("bad-revision", &shared, "ok", 128).await.is_empty());
+
+    // A Windows-only fixture helper can change alongside an unrelated
+    // test. The existing native case calls it through another function.
+    let host = "packages/kuru-core/tests/support/host.rs";
+    let native = "packages/kuru-core/tests/native.rs";
+    repo.write(
+        host,
+        "impl Host {\n    pub fn committed(&self) {\n        send(1);\n    }\n}\n",
+    );
+    repo.write(
+        native,
+        r#"#![cfg(windows)]
+fn submit(host: &Host) {
+    host.committed();
+}
+#[test]
+fn unrelated() {
+    check(0);
+}
+#[tokio::test]
+async fn existing_native() {
+    // A closure ending on a call must not close the outer test.
+    let _callback = || { run() };
+    submit(&host());
+}
+#[test]
+fn adjacent() {
+    check(1);
+}
+"#,
+    );
+    let before = tree().await;
+    repo.write(
+        host,
+        "impl Host {\n    pub fn committed(&self) {\n        send(2);\n    }\n}\n",
+    );
+    let helper_only = tree().await;
+    repo.write(source, old);
+    let mixed = tree().await;
+    // A subsequent worktree edit must not change either selection.
+    repo.write(native, "");
+    assert_eq!(
+        select(&before, &helper_only, "ok", 0).await,
+        [format!("{full} -- -- existing_native")]
+    );
+    assert_eq!(
+        select(&before, &mixed, "ok", 0).await,
+        [format!("{full} -- -- changed existing_native")]
+    );
+
+    repo.write(
+        "apps/kuru-tui/Cargo.toml",
+        "[package]\nname='kuru'\n[dependencies]\nkuru-core.workspace = true\n",
+    );
+    let shared = "fn hidden() { check(1); }\npub fn measure() { hidden(); }\n";
+    let calls = "fn call() { kuru_core::measure(); }\n#[test]\nfn indirect() { call(); }\n#[test]\nfn unrelated() { check(1); }\n";
+    let consumer = "apps/kuru-tui/tests/reader.rs";
+    repo.write(consumer, calls);
+    repo.write(source, shared);
+    let original = tree().await;
+    repo.write(source, &shared.replace('1', "2"));
+    let boundary = tree().await;
+    repo.write(consumer, &calls.replace('1', "2"));
+    let mixed = tree().await;
+    repo.write(consumer, "");
+    let task = "//apps/kuru-tui:test";
+    assert_eq!(
+        select_for(&original, &boundary, task, "ok", 0).await,
+        [format!("run {task} -- -- indirect")]
+    );
+    assert_eq!(
+        select_for(&original, &mixed, task, "ok", 0).await,
+        [format!("run {task} -- -- indirect unrelated")]
+    );
+    // The local helper has no local test. Its owner still runs in full.
+    assert_eq!(select(&original, &mixed, "ok", 0).await, [full]);
 }
