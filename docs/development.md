@@ -1826,7 +1826,14 @@ memory content.
 test (`CARGO_BIN_EXE_kuru`). The coverage partitions run `cargo test` without
 `--release` and do not set that variable, so there the test runs the
 instrumented test-profile (unoptimized) build, copied privately because
-`LLVM_PROFILE_FILE` is set. In `ci.yml`, only each installation job's `Verify
+`LLVM_PROFILE_FILE` is set. The private snapshot allows up to twice the
+archive limit before stripping, including compiler metadata. Hashing and copying
+check the selected file's original length. On macOS the debug CLI exports only
+its entry point to keep private Rust names out of the dynamic export table.
+Debug information and LLVM coverage maps remain available. The prepared
+executable and the package must still meet the production limits.
+
+In `ci.yml`, only each installation job's `Verify
 installed offline runtime` step and the Linux arm64 `native-build` job run it
 against a release build; `release.yml`
 runs it against its release and staged binaries. A readiness
