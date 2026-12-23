@@ -108,7 +108,8 @@ const FILE_LIMIT: u64 = 256 * 1024 * 1024;
 const ROOT_ENTRY_LIMIT: usize = 4096;
 /// The smallest valid quiescence wait (zero is refused): a sweep tries once.
 const SWEEP_QUIESCENCE: Duration = Duration::from_millis(10);
-/// The bounded publication retry, as the engine activation retries.
+/// Continued sharing refusal after a proven no-move. An uncertain move
+/// cannot be retried on the strength of elapsed time.
 const PUBLISH_RETRY_LIMIT: Duration = Duration::from_secs(2);
 const PUBLISH_RETRY_SPACING: Duration = Duration::from_millis(20);
 /// How often a waiting warm-up retries a busy key lock.
@@ -1057,6 +1058,7 @@ async fn sweep(root: &Directory, key: &str, lifecycle_root: Option<&Path>) -> Sw
     let mut swept = Swept::default();
     let build_prefix = format!(".build-{key}-");
     let stage_prefix = format!(".stage-{key}-");
+    // blocking-review: The exclusive template owner takes one entry-limited inventory at startup.
     let names = match fs::read_dir(root.path()) {
         Ok(entries) => entries
             .take(ROOT_ENTRY_LIMIT)
@@ -1073,6 +1075,7 @@ async fn sweep(root: &Directory, key: &str, lifecycle_root: Option<&Path>) -> Sw
         let result = if name.starts_with(&build_prefix) {
             sweep_build(&path, lifecycle_root).await
         } else if name.starts_with(&stage_prefix) {
+            // blocking-review: Remove an abandoned stage only while holding its exclusive template key.
             files::directory(&path).and_then(|stage| Ok(stage.remove_tree()?))
         } else {
             continue;
@@ -1112,6 +1115,7 @@ async fn sweep_held(root: &Directory, key: &str) -> Swept {
 
 async fn sweep_build(path: &Path, lifecycle_root: Option<&Path>) -> Result<()> {
     let store = path.join(BUILD_STORE);
+    // blocking-review: Inspect the abandoned build under key exclusion before requesting quiescence.
     match fs::symlink_metadata(&store) {
         Ok(metadata) if metadata.is_dir() => {
             // The lease proves no engine is live there.
@@ -1122,6 +1126,7 @@ async fn sweep_build(path: &Path, lifecycle_root: Option<&Path>) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
+    // blocking-review: The exclusive sweeper removes the parent only after settled child cleanup.
     files::directory(path)?
         .remove_tree()
         .context("remove the emptied store template build directory")?;
@@ -1154,7 +1159,9 @@ async fn build(
     };
     let swept = sweep(root, key, lifecycle_root.as_deref()).await;
     let prepared = (|| -> Result<PathBuf> {
+        // blocking-review: Bind a unique private build directory to the exclusive key holder.
         let build = root.create_private_directory(OsStr::new(&transient_name("build", key)))?;
+        // blocking-review: Retain the child store until the build owner observes reap.
         let store = build.create_private_directory(OsStr::new(BUILD_STORE))?;
         crate::server::write_template_build_identity(store.path(), key)?;
         Ok(store.path().to_owned())
@@ -1247,12 +1254,14 @@ async fn capture(
         })?;
     let secrets = crate::server::template_build_secrets(store).map_err(CreationFailure::Io)?;
     let mut paths = vec![store.to_owned()];
+    // blocking-review: Include the resolved stopped-store path in the leak scan under the lifecycle lease.
     if let Ok(canonical) = fs::canonicalize(store) {
         paths.push(canonical);
     }
     let needles = leak_needles(&paths, &secrets, &hostnames(hostname));
     #[cfg(test)]
     hooks::before_capture(store).map_err(CreationFailure::Io)?;
+    // blocking-review: Retain the new capture stage under the same key and stopped-store lease.
     let stage = root
         .create_private_directory(OsStr::new(&transient_name("stage", key)))
         .map_err(CreationFailure::io)?;
@@ -1266,6 +1275,7 @@ async fn capture(
     // The template is complete without the build store; a removal failure
     // leaves it for a sweep. The store goes through the lease's own handle
     // (still the reap proof), and only then its emptied parent.
+    // blocking-review: Remove the parent only after consuming its child’s exact lifecycle seal.
     let removed = remove_build_store(lease).and_then(|()| match store.parent() {
         Some(build) => Ok(files::directory(build)?.remove_tree()?),
         None => Ok(()),
@@ -1363,6 +1373,7 @@ async fn publish(
             Err(error) => Err(error),
             Ok(()) => files::move_directory(&stage, &destination),
         };
+        // blocking-review: Publish the retained stage while holding the exclusive template key.
         #[cfg(not(test))]
         let moved = files::move_directory(&stage, &destination);
         match moved {
@@ -1377,7 +1388,9 @@ async fn publish(
                 );
             }
             Err(error) => {
+                // blocking-review: Confirm the source still exists under the same identity before retrying a move.
                 let unmoved = stage.revalidate().is_ok();
+                // blocking-review: Check for a competing destination before classifying a failed publication.
                 let occupied = fs::symlink_metadata(&destination).is_ok();
                 if unmoved && !occupied && Instant::now() < deadline {
                     tokio::time::sleep(PUBLISH_RETRY_SPACING).await;
@@ -1768,6 +1781,7 @@ async fn copy_blocking(
     lock: KeyLock,
     ticks: Option<&crate::progress::OpenTicks>,
 ) -> (Option<KeyLock>, Result<(), CreationFailure>) {
+    // blocking-review: Bind the copy worker to the exact stage selected by the startup owner.
     let destination = match files::directory(stage.path()) {
         Ok(destination) if destination.identity() == stage.identity() => destination,
         Ok(_) => {

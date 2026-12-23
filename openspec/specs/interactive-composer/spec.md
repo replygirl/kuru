@@ -56,3 +56,47 @@ The composer SHALL keep the cursor visible within the input viewport after editi
 #### Scenario: Dismiss an unavailable approval choice
 - **WHEN** an approval prompt disables choices 2 and 3, the user presses those keys, denies with 4, then types a digit
 - **THEN** the disabled choices neither grant approval nor change the draft, and the later digit is inserted after the prompt is dismissed.
+
+### Requirement: Ordered unsent input during terminal work
+
+The terminal SHALL queue literal input during any operation, including compaction and dreaming. It SHALL show order, previews and selection and support discard and take-back. Following a successful result, including a limited turn, it SHALL submit the next entry normally before new input can overtake it. Waiting input MUST stay out of memory, provider requests, prompt history and permission review until dispatch.
+
+#### Scenario: Review takes priority
+- **WHEN** an instruction or permission review is pending
+- **THEN** queue controls and submission leave the draft and all waiting entries in place, and approval scope is checked again on each later dispatch.
+
+#### Scenario: Separate queued turns
+- **WHEN** two prompts wait behind a running turn and another draft is being edited
+- **THEN** each dispatches in order with its own turn and review scope, preserving the unsent draft, pasted text and cursor.
+
+#### Scenario: Withdraw an entry
+- **WHEN** a person selects a waiting entry and discards it or takes it back
+- **THEN** it leaves the queue without dispatch and take-back puts its literal text before the draft. Commands require an empty draft for take-back.
+
+#### Scenario: Stop draining
+- **WHEN** work fails, is cancelled, switches the session or account, or opens a picker
+- **THEN** messages return in order before the live draft, commands appear in full as withdrawn notices, and no further entry runs automatically.
+
+#### Scenario: Quit
+- **WHEN** the person quits with waiting entries
+- **THEN** the closing status reports the unsent count, no waiting entry starts and no queue is persisted.
+
+### Requirement: File mentions insert path text only
+
+Typing a mention trigger in the composer SHALL offer a bounded, fuzzy-ranked file and directory picker. Browsing and dismissal MUST preserve the draft and its paste spans. Selection MUST insert just the delimited project-relative path at the trigger, using forward slashes and a trailing slash for directories. Atomic paste events MUST remain literal. The picker SHALL indicate ongoing indexing, empty results, omissions, unreadable entries and incomplete listings.
+
+#### Scenario: Select a path
+- **WHEN** the user types the trigger, narrows the list with noncontiguous characters and selects a result
+- **THEN** the draft contains the chosen path with clear boundaries, surrounding text remains unchanged, and submitting sends no file contents.
+
+#### Scenario: Cancel while working
+- **WHEN** an active turn is running and the user dismisses the picker
+- **THEN** the draft and turn are unchanged and the next ordinary cancel remains available.
+
+#### Scenario: Retain literal input
+- **WHEN** the user pastes an atomic text event containing the trigger or chooses to type a literal trigger
+- **THEN** the composer can send that literal text and the picker cannot silently rewrite it.
+
+#### Scenario: Respect editor capacity
+- **WHEN** inserting a path would exceed the shared input limit
+- **THEN** insertion is rejected visibly without losing any draft bytes.

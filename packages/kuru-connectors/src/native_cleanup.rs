@@ -106,17 +106,55 @@ pub(crate) async fn terminate(owner: &mut Owner) -> Result<ExitStatus> {
 
 #[cfg(windows)]
 pub(crate) async fn terminate(owner: &mut Owner) -> Result<ExitStatus> {
+    terminate_job(owner, None).await
+}
+
+#[cfg(windows)]
+pub(crate) async fn terminate_job(
+    owner: &mut Owner,
+    observer: Option<&crate::command_time::CommandTime>,
+) -> Result<ExitStatus> {
     owner.terminate()?;
     let mut progress = IdleWindow::new(owner.cleanup_progress(), CLEANUP_IDLE);
+    if let Some(observer) = observer {
+        observer.cleaning_until(progress.until());
+    }
     loop {
         if let Some(status) = owner.try_wait()? {
             return Ok(status);
         }
+        let previous = progress.until();
         ensure!(
             progress.active(owner.cleanup_progress()),
             "Job cleanup stalled"
         );
+        if let Some(observer) = observer
+            && progress.until() != previous
+        {
+            observer.cleaning_until(progress.until());
+        }
         tokio::time::sleep_until(progress.until().min(Instant::now() + POLL)).await;
+    }
+}
+
+/// A natural root exit can precede the last owned Job member and pipe EOF.
+#[cfg(windows)]
+pub(crate) async fn wait_for_job(
+    owner: &mut Owner,
+    clock: &crate::command_time::CommandTime,
+) -> Result<ExitStatus> {
+    let mut previous = owner.cleanup_progress();
+    loop {
+        if let Some(status) = owner.try_wait()? {
+            clock.advance();
+            return Ok(status);
+        }
+        let observed = owner.cleanup_progress();
+        if previous != observed {
+            previous = observed;
+            clock.advance();
+        }
+        tokio::time::sleep(POLL).await;
     }
 }
 

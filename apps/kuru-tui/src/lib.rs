@@ -5,6 +5,7 @@ pub mod cli;
 mod commands;
 mod diagnostics;
 mod doctor;
+pub mod exit_dream;
 mod headless;
 mod instruction_gate;
 pub mod memory_activity;

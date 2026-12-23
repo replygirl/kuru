@@ -1163,7 +1163,7 @@ async fn held_cold_probe_copy_does_not_block_candidate_activation() {
     assert!(!renamed_probe.exists());
 
     let (probe, lease) = probe
-        .probe(StageLease::new(stage, lock, BUNDLED_ASSET))
+        .probe(StageLease::new(stage, lock, BUNDLED_ASSET), None)
         .await
         .unwrap();
     let destination = cache.join("active");

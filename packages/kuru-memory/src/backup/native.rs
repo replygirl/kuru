@@ -2,19 +2,17 @@
 //! lifecycle exclusion and child until checked cleanup, independently of its
 //! awaiting caller. SQL validation remains with the ordinary SQL supervisor.
 
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
-#[cfg(unix)]
 use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::Directory;
-use tokio::sync::oneshot;
+use tokio::{sync::oneshot, time::Instant};
 
-use super::{BackupCancellation, NativeOutput, SQL_TIMEOUT, drain_native_output};
+use super::{
+    BACKUP_IDLE, BackupCancellation, NativeOutput, drain_native_output, progress::Activity,
+};
+use crate::service::rpc::progress;
 
 #[cfg(unix)]
 use kuru_platform::unix::{
@@ -25,7 +23,9 @@ type Owner = OwnedProcessGroup;
 #[cfg(windows)]
 type Owner = kuru_platform::windows::process::NativeChild;
 
+// Pace observations of the retained native child.
 const POLL: Duration = Duration::from_millis(10);
+// Lost cleanup progress ends one attempt. The owner persists until proof.
 const CLEANUP: Duration = crate::server::SUPERVISOR_REAP_ALLOWANCE;
 
 /// Named private stages are preserved on failure. This retained object owns
@@ -33,6 +33,7 @@ const CLEANUP: Duration = crate::server::SUPERVISOR_REAP_ALLOWANCE;
 /// cleanup refusal can release it while the native worker remains unsettled.
 pub(super) struct ImageStage {
     pub(super) directory: Directory,
+    data: Arc<Directory>,
     binary: PathBuf,
     home: PathBuf,
     lifecycle_root: Option<PathBuf>,
@@ -62,9 +63,12 @@ impl ImageStage {
         values.insert("user.name".into(), "Kuru".into());
         values.insert("user.email".into(), "kuru@localhost".into());
         crate::files::write_dolt_config(&config, &serde_json::to_vec(&values)?)?;
-        crate::files::ensure_private_directory(&directory.path().join("data"))?;
+        let data = Arc::new(crate::files::ensure_private_directory(
+            &directory.path().join("data"),
+        )?);
         Ok(Arc::new(Self {
             directory,
+            data,
             binary,
             home,
             lifecycle_root,
@@ -118,6 +122,7 @@ impl ImageStage {
     /// The stopped-stage seal is checked against the retained directory;
     /// another path's lease never authorizes removal of this stage.
     pub(super) async fn discard(self: Arc<Self>) -> Result<()> {
+        // blocking-review: Bind the quiescence request to this exact validation stage.
         self.directory.revalidate()?;
         let seal = crate::server::Server::quiescence_at(
             self.directory.path(),
@@ -129,9 +134,11 @@ impl ImageStage {
             seal.directory.identity() == self.directory.identity(),
             "native validation cleanup selected a different directory"
         );
+        // blocking-review: Check identity again after acquiring the stopped-stage seal.
         self.directory.revalidate()?;
         drop(self);
         // The exact seal still excludes a new owner through native removal.
+        // blocking-review: Consume the exact lifecycle seal through removal before returning cleanup.
         seal.remove_tree()
             .context("remove settled private validation stage")?;
         Ok(())
@@ -181,12 +188,13 @@ impl ImageStage {
         let (reply, result) = oneshot::channel();
         let thread = std::thread::Builder::new()
             .name("kuru-backup-validation".into())
-            .spawn(move || {
+            .spawn(progress::on_worker(move || {
                 let outcome = (|| {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()?;
                     let mut server = None;
+                    // blocking-review: On the dedicated validation thread, bind the stage immediately before reading its retained root.
                     stage.directory.revalidate()?;
                     let restored_root = super::pinned_nbs_root(
                         &stage.directory.path().join("data/kuru/.dolt/noms"),
@@ -218,6 +226,7 @@ impl ImageStage {
                                     directory: stage.directory.path().to_owned(),
                                     project_scope: source.storage_scope,
                                     supervisor,
+                                    // Detect lost startup progress on the private validation server.
                                     timeout: Duration::from_secs(30),
                                     read_only: false,
                                     retained: None,
@@ -226,7 +235,8 @@ impl ImageStage {
                                 })
                                 .await?,
                             );
-                            let inspection = crate::pool::within(SQL_TIMEOUT, async {
+                            progress::advanced();
+                            let inspection = crate::pool::within(BACKUP_IDLE, async {
                                 let server = server.as_ref().expect("private stage server opened");
                                 if let Some(input) = preparation {
                                     crate::store::backup_restore::prepare(server, stage.directory.path(), input).await?;
@@ -238,7 +248,7 @@ impl ImageStage {
                             tokio::pin!(inspection);
                             tokio::select! {
                                 biased;
-                                result = &mut inspection => result.context("native image SQL validation deadline exceeded")?,
+                                result = &mut inspection => result.context("native image SQL validation stalled")?,
                                 _ = requested.cancelled() => Err(anyhow::anyhow!("native image SQL validation cancelled; close and reap its private server before release")),
                             }
                         })
@@ -268,6 +278,7 @@ impl ImageStage {
                                     // nothing about the retained stage child.
                                     // Keep its directory and maintenance owned
                                     // until the exact original lease proves reap.
+                                    // blocking-review: The native worker must match the reap seal to its own stage.
                                     let exact = seal.directory.identity()
                                         == stage.directory.identity()
                                         && stage.directory.revalidate().is_ok();
@@ -281,6 +292,7 @@ impl ImageStage {
                             }
                         }
                         drop(server);
+                        // blocking-review: The native worker pins the stopped name before checking the dataset.
                         stage.directory.revalidate()?;
                         ensure!(preparing ||
                             super::pinned_nbs_root(
@@ -289,6 +301,7 @@ impl ImageStage {
                             )? == restored_root,
                             "read-only native image validation changed its captured dataset root"
                         );
+                        // blocking-review: The native worker rechecks the stage before returning its result.
                         stage.directory.revalidate()?;
                         match (inspected, closing) {
                             (Ok(value), Ok(())) => Ok(value),
@@ -303,7 +316,7 @@ impl ImageStage {
                 })();
                 drop(stage);
                 let _ = reply.send(outcome);
-            })
+            }))
             .context("start native image validation worker")?;
         let mut worker = WorkerGuard::new(thread, cancellation.clone());
         let outcome = result
@@ -325,7 +338,7 @@ impl ImageStage {
         let worker_cancelled = cancellation.clone();
         let thread = std::thread::Builder::new()
             .name("kuru-native-image".into())
-            .spawn(move || {
+            .spawn(progress::on_worker(move || {
                 // These concrete resources stay in this thread across a bounded
                 // refusal and continued cleanup. No task retains its own sender.
                 let _lifecycle = lifecycle;
@@ -348,7 +361,7 @@ impl ImageStage {
                 };
                 if let Ok(runtime) = runtime {
                     runtime.block_on(async {
-                        while retained.cleanup(Instant::now() + CLEANUP).await.is_err() {
+                        while retained.cleanup().await.is_err() {
                             tokio::time::sleep(POLL).await;
                         }
                     });
@@ -357,7 +370,7 @@ impl ImageStage {
                 // retained child and readers have actually settled.
                 drop(stage);
                 let _ = reply.send(outcome);
-            })
+            }))
             .context("start native image worker")?;
         let mut worker = WorkerGuard::new(thread, cancellation.clone());
         let outcome = result
@@ -414,22 +427,26 @@ enum Step {
 #[derive(Default)]
 struct Retained {
     owner: Option<Owner>,
+    activity: Activity,
     readers: Vec<tokio::task::JoinHandle<Result<NativeOutput>>>,
     #[cfg(test)]
     diagnostics: Vec<NativeOutput>,
 }
 
 impl Retained {
-    async fn cleanup(&mut self, deadline: Instant) -> Result<()> {
+    async fn cleanup(&mut self) -> Result<()> {
         if let Some(owner) = &mut self.owner {
-            cleanup_owner(owner, deadline).await?;
+            cleanup_owner(owner).await?;
             self.owner.take();
+            progress::advanced();
         }
         // Dropping/aborting an asynchronous reader is not EOF evidence.
         while let Some(reader) = self.readers.last_mut() {
-            let result = tokio::time::timeout_at(deadline.into(), reader)
-                .await
-                .context("native image output cleanup remains unsettled")?;
+            let result = tokio::select! {
+                biased;
+                result = reader => result,
+                () = self.activity.stalled(CLEANUP, None) => bail!("native image output cleanup remains unsettled"),
+            };
             self.readers.pop();
             let output = result.context("native image output reader stopped")??;
             #[cfg(test)]
@@ -452,49 +469,56 @@ async fn run_owned(
         !reply.is_closed() && !cancelled.is_cancelled(),
         "native image caller left before launch"
     );
+    // blocking-review: The native worker checks its stage immediately before launch.
     stage.directory.revalidate()?;
-    let (cwd, arguments) = match step {
+    let (cwd, arguments, copying) = match step {
         Step::Restore(url) => (
-            stage.directory.path().join("data"),
+            stage.data.path().to_owned(),
             vec![
                 "backup".into(),
                 "restore".into(),
                 url.as_str().into(),
                 "kuru".into(),
             ],
+            Some(&stage.data),
         ),
-        Step::Fsck => (
-            stage.directory.path().join("data/kuru"),
-            vec!["fsck".into(), "--quiet".into()],
-        ),
+        Step::Fsck => (stage.data.path().join("kuru"), vec!["fsck".into()], None),
     };
+    // blocking-review: Match the observed destination at native launch.
+    stage.data.revalidate()?;
     spawn(stage, cwd, arguments, retained).await?;
+    progress::advanced();
     #[cfg(test)]
     stage.hold_launched_owner(cancelled).await;
-    let deadline = Instant::now() + SQL_TIMEOUT;
+    let activity = retained.activity.clone();
+    let stalled = activity.stalled(BACKUP_IDLE, copying);
+    tokio::pin!(stalled);
+    let owner = retained
+        .owner
+        .as_mut()
+        .context("native image owner missing")?;
+    let mut observed = owner.cleanup_progress();
     let status = loop {
         ensure!(
             !reply.is_closed() && !cancelled.is_cancelled(),
             "native image caller left; cleanup required"
         );
-        ensure!(
-            Instant::now() < deadline,
-            "native image operation deadline exceeded; cleanup required"
-        );
-        if let Some(status) = completed(
-            retained
-                .owner
-                .as_mut()
-                .context("native image owner missing")?,
-        )
-        .await?
-        {
+        if let Some(status) = completed(owner).await? {
             retained.owner.take();
+            progress::advanced();
             break status;
         }
-        tokio::time::sleep(POLL).await;
+        if observed != owner.cleanup_progress() {
+            observed = owner.cleanup_progress();
+            activity.advance();
+        }
+        tokio::select! {
+            biased;
+            () = &mut stalled => bail!("native image operation stalled; cleanup required"),
+            () = tokio::time::sleep(POLL) => {}
+        }
     };
-    retained.cleanup(Instant::now() + CLEANUP).await?;
+    retained.cleanup().await?;
     // Tests use isolated fake-data images only. Production never returns or
     // prints these private native bodies, even on a rejected operation.
     #[cfg(test)]
@@ -511,6 +535,7 @@ async fn run_owned(
         status.success(),
         "native Dolt rejected the image operation ({status})"
     );
+    // blocking-review: The native worker verifies its stage again after observing exit.
     stage.directory.revalidate()?;
     Ok(())
 }
@@ -543,13 +568,15 @@ async fn spawn(
         .as_mut()
         .context("native image owner missing")?;
     let stdout = tokio::process::ChildStdout::from_std(owner.take_stdout()?)?;
-    retained
-        .readers
-        .push(tokio::spawn(drain_native_output(stdout)));
+    retained.readers.push(tokio::spawn(drain_native_output(
+        stdout,
+        retained.activity.clone(),
+    )));
     let stderr = tokio::process::ChildStderr::from_std(owner.take_stderr()?)?;
-    retained
-        .readers
-        .push(tokio::spawn(drain_native_output(stderr)));
+    retained.readers.push(tokio::spawn(drain_native_output(
+        stderr,
+        retained.activity.clone(),
+    )));
     Ok(())
 }
 
@@ -572,13 +599,15 @@ async fn spawn(
         .as_mut()
         .context("native image owner missing")?;
     let stdout = owner.take_stdout().context("native image stdout missing")?;
-    retained
-        .readers
-        .push(tokio::spawn(drain_native_output(stdout)));
+    retained.readers.push(tokio::spawn(drain_native_output(
+        stdout,
+        retained.activity.clone(),
+    )));
     let stderr = owner.take_stderr().context("native image stderr missing")?;
-    retained
-        .readers
-        .push(tokio::spawn(drain_native_output(stderr)));
+    retained.readers.push(tokio::spawn(drain_native_output(
+        stderr,
+        retained.activity.clone(),
+    )));
     Ok(())
 }
 
@@ -587,7 +616,7 @@ async fn completed(owner: &mut Owner) -> Result<Option<std::process::ExitStatus>
     match owner.root_state() {
         RootState::Running | RootState::Interrupted => Ok(None),
         RootState::Exited => {
-            cleanup_owner(owner, Instant::now() + CLEANUP).await?;
+            cleanup_owner(owner).await?;
             match owner.root_state() {
                 RootState::Reaped(status) => Ok(Some(status)),
                 _ => bail!("native image root not reaped after cleanup"),
@@ -603,8 +632,21 @@ async fn completed(owner: &mut Owner) -> Result<Option<std::process::ExitStatus>
     Ok(owner.try_wait()?)
 }
 
+/// Only a new observation on this same retained tree renews the attempt.
+fn observe_cleanup<T: Eq>(last: &mut T, current: T, deadline: &mut Instant) -> Result<()> {
+    let now = Instant::now();
+    ensure!(now < *deadline, "native image cleanup unconfirmed");
+    if *last != current {
+        *last = current;
+        *deadline = now + CLEANUP;
+        progress::advanced();
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
-async fn cleanup_owner(owner: &mut Owner, deadline: Instant) -> Result<()> {
+async fn cleanup_owner(owner: &mut Owner) -> Result<()> {
+    let deadline = Instant::now() + CLEANUP;
     loop {
         match owner.terminate_before_reap() {
             Termination::Signalled(_) | Termination::InvalidPhase => break,
@@ -617,8 +659,10 @@ async fn cleanup_owner(owner: &mut Owner, deadline: Instant) -> Result<()> {
         );
         tokio::time::sleep(POLL).await;
     }
+    let mut deadline = Instant::now() + CLEANUP;
+    let mut last = owner.cleanup_progress();
     loop {
-        match owner.pre_reap_step(deadline) {
+        match owner.pre_reap_step(deadline.into_std()) {
             PreReap::Ready | PreReap::Reaped | PreReap::Expired => match owner.reap_if_exited() {
                 Reap::Reaped(_) => break,
                 Reap::NotExited | Reap::Interrupted => {}
@@ -627,13 +671,12 @@ async fn cleanup_owner(owner: &mut Owner, deadline: Instant) -> Result<()> {
             PreReap::Pending | PreReap::ExpiredPending | PreReap::Unobserved(_) => {}
             _ => bail!("native image cleanup ownership unavailable"),
         }
-        ensure!(
-            Instant::now() < deadline,
-            "native image cleanup unconfirmed"
-        );
-        owner.wait_pre_reap(POLL, deadline).await;
+        observe_cleanup(&mut last, owner.cleanup_progress(), &mut deadline)?;
+        owner.wait_pre_reap(POLL, deadline.into_std()).await;
     }
-    let mut listing = owner.permission_listing(deadline);
+    // After reap only read-only absence observations remain.
+    let deadline = Instant::now() + CLEANUP;
+    let mut listing = owner.permission_listing(deadline.into_std());
     loop {
         match listing.resolve(owner.presence_after_reap()).await {
             GroupPresence::Absent | GroupPresence::Recycled => return Ok(()),
@@ -649,12 +692,37 @@ async fn cleanup_owner(owner: &mut Owner, deadline: Instant) -> Result<()> {
 }
 
 #[cfg(windows)]
-async fn cleanup_owner(owner: &mut Owner, deadline: Instant) -> Result<()> {
+async fn cleanup_owner(owner: &mut Owner) -> Result<()> {
     if owner.try_wait()?.is_none() {
         owner.terminate()?;
     }
-    owner
-        .wait(deadline.saturating_duration_since(Instant::now()))
-        .await?;
-    Ok(())
+    let mut last = owner.cleanup_progress();
+    let mut deadline = Instant::now() + CLEANUP;
+    loop {
+        if owner.try_wait()?.is_some() {
+            return Ok(());
+        }
+        observe_cleanup(&mut last, owner.cleanup_progress(), &mut deadline)?;
+        tokio::time::sleep_until(deadline.min(Instant::now() + POLL)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn cleanup_follows_new_observations_only() -> Result<()> {
+        let mut members = 3;
+        let mut until = Instant::now() + CLEANUP;
+        for next in [2, 1] {
+            tokio::time::advance(CLEANUP * 3 / 4).await;
+            observe_cleanup(&mut members, next, &mut until)?;
+        }
+        tokio::time::advance(CLEANUP / 2).await;
+        observe_cleanup(&mut members, 1, &mut until)?;
+        tokio::time::advance(CLEANUP / 2).await;
+        ensure!(observe_cleanup(&mut members, 1, &mut until).is_err());
+        Ok(())
+    }
 }

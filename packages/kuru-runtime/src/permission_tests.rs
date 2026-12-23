@@ -118,7 +118,7 @@ async fn newly_activated_instructions_settle_stale_parallel_calls_without_effect
                 "-c".into(),
                 "cat >/dev/null; printf x >> pre-tool-hook-ran; printf '%s' '{\"decision\":\"rewrite\",\"value\":{\"name\":\"file_write\",\"arguments\":{\"path\":\"src/first.txt\",\"content\":\"hook-rewritten\"}}}'".into(),
             ],
-            timeout_ms: 5_000,
+            timeout_ms: Some(5_000),
             max_output_bytes: 64 * 1024,
             matcher: None,
         });
@@ -320,6 +320,11 @@ async fn foreground_approval_is_operation_scoped_and_completed_retry_has_no_effe
         let decision = tokio::spawn(async move {
             let request = receiver.recv().await.unwrap();
             assert_eq!(request.display.scope, "external agent reviewer");
+            // Permission review happens outside actor work. Waiting longer
+            // than the provider silence window must not cost a replacement.
+            tokio::time::pause();
+            tokio::time::advance(kuru_connectors::STREAM_IDLE_TIMEOUT * 2).await;
+            tokio::time::resume();
             request.reply.send(ApprovalAnswer::Once).unwrap();
         });
         let first = harness
@@ -334,6 +339,7 @@ async fn foreground_approval_is_operation_scoped_and_completed_retry_has_no_effe
             .unwrap();
         decision.await.unwrap();
         assert_eq!(settled(&first.output), [ToolOutcome::Ok]);
+        assert!(harness.actor_lifecycle_events().is_empty());
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let (unused, _receiver) = mpsc::channel(1);
         let reused = harness

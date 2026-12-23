@@ -36,9 +36,13 @@ project session. Retrying the exact completed request returns its stored answer
 without another provider or tool call. Changed reuse fails. If an interrupted
 request may have reached external work, Kuru refuses automatic replay and the
 caller must choose a new ID. Another session may use the same ID independently.
-Ingress allows a turn up to 10 minutes. After that it signals cancellation and
-allows up to 35 more seconds for accepted memory work or a winning answer to
-settle. This settlement allowance is not proof of native subprocess cleanup.
+
+Inbound turns have no total time limit. Keep the connection open until you get
+an answer or error. Disconnecting withdraws a queued request or cancels its
+active turn. Stopping the service cancels pending requests. Kuru finishes
+cleanup before starting another turn. A stored answer remains available if
+completion won the race with cancellation. An external action may already
+have begun.
 
 Protocol errors, malformed responses, excessive payloads, and timeouts become visible call errors.
 Outbound HTTP stops after ten seconds of stalled connection setup or

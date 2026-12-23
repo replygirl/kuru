@@ -338,6 +338,7 @@ pub(crate) async fn run_from_cli(
         Ok(paths) => paths,
         Err(_) => return invocation_failure(json),
     };
+    // blocking-review: Standalone inspection binds its workspace before capturing configuration.
     let root = match Directory::open(
         &cwd,
         kuru_platform::fs::Privacy::Inherited,
@@ -346,11 +347,20 @@ pub(crate) async fn run_from_cli(
         Ok(root) => root,
         Err(_) => return invocation_failure(json),
     };
+    // blocking-review: Capture the state exclusion with the inspected root before any checks.
     let exclusion = match DirectoryExclusion::new(&data) {
         Ok(exclusion) => Arc::new(exclusion),
         Err(_) => return invocation_failure(json),
     };
-    run(cli, user.as_deref(), &root, exclusion, json, online).await
+    run(
+        cli,
+        user.as_deref(),
+        &Arc::new(root),
+        exclusion,
+        json,
+        online,
+    )
+    .await
 }
 
 fn invocation_failure(json: bool) -> Result<()> {
@@ -371,7 +381,7 @@ fn invocation_failure(json: bool) -> Result<()> {
 async fn run(
     cli: &Cli,
     user: Option<&Path>,
-    root: &Directory,
+    root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     json: bool,
     online: Option<crate::headless::RunSignal>,
@@ -382,6 +392,7 @@ async fn run(
     match captured {
         Ok((snapshot, chatgpt_selected)) => {
             checks.push(chatgpt_subscription(exclusion.clone(), chatgpt_selected).await);
+            // blocking-review: Reject a replaced root before reporting the results of this inspection.
             if root.revalidate().is_err() {
                 checks.push(Finding::new(
                     CheckId::Configuration,
@@ -484,7 +495,11 @@ async fn run(
     });
 
     if let Some(signal) = online {
-        if root.revalidate().is_err() {
+        let root = root.clone();
+        if tokio::task::spawn_blocking(move || root.revalidate())
+            .await?
+            .is_err()
+        {
             route = online::Route::Skip(Action::RetryInspection);
         }
         let observations = tokio::select! {
@@ -513,10 +528,10 @@ enum ConfigurationFailure {
 async fn capture_configuration(
     cli: &Cli,
     user: Option<&Path>,
-    root: &Directory,
+    root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
 ) -> std::result::Result<(ConfigSnapshot, bool), ConfigurationFailure> {
-    let local = cli::discovered_local(root, Some(&exclusion))
+    let local = cli::discovered_local(root, &exclusion)
         .await
         .map_err(|_| ConfigurationFailure::Unreadable)?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(std::path::PathBuf::from);
@@ -742,6 +757,7 @@ async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool
 async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
     let id = CheckId::Memory;
     let data = exclusion.path();
+    // blocking-review: Confirm the excluded state identity before inspecting its project.
     if !matches!(exclusion.excludes_path(data), Ok(true)) {
         return Finding::new(
             id,

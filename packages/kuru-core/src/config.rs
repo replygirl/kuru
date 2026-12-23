@@ -4,6 +4,7 @@ use std::{
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -40,9 +41,9 @@ pub const MAX_HOOK_INVOCATIONS: usize = 1024;
 pub const MAX_HOOK_TOTAL_MS: u64 = 600_000;
 pub const MAX_HOOK_ANNOTATION_BYTES: usize = 1024 * 1024;
 
-const fn default_hook_timeout_ms() -> u64 {
-    5_000
-}
+// Detect a stalled request, command or response only when the user has not
+// selected an explicit total duration.
+const DEFAULT_HOOK_IDLE: Duration = Duration::from_secs(5);
 
 const fn default_hook_output_bytes() -> usize {
     64 * 1024
@@ -50,9 +51,6 @@ const fn default_hook_output_bytes() -> usize {
 
 const fn default_hook_invocations() -> usize {
     256
-}
-const fn default_hook_total_ms() -> u64 {
-    120_000
 }
 const fn default_hook_annotation_bytes() -> usize {
     256 * 1024
@@ -142,7 +140,9 @@ fn deserialize_matcher<'de, D: serde::Deserializer<'de>>(
 pub struct HookCommand {
     pub command: String,
     pub args: Vec<String>,
-    pub timeout_ms: u64,
+    /// Optional elapsed-time limit. Omission uses bounded I/O inactivity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
     pub max_output_bytes: usize,
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -156,10 +156,18 @@ impl Default for HookCommand {
         Self {
             command: String::new(),
             args: Vec::new(),
-            timeout_ms: default_hook_timeout_ms(),
+            timeout_ms: None,
             max_output_bytes: default_hook_output_bytes(),
             matcher: None,
         }
+    }
+}
+
+impl HookCommand {
+    /// Explicit command limit or, by default, the maximum silence interval.
+    pub fn timeout_or_idle(&self) -> Duration {
+        self.timeout_ms
+            .map_or(DEFAULT_HOOK_IDLE, Duration::from_millis)
     }
 }
 
@@ -197,7 +205,9 @@ impl HookEvent {
 #[serde(default, deny_unknown_fields)]
 pub struct LifecycleHooks {
     pub max_invocations: usize,
-    pub max_total_ms: u64,
+    /// Optional shared active-hook budget for one operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_total_ms: Option<u64>,
     pub max_annotation_bytes: usize,
     pub pre_turn: Vec<HookCommand>,
     pub post_turn: Vec<HookCommand>,
@@ -210,7 +220,7 @@ impl Default for LifecycleHooks {
     fn default() -> Self {
         Self {
             max_invocations: default_hook_invocations(),
-            max_total_ms: default_hook_total_ms(),
+            max_total_ms: None,
             max_annotation_bytes: default_hook_annotation_bytes(),
             pre_turn: Vec::new(),
             post_turn: Vec::new(),
@@ -252,7 +262,8 @@ impl LifecycleHooks {
             "hooks.max_invocations must be between 1 and {MAX_HOOK_INVOCATIONS}"
         );
         ensure!(
-            (1..=MAX_HOOK_TOTAL_MS).contains(&self.max_total_ms),
+            self.max_total_ms
+                .is_none_or(|ms| (1..=MAX_HOOK_TOTAL_MS).contains(&ms)),
             "hooks.max_total_ms must be between 1 and {MAX_HOOK_TOTAL_MS}"
         );
         ensure!(
@@ -304,7 +315,8 @@ impl LifecycleHooks {
                     "hook arguments must be at most 4096 bytes without NUL characters"
                 );
                 ensure!(
-                    (1..=MAX_HOOK_TIMEOUT_MS).contains(&hook.timeout_ms),
+                    hook.timeout_ms
+                        .is_none_or(|ms| (1..=MAX_HOOK_TIMEOUT_MS).contains(&ms)),
                     "hook timeout_ms must be between 1 and {MAX_HOOK_TIMEOUT_MS}"
                 );
                 ensure!(

@@ -382,20 +382,13 @@ async fn routed_pool(
     }
 }
 
-/// A migration command connection's budget: its acquisition and identity
-/// statement share one `QUERY_TIMEOUT`. Each migration statement keeps its
-/// own [`bounded_query`] budget, so a fixture pause between them is not
-/// charged to the connection.
-fn connection_deadline() -> tokio::time::Instant {
-    super::write_deadline()
-}
-
 async fn bounded_query<T>(
     query: impl std::future::Future<Output = std::result::Result<T, sqlx::Error>>,
 ) -> Result<T> {
     crate::pool::within(QUERY_TIMEOUT, query)
         .await
         .context("Dolt migration query deadline exceeded")?
+        .inspect(|_| crate::pool::advanced())
         .map_err(Into::into)
 }
 
@@ -868,7 +861,7 @@ async fn validate_supported_with(registry: Registry, pool: &MemoryPool) -> Resul
     let mut connection = acquire(pool).await?;
     let found = version_on(&mut connection).await?;
     validate_version_on(registry, &mut connection, found).await?;
-    connection.release().await;
+    crate::pool::within(QUERY_TIMEOUT, connection.release()).await?;
     Ok(found)
 }
 
@@ -884,7 +877,7 @@ async fn acquire(pool: &MemoryPool) -> Result<PooledSession> {
 async fn validate_version_with(registry: Registry, pool: &MemoryPool, expected: i32) -> Result<()> {
     let mut connection = acquire(pool).await?;
     validate_version_on(registry, &mut connection, expected).await?;
-    connection.release().await;
+    crate::pool::within(QUERY_TIMEOUT, connection.release()).await?;
     Ok(())
 }
 
@@ -1686,7 +1679,7 @@ async fn reserved_names_in(pool: &MemoryPool, prefix: &str) -> Result<Vec<String
 
 async fn close_routed_pool(pool: Option<MemoryPool>) -> Result<()> {
     if let Some(pool) = pool {
-        tokio::time::timeout(QUERY_TIMEOUT, pool.close())
+        pool.close_observed(QUERY_TIMEOUT)
             .await
             .context("migration fixture connection-pool close deadline exceeded")?;
     }
@@ -1694,7 +1687,7 @@ async fn close_routed_pool(pool: Option<MemoryPool>) -> Result<()> {
 }
 
 async fn close_branch_pool(pool: &MemoryPool) -> Result<()> {
-    tokio::time::timeout(QUERY_TIMEOUT, pool.close())
+    pool.close_observed(QUERY_TIMEOUT)
         .await
         .context("Dolt migration branch pool close deadline exceeded")
 }
@@ -2649,8 +2642,7 @@ async fn discover_current_attempt_in(
     hooks.describe(MigrationBoundary::BeforeBranch, &branch, None);
     let routed = routed_pool(main, hooks, MigrationBoundary::BeforeBranch).await?;
     let command_pool = routed.as_ref().unwrap_or(main);
-    let (mut connection, connection_id) =
-        super::owned_connection(command_pool, connection_deadline()).await?;
+    let (mut connection, connection_id) = super::owned_connection(command_pool).await?;
     let created = async {
         hooks.reach(MigrationBoundary::BeforeBranch).await?;
         bounded_query(
@@ -2781,7 +2773,7 @@ async fn build_attempt(
     };
     let routed = routed_pool(pool, hooks, MigrationBoundary::BeforeCommit).await?;
     let command_pool = routed.as_ref().unwrap_or(pool);
-    let (mut connection, id) = super::owned_connection(command_pool, connection_deadline()).await?;
+    let (mut connection, id) = super::owned_connection(command_pool).await?;
     let result = async {
         for statement in definition.sql {
             bounded_query(sqlx::query(*statement).execute(&mut connection)).await?;
@@ -3069,7 +3061,7 @@ async fn publish(
     hooks.describe(MigrationBoundary::BeforePublish, branch, Some(target));
     let routed = routed_pool(main, hooks, MigrationBoundary::BeforePublish).await?;
     let command_pool = routed.as_ref().unwrap_or(main);
-    let (mut connection, id) = super::owned_connection(command_pool, connection_deadline()).await?;
+    let (mut connection, id) = super::owned_connection(command_pool).await?;
     let result = async {
         hooks.reach(MigrationBoundary::BeforePublish).await?;
         bounded_query(
@@ -5559,8 +5551,7 @@ mod tests {
                 })
                 .await
                 .context("migrated safe-journal resume frame was not flushed")??;
-                // The owner commits the accepted resume within its write
-                // budget (`QUERY_TIMEOUT`, taken by `write_deadline`).
+                // Allow one statement interval for this fixture's resume.
                 tokio::time::timeout(QUERY_TIMEOUT, async {
                     loop {
                         let page = sibling

@@ -188,6 +188,23 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
 #[test]
 fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
     let validator = schema();
+    let published: Value = serde_json::from_str(SCHEMA).unwrap();
+    let hooks = &published["properties"]["hooks"]["default"];
+    assert_eq!(
+        *hooks,
+        serde_json::to_value(Config::default().hooks).unwrap()
+    );
+    for (section, field) in [("hooks", "max_total_ms"), ("hookCommand", "timeout_ms")] {
+        let property = &published["$defs"][section]["properties"][field];
+        assert_eq!(property["type"], "integer");
+        assert!(property.get("default").is_none());
+    }
+    let explicit =
+        "[hooks]\nmax_total_ms=120000\n[[hooks.pre_turn]]\ncommand='test'\ntimeout_ms=5000";
+    assert!(validator.is_valid(&json_from_toml(explicit)));
+    let hooks = parse_config(explicit).unwrap().hooks;
+    assert_eq!(hooks.max_total_ms, Some(120_000));
+    assert_eq!(hooks.pre_turn[0].timeout_ms, Some(5_000));
     for (text, accepted) in [
         (
             "[[hooks.pre_turn]]\ncommand='turn-policy'\nargs=['--strict']\ntimeout_ms=5000\nmax_output_bytes=65536\n[[hooks.post_tool]]\ncommand='tool-observer'",
@@ -197,11 +214,16 @@ fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
         ("[[hooks.pre_turn]]\ncommand=''", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\ntimeout_ms=0", false),
         (
+            "[[hooks.pre_turn]]\ncommand='policy'\ntimeout_ms=120001",
+            false,
+        ),
+        (
             "[[hooks.pre_turn]]\ncommand='policy'\nmax_output_bytes=262145",
             false,
         ),
         ("[hooks]\nmax_invocations=0", false),
         ("[hooks]\nmax_total_ms=600001", false),
+        ("[hooks]\nmax_total_ms=0", false),
         ("[hooks]\nmax_annotation_bytes=1048577", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\nunknown=true", false),
         (

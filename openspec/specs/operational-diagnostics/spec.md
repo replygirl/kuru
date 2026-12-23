@@ -77,3 +77,12 @@ The terminal SHALL show text or versioned JSON via `/metrics [json]`. Runtime co
 #### Scenario: Existing machine consumers
 - **WHEN** a command emits structured output with or without a requested report
 - **THEN** its stdout format, diagnostics behavior, structured errors and exit status stay intact, including when the report destination is closed.
+
+### Requirement: Isolated ring writer
+
+Diagnostic emitters SHALL hand off bounded redacted records without performing synchronous ring I/O on the turn executor. The writer SHALL keep order within the bounded ring, retain checked ownership through its final drain and expose failures at the existing cleanup boundary.
+
+#### Scenario: Shutdown while records are pending
+
+- **WHEN** the runtime has finished emitting observations and the writer still has pending records
+- **THEN** cleanup settles accepted records under the ring's storage limits and reports a write failure before releasing the writer lease

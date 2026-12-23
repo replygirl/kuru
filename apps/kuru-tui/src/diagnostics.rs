@@ -1,11 +1,11 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     ffi::OsString,
     fs::File,
     io::{Seek, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -22,7 +22,6 @@ use tracing_subscriber::{Layer, layer::Context as LayerContext, prelude::*, regi
 const FILE_COUNT: usize = 4;
 const FILE_BYTES: u64 = 64 * 1024;
 
-#[derive(Clone)]
 pub(crate) struct DiagnosticsGuard {
     ring: Arc<Ring>,
     directory: PathBuf,
@@ -35,6 +34,14 @@ impl DiagnosticsGuard {
 
     pub(crate) fn finish(self) -> Result<()> {
         self.ring.finish()
+    }
+}
+
+impl Drop for DiagnosticsGuard {
+    fn drop(&mut self) {
+        // A cancelled command can lose its guard while the process-wide
+        // subscriber still retains the ring. Finish is idempotent.
+        let _ = self.ring.finish();
     }
 }
 
@@ -100,98 +107,140 @@ pub(crate) fn purge(data: &std::path::Path, scope: &str) -> Result<()> {
 }
 
 struct Ring {
-    state: Mutex<State>,
-    failure: Mutex<Option<String>>,
+    queue: Arc<Queue>,
+    worker: Mutex<Option<std::thread::JoinHandle<Result<()>>>>,
 }
 
-struct State {
-    directory: Option<Directory>,
-    index: usize,
-    file: Option<File>,
+#[derive(Default)]
+struct Queue {
+    pending: Mutex<Pending>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct Pending {
+    records: VecDeque<Vec<u8>>,
     bytes: u64,
+    closed: bool,
+    invalid: bool,
+}
+
+impl Pending {
+    fn push(&mut self, mut record: Vec<u8>) {
+        record.push(b'\n');
+        self.bytes += record.len() as u64;
+        self.records.push_back(record);
+        // Any record older than a full ring of newer bytes would have
+        // rotated away. Never let a stalled disk create an unbounded backlog.
+        while self.bytes > FILE_COUNT as u64 * FILE_BYTES {
+            self.pop();
+        }
+    }
+
+    fn pop(&mut self) -> Option<Vec<u8>> {
+        let record = self.records.pop_front()?;
+        self.bytes -= record.len() as u64;
+        Some(record)
+    }
 }
 
 impl Ring {
     fn open(directory: Directory) -> Result<Self> {
         let index = startup_slot(&directory)?;
         let (file, bytes) = open_slot(&directory, index)?;
+        let queue = Arc::new(Queue::default());
+        let writer = queue.clone();
+        let worker = std::thread::Builder::new()
+            .name("kuru-diagnostics".into())
+            .spawn(move || {
+                let result = writer.drain(directory, index, file, bytes);
+                writer.close();
+                result
+            })
+            .context("start project diagnostic writer")?;
         Ok(Self {
-            state: Mutex::new(State {
-                directory: Some(directory),
-                index,
-                file: Some(file),
-                bytes,
-            }),
-            failure: Mutex::new(None),
+            queue,
+            worker: Mutex::new(Some(worker)),
         })
     }
 
     fn write(&self, value: Value) {
-        let result = (|| -> Result<()> {
-            let bytes = serde_json::to_vec(&value)?;
-            ensure!(
-                (bytes.len() as u64) < FILE_BYTES,
-                "diagnostic record exceeds fixed file budget"
-            );
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| anyhow::anyhow!("diagnostic writer lock poisoned"))?;
-            if state.directory.is_none() {
-                return Ok(());
-            }
-            if state.bytes.saturating_add(bytes.len() as u64 + 1) > FILE_BYTES {
-                let next = (state.index + 1) % FILE_COUNT;
-                state.index = next;
-                let directory = state.directory.as_ref().expect("checked above");
-                let (file, bytes) = open_slot(directory, state.index)?;
-                state.file = Some(file);
-                state.bytes = bytes;
-            }
-            let index = state.index;
-            let directory = state.directory.as_ref().expect("checked above");
-            let file = state
-                .file
-                .as_ref()
-                .context("project diagnostics are closed")?;
-            let name = OsString::from(format!("trace-{index}.jsonl"));
-            directory.verify(&name, file)?;
-            let file = state.file.as_mut().expect("checked above");
-            file.write_all(&bytes)?;
-            file.write_all(b"\n")?;
-            state.bytes = state.bytes.saturating_add(bytes.len() as u64 + 1);
-            Ok(())
-        })();
-        if let Err(error) = result {
-            if let Ok(mut state) = self.state.lock() {
-                state.file.take();
-                state.directory.take();
-            }
-            if let Ok(mut failure) = self.failure.lock() {
-                *failure = Some(format!("diagnostic write failed: {error}"));
+        let record = serde_json::to_vec(&value);
+        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.closed {
+            return;
+        }
+        match record {
+            Ok(bytes) if (bytes.len() as u64) < FILE_BYTES => pending.push(bytes),
+            _ => {
+                pending.invalid = true;
+                pending.closed = true;
             }
         }
+        self.queue.ready.notify_one();
     }
 
     fn finish(&self) -> Result<()> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("diagnostic writer lock poisoned"))?;
-        let file = state.file.take();
-        state.directory.take();
-        if let Some(mut file) = file {
-            file.flush().context("flush project diagnostics")?;
-        }
-        if let Some(error) = self
-            .failure
-            .lock()
-            .map_err(|_| anyhow::anyhow!("diagnostic failure lock poisoned"))?
-            .take()
-        {
-            anyhow::bail!("{error}");
+        self.queue.close();
+        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(worker) = worker.take() {
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("project diagnostic writer stopped"))??;
         }
         Ok(())
+    }
+}
+
+impl Drop for Ring {
+    fn drop(&mut self) {
+        // Also settle a writer if subscriber installation failed.
+        let _ = self.finish();
+    }
+}
+
+impl Queue {
+    fn close(&self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .closed = true;
+        self.ready.notify_one();
+    }
+
+    fn drain(
+        &self,
+        directory: Directory,
+        mut index: usize,
+        mut file: File,
+        mut bytes: u64,
+    ) -> Result<()> {
+        loop {
+            let mut pending = self
+                .ready
+                .wait_while(
+                    self.pending.lock().unwrap_or_else(|e| e.into_inner()),
+                    |pending| pending.records.is_empty() && !pending.closed,
+                )
+                .map_err(|_| anyhow::anyhow!("diagnostic queue unavailable"))?;
+            let Some(record) = pending.pop() else {
+                let invalid = pending.invalid;
+                drop(pending);
+                file.flush().context("flush project diagnostics")?;
+                ensure!(!invalid, "invalid or oversized project diagnostic record");
+                return Ok(());
+            };
+            drop(pending);
+            if bytes + record.len() as u64 > FILE_BYTES {
+                index = (index + 1) % FILE_COUNT;
+                (file, bytes) = open_slot(&directory, index)?;
+            }
+            let name = OsString::from(format!("trace-{index}.jsonl"));
+            directory.verify(&name, &file)?;
+            file.write_all(&record)
+                .context("write project diagnostics")?;
+            bytes += record.len() as u64;
+        }
     }
 }
 
@@ -494,22 +543,65 @@ mod tests {
     }
 
     #[test]
+    fn stalled_writer_retains_at_most_one_ring_of_newest_records() {
+        let mut pending = Pending::default();
+        for record in 0..(FILE_COUNT + 3) {
+            pending.push(vec![record as u8; FILE_BYTES as usize - 1]);
+        }
+        assert_eq!(pending.bytes, FILE_COUNT as u64 * FILE_BYTES);
+        assert_eq!(pending.records.len(), FILE_COUNT);
+        assert_eq!(pending.pop().unwrap()[0], 3);
+    }
+
+    #[test]
+    fn oversized_diagnostic_is_reported_at_the_final_drain() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = Directory::ensure_private(&temporary.path().join("diagnostics")).unwrap();
+        let ring = Ring::open(directory).unwrap();
+        ring.write(json!({"detail":"x".repeat(FILE_BYTES as usize)}));
+        assert!(ring.finish().unwrap_err().to_string().contains("oversized"));
+    }
+
+    #[test]
+    fn losing_the_command_guard_drains_even_with_a_retained_subscriber() {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = Directory::ensure_private(&temporary.path().join("diagnostics")).unwrap();
+        let root = directory.path().to_owned();
+        let ring = Arc::new(Ring::open(directory).unwrap());
+        let guard = DiagnosticsGuard {
+            ring: ring.clone(),
+            directory: root.clone(),
+        };
+        ring.write(json!({"status":"accepted"}));
+        drop(guard);
+        ring.write(json!({"status":"late"}));
+        assert_eq!(
+            std::fs::read_to_string(root.join("trace-0.jsonl")).unwrap(),
+            "{\"status\":\"accepted\"}\n"
+        );
+    }
+
+    #[test]
     fn ring_rotates_and_finish_disarms_retained_callbacks() {
         let temporary = tempfile::tempdir().unwrap();
         let directory = Directory::ensure_private(&temporary.path().join("diagnostics")).unwrap();
         let root = directory.path().to_path_buf();
         let ring = Ring::open(directory).unwrap();
         for index in 0..(FILE_COUNT + 2) {
-            ring.write(json!({"kind":"event","target":"kuru.runtime","name":"turn","status":"ok","detail": "x".repeat(FILE_BYTES as usize / 2)}));
-            let path = root.join(format!("trace-{}.jsonl", index % FILE_COUNT));
-            assert!(path.exists());
+            ring.write(json!({"kind":"event","target":"kuru.runtime","name":"turn","status":"ok","index": index,"detail": "x".repeat(FILE_BYTES as usize / 2)}));
         }
+        ring.finish().unwrap();
         let before = (0..FILE_COUNT)
             .map(|index| {
-                std::fs::read(root.join(format!("trace-{index}.jsonl"))).unwrap_or_default()
+                let bytes = std::fs::read(root.join(format!("trace-{index}.jsonl"))).unwrap();
+                let record = serde_json::from_slice::<Value>(&bytes).unwrap();
+                assert_eq!(
+                    record["index"],
+                    if index < 2 { FILE_COUNT + index } else { index }
+                );
+                bytes
             })
             .collect::<Vec<_>>();
-        ring.finish().unwrap();
         ring.write(json!({"kind":"event","target":"kuru.runtime","name":"late"}));
         for (index, before) in before.iter().enumerate() {
             let path = root.join(format!("trace-{index}.jsonl"));
@@ -544,18 +636,19 @@ mod tests {
         let directory = Directory::ensure_private(&temporary.path().join("diagnostics")).unwrap();
         let root = directory.path().to_path_buf();
         let ring = Ring::open(directory).unwrap();
-        for index in 0..(FILE_COUNT + 2) {
+        for _ in 0..(FILE_COUNT + 2) {
             ring.write(json!({"kind":"event","target":"kuru.runtime","status":"ok","detail": "x".repeat(FILE_BYTES as usize / 2)}));
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            assert!(
-                root.join(format!("trace-{}", index % FILE_COUNT))
-                    .with_extension("jsonl")
-                    .exists()
-            );
         }
+        ring.finish().unwrap();
+        // Pin the oldest slot without depending on filesystem clock resolution.
+        File::options()
+            .write(true)
+            .open(root.join("trace-2.jsonl"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567_890))
+            .unwrap();
         let newest_zero = std::fs::read(root.join("trace-0.jsonl")).unwrap();
         let newest_one = std::fs::read(root.join("trace-1.jsonl")).unwrap();
-        ring.finish().unwrap();
 
         let reopened = Ring::open(Directory::ensure_private(&root).unwrap()).unwrap();
         reopened.write(json!({"kind":"event","target":"kuru.runtime","status":"ok"}));

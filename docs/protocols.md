@@ -33,6 +33,15 @@ callback; `kuru login --no-browser` leaves opening the URL to you, and
 `kuru login --device` uses device authorization. `kuru auth` prints redacted
 local status as JSON. `kuru logout` requests revocation and signs out locally.
 
+The local listener waits up to ten minutes for a matching browser authorization.
+Five seconds of silence ends one callback read or write. Device polling starts
+only before the issuer's expiry, using ten minutes when no expiry was supplied.
+An admitted exchange can finish after either authorization wait. Native auth
+allows ten seconds to establish a connection and sixty seconds without response
+headers or further body data, with a separate response byte limit. Refresh
+permission limits starting each POST. The owner settles a sent rotation even
+after that permission expires or its caller leaves.
+
 The private auth store is `auth/openai` beneath Kuru's data directory, outside
 the project tool root. Only Kuru's store participates in login and refresh;
 another application's tokens are never imported. Session revisions prevent a
@@ -138,21 +147,27 @@ call reaching the runtime carries a name, a call ID and complete arguments: one
 whose name or call ID was never announced, or whose arguments never settled as
 valid JSON, fails the turn instead of dispatching.
 
-Responses completions have a 600-second total operation budget while model
-catalog requests remain bounded to 60 seconds. Within that budget a completion
-may stay silent for at most 300 seconds: the stream fails when no wire chunk
-arrives for that long, and the runtime fails the turn or context compaction
-model call when no provider event reaches it for that long. A completion that
-keeps streaming may therefore run until the 600-second budget ends it. The
-silence budget is a product choice, not a server guarantee: the Responses
-streaming reference documents no keepalive or bound between events, and
-reasoning can precede the next event by minutes, so Kuru adopts the 300-second
-default SSE idle timeout documented for OpenAI's own Responses client. SSE
-keeps at most 2 MiB of its retained response; deltas and framing also have
-finite wire and parser limits. A truncated, oversized, or failed stream is an
-error and is not replayed after partial output. A successful terminal settles
-the request without waiting for EOF; conflicting terminal frames already
-buffered are rejected.
+Kuru sets no total time limit on a progressing model stream, catalog read,
+subscription canary or inbound A2A turn. Each Responses send waits up to
+600 seconds for headers. Catalog sends allow 60 seconds for headers and
+60 seconds between nonempty body chunks. Both routes keep size limits.
+
+The Responses reader fails after 300 seconds without a wire chunk. The runtime
+also fails a turn or context compaction model call after 300 seconds without a
+provider event, excluding time it spends handling the event, such as recording
+usage. Before stream acceptance, response headers and nonempty diagnostic
+fragments show progress. An explicit scheduled retry moves the start of
+the next silence window to its wake time. During streaming, each forwarded
+event restarts the window. Kuru follows the default SSE idle
+timeout documented for OpenAI's own Responses client. The streaming protocol
+provides no guarantee about the interval between events.
+
+The existing call, token and cost budgets still apply. SSE keeps at most 2 MiB
+of its retained response. Deltas and framing also have finite wire and parser
+limits. A truncated, oversized, or failed stream is an error and is never
+replayed after partial output. A successful terminal settles the request
+without waiting for EOF. Conflicting terminal frames already buffered are
+rejected.
 
 The live preview is separate from semantic events, the turn journal and saved
 conversation. Only the selected speaking request exposes text and visible
@@ -160,18 +175,18 @@ summaries, including when a relationship is the speaker. Private deliberation,
 consultations, dreams, tool fragments and raw or encrypted reasoning do not
 appear there. Visible summaries are transient and are not newly saved for replay.
 
-Within that same deadline, Kuru may retry an explicitly rejected provider
+Kuru may retry an explicitly rejected provider
 response only for HTTP 429, 500, or 503, with at most three provider sends and
 two delays. One operation makes at most four application HTTP sends in total,
 including at most one subscription credential rotation. Fallback delays use
 equal jitter in the ranges 250–500 milliseconds and then 500–1000 milliseconds. One
-`Retry-After` delta-seconds or canonical IMF-fixdate value may raise the delay,
-but never past 30 seconds for one delay, 60 seconds in aggregate, or the
-operation deadline. A valid value that does not fit those bounds prevents a
-retry instead of being clamped. API quota and billing responses remain terminal.
+`Retry-After` delta-seconds or canonical IMF-fixdate value can raise that
+delay. Kuru honors the minimum and remains cancellable. If the clock cannot
+represent the retry and following silence window, Kuru stops. API quota and
+billing responses remain terminal.
 
-For provider failures, Kuru reads at most 8 KiB of a failed HTTP body for up to
-two seconds, within the existing catalog or completion budget. Known API
+For provider failures, Kuru reads at most 8 KiB of a failed HTTP body and
+stops after two seconds without new bytes. Known API
 statuses and supported provider codes can produce a fixed diagnostic such as a
 model-access, quota, rate-limit, or service failure; unknown response details
 fall back to a fixed status or stream failure. After a response or stream is
@@ -210,7 +225,7 @@ conversation is not evidence of live OpenAI authentication or inference.
 | `file_write` | `path`, `content` | Requires an effective allow decision or approval |
 | `file_edit` | `path`, `hunks` (`before`, `old`, `after`, `replacement`) | Uses the exact-file `file_write` permission; every hunk must match uniquely |
 | `file_delete` | `path` | Requires an effective allow decision or approval |
-| `shell` | `command` | Requires an effective allow decision or approval |
+| `shell` | `command`, optional `timeout_ms` | Requires an effective allow decision or approval |
 
 Paths are relative to the opened project capability. Absolute paths, parent
 traversal and symlinks are rejected; capability-relative filesystem operations
@@ -219,29 +234,35 @@ provide containment beyond string-prefix checks. Sensitive directories such as
 files are protected. Instruction files may be read but are protected from
 mutation. Built-in UTF-8 file reads and shell streams retain a marked 2 MiB
 head-and-tail excerpt after credential projection; shell stdout and stderr keep
-independent budgets. MCP protocol records remain hard-bounded at 2 MiB. Shell
-execution defaults to a 30-second timeout; an optional `timeout_ms` argument
-accepts 1–120000 milliseconds. On Unix,
+independent budgets. MCP protocol records remain hard-bounded at 2 MiB.
+
+By default the shell stops after 30 seconds without progress from acceptance.
+Each stream can renew that interval with its first 2 MiB of bytes and once
+at EOF. Root exit and shrinking Windows Job membership also count. Further
+output still drains into the bounded excerpt. Set `timeout_ms` (1–120,000)
+for a total time limit from acceptance, including startup.
+
+On Unix,
 a registered owner retains the standard root, its fresh process group,
 both pipes, and the checked workspace capability through cleanup. It signals the
 remaining original group before reaping that root. While the root remains
 unreaped, cleanup can inspect original-group membership and repeat a signal
-after a fresh ownership check under the same cleanup deadline. After root
+after a fresh ownership check. After root
 reap, observation is read-only. It then confirms group absence
 before reporting normal completion. A timeout, cancellation, pipe/output
-failure, or shutdown keeps its primary error; if bounded confirmation remains
-unavailable, Kuru reports that state while the owner remains retained for later
-observation. Selected execution/startup timeouts may be followed by one
-five-second cleanup-confirmation allowance; a delayed startup caller returns at
-that deadline plus the allowance, and host shutdown shares one five-second
-window across registered shells. This does not control processes that leave the
-original group. Unix built-in shell ownership is process-wide bounded: at most
+failure, or shutdown keeps its primary error. Kuru follows each owner's cleanup
+through root exit, shrinking membership and confirmed absence. A stalled handoff
+or cleanup stage reports uncertainty after five seconds without progress.
+The independent owner remains responsible for cleanup. A delayed worker
+checks for cancellation again before launch. Processes that leave the
+original group are outside this control. At most
 16 shell workers or unconfirmed retained process groups are admitted at once,
 and capacity exhaustion is rejected immediately. An unconfirmed owner keeps its
 slot until cleanup confirms root reap and process-group absence; retained
 observations back off from 100 milliseconds to a one-second maximum without
 abandoning ownership or using stale-PID signaling.
-Windows retains its existing Job-based cleanup.
+Windows requires the retained Job to become empty and outstanding pipe I/O
+to finish cancellation.
 
 Confirmed hook completion releases its execution-budget lease and worker
 registration before returning. Confirmed shell completion also releases its
@@ -334,6 +355,52 @@ initializes the shipped `Microsoft.PowerShell.Management` and
 `Microsoft.PowerShell.Utility` modules from `$PSHOME`; ordinary module
 autoloading remains available. Configured stdio MCP servers keep their own
 inherited environment and explicit configuration overrides.
+
+### Result sizing and private recovery
+
+Producer bounds apply before the part's result allowance. Plain file reads and
+each shell stream keep independent 2 MiB redacted excerpts. Web fetch accepts
+up to 2 MiB and captures up to 64 KiB of redacted UTF-8, preserving both ends.
+The 10,000-entry listing, search and file page bounds above still apply.
+Exceeding the 2 MiB MCP record or A2A response limit fails the call. A direct
+`kuru tool` invocation uses the producer result.
+
+The runtime gives every built-in, cognitive, peer, skill and MCP result or
+error up to 8,192 UTF-8 bytes in its JSON-escaped output string, excluding the
+outer quotes. Direct consultation replies stay inside `peer_send`. Before
+dispatching a batch, Kuru estimates the mandatory continuation using empty
+results for every proposed ID. It subtracts the mandatory input and output
+reserve from the model window. When the actor can compact its history, Kuru
+also reserves the configured compaction output allowance for growth of the
+required summary. It divides the remainder among all calls,
+using two bytes per remaining token for byte-estimated requests and one for
+tokenizer estimates. The minimum allowance of 256 bytes fits essential
+metadata. Normal preflight still rejects an impossible mandatory request.
+
+Plain text cuts use `[truncated]` and a count of omitted projected bytes.
+Structured cuts keep valid JSON, status, exit and cursor fields, and add
+`omitted_bytes`. Short listings place filenames under `entries`. MCP
+application errors carry `isError: true` and the server's projected `content`.
+Paged `file_read` keeps only complete lines and computes `next_offset` and
+`omitted_lines` from delivery. If even the first line cannot fit, byte
+recovery is available and the line cursor stays put.
+
+The actor-only `tool_result_read` takes a `result_id` from a cut, an optional
+one-based UTF-8 byte `offset` (default 1) and optional `limit` (1–8,192,
+default 8,192). It returns `text`, `offset`, `total_bytes`, `next_offset` (null
+at EOF) and trailing `omitted_bytes`. Follow that cursor to avoid splitting a
+character or redaction marker. The source is the producer's projected text
+or serialized JSON, or the selected file text for an oversized line.
+Recovery never dispatches the source tool or restores pre-redaction bytes.
+
+Kuru keeps at most 256 captures and 32 MiB of projected payload in memory.
+Oldest-first eviction, session selection and shutdown can make a reference
+unavailable. Lookup also checks the exact private actor namespace and session.
+The current continuation alone receives a recovered page's text. Private
+history and post hooks receive metadata for that read and the ordinary bounded
+receipt for other calls. The complete hook request must fit 256 KiB. Later
+requests use the usual context window, history and compaction rules. The
+public transcript never includes these receipts or retained captures.
 
 ## Lifecycle hook protocol
 
@@ -527,9 +594,13 @@ project session. Repeating the same ID and exact request returns the stored answ
 without another model or tool call. Reusing it with changed text or target fails,
 and an interrupted request that may have dispatched external work must use a new
 ID. The same ID remains independent in another session. IDs contain 1–256 bytes.
-Ingress allows a turn up to 10 minutes. On timeout it signals cancellation and
-allows up to 35 more seconds for accepted memory work and the answer race to
-settle; that allowance does not prove cleanup of an owned subprocess.
+
+An accepted turn runs until it finishes, fails or is cancelled. Disconnecting
+while queued withdraws just that request. Disconnecting during a turn cancels
+it, and stopping the service cancels pending requests. Kuru keeps the harness
+until the active turn settles, including cleanup and any answer committed
+before cancellation. Cancellation cannot undo an external action that may
+already have begun.
 
 Internal actors use typed peer envelopes and Tokio mailboxes. They do not issue
 loopback HTTP calls to each other. A2A at the external boundary preserves peer

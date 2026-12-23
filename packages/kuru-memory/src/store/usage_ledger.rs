@@ -379,12 +379,7 @@ impl UsageLedger {
     async fn change(&self, change: Change) -> Result<()> {
         self.store.writable()?;
         let guard = self.store.shared.write.clone().lock_owned().await;
-        // One write budget, taken once this write holds the write lock and
-        // before its first pool acquisition, bounds the reconciliation read
-        // before its pending record, its acquisition, the write and its
-        // session's return.
-        let deadline = write_deadline();
-        crate::pool::within_until(deadline, self.store.resolve_uncertain())
+        crate::pool::within(QUERY_TIMEOUT, self.store.resolve_uncertain())
             .await
             .context("usage ledger write deadline exceeded")??;
         // Read only after reconciliation, which may have re-derived it.
@@ -397,17 +392,17 @@ impl UsageLedger {
             .clone()
             .ok_or(UsageLedgerStateChanged)?;
         let store = self.store.clone();
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
             let operation = Uuid::new_v4().to_string();
-            let (mut connection, id) = write_session(&store.pool, deadline).await?;
+            let (mut connection, id) = write_session(&store.pool).await?;
             *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
                 receipt: Receipt::UsageOperation(operation.clone()),
             });
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 apply_change(&mut connection, &operation, &validated, change),
             )
             .await;
@@ -416,7 +411,7 @@ impl UsageLedger {
                 // session is clean and the outcome receipted.
                 Ok(Ok(None)) => {
                     *store.shared.uncertain.lock().expect("uncertain lock") = None;
-                    connection.settle_receipted(deadline).await;
+                    connection.settle_receipted(QUERY_TIMEOUT).await;
                     Ok(())
                 }
                 // Committed: the session is clean and the outcome receipted.
@@ -428,7 +423,7 @@ impl UsageLedger {
                         .usage_validated
                         .lock()
                         .expect("usage validated lock") = Some(produced);
-                    connection.settle_receipted(deadline).await;
+                    connection.settle_receipted(QUERY_TIMEOUT).await;
                     Ok(())
                 }
                 Ok(Err(error)) if error.is::<UsageLedgerStateChanged>() => {
@@ -699,8 +694,7 @@ async fn record_validation(
     pool: &Arc<MemoryPool>,
     check: &BoundCheck,
 ) -> Result<()> {
-    let deadline = write_deadline();
-    let (mut connection, id) = owned_connection(pool, deadline).await?;
+    let (mut connection, id) = owned_connection(pool).await?;
     *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
         pool: pool.clone(),
         connection: id,
@@ -709,12 +703,13 @@ async fn record_validation(
             state_hash: check.state_hash.clone(),
         },
     });
-    let result = crate::pool::within_until(deadline, async {
+    let result = crate::pool::within(QUERY_TIMEOUT, async {
         let mut transaction = connection.begin().await?;
+        crate::pool::advanced();
         let head: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
-            .fetch_one(&mut *transaction)
+            .fetch_one(Observed(&mut transaction))
             .await?;
-        let current = state_hash(&mut *transaction).await?;
+        let current = state_hash(Observed(&mut transaction)).await?;
         if head != check.head || current != check.state_hash {
             transaction.rollback().await?;
             return Ok(false);
@@ -722,7 +717,7 @@ async fn record_validation(
         sqlx::query("CALL DOLT_COMMIT('--allow-empty', '--message', ?, '--author', ?)")
             .bind(record_message(&check.state_hash))
             .bind(AUTHOR)
-            .fetch_all(&mut *transaction)
+            .fetch_all(Observed(&mut transaction))
             .await?;
         transaction.commit().await?;
         Ok::<_, anyhow::Error>(true)
@@ -964,7 +959,8 @@ async fn apply_change(
     change: Change,
 ) -> Result<Option<String>> {
     let mut transaction = connection.begin().await?;
-    let current = state_hash(&mut *transaction).await?;
+    crate::pool::advanced();
+    let current = state_hash(Observed(&mut transaction)).await?;
     if current != validated {
         transaction.rollback().await?;
         return Err(UsageLedgerStateChanged.into());
@@ -1110,7 +1106,7 @@ async fn apply_change(
         return Ok(None);
     }
     let version: i32 = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
-        .fetch_one(&mut *transaction)
+        .fetch_one(Observed(&mut transaction))
         .await?;
     ensure!(
         version == migrations::USAGE_CURRENT_VERSION,
@@ -1119,15 +1115,15 @@ async fn apply_change(
     sqlx::query("INSERT INTO operations (id, label) VALUES (?, ?)")
         .bind(operation)
         .bind("usage ledger v1")
-        .execute(&mut *transaction)
+        .execute(Observed(&mut transaction))
         .await?;
     // The content this write produced, including its own uncommitted puts;
     // `state` is independent of the `operations` receipt.
-    let produced = state_hash(&mut *transaction).await?;
+    let produced = state_hash(Observed(&mut transaction)).await?;
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
         .bind(write_message(operation, &produced))
         .bind(AUTHOR)
-        .fetch_all(&mut *transaction)
+        .fetch_all(Observed(&mut transaction))
         .await?;
     transaction.commit().await?;
     Ok(Some(produced))
@@ -1173,7 +1169,7 @@ async fn read_state_tx(
     Ok(
         sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
             .bind(key.as_bytes())
-            .fetch_optional(&mut **transaction)
+            .fetch_optional(Observed(transaction))
             .await?,
     )
 }
@@ -1194,7 +1190,7 @@ async fn put_state_tx<T: Serialize>(
     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
         .bind(key.as_bytes())
         .bind(encoded)
-        .execute(&mut **transaction)
+        .execute(Observed(transaction))
         .await?;
     Ok(())
 }
@@ -1265,7 +1261,7 @@ async fn session_has_records_tx(
     Ok(sqlx::query(sql)
         .bind(low)
         .bind(high)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(Observed(transaction))
         .await?
         .is_some())
 }
@@ -2104,7 +2100,7 @@ mod tests {
         let start = start("resumed", "invocation-1");
         let operation = Uuid::new_v4().to_string();
         let before = validated(&store).context("open validated nothing")?;
-        let (mut connection, id) = owned_connection(&ledger.store.pool, write_deadline()).await?;
+        let (mut connection, id) = owned_connection(&ledger.store.pool).await?;
         let produced = apply_change(
             &mut connection,
             &operation,
@@ -2139,7 +2135,7 @@ mod tests {
         let ledger = store.usage_ledger()?;
         let before = validated(&store).context("open validated nothing")?;
         let operation = Uuid::new_v4().to_string();
-        let (mut connection, id) = owned_connection(&ledger.store.pool, write_deadline()).await?;
+        let (mut connection, id) = owned_connection(&ledger.store.pool).await?;
         {
             let mut transaction = connection.begin().await?;
             put_state_tx(
@@ -3594,7 +3590,7 @@ mod tests {
         // A value the scan would refuse (a marker under another session's
         // key) is refused inside the write transaction, before its INSERT.
         let head = revision(pool.as_ref()).await?;
-        let (mut connection, _) = owned_connection(&pool, write_deadline()).await?;
+        let (mut connection, _) = owned_connection(&pool).await?;
         let mut transaction = connection.begin().await?;
         let refused = put_state_tx(
             &mut transaction,
@@ -4173,7 +4169,7 @@ mod tests {
             state_hash: live.clone(),
         };
         let finished = || async {
-            let (_, id) = owned_connection(&pool, write_deadline()).await?;
+            let (_, id) = owned_connection(&pool).await?;
             Ok::<_, anyhow::Error>(id)
         };
 

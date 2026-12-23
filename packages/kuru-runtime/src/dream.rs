@@ -21,6 +21,7 @@ use crate::{
         validate_topology_with_profile,
     },
     metrics::{Operation, Outcome},
+    tool_results::Receipt,
     topology_state::{self, MembershipRecord},
 };
 
@@ -47,6 +48,13 @@ pub struct DreamReport {
     pub summaries: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DreamTrigger {
+    Explicit,
+    DuringTurn,
+    Exit,
+}
+
 impl Harness {
     pub async fn dream(&mut self) -> Result<DreamReport> {
         let cancellation = CancellationToken::new();
@@ -58,25 +66,42 @@ impl Harness {
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<DreamReport> {
-        let measurement = self.metrics.start(Operation::Dream);
-        measurement.settle(self.dream_controlled_inner(cancellation, true).await)
+        self.dream_controlled_inner(cancellation, DreamTrigger::Explicit)
+            .await
     }
 
     pub(crate) async fn dream_controlled_during_turn(
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<DreamReport> {
-        let measurement = self.metrics.start(Operation::Dream);
-        measurement.settle(self.dream_controlled_inner(cancellation, false).await)
+        self.dream_controlled_inner(cancellation, DreamTrigger::DuringTurn)
+            .await
+    }
+
+    pub(crate) async fn dream_at_exit(
+        &mut self,
+        cancellation: &CancellationToken,
+    ) -> Result<DreamReport> {
+        self.dream_controlled_inner(cancellation, DreamTrigger::Exit)
+            .await
     }
 
     async fn dream_controlled_inner(
         &mut self,
         cancellation: &CancellationToken,
-        reset_context: bool,
+        trigger: DreamTrigger,
+    ) -> Result<DreamReport> {
+        let measurement = self.metrics.start(Operation::Dream);
+        measurement.settle(self.run_dream(cancellation, trigger).await)
+    }
+
+    async fn run_dream(
+        &mut self,
+        cancellation: &CancellationToken,
+        trigger: DreamTrigger,
     ) -> Result<DreamReport> {
         let _driver_work = self.driver_work(cancellation)?;
-        if reset_context {
+        if trigger != DreamTrigger::DuringTurn {
             self.reset_context_snapshot();
         }
         #[cfg(test)]
@@ -121,6 +146,9 @@ impl Harness {
                 match reply {
                     Err(error) if error.is::<crate::actor::MemoryFailure>() || error.is::<crate::actor::AccountingFailure>() => return Err(error),
                     Err(error) if turn_was_cancelled(&error) => return Err(error),
+                    // An exit worker has no interactive recipient for a partial
+                    // report. Preserve the failure and resolve the candidate.
+                    Err(error) if trigger == DreamTrigger::Exit => return Err(error),
                     Err(error) => report.rejected.push(format!("{id}: {error:#}")),
                     Ok((reply, invocation_id)) => {
                         let summary = reply.text_projection();
@@ -210,20 +238,21 @@ impl Harness {
                                     (error, false)
                                 }
                             };
-                            cancellation.check()?;
-                            memory
-                                .append(
-                                    &self.checked_namespace(&id)?,
-                                    "tool",
-                                    &json!({"call_id":call.id,"output":outcome}).to_string(),
-                                )
-                                .await?;
-                            cancellation.check()?;
                             let settled: Result<String> = if succeeded {
                                 Ok(outcome)
                             } else {
                                 Err(anyhow::anyhow!(outcome))
                             };
+                            let receipt = Receipt::without_recovery(&call, &settled);
+                            cancellation.check()?;
+                            memory
+                                .append(
+                                    &self.checked_namespace(&id)?,
+                                    "tool",
+                                    &json!({"call_id":call.id,"output":receipt.output}).to_string(),
+                                )
+                                .await?;
+                            cancellation.check()?;
                             let post = cancellation.wait(async {
                                 Ok(run_post_tool_hooks(
                                     hook_host.clone(),
@@ -232,7 +261,7 @@ impl Harness {
                                     invocation_id.clone(),
                                     None,
                                     call.clone(),
-                                    &settled,
+                                    &receipt,
                                 ).await)
                             }).await?;
                             self.finish_post_tool_hooks(

@@ -1,6 +1,6 @@
 //! Built-in Windows shell work retains its native owner beyond caller drop.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use kuru_platform::{fs::Directory, windows::process::NativeChild};
 use std::{
     collections::BTreeMap,
@@ -9,12 +9,13 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
 };
 use tokio::sync::{Notify, oneshot};
 
 use crate::{
     InvocationHold,
+    command_time::{CommandTime, Limit},
+    native_cleanup::{self, CLEANUP_IDLE, POLL},
     shell_diagnostic::{ShellCapture, ShellFailureCategory, failure_with_cleanup},
 };
 
@@ -32,10 +33,25 @@ struct State {
     owners: BTreeMap<u64, Arc<Control>>,
 }
 pub(crate) struct Control {
+    pub(crate) clock: CommandTime,
     cancelled: AtomicBool,
     changed: Notify,
 }
 impl Control {
+    pub(crate) fn check_launch(&self) -> Result<()> {
+        let category = if self.cancelled.load(Ordering::Acquire) {
+            ShellFailureCategory::Cancelled
+        } else if self.clock.expired() {
+            ShellFailureCategory::TimedOut
+        } else {
+            return Ok(());
+        };
+        Err(crate::shell_diagnostic::failure(
+            category,
+            &ShellCapture::new(),
+        ))
+    }
+
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
         self.changed.notify_waiters();
@@ -103,12 +119,13 @@ impl ShellRegistry {
         root: Arc<Directory>,
         path: PathBuf,
         command: String,
-        duration: Duration,
+        limit: Limit,
         progress: Option<crate::ShellProgress>,
         hold: Option<InvocationHold>,
     ) -> Result<String> {
         ensure!(!command.trim().is_empty(), "shell command is empty");
         let control = Arc::new(Control {
+            clock: limit.start(None),
             cancelled: AtomicBool::new(false),
             changed: Notify::new(),
         });
@@ -150,7 +167,6 @@ impl ShellRegistry {
                         &root,
                         &path,
                         &command,
-                        duration,
                         progress.as_ref(),
                         &control,
                         &mut owner,
@@ -207,12 +223,12 @@ impl ShellRegistry {
                 if let Some(mut owner) = owner {
                     runtime.block_on(async {
                         while !matches!(owner.try_wait(), Ok(Some(_))) {
-                            if crate::process::stop(&mut owner).await.is_ok() {
+                            if native_cleanup::terminate(&mut owner).await.is_ok() {
                                 break;
                             }
                             // Reuse the native wait's poll interval solely for
                             // retrying retained cleanup; it grants no admission.
-                            tokio::time::sleep(Duration::from_millis(10)).await;
+                            tokio::time::sleep(POLL).await;
                         }
                     });
                 }
@@ -220,11 +236,17 @@ impl ShellRegistry {
                 drop(worker);
             })
             .context("cannot start retained Windows shell owner")?;
-        let result = result
-            .await
-            .context("Windows shell owner ended without a result");
+        let result = tokio::select! {
+            biased;
+            result = result => result.context("Windows shell owner ended without a result")?,
+            true = caller.0.clock.handoff_stalled(CLEANUP_IDLE) => Err(failure_with_cleanup(
+                ShellFailureCategory::CleanupUnconfirmed,
+                true,
+                &ShellCapture::new(),
+            )),
+        };
         drop(caller);
-        result?
+        result
     }
 
     pub(crate) async fn shutdown(&self) -> Result<()> {
@@ -239,30 +261,25 @@ impl ShellRegistry {
                 owner.cancel();
             }
         }
-        // Existing native stop plus parallel pipe close allowances. A refusal
-        // leaves the workers/barriers retained; it does not claim quiescence.
-        if tokio::time::timeout(crate::process::CLEANUP.saturating_mul(2), async {
-            loop {
-                let changed = self.inner.changed.notified();
-                if self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .owners
-                    .is_empty()
-                {
-                    return;
-                }
-                changed.await;
-            }
-        })
-        .await
-        .is_err()
-        {
-            bail!("Windows shell cleanup remains unconfirmed; ownership is retained");
+        let handoff = tokio::time::Instant::now() + CLEANUP_IDLE;
+        loop {
+            let changed = self.inner.changed.notified();
+            let until = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .owners
+                .values()
+                .map(|control| control.clock.shutdown_until(handoff))
+                .min();
+            let Some(until) = until else { return Ok(()) };
+            ensure!(
+                tokio::time::Instant::now() < until,
+                "Windows shell cleanup remains unconfirmed; ownership is retained"
+            );
+            let _ = tokio::time::timeout_at(until, changed).await;
         }
-        Ok(())
     }
 }
 
@@ -302,7 +319,7 @@ mod tests {
                             directory,
                             path,
                             "[Console]::Write('complete')".into(),
-                            crate::IO_TIMEOUT,
+                            Limit::Total(crate::IO_TIMEOUT),
                             None,
                             Some(hold),
                         )
@@ -321,7 +338,7 @@ mod tests {
                     );
                     Ok(())
                 },
-                crate::IO_TIMEOUT + crate::process::CLEANUP * 2,
+                crate::IO_TIMEOUT + CLEANUP_IDLE * 2,
             )
             .await
             .unwrap();

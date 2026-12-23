@@ -38,9 +38,8 @@ mod turn_budget;
 /// Bound for one `kuru run` against the fake provider, and for the waits that
 /// enclose one: the staged memory startup budget (`startup_timeout` at the
 /// default `startup_timeout_secs`, which `configuration_with` writes), then
-/// the runtime's whole-turn budget (`TURN_BUDGET`: `kuru run` calls
-/// `run_local_controlled`, which runs the same `run_controlled_inner` as A2A
-/// ingress), then the shutdown's two Remote reconciles at `OPERATION_TIMEOUT`,
+/// the scripted fixture's turn allowance, then the shutdown's two Remote
+/// reconciles at `OPERATION_TIMEOUT`,
 /// as for `EXIT_TIMEOUT` in tests/terminal.rs. `--no-dream` leaves no exit
 /// dream; this CLI configures no MCP alias or hook, and its shell call leaves
 /// the shell registry when its worker finishes inside the turn, so the tool

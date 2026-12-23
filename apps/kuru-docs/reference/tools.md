@@ -62,6 +62,59 @@ recreate missing tool bodies or admission order; they do not rerun tools to
 populate cards. The saved public conversation and private actor memories are
 unchanged by these display limits.
 
+## What a part receives
+
+Each result or error gets **up to 8,192 bytes** after credential redaction.
+This counts UTF-8 bytes in the JSON-escaped result string, excluding its outer
+quotes. File, search, shell, web, MCP, skill, cognitive and peer tools share
+the rule. Direct `kuru tool` output stops after producer capture and redaction.
+
+| Producer             | Limit before the part's allowance                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Plain `file_read`    | 2 MiB excerpt, with the beginning and end                                                                       |
+| Paged `file_read`    | Files up to 2 MiB and 100,000 lines, at most 10,000 lines per page                                              |
+| `file_list`          | 10,000 entries                                                                                                  |
+| `grep` and `glob`    | 10,000 candidates, 2 MiB per file, 8 KiB per matched line, 2,000 matches                                        |
+| `shell`              | 2 MiB each for stdout and stderr, independently. Operational failures include at most 4 KiB of completed stderr |
+| `web_fetch`          | 2 MiB response, 64 KiB of redacted content from both ends                                                       |
+| MCP and external A2A | 2 MiB per protocol record or response. Oversize records fail                                                    |
+| Local peers          | 32 KiB per sent message. A direct consultation reply shares the calling tool's result                           |
+
+When a part proposes several calls together, Kuru first reserves space for
+required input, call IDs and the model's output. If that part can compact
+its history, Kuru also leaves room for its updated summary. It allows one byte per
+remaining token with a tokenizer estimate, or two with the byte estimator.
+All calls divide that space equally, including calls that run in parallel.
+A 256-byte minimum leaves room for status and cursors. The provider request
+still has to fit its context window.
+
+Text cuts retain both ends and report the omitted byte count. JSON stays
+readable and reports `omitted_bytes`. Shell results keep `success` and
+`exit_code`. A shortened directory listing puts its names in `entries`.
+For line pages, `next_offset` starts at the first line the part did not
+receive. If a single line cannot fit, the page returns empty text and the
+same offset, with a `result_id` for byte paging.
+
+### Reading omitted output
+
+When a result includes a `result_id`, the calling part can ask
+`tool_result_read` for another page without running the original tool again.
+It takes the ID and optional `offset` and `limit`. These count **bytes** of the
+redacted capture, starting at 1, with a default limit of 8,192 bytes. Follow
+the returned `next_offset` until it is null. Pages keep UTF-8 characters and
+redaction markers whole. For structured results the pages contain chunks of
+the JSON text. For a single oversized file line they contain the selected
+file text. Bytes lost at producer capture cannot be recovered.
+
+Recovery uses temporary memory in the open session, up to 256 captures and
+32 MiB in total. The oldest captures expire first. Switching sessions or
+closing Kuru clears them. The ID grants no access to another part or session.
+Each read counts as a tool call. The part sees the page in its current
+request. The post-tool hook and private history receive only its cursor and
+size metadata. For ordinary calls they receive the bounded result. The whole
+hook request must fit 256 KiB, and later requests can omit older history or
+use its summary. Tool results stay out of the public transcript.
+
 ## Built-in tools
 
 A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`, or `deny` any of these by exact name, and can additionally pattern-match file mutations — `file_write`, `file_edit` (sharing `file_write`'s selector), and `file_delete` — by anchored, project-relative path. Absent a matching rule, reads and listing stay allowed; `file_write`/`file_edit`/`file_delete` fall back to `allow_write`, while `shell` and `web_fetch` ask for approval. Add an explicit `deny` rule to refuse a tool outright.
@@ -91,7 +144,7 @@ kuru --allow-write tool file_write \
 
 ## Web fetch authority
 
-`web_fetch` retrieves a UTF-8 document from a public HTTP(S) address only after the normal permission decision. It rejects URLs with credentials and rechecks every connection and redirect target, refusing loopback, private, link-local, multicast, unspecified, IPv4-mapped IPv6, carrier-grade NAT, and other special-purpose destinations. It follows at most five redirects, accepts at most 2 MiB of response bytes, and returns at most 64 KiB. A DNS lookup or HTTP read can stall for 20 seconds and connection setup can stall for five seconds. A progressing response can take longer. Its result records total `body_bytes`, retained `content_bytes`, `truncated`, and `untrusted: true`. Proxy, provider, and MCP credentials or headers are never forwarded.
+`web_fetch` retrieves a UTF-8 document from a public HTTP(S) address only after the normal permission decision. It rejects URLs with credentials and rechecks every connection and redirect target, refusing loopback, private, link-local, multicast, unspecified, IPv4-mapped IPv6, carrier-grade NAT, and other special-purpose destinations. It follows at most five redirects, accepts at most 2 MiB of response bytes, and captures up to 64 KiB of redacted content before the [part's allowance](#what-a-part-receives). A DNS lookup or HTTP read can stall for 20 seconds and connection setup can stall for five seconds. A progressing response can take longer. Its result records total `body_bytes`, delivered `content_bytes`, `truncated`, and `untrusted: true`. Proxy, provider, and MCP credentials or headers are never forwarded.
 
 Fetched text is untrusted tool data. It can inform the current response but cannot add instructions, change workspace trust, widen permissions, or authorize later tool calls. Kuru currently refuses compressed content rather than accepting an unbounded decompressor.
 
@@ -137,7 +190,13 @@ loads the shipped `Microsoft.PowerShell.Management` and
 load automatically. Configured stdio MCP servers retain their own inherited
 environment and configured overrides.
 
-Commands use `sh` on macOS/Linux and stock Windows PowerShell on Windows. The default timeout is 30 seconds. `timeout_ms` accepts 1–120000 milliseconds. Standard output and standard error each retain an independent marked 2 MiB head-and-tail excerpt after credential projection. On Unix, a registered owner retains the standard shell root, both pipes, and its fresh process group through cleanup; it signals that original group before reaping the root. Cleanup can inspect membership and repeat a freshly authorized signal while the root remains unreaped, under the same allowance. After reap, observation is read-only; group absence and pipe completion are still required for normal completion. If bounded confirmation is unavailable, Kuru reports it while retaining the owner for later observation. A selected execution/startup deadline may use one additional five-second cleanup-confirmation allowance; delayed startup returns at the deadline plus that allowance, and host shutdown shares one five-second window across registered shells. This does not control processes that leave the original group. Windows retains its existing Job cleanup. MCP protocol framing stays hard-bounded at 2 MiB.
+Commands use `sh` on macOS/Linux and stock Windows PowerShell on Windows. By default the shell stops after 30 seconds without progress. Set `timeout_ms` (1–120,000) for a total limit from acceptance, including startup. For example, a command reporting progress every ten seconds can run longer than 30 seconds by default. With `timeout_ms = 30000`, it cannot.
+
+Standard output and standard error each retain an independent marked 2 MiB head-and-tail excerpt after credential projection. Only the first 2 MiB of raw bytes per stream, stream closure, root exit and observed decreases in Windows Job membership can renew the default interval. Further output still drains. MCP protocol framing stays hard-bounded at 2 MiB.
+
+On Unix, a registered owner retains the shell root, both pipes and its fresh process group through cleanup. It signals that original group before reaping the root. A repeat signal requires fresh ownership evidence while the root remains unreaped. Observation after reap is read-only. Kuru requires group absence and complete output before reporting normal completion. Processes that leave that group are outside its control. Windows cleanup requires a quiescent Job.
+
+When you cancel or close the host, Kuru follows each owned command through cleanup. After five seconds without progress during a handoff or cleanup stage, Kuru reports unconfirmed cleanup and retains the owner for later checks.
 
 Before Kuru returns a built-in file or shell result, or an MCP success or
 application error, it replaces recognized credential spans with
