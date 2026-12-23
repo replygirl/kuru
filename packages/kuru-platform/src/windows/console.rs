@@ -6,7 +6,9 @@ use std::{
     io,
     os::windows::io::{AsRawHandle, OwnedHandle},
 };
-use windows_sys::Win32::System::Console::{GetConsoleMode, SetConsoleMode};
+use windows_sys::Win32::System::Console::{
+    CONSOLE_SCREEN_BUFFER_INFOEX, GetConsoleMode, GetConsoleScreenBufferInfoEx, SetConsoleMode,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConsoleModes {
@@ -96,6 +98,28 @@ impl ConsoleModeGuard {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    fn buffer_info(&self) -> io::Result<CONSOLE_SCREEN_BUFFER_INFOEX> {
+        let mut info = CONSOLE_SCREEN_BUFFER_INFOEX {
+            cbSize: size_of::<CONSOLE_SCREEN_BUFFER_INFOEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: self retains the console handle and info is writable
+        // initialized storage with the size required by the console API.
+        if unsafe { GetConsoleScreenBufferInfoEx(self.output.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info)
+    }
+
+    /// Read the background attribute and its RGB value from the same held
+    /// screen buffer. Unsupported consoles can omit this optional information.
+    pub fn background_rgb(&self) -> io::Result<[u8; 3]> {
+        let info = self.buffer_info()?;
+        let index = usize::from((info.wAttributes >> 4) & 15);
+        let [red, green, blue, _] = info.ColorTable[index].to_le_bytes();
+        Ok([red, green, blue])
     }
 
     pub fn current(&self) -> io::Result<ConsoleModes> {
@@ -237,7 +261,8 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
             ENABLE_MOUSE_INPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_WINDOW_INPUT,
             ENABLE_WRAP_AT_EOL_OUTPUT, FOCUS_EVENT, FROM_LEFT_1ST_BUTTON_PRESSED,
             FlushConsoleInputBuffer, GetStdHandle, INPUT_RECORD, MOUSE_EVENT, MOUSE_WHEELED,
-            PeekConsoleInputW, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+            PeekConsoleInputW, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            SetConsoleTextAttribute, SetStdHandle,
         },
     };
     // Standard slots are borrowed process-owned handles. Retain a private
@@ -277,6 +302,25 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     .map(virtual_terminal_output_enabled);
     let mut guard = ConsoleModeGuard::capture()?;
     let before = guard.original();
+    let background = guard.background_rgb()?;
+    let buffer = guard.buffer_info()?;
+    let set_attribute = |attributes| {
+        // SAFETY: this fixture holds its own hidden console output handle
+        // throughout the call and uses the console's native attribute bits.
+        if unsafe { SetConsoleTextAttribute(output.as_raw_handle(), attributes) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // Change just the background nibble. The palette may be customized, so
+    // use the actual COLORREF value for this index instead of assuming white.
+    let probe_attr = buffer.wAttributes ^ 0xf0;
+    let index = usize::from((probe_attr >> 4) & 15);
+    let expected_rgb = buffer.ColorTable[index].to_le_bytes();
+    set_attribute(probe_attr)?;
+    let sampled_rgb = guard.background_rgb();
+    set_attribute(buffer.wAttributes)?;
+    let restored_attr = guard.buffer_info()?.wAttributes;
     guard.enable_virtual_terminal_output()?;
     let vt_enabled = [
         StandardStream::Input,
@@ -353,6 +397,7 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     let capturing = guard.current()?;
     guard.release_mouse()?;
     let released = guard.current()?;
+    let current_background = guard.background_rgb()?;
     guard.restore()?;
     let restored = guard.current()?;
     set(&input, before.input ^ ENABLE_INSERT_MODE)?;
@@ -391,6 +436,19 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     // exact observed values, not a synthetic filesystem-style error.
     assert_eq!(vt_before, [false; 3], "baseline VT admission");
     assert_eq!(before, baseline, "captured console modes");
+    assert_eq!(
+        sampled_rgb?,
+        expected_rgb[..3],
+        "sampled console background"
+    );
+    assert_eq!(
+        restored_attr, buffer.wAttributes,
+        "restored console attributes"
+    );
+    assert_eq!(
+        current_background, background,
+        "console modes changed colors"
+    );
     assert_eq!(vt_enabled, [false, true, true], "enabled VT admission");
     for (index, stdio, console, capture, vt_absent, vt_restored) in absent_streams {
         assert!(matches!(stdio, Ok(Stdio::Null)), "absent stdio {index}");

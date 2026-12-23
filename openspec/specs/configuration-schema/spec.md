@@ -192,21 +192,22 @@ Kuru SHALL expose `[update] notice` as a boolean defaulting to false. Repository
 
 ### Requirement: Strict layered presentation configuration
 
-The native parser and published configuration schema SHALL accept the same
-`ui.theme` dark/light selector and `ui.palette` overrides for the finite semantic
-role set. Overrides MUST be hexadecimal #RRGGBB colors; unknown UI fields, role
-names, theme names and malformed colors MUST fail bounded validation. Existing
-layer precedence, typed invocation overrides, final-leaf provenance and managed
-constraints SHALL apply unchanged. Presentation settings MUST NOT grant authority
-or affect saved framework/provider/model selections.
+The parser and published schema SHALL describe the same `ui.theme` names,
+including the automatic choice and syntactically valid user names, and
+finite `ui.palette` roles with #RRGGBB values. Unknown UI fields, roles and
+malformed values MUST fail bounded validation. Native resolution MUST reject
+missing themes. Layer precedence, invocation overrides, leaf provenance and
+managed constraints apply. Styling grants no authority and saves no preferences.
 
 #### Scenario: Layered theme override
+
 - **WHEN** ordinary files select one theme and an explicit local or typed invocation override selects another
 - **THEN** the invocation uses the final theme with its correct provenance, while enforced managed constraints remain effective.
 
 #### Scenario: Invalid presentation settings
-- **WHEN** a theme, semantic role or RGB color is unsupported or malformed
-- **THEN** native parsing and published schema both reject it before presentation starts without exposing unrelated configuration values.
+
+- **WHEN** a selector, semantic role or RGB color is malformed
+- **THEN** the schema and parser reject it. A valid user name with no matching file is diagnosed before presentation without revealing unrelated values.
 
 ### Requirement: Bounded memory-service retention configuration
 
@@ -244,3 +245,22 @@ to fail validation.
 
 - **WHEN** a user sets only the string color
 - **THEN** the syntax theme changes the string foreground alone and resolves all other colors from their existing roles.
+
+### Requirement: Captured user palettes
+
+Kuru SHALL capture a bounded catalog of checked user TOML theme files
+from the user configuration directory. Each palette MAY inherit a built-in
+base and override named roles. Unknown fields, malformed colors and
+unreadable files MUST produce bounded diagnostics identifying the file
+and failing entry when available. Workspace and private state files MUST
+NOT be discovered or opened as palettes.
+
+#### Scenario: Immutable named theme
+
+- **WHEN** a user theme file changes after capture
+- **THEN** selection and preview use the captured colors until a new invocation. Inline role overrides still take precedence.
+
+#### Scenario: Unsupported file
+
+- **WHEN** a user palette has an invalid entry or its file cannot be opened safely
+- **THEN** Kuru identifies the offending source, refuses to use it and leaves the terminal restored.

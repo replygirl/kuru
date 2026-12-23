@@ -63,6 +63,12 @@ Below them, a standing row keeps the last prepared request's context estimate an
 
 Type in a picker to filter, use the arrow keys to move, and press <kbd>Enter</kbd> to select. <kbd>Escape</kbd> closes it. Your unsent draft stays in place. Choices persist for this project, including after quitting and relaunching.
 
+Press <kbd>F1</kbd> or enter `/theme` to try a different palette, including
+while Kuru works. The highlight previews the colors. Press <kbd>Enter</kbd>
+to use them for this run or <kbd>Escape</kbd> to go back. See
+[terminal presentation](../reference/configuration#terminal-presentation)
+to save a default, make a new palette or follow a light terminal background.
+
 Use <kbd>Alt</kbd>+<kbd>Enter</kbd> for a newline. <kbd>Page Up</kbd>, <kbd>Page Down</kbd> and the mouse wheel read the public transcript, fetching older pages as needed. <kbd>Ctrl</kbd>+<kbd>F</kbd> finds literal, case-sensitive text beyond the viewport; <kbd>Enter</kbd> visits the next match and <kbd>Escape</kbd> restores your previous reading position without changing the draft. During work, <kbd>Escape</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> cancels the operation. While idle, <kbd>Ctrl</kbd>+<kbd>C</kbd> quits.
 
 Type `/mod` to see matching commands and their arguments. Use the arrow keys to
@@ -79,18 +85,19 @@ one, then <kbd>Alt</kbd>+<kbd>D</kbd> to discard it or
 Send the edit again to put it at the end.
 
 Each answer starts the next entry, even if a limit cut the answer short.
-Commands such as `/model NAME` wait their turn. Local information and
-`/quit` are immediate, and session changes and pickers need an idle
+Commands such as `/model NAME` wait their turn. Local information,
+`/theme` and `/quit` are immediate. Session changes and other pickers need an idle
 terminal. Answer review prompts before queueing. If you cancel, work fails,
-the session changes or a picker opens, waiting messages return to your
+the session changes or a session picker opens, waiting messages return to your
 draft and withdrawn commands appear separately. Quitting discards unsent
 entries. See [terminal keys](../reference/commands.md#terminal-keys).
 
 The composer moves by grapheme, so combining marks and joined emoji stay
 together. At the top or bottom line, <kbd>Up</kbd> and <kbd>Down</kbd> browse
-submitted prompts from this session. <kbd>Ctrl</kbd>+<kbd>R</kbd> searches those
-prompts; <kbd>Escape</kbd> restores the unsent draft. This bounded history is
-temporary in-memory state, separate from the saved conversation.
+submitted prompts, with this session first. <kbd>Ctrl</kbd>+<kbd>R</kbd>
+searches these prompts. <kbd>Escape</kbd> restores the unsent draft.
+[Project prompt history](../reference/commands#recall-project-prompts)
+survives restart and can include pasted text.
 
 On Unix terminals that send bracketed-paste events, large or multiline pastes appear as compact chips while the provider still
 receives the exact pasted text. Put the cursor on a chip and press
@@ -111,7 +118,7 @@ before possible dispatch without duplicating the displayed prompt. It refuses
 when an external call may already have been received. Entering another prompt is
 new work; Kuru does not retry automatically.
 
-Settings cannot change during active work. Cancel or wait for the turn to finish before choosing another model or framework.
+Model, effort and framework pickers open when the current work finishes.
 
 ## Work with files
 

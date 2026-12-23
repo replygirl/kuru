@@ -454,6 +454,7 @@ impl Terminal {
             (KeyCode::End, KeyModifiers::CONTROL) => (35, 0, 8),
             (KeyCode::Delete, KeyModifiers::CONTROL) => (46, 0, 8),
             (KeyCode::Backspace, KeyModifiers::CONTROL) => (8, 8, 8),
+            (KeyCode::F(1), KeyModifiers::NONE) => (112, 0, 0),
             (KeyCode::F(6), KeyModifiers::NONE) => (117, 0, 0),
             (KeyCode::F(7), KeyModifiers::NONE) => (118, 0, 0),
             (KeyCode::F(9), KeyModifiers::NONE) => (120, 0, 0),

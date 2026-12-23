@@ -455,10 +455,23 @@ applicable workspace approval are present. Plain `kuru doctor` stays offline.
 
 ## Terminal presentation
 
-The interactive terminal uses the existing dark palette by default. Select the
-light palette with `ui.theme = "light"`; `dark` and `light` are the supported
-names. Presentation settings do not grant workspace authority or change provider
-selection.
+Use `ui.theme` to choose `dark` (the default), `light`,
+`high-contrast-dark`, `high-contrast-light`, `ember` (warm tones on a
+dark background) or `auto`. All five fixed themes include truecolor,
+256-color and 16-color palettes. Presentation settings grant no workspace
+authority and leave provider selection unchanged.
+
+`auto` opens in dark colors. After the first frame an interactive Unix
+terminal in the xterm, screen or tmux family receives one OSC 11 background
+query. A light reply switches the palette to `light`. There is no startup
+wait. A terminal or multiplexer that omits the reply keeps the dark palette.
+Windows uses the original console background when available. Noninteractive
+commands use the dark fallback for `auto` and send no query.
+
+Press F1 or enter `/theme` to preview choices, even during a turn. Type a
+filter, move with the arrow keys, press Enter to apply the highlight or
+Escape to restore your colors. `/theme ember` applies Ember directly.
+Changes last for this run. A managed `ui.theme` constraint locks selection.
 
 ```toml
 [ui]
@@ -469,6 +482,31 @@ accent = "#0F766E"
 error = "#B91C1C"
 keyword = "#6D28D9"
 ```
+
+For a personal theme, create `themes/paper.toml` beside your user
+`config.toml`, for example `~/.config/kuru/themes/paper.toml` on Linux.
+Set `ui.theme = "paper"` in your configuration or enter `/theme paper`.
+
+```toml
+base = "light"
+
+[palette]
+background = "#E2EDE8"
+accent = "#134E4A"
+keyword = "#6B21A8"
+```
+
+The optional `base` selects a fixed built-in palette and defaults to `dark`.
+Inline `ui.palette` values take precedence over the theme file. Theme names
+start with a lowercase ASCII letter and may contain up to 48 lowercase ASCII
+letters, digits, hyphens or underscores. Built-in names are reserved.
+
+Kuru reads each `NAME.toml` once at startup, up to 16 KiB per file. A
+folder with more than 64 entries disables user themes for that run. Use ordinary UTF-8 files. Links, workspace
+files and private state are excluded. An invalid file is omitted from the
+picker. Select its name directly to see the file and failing entry. Restart
+after editing. The configuration schema checks name syntax and Kuru checks
+that the selected name is installed.
 
 Palette overrides accept `#RRGGBB` values for `background`, `surface`, `raised`,
 `border`, `text`, `muted`, `accent`, `secondary`, `warning`, `info`, `error`,

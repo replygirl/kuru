@@ -56,67 +56,8 @@ const fn default_hook_annotation_bytes() -> usize {
     256 * 1024
 }
 
-/// Presentation choices contain no terminal implementation or workspace authority.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum UiThemeName {
-    #[default]
-    Dark,
-    Light,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct UiConfig {
-    pub theme: UiThemeName,
-    /// Hexadecimal RGB values for named semantic presentation roles.
-    pub palette: BTreeMap<String, String>,
-}
-
-const UI_ROLES: [&str; 22] = [
-    "background",
-    "surface",
-    "raised",
-    "border",
-    "text",
-    "muted",
-    "accent",
-    "secondary",
-    "warning",
-    "info",
-    "error",
-    "scene_ghost",
-    "scene_trace",
-    "comment",
-    "keyword",
-    "string",
-    "number",
-    "type",
-    "function",
-    "variable",
-    "operator",
-    "punctuation",
-];
-
-impl UiConfig {
-    fn validate(&self) -> Result<()> {
-        for (role, value) in &self.palette {
-            ensure!(
-                UI_ROLES.contains(&role.as_str()),
-                "ui.palette has an unknown role"
-            );
-            ensure!(
-                value.len() == 7
-                    && value.starts_with('#')
-                    && value.as_bytes()[1..]
-                        .iter()
-                        .all(|byte| byte.is_ascii_hexdigit()),
-                "ui.palette.{role} must be a #RRGGBB colour"
-            );
-        }
-        Ok(())
-    }
-}
+mod themes;
+pub use themes::{ThemeCatalog, UiConfig, UiThemeName};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -914,6 +855,7 @@ pub struct ConfigSnapshot {
     base_instruction_paths: BTreeSet<PathBuf>,
     instruction_body: String,
     prompt_catalog: PromptCatalog,
+    themes: ThemeCatalog,
     selected_material: Vec<PromptMaterial>,
     user_prompt_root: Option<PathBuf>,
     directory_exclusion: Option<Arc<DirectoryExclusion>>,
@@ -1430,7 +1372,11 @@ impl ConfigSnapshot {
         } else {
             (None, BTreeMap::new())
         };
+        let mut themes =
+            ThemeCatalog::capture(user_prompt_root, &workspace, directory_exclusion.as_deref());
+        themes.locked = constraints.iter().any(|(key, _)| key == &["ui", "theme"]);
         let provisional = Self {
+            themes,
             workspace,
             merged,
             origins,
@@ -1459,10 +1405,12 @@ impl ConfigSnapshot {
         };
         let (value, value_origins) =
             provisional.value_with_preferences(&ProjectPreferences::default())?;
-        let config: Config = value
+        let mut config: Config = value
             .clone()
             .try_into()
             .map_err(|error| config_type_error(provisional.workspace(), &value, &error))?;
+        config.ui.themes = provisional.themes.clone();
+        config.ui.validate_theme()?;
         config
             .memory
             .validate()
@@ -1995,9 +1943,10 @@ impl ConfigSnapshot {
 
     pub fn finalize(&self, preferences: &ProjectPreferences) -> Result<Config> {
         let (value, _) = self.value_with_preferences(preferences)?;
-        let config: Config = value
+        let mut config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
+        config.ui.themes = self.themes.clone();
         config
             .validate()
             .map_err(|_| config_error("validation", self.workspace()))?;

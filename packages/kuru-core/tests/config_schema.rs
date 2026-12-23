@@ -111,7 +111,10 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
     }
     for text in [
         "[ui]\nunknown=true",
-        "[ui]\ntheme='solarized'",
+        "[ui]\ntheme='../project'",
+        "[ui]\ntheme=''",
+        "[ui]\ntheme='Name'",
+        "[ui]\ntheme='name01234567890123456789012345678901234567890123456789'",
         "[ui.palette]\nunknown='#ffffff'",
         "[ui.palette]\ntext='ffffff'",
         "[ui.palette]\ntext='#fffffff'",
@@ -217,6 +220,205 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
         .manifest()
         .full_digest();
     assert_eq!(before, after, "theme preference became workspace authority");
+}
+
+#[test]
+fn theme_selector_schema_matches_every_builtin_and_checked_name() {
+    let validator = schema();
+    let document: Value = serde_json::from_str(SCHEMA).unwrap();
+    let names = &document["properties"]["ui"]["properties"]["theme"]["anyOf"][0]["enum"];
+    assert_eq!(names, &serde_json::json!(kuru_core::UiThemeName::BUILTINS));
+    for name in kuru_core::UiThemeName::BUILTINS {
+        let text = format!("[ui]\ntheme='{}'", name.as_str());
+        assert!(validator.is_valid(&json_from_toml(&text)));
+        assert_eq!(parse_config(&text).unwrap().ui.theme, name);
+    }
+    let missing = "[ui]\ntheme='ocean-blue_2'";
+    assert!(validator.is_valid(&json_from_toml(missing)));
+    assert!(
+        parse_config(missing)
+            .unwrap_err()
+            .to_string()
+            .contains("themes/ocean-blue_2.toml")
+    );
+}
+
+#[test]
+fn user_themes_are_captured_once_with_inline_overrides_and_managed_locks() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let user = root.path().join("authored/config.toml");
+    let file = root.path().join("authored/themes/ocean-blue_2.toml");
+    let managed = root.path().join("managed.toml");
+    write(
+        &user,
+        "[ui]\ntheme='ocean-blue_2'\n[ui.palette]\naccent='#ab37ab'",
+    );
+    write(
+        &file,
+        "base='high-contrast-light'\n[palette]\naccent='#ab3581'\nstring='#063361'",
+    );
+    write(file.with_file_name("dark.toml"), "base='light'");
+    write(
+        file.with_file_name("other.toml"),
+        "[palette]\nmuted='#123456'",
+    );
+    write(file.with_file_name("Bad.Name.toml"), "base='light'");
+    let snapshot = ConfigSnapshot::parse(Some(&user), &project, None, Default::default()).unwrap();
+    let projection = snapshot
+        .display_projection(&Default::default(), Default::default())
+        .unwrap();
+    let leaf = projection
+        .rows
+        .iter()
+        .find(|row| row.path == "ui.theme")
+        .unwrap();
+    assert_eq!(leaf.value, "ocean-blue_2");
+    assert!(leaf.source.ends_with("config.toml"));
+    write(&file, "base='ember'");
+    let mut ui = snapshot.finalize(&Default::default()).unwrap().ui;
+    let inline = toml::to_string(&ui).unwrap();
+    assert!(inline.contains("ocean-blue_2"));
+    assert!(!inline.contains("063361") && !inline.contains("other"));
+    assert_eq!(ui.base_theme().as_str(), "high-contrast-light");
+    assert_eq!(ui.color_override("accent"), Some("#ab37ab"));
+    assert_eq!(ui.color_override("string"), Some("#063361"));
+    assert_eq!(
+        ui.theme_names().collect::<Vec<_>>(),
+        vec![
+            "dark",
+            "light",
+            "high-contrast-dark",
+            "high-contrast-light",
+            "ember",
+            "auto",
+            "ocean-blue_2",
+            "other"
+        ]
+    );
+    ui.select_theme("dark").unwrap();
+    assert_eq!(ui.base_theme().as_str(), "dark");
+    assert_eq!(ui.color_override("string"), None);
+    ui.select_theme("other").unwrap();
+    assert_eq!(ui.base_theme().as_str(), "dark");
+    assert_eq!(ui.color_override("muted"), Some("#123456"));
+    ui.select_theme("ocean-blue_2").unwrap();
+    assert_eq!(ui.base_theme().as_str(), "high-contrast-light");
+
+    write(&managed, "[constraints.ui]\ntheme='ocean-blue_2'");
+    let mut ui = ConfigSnapshot::parse_with_layers(
+        Some(&user),
+        &project,
+        None,
+        None,
+        Some(&managed),
+        Default::default(),
+    )
+    .unwrap()
+    .finalize(&Default::default())
+    .unwrap()
+    .ui;
+    assert!(ui.theme_locked());
+    assert!(ui.select_theme("light").is_err());
+    assert_eq!(ui.base_theme().as_str(), "ember");
+}
+
+#[test]
+fn invalid_theme_entries_identify_the_failure_without_revealing_unrelated_values() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let user = root.path().join("user.toml");
+    let themes = root.path().join("themes");
+    write(&user, "");
+    for (name, body) in [
+        ("syntax", "base = '\nsecret = 'private-value'"),
+        ("field", "other = 'private-value'"),
+        ("cyclic", "base = 'cyclic'"),
+        ("dynamic", "base = 'auto'"),
+        ("unknown", "[palette]\nnot_a_role = 'private-value'"),
+        ("invalid", "[palette]\ntext = 'private-value'"),
+    ] {
+        write(themes.join(format!("{name}.toml")), body);
+    }
+    write(themes.join("large.toml"), &" ".repeat(16 * 1024 + 1));
+    write(themes.join("limit.toml"), &" ".repeat(16 * 1024));
+    fs::create_dir(themes.join("directory.toml")).unwrap();
+    fs::write(themes.join("binary.toml"), [0xff]).unwrap();
+    let mut ui = Config::load(Some(&user), &project, None).unwrap().ui;
+    ui.select_theme("limit").unwrap();
+    for (name, diagnostic) in [
+        ("syntax", "line"),
+        ("field", "line"),
+        ("cyclic", "base"),
+        ("dynamic", "base"),
+        ("unknown", "not_a_role"),
+        ("invalid", "palette.text"),
+        ("directory", "open"),
+        ("binary", "UTF-8"),
+        ("large", "16384"),
+    ] {
+        let error = ui.select_theme(name).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("themes/{name}.toml")) && error.contains(diagnostic),
+            "{error}"
+        );
+        assert!(!error.contains("private-value") && error.len() < 256);
+        assert_eq!(ui.theme.as_str(), "limit");
+    }
+    for i in 0..55 {
+        write(themes.join(format!("extra{i}.toml")), "");
+    }
+    let mut ui = Config::load(Some(&user), &project, None).unwrap().ui;
+    ui.select_theme("ember").unwrap();
+    let error = ui.select_theme("limit").unwrap_err().to_string();
+    assert!(error.contains("64 entries"), "{error}");
+}
+
+#[test]
+fn user_theme_discovery_excludes_workspace_private_and_linked_sources() {
+    use std::sync::Arc;
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    let user = root.path().join("user");
+    let private = root.path().join("state");
+    let workspace_file = project.join("themes/untrusted.toml");
+    write(&workspace_file, "[palette]\nworkspace_secret='theme'");
+    write(
+        private.join("themes/untrusted.toml"),
+        "[palette]\nprivate_secret='theme'",
+    );
+    fs::create_dir_all(user.join("themes")).unwrap();
+    fs::hard_link(&workspace_file, user.join("themes/linked.toml")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&workspace_file, user.join("themes/alias.toml")).unwrap();
+    for root in [&project, &private, &user] {
+        let exclusion = Arc::new(kuru_platform::fs::DirectoryExclusion::new(&private).unwrap());
+        let mut ui = ConfigSnapshot::parse_with_sources_excluding(
+            None,
+            Some(root),
+            &project,
+            None,
+            None,
+            None,
+            &[],
+            Default::default(),
+            exclusion,
+        )
+        .unwrap()
+        .finalize(&Default::default())
+        .unwrap()
+        .ui;
+        for name in ["untrusted", "linked", "alias"] {
+            let error = ui.select_theme(name).unwrap_err().to_string();
+            assert!(
+                error.contains("unknown ui.theme") || error.contains("safely open"),
+                "{error}"
+            );
+            assert!(!error.contains("secret"));
+        }
+    }
 }
 
 #[test]

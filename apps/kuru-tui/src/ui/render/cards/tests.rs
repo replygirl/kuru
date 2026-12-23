@@ -220,13 +220,13 @@ fn tool_cards_diff_tokens_tabs_and_word_marks_survive_theme_and_plain_fallbacks(
         let start = source.find(word).unwrap() as u16;
         start..start + word.len() as u16
     });
-    for theme_name in [UiThemeName::Dark, UiThemeName::Light] {
+    for theme_name in UiThemeName::BUILTINS {
         for depth in [theme::Depth::Rgb, theme::Depth::None] {
             for target in ["notes.rs", "unknown.zzz"] {
                 let mut view = expanded("file_edit", "done");
                 view.theme = Theme::new(
                     &UiConfig {
-                        theme: theme_name,
+                        theme: theme_name.clone(),
                         ..Default::default()
                     },
                     depth,

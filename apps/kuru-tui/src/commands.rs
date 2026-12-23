@@ -50,6 +50,7 @@ pub(crate) enum CommandId {
     SessionRestore,
     Sessions,
     Status,
+    Theme,
     Tools,
     UndoDream,
 }
@@ -299,6 +300,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Show this session's current status",
     },
     CommandSpec {
+        id: CommandId::Theme,
+        name: "/theme",
+        usage: "/theme [NAME]",
+        summary: "Preview or apply a theme for this run (F1)",
+    },
+    CommandSpec {
         id: CommandId::Tools,
         name: "/tools",
         usage: "/tools",
@@ -333,6 +340,7 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
+            Theme => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Help | Config | Status | Parts | Cost | Copy | Quit if self.args.is_empty() => {

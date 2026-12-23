@@ -9,6 +9,7 @@ pub(super) fn press(terminal: &mut Terminal, key: KeyCode) -> Result<()> {
     terminal.send(match key {
         KeyCode::Esc => b"\x1b",
         KeyCode::Tab => b"\t",
+        KeyCode::F(1) => b"\x1bOP",
         KeyCode::F(10) => b"\x1b[21~",
         KeyCode::Down => b"\x1b[B",
         KeyCode::Enter => b"\r",

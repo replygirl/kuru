@@ -9,16 +9,22 @@ output.
 
 ### Requirement: Semantic presentation palettes
 
-The TUI SHALL resolve one invocation-local palette from validated presentation
-configuration. Its dark default MUST retain the existing RGB palette. A light
-theme and bounded named role-color overrides SHALL cover backgrounds, surfaces,
-text, muted text, accents, information, warnings, errors and ambient scene marks.
-Changing styling MUST NOT change controls, operation identity, content, editor
-cursor geometry, private history or permission decisions.
+The TUI SHALL resolve its current palette from invocation-local configuration.
+The existing dark RGB default and light option MUST remain. Named palettes
+including high-contrast dark and light SHALL cover all semantic roles with
+bounded overrides, explicit reduced-color fallbacks and inherited syntax colors.
+Style changes MUST preserve content, controls, operation identity, cursor
+geometry, private history and permission decisions.
 
 #### Scenario: Selected theme reaches current presentation
+
 - **WHEN** a valid theme or role override is selected through existing configuration
 - **THEN** transcript, tool cards, composer, dialogs, status and scene use that palette while preserving their textual content and geometry.
+
+#### Scenario: Readable roles with limited colors
+
+- **WHEN** a shipped theme is displayed in truecolor, 256 or classic 16 colors
+- **THEN** text, accent, warnings, errors, information and code remain distinguishable against their backgrounds. Reduced motion and nonempty NO_COLOR remain effective.
 
 ### Requirement: Color capability negotiation
 
@@ -84,3 +90,21 @@ MUST NOT inject terminal control sequences.
 
 - **WHEN** the user selects either built-in theme
 - **THEN** token colors remain visible against the code background at truecolor, 256 and 16 colors. Nonempty NO_COLOR and unsupported terminals preserve the same visible text with no decorative colors.
+
+### Requirement: Nonblocking automatic palette
+
+The interactive auto choice SHALL use dark until a checked light background
+report allows it to repaint. A missing report MUST NOT delay startup or
+ordinary controls. A terminal reply MUST NOT become draft text, command
+input or a review decision. Noninteractive output and color-disabled
+terminals MUST NOT send a background query.
+
+#### Scenario: Late light or dark answer
+
+- **WHEN** the first frame is complete and the terminal then reports its background
+- **THEN** the automatic palette follows the answer without changing input or overriding a later manual selection.
+
+#### Scenario: No report
+
+- **WHEN** the terminal never responds
+- **THEN** input, focus and paste still work and the dark palette stays visible.
