@@ -28,6 +28,7 @@ pub struct StateReadPage {
 struct Reader {
     _shared: Arc<Shared>,
     pool: Arc<MemoryPool>,
+    transcript_proof: StdMutex<Option<PublicTranscriptProof>>,
 }
 
 struct Cut {
@@ -92,6 +93,7 @@ impl MemoryStore {
             reader: RwLock::new(Some(Reader {
                 _shared: self.shared.clone(),
                 pool,
+                transcript_proof: StdMutex::default(),
             })),
         })))
     }
@@ -186,6 +188,65 @@ impl StateReadCut {
     /// Close every clone of this cut after any in-flight read ends. Revision
     /// pools can be shared with another cut/export, so release this reference
     /// instead of closing their common pool.
+    async fn session_reader(&self) -> Result<tokio::sync::RwLockReadGuard<'_, Reader>> {
+        ensure!(
+            self.provenance().schema_version >= 7,
+            "session reads require an upgraded memory view"
+        );
+        let reader =
+            tokio::sync::RwLockReadGuard::try_map(self.0.reader.read().await, Option::as_ref)
+                .map_err(|_| anyhow::anyhow!("state cut is closed"))?;
+        ensure!(!reader.pool.is_closed(), "state cut owner is closed");
+        Ok(reader)
+    }
+
+    pub(crate) async fn session_catalog_page(
+        &self,
+        lifecycle: Option<SessionLifecycleState>,
+        cursor: Option<&SessionCatalogCursor>,
+        limit: usize,
+    ) -> Result<SessionCatalogPage> {
+        let reader = self.session_reader().await?;
+        let cut = self.provenance();
+        session_read::catalog_page(
+            &reader.pool,
+            &cut.branch,
+            lifecycle,
+            cursor,
+            cursor.map(|_| cut.revision.as_str()),
+            limit,
+        )
+        .await
+    }
+
+    pub(crate) async fn session_catalog_record(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionCatalogRecord>> {
+        let reader = self.session_reader().await?;
+        session_read::catalog_record(&reader.pool, session_id).await
+    }
+
+    pub(crate) async fn public_transcript_page(
+        &self,
+        session_id: &str,
+        cursor: Option<&PublicTranscriptCursor>,
+        limit: usize,
+    ) -> Result<PublicTranscriptPage> {
+        let reader = self.session_reader().await?;
+        let cut = self.provenance();
+        session_read::transcript_page(
+            &reader.pool,
+            &cut.branch,
+            &cut.revision,
+            &reader.transcript_proof,
+            session_id,
+            cursor,
+            limit,
+        )
+        .await
+    }
+
     pub async fn close(&self) -> Result<()> {
         let reader = self.0.reader.write().await.take();
         drop(reader);

@@ -203,6 +203,22 @@ The native parser and published configuration schema SHALL accept the legacy int
 - **WHEN** an invocation selects zero, 30 or 300 through an existing configuration layer
 - **THEN** both parser and schema accept the same bounded value, and all choices yield the same shutdown behavior. Negative, noninteger and greater-than-300 values are rejected.
 
+### Requirement: MCP metadata client document path
+
+Both native configuration and the published schema SHALL require a non-root HTTPS path for an MCP Client ID Metadata Document, subject to the existing 2048-byte OAuth client ID limit.
+
+#### Scenario: Metadata URL lacks a document path
+- **WHEN** a metadata identity specifies only a host, root path or query
+- **THEN** the native parser and published schema reject the identity before authentication
+
+### Requirement: MCP event cursor header ownership
+
+The native parser and published schema SHALL reserve `Last-Event-ID` for the connector's request-scoped event cursor.
+
+#### Scenario: Configured cursor header
+- **WHEN** an alias maps any casing of this header to a static environment value
+- **THEN** both validation paths reject it before a request is sent
+
 ### Requirement: Optional syntax palette roles
 
 The native parser and published configuration schema SHALL accept comment,

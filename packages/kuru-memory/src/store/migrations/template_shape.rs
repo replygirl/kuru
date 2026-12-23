@@ -653,10 +653,12 @@ mod tests {
         ];
         const USAGE: &[Definition] = &[step(1, "a"), step(2, "b"), step(3, "c"), step(4, "u")];
         let main = Registry {
+            schema: crate::MemorySchema::Project,
             current: 6,
             definitions: MAIN,
         };
         let usage = Registry {
+            schema: crate::MemorySchema::Usage,
             current: 5,
             definitions: USAGE,
         };
@@ -730,6 +732,7 @@ mod tests {
 
         // An invalid registry is refused rather than counted.
         let broken = Registry {
+            schema: crate::MemorySchema::Project,
             current: 9,
             definitions: MAIN,
         };
@@ -747,10 +750,12 @@ mod tests {
         const MAIN: &[Definition] = &[step(1, "a"), step(2, "b"), step(3, "c"), step(4, "d")];
         const USAGE: &[Definition] = &[step(1, "a"), step(2, "b"), step(3, "u")];
         let main = Registry {
+            schema: crate::MemorySchema::Project,
             current: 5,
             definitions: MAIN,
         };
         let usage = Registry {
+            schema: crate::MemorySchema::Usage,
             current: 4,
             definitions: USAGE,
         };
