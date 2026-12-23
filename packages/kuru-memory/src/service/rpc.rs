@@ -471,6 +471,7 @@ pub enum ViewOperation {
         session_id: String,
         mode: Mode,
         label: String,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     },
     RenameSession {
         session_id: String,
@@ -491,6 +492,7 @@ pub enum ViewOperation {
         source_node_id: String,
         child_session_id: String,
         label: String,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     },
     PublicTranscriptPage {
         session_id: String,
@@ -3337,9 +3339,10 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             session_id,
             mode,
             label,
+            workspace_origin,
         } => ServiceValue::SessionLifecycleOutcome(
             store
-                .create_session_catalog(&session_id, mode, &label)
+                .create_session_catalog_with_origin(&session_id, mode, &label, workspace_origin)
                 .await?,
         ),
         ViewOperation::RenameSession {
@@ -3373,14 +3376,16 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             source_node_id,
             child_session_id,
             label,
+            workspace_origin,
         } => ServiceValue::SessionLifecycleOutcome(
             store
-                .fork_session_catalog(
+                .fork_session_catalog_with_origin(
                     &source_session_id,
                     expected_source_generation,
                     &source_node_id,
                     &child_session_id,
                     &label,
+                    workspace_origin,
                 )
                 .await?,
         ),

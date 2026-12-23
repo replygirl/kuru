@@ -2295,7 +2295,7 @@ mod tests {
                     .inspect(source, crate::store::test_supervisor()?, &cancelled)
                     .await?;
                 ensure!(
-                    inspected.schema_version == 10,
+                    inspected.schema_version == 11,
                     "copied main schema differs from capture"
                 );
                 let found = inspected

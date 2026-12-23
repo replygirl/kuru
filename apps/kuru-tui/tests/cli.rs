@@ -3122,6 +3122,7 @@ async fn session_export_keeps_legacy_speaker_and_turn_unknown_in_both_formats() 
                 pending_node_id: None,
                 legacy_prefix: Some(prefix),
                 fork_provenance: None,
+                workspace_origin: None,
                 record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
             },
             &[],
@@ -3231,6 +3232,7 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         kuru_memory::test_support::seed_public_session(options.clone(), &catalog, &turns)

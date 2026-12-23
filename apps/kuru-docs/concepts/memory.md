@@ -313,7 +313,7 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 10.
+start at schema 11.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,
@@ -335,6 +335,11 @@ bytes. Malformed input or conflicting split records stops the upgrade without
 publishing a partial result. Legacy project-wide focus is left unassigned.
 Complete topology reads use a single committed revision, with bounded pages for
 larger inventories, so updates during inspection cannot mix old and new records.
+
+Schema 11 lets each new session record its starting directory and workspace
+identity. A fork records its own destination. Existing sessions keep their
+earlier records and history. Exports and backups can include directory names.
+Workspace records grant no permission to run tools.
 
 Use `kuru memory backup PATH` to capture a restorable native image while other
 sessions continue writing, and `kuru memory verify PATH` to check it through an

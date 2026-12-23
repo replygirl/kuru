@@ -5945,6 +5945,7 @@ mod tests {
                 pending_node_id: None,
                 legacy_prefix: None,
                 fork_provenance: None,
+                workspace_origin: None,
                 record_format: kuru_memory::SESSION_CATALOG_RECORD_FORMAT.into(),
             },
         }
