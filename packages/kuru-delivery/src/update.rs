@@ -3,6 +3,7 @@
 
 use crate::lease::HeldLock;
 use crate::update_budget::{CLEANUP, PUBLICATION, STARTUP};
+use crate::update_channel::{self, JSON_LIMIT, Reply, receive, receive_publication, send};
 use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::{
     Directory, NameRetention, Privacy, Publication, regular_file_info, seal_private,
@@ -22,14 +23,13 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 const STATE: &str = ".kuru-update";
 const RECEIPT: &str = "receipt.json";
 const LOCK: &str = "install.lock";
-const JSON_LIMIT: usize = 64 * 1024;
 
 // Ordinary callers supply a no-op. Maintainer fixtures observe completed
 // filesystem boundaries without choosing outcomes or changing receipt bytes.
@@ -47,6 +47,7 @@ impl HelperTrace {
     }
 
     fn at(&self, phase: &str) {
+        update_channel::advanced();
         let _ = writeln!(
             std::io::stderr().lock(),
             "trusted update helper: phase={phase} elapsed_ms={}",
@@ -151,17 +152,10 @@ fn image(file: &mut File) -> Result<Image> {
         "update image exceeds bounds or is empty"
     );
     file.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    (&mut *file)
-        .take(crate::archive::MAX_ARCHIVE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == metadata.len,
-        "update image changed length"
-    );
+    let sha256 = update_channel::transfer(file, std::io::sink(), metadata.len)?;
     Ok(Image {
         identity: metadata.identity.to_bytes(),
-        sha256: crate::archive::digest(&bytes),
+        sha256,
         bytes: metadata.len,
     })
 }
@@ -194,9 +188,21 @@ fn write_new(
     bytes: &[u8],
     executable: bool,
 ) -> Result<(File, Image)> {
+    create_image(directory, name, executable, |file| {
+        file.write_all(bytes)?;
+        Ok(())
+    })
+}
+
+fn create_image(
+    directory: &Directory,
+    name: &str,
+    executable: bool,
+    write: impl FnOnce(&mut File) -> Result<()>,
+) -> Result<(File, Image)> {
     let mut file = directory.create_new(OsStr::new(name))?;
     let result = (|| {
-        file.write_all(bytes)?;
+        write(&mut file)?;
         if executable {
             kuru_platform::fs::make_executable(&file)?;
         }
@@ -222,15 +228,11 @@ fn copy_new(
 ) -> Result<(File, Image)> {
     let expected = image(source)?;
     source.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    source
-        .take(crate::archive::MAX_ARCHIVE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 == expected.bytes && crate::archive::digest(&bytes) == expected.sha256,
-        "copy source changed"
-    );
-    write_new(directory, name, &bytes, executable)
+    create_image(directory, name, executable, |file| {
+        let digest = update_channel::transfer(source, file, expected.bytes)?;
+        ensure!(digest == expected.sha256, "copy source changed");
+        Ok(())
+    })
 }
 
 fn save(directory: &Directory, receipt: &Receipt) -> Result<()> {
@@ -643,59 +645,6 @@ fn publish_candidate(
     save(directory, receipt)
 }
 
-async fn send<T: Serialize>(pipe: &mut Pipe, value: &T) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    ensure!(
-        bytes.len() <= JSON_LIMIT,
-        "update protocol message exceeds limit"
-    );
-    tokio::time::timeout(STARTUP, async {
-        pipe.write_all(&(bytes.len() as u32).to_le_bytes()).await?;
-        pipe.write_all(&bytes).await?;
-        pipe.flush().await
-    })
-    .await??;
-    Ok(())
-}
-
-async fn receive<T: for<'de> Deserialize<'de>>(pipe: &mut Pipe) -> Result<T> {
-    tokio::time::timeout(STARTUP, async {
-        let first = pipe.read_u8().await?;
-        receive_tail(pipe, first).await
-    })
-    .await?
-}
-
-async fn receive_tail<T: for<'de> Deserialize<'de>>(pipe: &mut Pipe, first: u8) -> Result<T> {
-    let mut header = [first, 0, 0, 0];
-    pipe.read_exact(&mut header[1..]).await?;
-    let length = u32::from_le_bytes(header) as usize;
-    ensure!(
-        length <= JSON_LIMIT,
-        "update protocol message exceeds limit"
-    );
-    let mut bytes = vec![0; length];
-    pipe.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-async fn receive_publication(
-    pipe: &mut Pipe,
-    publication: Duration,
-    frame: Duration,
-) -> Result<Acknowledgment> {
-    let publication_deadline = tokio::time::Instant::now() + publication;
-    let first = tokio::time::timeout_at(publication_deadline, pipe.read_u8())
-        .await
-        .context("publication acknowledgment did not begin within its budget")??;
-    // A partial header cannot buy another publication allowance, and even a
-    // late first byte cannot extend the total wait beyond the original budget.
-    let frame_deadline = publication_deadline.min(tokio::time::Instant::now() + frame);
-    tokio::time::timeout_at(frame_deadline, receive_tail(pipe, first))
-        .await
-        .context("publication acknowledgment frame did not complete within its budget")?
-}
-
 // The trusted helper has no provider or user-auth environment. Retain a bounded
 // diagnostic prefix while continuously draining stderr, so an error can explain
 // a failed handoff without making the helper depend on an available console.
@@ -910,7 +859,7 @@ async fn replace_bytes_owned(
         )
         .await
         .context("send trusted helper update request")?;
-        let acknowledgment = receive_publication(&mut pipe, PUBLICATION, STARTUP)
+        let acknowledgment: Acknowledgment = receive_publication(&mut pipe, PUBLICATION, STARTUP)
             .await
             .context("wait for verified update publication acknowledgment")?;
         ensure!(
@@ -932,8 +881,8 @@ async fn replace_bytes_owned(
     .await;
     drop(helper_file);
     let stopped = if operation.is_err() {
-        // The trusted helper exits after its bounded request/reconciliation
-        // budget. Do not terminate it in the middle of the two-rename gap.
+        // A lost connection does not prove the helper has stopped moving
+        // files. Observe exit or retain the stage. Never terminate the helper.
         Some(child.wait(STARTUP + CLEANUP).await)
     } else {
         None
@@ -978,10 +927,13 @@ async fn replace_bytes_owned(
 
 /// Explicit internal mode used by the application and its native test fixture.
 pub async fn run_helper(arguments: Vec<OsString>) -> Result<()> {
-    run_helper_observed(arguments, &mut |_, _| Ok(())).await
+    run_helper_observed(arguments, |_, _| Ok(())).await
 }
 
-async fn run_helper_observed(arguments: Vec<OsString>, observer: &mut Observer<'_>) -> Result<()> {
+async fn run_helper_observed(
+    arguments: Vec<OsString>,
+    mut observer: impl FnMut(&str, &Receipt) -> Result<()> + Send + 'static,
+) -> Result<()> {
     let trace = HelperTrace::new();
     trace.at("started");
     ensure!(arguments.len() == 1, "invalid internal update invocation");
@@ -1015,39 +967,46 @@ async fn run_helper_observed(arguments: Vec<OsString>, observer: &mut Observer<'
     let mut pipe = pipe::connect(&start.pipe.context("missing helper channel")?, STARTUP).await?;
     trace.at("receive_request");
     let request: Request = receive(&mut pipe).await?;
-    trace.at("open_installation_state");
-    let parent = open(&request.parent, false)?;
-    let directory = state(&parent)?;
-    trace.at("acquire_installation_lock");
-    let _lease = lock(&directory)?;
-    trace.at("installation_lock_acquired");
-    let _running = checked_helper(&request.helper, &request.helper_image, &trace)?;
-    let mut receipt =
-        prepare(&directory, &request, &trace).context("prepare durable update copies")?;
-    observer("prepared", &receipt)?;
-    trace.at("publish");
-    let published = publish(&directory, &mut receipt, &mut |phase, receipt| {
-        trace.at(phase);
-        observer(phase, receipt)
-    });
-    if let Err(error) = published {
-        trace.at("reconcile_publication_error");
-        let reconciliation = recover(&directory, &mut receipt);
-        if !matches!(
-            receipt.phase,
-            Phase::Published | Phase::CleanupPending | Phase::Complete
-        ) || reconciliation.is_err()
-        {
-            return Err(error).context("publication failed; recovery receipt retained");
-        }
-    }
-    observer("candidate_published", &receipt)?;
+    let (trace, directory, _lease, _running, mut receipt, mut observer) =
+        update_channel::observe(&mut pipe, move || {
+            trace.at("open_installation_state");
+            let parent = open(&request.parent, false)?;
+            let directory = state(&parent)?;
+            trace.at("acquire_installation_lock");
+            let _lease = lock(&directory)?;
+            trace.at("installation_lock_acquired");
+            let _running = checked_helper(&request.helper, &request.helper_image, &trace)?;
+            let mut receipt =
+                prepare(&directory, &request, &trace).context("prepare durable update copies")?;
+            observer("prepared", &receipt)?;
+            trace.at("publish");
+            let published = publish(&directory, &mut receipt, &mut |phase, receipt| {
+                trace.at(phase);
+                observer(phase, receipt)
+            });
+            if let Err(error) = published {
+                trace.at("reconcile_publication_error");
+                let reconciliation = recover(&directory, &mut receipt);
+                if !matches!(
+                    receipt.phase,
+                    Phase::Published | Phase::CleanupPending | Phase::Complete
+                ) || reconciliation.is_err()
+                {
+                    return Err(error).context("publication failed; recovery receipt retained");
+                }
+            }
+            observer("candidate_published", &receipt)?;
+            Ok((trace, directory, _lease, _running, receipt, observer))
+        })
+        .await?;
     trace.at("send_verified_publication_acknowledgment");
     send(
         &mut pipe,
-        &Acknowledgment {
-            installed: receipt.parent.join(&receipt.installed),
-            image: receipt.replacement.clone(),
+        &Reply::Published {
+            acknowledgment: Acknowledgment {
+                installed: receipt.parent.join(&receipt.installed),
+                image: receipt.replacement.clone(),
+            },
         },
     )
     .await
@@ -1064,7 +1023,7 @@ async fn run_helper_observed(arguments: Vec<OsString>, observer: &mut Observer<'
         return Ok(());
     }
     trace.at("cleanup_after_parent_exit");
-    cleanup_observed(&directory, &mut receipt, observer)?;
+    cleanup_observed(&directory, &mut receipt, &mut observer)?;
     trace.at("complete");
     Ok(())
 }
@@ -1104,10 +1063,10 @@ pub mod test_support {
     /// Exercise actual native IPC framing with bounded fixture-specific clocks.
     pub async fn receive_publication_frame(
         pipe: &mut Pipe,
-        publication: Duration,
-        frame: Duration,
+        publication: std::time::Duration,
+        frame: std::time::Duration,
     ) -> Result<()> {
-        receive_publication(pipe, publication, frame).await?;
+        receive_publication::<Acknowledgment>(pipe, publication, frame).await?;
         Ok(())
     }
 
@@ -1183,7 +1142,7 @@ pub mod test_support {
             other => (other, false),
         };
         let checkpoint = checkpoint.to_owned();
-        let mut observer = move |reached: &str, receipt: &Receipt| {
+        let observer = move |reached: &str, receipt: &Receipt| {
             if reached == checkpoint {
                 println!(
                     "{}",
@@ -1202,7 +1161,7 @@ pub mod test_support {
             }
             Ok(())
         };
-        super::run_helper_observed(arguments, &mut observer).await
+        super::run_helper_observed(arguments, observer).await
     }
 
     pub async fn hold_crash_gap(candidate: &Path, cache_path: &Path) -> Result<()> {

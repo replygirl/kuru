@@ -290,11 +290,9 @@ public static class Native {
         Require(file.Stream.Length <= limit, "file exceeds size limit"); file.Stream.Position = 0;
         using (MemoryStream output = new MemoryStream()) { Copy(file.Stream, output, limit); return output.ToArray(); }
     }
-    static long Copy(Stream input, Stream output, int limit) { return Copy(input,output,limit,Stopwatch.StartNew()); }
-    static long Copy(Stream input, Stream output, int limit, Stopwatch clock) {
+    static long Copy(Stream input, Stream output, int limit) {
         byte[] buffer = new byte[65536]; long count = 0;
         for (;;) {
-            Require(clock.Elapsed < TimeSpan.FromSeconds(60), "stream exceeded bounded completion deadline");
             int read = input.Read(buffer, 0, Math.Min(buffer.Length, (int)(limit - count + 1)));
             if (read == 0) break;
             count += read; Require(count <= limit, "stream exceeds size limit"); output.Write(buffer, 0, read);
@@ -309,11 +307,11 @@ public static class Native {
             using (DirectoryLease directory = new DirectoryLease(origin, false, false))
             using (FileLease file = new FileLease(directory.Child(name), false, false, 3)) return ReadBytes(file, limit);
         }
-        Uri uri = new Uri(origin.TrimEnd('/') + "/" + name); Stopwatch deadline = Stopwatch.StartNew();
+        Uri uri = new Uri(origin.TrimEnd('/') + "/" + name);
         for (int redirect = 0; redirect <= 8; redirect++) {
-            Require(deadline.Elapsed < TimeSpan.FromSeconds(60), "download exceeded completion deadline");
             Require(uri.Scheme == "https" && String.IsNullOrEmpty(uri.UserInfo) && String.IsNullOrEmpty(uri.Fragment), "download redirect is not plain HTTPS");
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
+            // Bound the wait for a response and each silent stream read separately.
             request.AllowAutoRedirect = false; request.Timeout = 15000; request.ReadWriteTimeout = 15000;
             request.UseDefaultCredentials = false; request.Credentials = null; request.AutomaticDecompression = DecompressionMethods.None;
             request.UserAgent = "kuru-bootstrap";
@@ -321,8 +319,8 @@ public static class Native {
                 using (HttpWebResponse response = (HttpWebResponse)request.GetResponse()) {
                     int status = (int)response.StatusCode;
                     if (status >= 300 && status <= 399) { Require(redirect < 8 && response.Headers["Location"] != null, "too many or invalid download redirects"); uri = new Uri(uri, response.Headers["Location"]); continue; }
-                    Require(status == 200 && response.ContentLength <= limit && deadline.Elapsed < TimeSpan.FromSeconds(60), "download failed or exceeds bounds");
-                    using (Stream input = response.GetResponseStream()) using (MemoryStream output = new MemoryStream()) { Copy(input, output, limit,deadline); return output.ToArray(); }
+                    Require(status == 200 && response.ContentLength <= limit, "download failed or exceeds bounds");
+                    using (Stream input = response.GetResponseStream()) using (MemoryStream output = new MemoryStream()) { Copy(input, output, limit); return output.ToArray(); }
                 }
             } finally { request.Abort(); }
         }
@@ -378,9 +376,8 @@ public static class Native {
     static readonly int[] DistanceExtra={0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
     static void DeflateFrame(byte[] bytes, Record record) {
         Bits bits=new Bits(bytes,record.start,record.compressed); long expanded=0; bool final=false;
-        Stopwatch deadline=Stopwatch.StartNew(); int work=0;
+        // Every block and symbol consumes bits of this bounded record.
         while(!final) {
-            Require(deadline.Elapsed<TimeSpan.FromSeconds(60),"DEFLATE framing exceeded deadline");
             final=bits.Read(1)!=0; int kind=bits.Read(2);
             if(kind==0) expanded+=bits.Stored();
             else {
@@ -413,7 +410,6 @@ public static class Native {
                 }
                 Huffman literal=new Huffman(literals), distance=new Huffman(distances);
                 for(;;) {
-                    if((work++ & 4095)==0) Require(deadline.Elapsed<TimeSpan.FromSeconds(60),"DEFLATE framing exceeded deadline");
                     int symbol=literal.Read(bits);
                     if(symbol==256) break;
                     if(symbol<256) expanded++;
@@ -622,7 +618,7 @@ public static class Native {
         // lease/cleanup lifecycle. It must survive creator loss; no candidate or
         // arbitrary command reaches this one deliberately unowned launch.
         using (Process child = Process.Start(info)) {
-            if (!child.WaitForExit(30000)) throw new IOException("trusted recovery is still active; receipt retained (no process was killed)");
+            child.WaitForExit();
             Require(child.ExitCode == 0, "trusted update recovery failed; receipt retained");
         }
     }
