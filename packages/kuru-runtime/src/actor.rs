@@ -211,6 +211,7 @@ pub(crate) struct Work {
     pub scope: String,
     pub ledger: UsageLedger,
     pub invocation: InvocationStart,
+    pub tool_batches: Option<crate::tool_batches::ToolBatches>,
     pub turn_id: Option<String>,
     pub inputs: Vec<Message>,
     pub instructions: String,
@@ -487,6 +488,14 @@ impl WorkerSource {
                         .iter()
                         .map(normalize_current_receipt)
                         .collect::<Result<Vec<_>>>()?;
+                    let saved_receipts = if work.tool_batches.is_some() {
+                        required
+                            .iter()
+                            .filter(|message| message.role == "tool")
+                            .count()
+                    } else {
+                        0
+                    };
                     let (
                         mut retained_summary,
                         mut optional_shared_summaries,
@@ -502,6 +511,7 @@ impl WorkerSource {
                                 &namespace,
                                 &work.invocation.session_id,
                                 older_limit,
+                                saved_receipts,
                                 &work.cancellation,
                             )
                             .await?;
@@ -611,6 +621,7 @@ impl WorkerSource {
                                     &namespace,
                                     &work.invocation.session_id,
                                     older_limit,
+                                    saved_receipts,
                                     &work.cancellation,
                                 )
                                 .await?;
@@ -622,6 +633,9 @@ impl WorkerSource {
                         }
                     }
                     for input in &work.inputs {
+                        if work.tool_batches.is_some() && input.role == "tool" {
+                            continue;
+                        }
                         work.cancellation.check()?;
                         work.memory
                             .append_session_message(&namespace, &work.invocation.session_id, input)
@@ -801,17 +815,33 @@ impl WorkerSource {
                     let durable_blocks = durable_completion_blocks(&completion)?;
                     if !durable_blocks.is_empty() {
                         work.cancellation.check()?;
-                        work.memory
-                            .append_session_message(
-                                &namespace,
-                                &work.invocation.session_id,
-                                &Message {
-                                    role: "assistant".into(),
-                                    blocks: durable_blocks,
-                                },
-                            )
-                            .await
-                            .map_err(MemoryFailure)?;
+                        let message = Message {
+                            role: "assistant".into(),
+                            blocks: durable_blocks,
+                        };
+                        if let Some(batches) = &work.tool_batches
+                            && !calls.is_empty()
+                        {
+                            let marker = batches.propose(&namespace, &work.invocation, calls)?;
+                            work.memory
+                                .checkpoint_session(
+                                    &namespace,
+                                    &work.invocation.session_id,
+                                    &[message],
+                                    &[marker],
+                                )
+                                .await
+                                .map_err(MemoryFailure)?;
+                        } else {
+                            work.memory
+                                .append_session_message(
+                                    &namespace,
+                                    &work.invocation.session_id,
+                                    &message,
+                                )
+                                .await
+                                .map_err(MemoryFailure)?;
+                        }
                         work.cancellation.check()?;
                     }
                     Ok(completion)
@@ -1114,6 +1144,7 @@ async fn read_private_context(
     namespace: &str,
     session_id: &str,
     limit: usize,
+    saved_receipts: usize,
     cancellation: &CancellationToken,
 ) -> Result<(
     Option<Message>,
@@ -1175,7 +1206,11 @@ async fn read_private_context(
         namespace,
         session_id,
         source.after_exclusive,
-        limit,
+        // Mandatory receipts are carried separately, even when their durable
+        // copies fill the store's entire bounded history window.
+        limit
+            .saturating_add(saved_receipts)
+            .min(kuru_memory::MAX_SESSION_SOURCE_ROWS),
         cancellation,
     )
     .await?;
@@ -1194,12 +1229,26 @@ async fn read_private_context(
     // Pre-turn rewrite provenance stays in private history only. Remove it
     // here, once, so context-fit omission only ever drops a projected row;
     // these records were never budget-omitted and are not counted as such.
-    let messages = window
+    let mut messages: Vec<_> = window
         .rows
         .into_iter()
         .map(|row| row.message)
         .filter(|message| !crate::engine::is_pre_turn_rewrite_record(message))
         .collect();
+    // A continuation carries its own mandatory receipts in proposal order.
+    // Their durable copies may be in settlement order, interleaved with hook
+    // annotations. Only this assistant's suffix belongs to the continuation.
+    if saved_receipts != 0 {
+        let start = messages
+            .iter()
+            .rposition(|message| message.role == "assistant")
+            .map_or(0, |index| index + 1);
+        let mut index = 0;
+        messages.retain(|message| {
+            index += 1;
+            index <= start || message.role != "tool"
+        });
+    }
     revalidate_compaction_source(memory, &source, cancellation).await?;
     let current_shared = cancellation
         .wait(async {

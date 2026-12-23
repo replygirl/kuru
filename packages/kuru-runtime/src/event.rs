@@ -142,6 +142,8 @@ pub enum ToolOutcome {
     Error,
     Denied,
     Cancelled,
+    NotStarted,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,9 +265,10 @@ impl ToolObservation {
             && ((self.result_bytes == 0) == self.result_sha256.is_none())
             && match self.outcome {
                 ToolOutcome::Ok => self.result_bytes > 0 && self.result_sha256.is_some(),
-                ToolOutcome::Denied | ToolOutcome::Cancelled => {
-                    self.result_bytes == 0 && self.result_sha256.is_none()
-                }
+                ToolOutcome::Denied
+                | ToolOutcome::Cancelled
+                | ToolOutcome::NotStarted
+                | ToolOutcome::Unknown => self.result_bytes == 0 && self.result_sha256.is_none(),
                 ToolOutcome::Error => true,
             }
     }

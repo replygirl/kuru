@@ -31,7 +31,7 @@ HTTPS requests to the subscription service. It does not launch Codex CLI or
 app-server. `kuru login` starts browser OAuth with PKCE and a checked local
 callback; `kuru login --no-browser` leaves opening the URL to you, and
 `kuru login --device` uses device authorization. `kuru auth` prints redacted
-local status as JSON; `kuru logout` clears Kuru's stored credentials.
+local status as JSON. `kuru logout` requests revocation and signs out locally.
 
 The private auth store is `auth/openai` beneath Kuru's data directory, outside
 the project tool root. Only Kuru's store participates in login and refresh;
@@ -46,8 +46,24 @@ Its browser/token and device paths are fixed connector literals. Kuru's
 loopback auth fixtures and subscription fixtures independently assert those
 wire values; update the literal and the applicable fixture together. This is
 not a public OpenAI support promise for Kuru, and it cannot detect an upstream
-service change. `kuru logout` removes only Kuru's local credentials; no remote
-revocation endpoint is established by this contract.
+service change.
+
+Logout waits for any active refresh to settle under the private credential
+lease. It posts the latest stored refresh token once to
+`https://auth.openai.com/oauth/revoke` with `token_type_hint=refresh_token`
+and the fixed client ID. This endpoint shares the same compatibility dependency.
+Kuru follows no redirects and makes no retry. With no grant it sends nothing.
+It writes a signed-out revision even if the issuer refuses, the network fails
+or you interrupt the wait with Ctrl-C. A local write failure that Kuru cannot
+reconcile fails the command.
+
+The remote result is separate. An acknowledgement can include a token the
+issuer did not recognize and gives no guarantee that issued access tokens
+stop working immediately. After an uncertain refresh the last saved token
+may already have rotated, so the result stays unknown. Refusal and unknown
+outcomes leave revocation unconfirmed. A second logout cannot retry a grant
+already removed. Kuru leaves environment keys, MCP credentials and other
+applications' stores alone.
 
 Subscription requests use the fixed ChatGPT backend with bearer and account
 headers. Kuru reads its model catalog, preserving advertised model IDs and
@@ -271,6 +287,15 @@ handled on the ordinary foreground path before later calls proceed. Writes,
 shell, MCP, skill activation, cognition and unknown tools remain serial. A
 permission, target, workspace or instruction change detected before a read
 returns a refusal/replan result rather than exposing data under stale authority.
+
+Each proposed call has one bounded receipt in the calling part's private
+session history. A failed or denied call retains its error, and a completed
+write retains its checkpoint ID even when the turn is interrupted. A stopped
+read returns a cancellation in its original place in a continuing batch.
+Turn interruption stops further admission and drains active work. Settled
+events distinguish `cancelled`, `not_started` and `unknown`. For example, an
+interrupted shell or MCP request may have changed external state before
+cleanup. Kuru never automatically repeats an uncertain effect.
 
 If a built-in shell cannot complete its normal capture or cleanup path, Kuru
 returns one fixed operational category and a 4 KiB credential-projected stderr
