@@ -194,7 +194,7 @@ conversation is not evidence of live OpenAI authentication or inference.
 | `file_write` | `path`, `content` | Requires an effective allow decision or approval |
 | `file_edit` | `path`, `hunks` (`before`, `old`, `after`, `replacement`) | Uses the exact-file `file_write` permission; every hunk must match uniquely |
 | `file_delete` | `path` | Requires an effective allow decision or approval |
-| `shell` | `command` | Requires an effective allow decision or approval |
+| `shell` | `command`, optional `timeout_ms` | Requires an effective allow decision or approval |
 
 Paths are relative to the opened project capability. Absolute paths, parent
 traversal and symlinks are rejected; capability-relative filesystem operations
@@ -203,29 +203,35 @@ provide containment beyond string-prefix checks. Sensitive directories such as
 files are protected. Instruction files may be read but are protected from
 mutation. Built-in UTF-8 file reads and shell streams retain a marked 2 MiB
 head-and-tail excerpt after credential projection; shell stdout and stderr keep
-independent budgets. MCP protocol records remain hard-bounded at 2 MiB. Shell
-execution defaults to a 30-second timeout; an optional `timeout_ms` argument
-accepts 1–120000 milliseconds. On Unix,
+independent budgets. MCP protocol records remain hard-bounded at 2 MiB.
+
+By default the shell stops after 30 seconds without progress from acceptance.
+Each stream can renew that interval with its first 2 MiB of bytes and once
+at EOF. Root exit and shrinking Windows Job membership also count. Further
+output still drains into the bounded excerpt. Set `timeout_ms` (1–120,000)
+for a total time limit from acceptance, including startup.
+
+On Unix,
 a registered owner retains the standard root, its fresh process group,
 both pipes, and the checked workspace capability through cleanup. It signals the
 remaining original group before reaping that root. While the root remains
 unreaped, cleanup can inspect original-group membership and repeat a signal
-after a fresh ownership check under the same cleanup deadline. After root
+after a fresh ownership check. After root
 reap, observation is read-only. It then confirms group absence
 before reporting normal completion. A timeout, cancellation, pipe/output
-failure, or shutdown keeps its primary error; if bounded confirmation remains
-unavailable, Kuru reports that state while the owner remains retained for later
-observation. Selected execution/startup timeouts may be followed by one
-five-second cleanup-confirmation allowance; a delayed startup caller returns at
-that deadline plus the allowance, and host shutdown shares one five-second
-window across registered shells. This does not control processes that leave the
-original group. Unix built-in shell ownership is process-wide bounded: at most
+failure, or shutdown keeps its primary error. Kuru follows each owner's cleanup
+through root exit, shrinking membership and confirmed absence. A stalled handoff
+or cleanup stage reports uncertainty after five seconds without progress.
+The independent owner remains responsible for cleanup. A delayed worker
+checks for cancellation again before launch. Processes that leave the
+original group are outside this control. At most
 16 shell workers or unconfirmed retained process groups are admitted at once,
 and capacity exhaustion is rejected immediately. An unconfirmed owner keeps its
 slot until cleanup confirms root reap and process-group absence; retained
 observations back off from 100 milliseconds to a one-second maximum without
 abandoning ownership or using stale-PID signaling.
-Windows retains its existing Job-based cleanup.
+Windows requires the retained Job to become empty and outstanding pipe I/O
+to finish cancellation.
 
 Confirmed hook completion releases its execution-budget lease and worker
 registration before returning. Confirmed shell completion also releases its
@@ -257,6 +263,12 @@ as the next request's `offset`. A supplied offset or limit must be a positive
 integer. Offset zero, a limit outside 1–10,000, an out-of-range page, binary
 text, more than 100,000 lines, or a file over 2 MiB fails without returning
 partial page metadata.
+
+`web_fetch` checks and pins public destinations again on every redirect, up
+to five hops. DNS lookup and each HTTP read can be silent for 20 seconds.
+Connection setup can stall for five seconds. A progressing response can take
+longer, within the 2 MiB response limit. Kuru returns up to 64 KiB of text
+marked as untrusted.
 
 When one provider response proposes several independent, already-authorized
 `file_read`, `file_list`, `grep`, `glob`, or `web_fetch` calls, Kuru may run a
@@ -406,13 +418,43 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+Shutdown stops new MCP work and closes aliases concurrently. Waiting for an
+alias or worker to accept closure can stall for 60 seconds. Once accepted,
+Kuru follows the HTTP session close or native owner through settlement.
+Normal [stdio shutdown](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#shutdown)
+starts by closing input. Kuru gives the peer 300 ms of inactivity to exit
+before starting owned termination. Native cleanup reports a stall after
+five seconds without progress toward tree absence. After confirmed exit,
+one second of silence stops a remaining stderr drain. At most 8 KiB of new
+diagnostic data can renew a close. If Kuru reports unconfirmed cleanup,
+the independent worker retains the process until it can verify settlement.
+
+For [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+an empty SSE event can prime the response. If the stream breaks or closes before
+the answer, Kuru waits the server's `retry` interval in milliseconds, then sends
+a GET to the same endpoint with the last complete event's `Last-Event-ID`,
+authorization, static headers, session ID and negotiated version. Kuru never
+redirects the request or repeats the original POST. A missing cursor, three
+consecutive GETs without cursor progress, cancellation or the shared 2 MiB
+response limit ends recovery. Resuming only reads the outstanding response.
+
+HTTP 404 on a request carrying a session ID retires that session. Kuru tries
+one new initialization without the expired ID and restarts discovery at page
+one. Only the complete, validated and filtered catalog restores routes. An
+expired tool call reports failure even when renewal succeeds. Check the effect
+before deciding whether to try it again.
+
 Each tool receives a stable namespaced identifier derived from the configured
 server alias and original tool name. Its description retains both names. This
 prevents collisions with built-ins and between servers. A server must advertise
-tools capability and valid input schemas. Calls are bounded to 60 seconds and
-2 MiB; pagination is bounded and repeated cursors are rejected. Tool mutations
-are not retried automatically after transport failure. Discovery validates and
-publishes each configured alias separately, so one failed server does not hide
+tools capability and valid input schemas. Kuru detects 60 seconds of silence
+on each HTTP read or stdio read, write or flush. HTTP connection setup has
+its own 10-second stall limit. A progressing call can last longer. The 2 MiB
+protocol limit still applies, and each stdio request admits at most 1,024
+notifications and server requests combined. Pagination is bounded and repeated
+cursors are rejected. Tool mutations are not retried automatically after
+transport failure. Discovery validates and publishes each configured alias
+separately, so one failed server does not hide
 built-in tools or tools from healthy servers. Failed aliases report fixed status
 and their prior routes dispatch nothing. A later explicit discovery can recover
 an alias after its complete catalog validates.
@@ -424,6 +466,24 @@ negotiated transport without claiming full 2026 stateless-wire support. It
 validates protected-resource and authorization-server discovery, resource
 binding, PKCE, state, RFC 9207 issuer responses, challenge-authoritative scopes,
 configured/CIMD/DCR client registration and advertised device flow.
+
+Browser login requires the callback state, code and issuer to validate within
+ten minutes of the URL becoming ready. Connecting early or sending partial
+data cannot extend authorization. Each read or write on an accepted
+loopback connection can stall for five seconds. Device login counts the
+issuer's lifetime from receipt of the grant, including time spent showing
+the code. Kuru follows the [device polling interval](https://www.rfc-editor.org/rfc/rfc8628#section-3.5)
+and adds five seconds on every `slow_down` response, even beyond a minute.
+If the alias credential lock stays busy for 30 seconds, the waiting operation
+reports contention and leaves the owner alone.
+
+For `client_metadata_url`, the operator hosts a public HTTPS document at a
+non-root path. It lists `client_name`, the exact configured URL as `client_id`
+and `redirect_uris` including `http://127.0.0.1/oauth/callback`. The issuer must
+accept Kuru's per-login loopback port. Kuru keeps that exact client ID through
+login, refresh and revocation. If the issuer does not advertise
+`client_id_metadata_document_supported`, login stops before authorization
+without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
 Refresh rotates the stored generation before use. An invalid-token discovery may
@@ -440,6 +500,8 @@ use `messageId`, `contextId`, `ROLE_USER` and text parts. Responses contain eith
 a message or a task; terminal task text is extracted from status messages and
 artifacts. The adapter sends `A2A-Version: 1.0`. Protocol errors, malformed
 responses, response-size excess and timeouts become observable call errors.
+Outbound HTTP detects stalled setup after ten seconds and a stalled read
+after 60 seconds. Each new response frame renews the read window.
 
 For inbound messages, `messageId` is the durable turn ID within the current
 project session. Repeating the same ID and exact request returns the stored answer

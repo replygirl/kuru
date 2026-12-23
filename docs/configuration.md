@@ -299,19 +299,24 @@ invalid. Unmatched entries start no process, consume no hook budget and
 produce no observation. Remaining entries keep their configured ordinals.
 Changing an effective repository matcher requires workspace review again.
 
-Each event accepts at most 16 commands. A command accepts at most 64 arguments;
-its timeout is 1–120,000 milliseconds and its stdout limit is 1–262,144 bytes.
-The defaults are 5,000 milliseconds and 65,536 bytes. A request is at most
+Each event accepts at most 16 commands. A command accepts at most 64 arguments
+and a stdout limit of 1–262,144 bytes (default 65,536). A request is at most
 256 KiB, stderr capture is at most 64 KiB, and one annotation is at most 16 KiB.
-Each conversation or standalone dream operation also permits 1–1,024 hook
-invocations (default 256), 1–600,000 milliseconds of shared active hook time
-(default 120,000), and 1–1,048,576 aggregate annotation bytes (default 262,144).
-Overlapping commands consume the shared wall-time budget once; time spent in
-provider inference or ordinary tools does not consume it. Cleanup after timeout
-or cancellation still holds the owned hook process and consumes active time.
-Exhausted pre or speaker budgets prevent dispatch; exhausted post or annotation
-budgets record a separate failure and leave settled work unchanged. A
-higher-priority configuration layer replaces an
+
+By default a hook can run while it exchanges bounded request or response bytes.
+Five seconds without progress causes a failure. Set `timeout_ms` (1–120,000)
+for an elapsed-time limit on the command, even if it is producing output.
+Explicitly setting 5,000 therefore has a different effect from omitting it.
+This distinction participates in workspace review.
+
+Each conversation or standalone dream operation permits 1–1,024 hook invocations
+(default 256) and 1–1,048,576 aggregate annotation bytes (default 262,144).
+There is no aggregate time limit unless you set `hooks.max_total_ms`
+(1–600,000). This optional budget counts active hook time, including cleanup,
+once across overlapping commands. Provider inference and ordinary tool time
+do not consume it. Exhausted pre or speaker budgets prevent dispatch.
+Exhausted post or annotation budgets record a separate failure and leave
+settled work unchanged. A higher-priority configuration layer replaces an
 event's complete command array in normal TOML layering order.
 
 Commands run in declaration order. `pre_turn` may allow, deny, or rewrite the
@@ -379,12 +384,12 @@ after one request, bounds and drains output, and owns the child process tree
 through success, failure, timeout, cancellation, or caller loss. A turn, a dream,
 and tool-host shutdown wait for owned hook trees to be reaped, including trees
 whose callers were cancelled, before they return and before the project writer
-lease can be released. Cleanup that cannot be confirmed is reported. After a
-hook's own process exits, Kuru drains its output only until the hook deadline. A
-descendant that left the owned process group while holding the output open
-fails the hook instead of delaying the turn. This is not an
-OS sandbox: an approved command runs with the user's filesystem, process, and
-network authority. Hook protocol handling never invokes another lifecycle hook.
+lease can be released. Kuru reports a stalled launch or cleanup and retains
+ownership until it can confirm settlement. After a hook exits, Kuru requires
+complete output within any configured deadline. A pipe held open without
+progress for five seconds fails the hook. Kuru does not sandbox hook commands.
+An approved command runs with the user's filesystem, process, and network authority.
+Hook protocol handling never invokes another lifecycle hook.
 A Kuru run started by an owned hook command keeps ordinary trust, admission,
 provider, and tool checks but suppresses lifecycle-hook dispatch for that nested
 process, preventing the hook chain from starting itself again. Owned hook
@@ -400,10 +405,10 @@ hook that explicitly runs the system's stock Windows PowerShell
 that edition reconstructs its standard module paths. Hooks do not receive the
 built-in shell tool's `$PSHOME` module bootstrap, which is specific to that
 tool. A cold stock PowerShell 5.1 start, such as the first hook after sign-in or
-on a fresh profile, can exceed the 5,000-millisecond default. Set `timeout_ms`
+on a fresh profile, can exceed five seconds of silence. Set `timeout_ms`
 on each Windows hook that runs stock PowerShell to allow for its cold start (up
-to the 120,000-millisecond maximum), and keep the operation's `max_total_ms`
-large enough for the hooks it runs.
+to the 120,000-millisecond maximum). If you set `max_total_ms`, allow enough
+active time for all hooks in the operation.
 See [hook protocol](protocols.md#lifecycle-hook-protocol) for the exact request
 and decision shapes.
 
@@ -651,6 +656,12 @@ Resolved values are limited to 16 KiB each and 64 KiB across one server.
 Resolved values stay out of configuration, status, diagnostics, and discovery
 cache records.
 
+Leave `Last-Event-ID` out of `header_env`. Kuru sets it when resuming an
+interrupted Streamable HTTP response by GET, using the same endpoint and
+headers. A session-bound HTTP 404 triggers one new session and a fresh tool
+listing. An expired tool call still fails and is never replayed. See the
+[MCP protocol](protocols.md#mcp) for limits and cancellation.
+
 Enabled OAuth aliases require HTTPS and one configured `client_id`, one
 `client_metadata_url`, or advertised dynamic registration. Configured scopes are
 a ceiling over challenge/metadata authority. OAuth rejects static
@@ -659,6 +670,16 @@ headers are sent only to the protected resource. Alias credentials are
 generation-bound native secret-store records with no plaintext fallback. Browser
 and advertised device login, redacted status, and local deletion are exposed by
 the `mcp` command family; remote revocation is a separate reported outcome.
+
+To use a public metadata client, replace `client_id` in the example with
+`client_metadata_url = "https://client.example.com/kuru.json"` and omit
+`client_secret_env`. Supply a non-root HTTPS document path with a URL of at
+most 2048 bytes. Host a JSON document listing `client_name`, `client_id` equal
+to that exact URL and `redirect_uris` including
+`http://127.0.0.1/oauth/callback`. Kuru chooses a loopback port for each
+browser login. The issuer must allow this port to vary and advertise
+`client_id_metadata_document_supported`. Without that advertisement, Kuru
+refuses login before authorization, even if dynamic registration is available.
 
 Servers default to `enabled = true`. A disabled server is reported without
 resolving its headers, starting its process, connecting, or loading cached tools.

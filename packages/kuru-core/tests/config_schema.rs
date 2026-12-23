@@ -188,6 +188,23 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
 #[test]
 fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
     let validator = schema();
+    let published: Value = serde_json::from_str(SCHEMA).unwrap();
+    let hooks = &published["properties"]["hooks"]["default"];
+    assert_eq!(
+        *hooks,
+        serde_json::to_value(Config::default().hooks).unwrap()
+    );
+    for (section, field) in [("hooks", "max_total_ms"), ("hookCommand", "timeout_ms")] {
+        let property = &published["$defs"][section]["properties"][field];
+        assert_eq!(property["type"], "integer");
+        assert!(property.get("default").is_none());
+    }
+    let explicit =
+        "[hooks]\nmax_total_ms=120000\n[[hooks.pre_turn]]\ncommand='test'\ntimeout_ms=5000";
+    assert!(validator.is_valid(&json_from_toml(explicit)));
+    let hooks = parse_config(explicit).unwrap().hooks;
+    assert_eq!(hooks.max_total_ms, Some(120_000));
+    assert_eq!(hooks.pre_turn[0].timeout_ms, Some(5_000));
     for (text, accepted) in [
         (
             "[[hooks.pre_turn]]\ncommand='turn-policy'\nargs=['--strict']\ntimeout_ms=5000\nmax_output_bytes=65536\n[[hooks.post_tool]]\ncommand='tool-observer'",
@@ -197,11 +214,16 @@ fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
         ("[[hooks.pre_turn]]\ncommand=''", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\ntimeout_ms=0", false),
         (
+            "[[hooks.pre_turn]]\ncommand='policy'\ntimeout_ms=120001",
+            false,
+        ),
+        (
             "[[hooks.pre_turn]]\ncommand='policy'\nmax_output_bytes=262145",
             false,
         ),
         ("[hooks]\nmax_invocations=0", false),
         ("[hooks]\nmax_total_ms=600001", false),
+        ("[hooks]\nmax_total_ms=0", false),
         ("[hooks]\nmax_annotation_bytes=1048577", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\nunknown=true", false),
         (
@@ -415,6 +437,7 @@ fn mcp_catalog_controls_keep_native_and_schema_validation_in_parity() {
     for text in [
         "[mcp.local]\ncommand='runner'\nheader_env={Authorization='MCP_AUTH'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Host='MCP_HOST'}",
+        "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={'Last-Event-ID'='MCP_CURSOR'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={'bad name'='MCP_AUTH'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Authorization='BAD-NAME'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nallow_tools=['bad[set]']",
@@ -447,6 +470,7 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
     for text in [
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={X-Tenant='MCP_TENANT'}\n[mcp.remote.oauth]\nenabled=true\nclient_id='kuru'\nclient_secret_env='MCP_SECRET'\nscopes=['files:read']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test/kuru.json'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://Client.example.test:443/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Authorization='MCP_AUTH'}\n[mcp.remote.oauth]\nenabled=false",
     ] {
@@ -462,12 +486,26 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_id='a'\nclient_metadata_url='https://client.example.test/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_secret_env='MCP_SECRET'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='http://client.example.test/kuru.json'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test/'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test?doc=/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nscopes=['same','same']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nscopes=['bad scope']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nrefresh_token='secret'",
     ] {
         assert!(!validator.is_valid(&json_from_toml(text)), "schema: {text}");
         assert!(parse_config(text).is_err(), "parser: {text}");
+    }
+
+    // The native OAuth credential format limits client IDs to 2048 bytes.
+    for bytes in [2048, 2049] {
+        let prefix = "https://client.example.test/";
+        let url = format!("{prefix}{}", "x".repeat(bytes - prefix.len()));
+        let text = format!(
+            "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='{url}'"
+        );
+        assert_eq!(validator.is_valid(&json_from_toml(&text)), bytes == 2048);
+        assert_eq!(parse_config(&text).is_ok(), bytes == 2048);
     }
 
     let too_many = (0..65)

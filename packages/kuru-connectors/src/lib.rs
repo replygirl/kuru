@@ -3,6 +3,7 @@
 
 mod a2a;
 mod auth;
+mod command_time;
 mod compatibility;
 mod file_edits;
 mod hooks;
@@ -12,6 +13,7 @@ mod mcp;
 mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;
+mod native_cleanup;
 pub mod permissions;
 #[cfg(windows)]
 mod process;
