@@ -1722,6 +1722,51 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         assert_eq!(seen.len(), expected);
     }
 
+    // One shared edit can reach hundreds of tests in multiple packages.
+    // Keep the same selected tasks, but never put the long runs together.
+    let large = |call: &str, count: usize| {
+        (0..count)
+            .map(|i| format!("#[test]\nfn sample_{i}() {{ {call}(); }}\n"))
+            .collect::<String>()
+    };
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 199),
+    );
+    repo.write(
+        "packages/kuru-runtime/tests/test.rs",
+        &large("kuru_core::decide", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//apps/kuru-tui:test //packages/kuru-core:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//packages/kuru-core:test",
+            "//apps/kuru-tui:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
@@ -1743,6 +1788,12 @@ async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures
         "bin/mise",
         r#"#!/bin/sh
 echo "invoke $*"
+# A spawned headless command reads stdin until EOF. It must never
+# receive the selector's unprocessed filters, even in the first batch.
+if IFS= read -r unexpected; then
+    echo "test received another filter on stdin: $unexpected" >&2
+    exit 24
+fi
 case "$OUTCOME" in
   fail) exit 23 ;;
   late) case "$*" in *case_085_*) exit 27 ;; esac
@@ -2062,6 +2113,174 @@ fn local() { check(1); }
     assert_eq!(
         select_for(&before, &after, task, "ok", 0).await,
         [format!("run {task} -- -- inferred local")]
+    );
+
+    // A bare function name and a method share a spelling. A changed
+    // test must not hide other callers of either declaration.
+    let collisions = r#"pub fn unpack() { check(1); }
+impl Reader {
+    fn unpack(
+        &self,
+    ) { check(2); }
+}
+fn through_path() { crate::unpack(); }
+#[test]
+fn free_case() { through_path(); }
+#[test]
+fn method_case() { reader.unpack(); }
+#[test]
+fn edited_case() { check(3); }
+#[test]
+fn other_case() { check(4); }
+"#;
+    let client = "#[test]\nfn external_case() { kuru_core::unpack(); }\n#[test]\nfn nearby() { check(5); }\n";
+    repo.write(source, collisions);
+    repo.write(consumer, client);
+    let before = tree().await;
+    let mixed = collisions.replace("check(3)", "check(6)");
+    repo.write(source, &mixed.replace("check(1)", "check(7)"));
+    repo.write(consumer, &client.replace("check(5)", "check(8)"));
+    let free = tree().await;
+    assert_eq!(
+        select(&before, &free, "ok", 0).await,
+        [format!("{full} -- -- edited_case free_case")]
+    );
+    assert_eq!(
+        select_for(&before, &free, task, "ok", 0).await,
+        [format!("run {task} -- -- external_case nearby")]
+    );
+    repo.write(source, &mixed.replace("check(2)", "check(9)"));
+    let method = tree().await;
+    let selected = select(&before, &method, "ok", 0).await;
+    assert_eq!(selected.len(), 1);
+    assert!(
+        selected[0].contains("edited_case") && selected[0].contains("method_case"),
+        "{selected:?}"
+    );
+    assert!(!selected[0].contains("other_case"));
+
+    // A subprocess test drives a command by argv, without naming its
+    // implementation. A different variant uses the same dispatcher.
+    let routes = r#"fn dispatch(mode: FileCommand) {
+    match mode {
+        FileCommand::ReadBack {
+            path
+        } => {
+            kuru_core::unpack();
+        }
+        FileCommand::List => list(),
+    }
+}
+fn via_process() { cmd.args(["file", "read-back"]); }
+#[test]
+fn real_client() { via_process(); }
+#[test]
+fn neighbor() { cmd.args(["file", "list"]); }
+#[test]
+fn plain_text() { print("file", "read-back"); }
+#[test]
+fn touched() { check(2); }
+"#;
+    repo.write(source, collisions);
+    repo.write(consumer, routes);
+    let before = tree().await;
+    repo.write(source, &collisions.replace("check(1)", "check(7)"));
+    repo.write(consumer, &routes.replace("check(2)", "check(3)"));
+    let after = tree().await;
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- real_client touched")]
+    );
+
+    // The client is driven through a terminal, with no Rust reference
+    // to its catalog. Suggestions depend on all entries, even when the
+    // assertion only names an unchanged sibling.
+    let catalog = r#"pub(crate) const MENU: &[(&str, &str)] = &[
+    ("/list", "List all entries"),
+    ("/open", "Open the file"),
+];
+const SEPARATE: &str = "Unrelated command";
+#[test]
+fn before_text() { expect("Open the file"); }
+#[test]
+fn after_text() { expect("Open the item"); }
+#[test]
+fn adjacent() { expect("List all entries"); }
+#[test]
+fn keypress() { send(b"/list"); }
+#[test]
+fn other_label() { expect("Unrelated command"); }
+#[test]
+fn partial() { expect("Open the"); }
+#[test]
+fn touched() { check(3); }
+"#;
+    repo.write(consumer, catalog);
+    let before = tree().await;
+    let updated = catalog.replacen("Open the file", "Open the item", 1);
+    repo.write(consumer, &updated);
+    // Literal hints alone must not shrink an existing full-owner fallback.
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &updated.replace("check(3)", "check(4)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- adjacent after_text before_text keypress touched"
+        )]
+    );
+
+    // A fake process can observe the request without calling the function
+    // that sends it. Only the exact method in the wire assertion is a link.
+    let wire = r#"fn send_frame() {
+    send("items/read", json!({"limit":1}));
+    send("initialize", json!({}));
+}
+#[test]
+fn local_peer() { check(json!({"method":"items/read"})); }
+#[test]
+fn plain_string() { print("items/read"); }
+#[test]
+fn edited() { check(3); }
+"#;
+    let peer = r#"#[test]
+fn old_request() { check(json!({"method": "items/read"})); }
+#[test]
+fn new_request() { check(json!({"method":"items/get"})); }
+#[test]
+fn handshake() { check(json!({"method":"initialize"})); }
+#[test]
+fn same_prefix() { check(json!({"method":"items/reader"})); }
+#[test]
+fn same_value() { check(json!({"name": "items/get"})); }
+"#;
+    repo.write(source, wire);
+    repo.write(consumer, peer);
+    let before = tree().await;
+    let renamed = wire.replace("items/read\", json!", "items/get\", json!");
+    repo.write(source, &renamed);
+    let after = tree().await;
+    assert_eq!(select(&before, &after, "ok", 0).await, [full]);
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- new_request old_request")]
+    );
+    let payload = renamed
+        .replace("json!({})", "json!({\"fields\":[]})")
+        .replace("check(3)", "check(4)");
+    repo.write(source, &payload);
+    let changed = tree().await;
+    assert_eq!(
+        select(&before, &changed, "ok", 0).await,
+        [format!("{full} -- -- edited local_peer")]
+    );
+    assert_eq!(
+        select_for(&before, &changed, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- handshake new_request old_request"
+        )]
     );
 
     // Some tests inspect the source tree as data. A fixture path alone

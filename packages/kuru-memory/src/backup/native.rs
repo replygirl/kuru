@@ -78,6 +78,36 @@ impl ImageStage {
         }))
     }
 
+    pub(super) fn activate(
+        self: Arc<Self>,
+        mut seal: crate::server::LifecycleLease,
+        target: &std::path::Path,
+        cancellation: &BackupCancellation,
+    ) -> Result<()> {
+        // A Windows directory cannot move while the copy monitor holds its
+        // data child open. Native workers join before returning, so another
+        // owner at this point is a failed cleanup, not a reason to retry.
+        let stage = Arc::try_unwrap(self)
+            .map_err(|_| anyhow::anyhow!("restore worker still owns the stage"))?;
+        let data = Arc::try_unwrap(stage.data)
+            .map_err(|_| anyhow::anyhow!("restore data observer still active"))?;
+        data.revalidate()?;
+        drop(data);
+        // Keep the parent and the original maintenance permit through the move.
+        stage.directory.revalidate()?;
+        ensure!(
+            seal.directory.identity() == stage.directory.identity(),
+            "restore stopped-stage seal belongs to another directory"
+        );
+        ensure!(
+            !cancellation.is_cancelled(),
+            "restore cancelled before target publication"
+        );
+        seal.move_to(target)?;
+        drop(seal);
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn pause_next_launch(&self) -> Result<(oneshot::Receiver<()>, oneshot::Sender<()>)> {
         let (observed, arrival) = oneshot::channel();
@@ -710,6 +740,64 @@ async fn cleanup_owner(owner: &mut Owner) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restore_publication_owns_the_stage_and_releases_its_last_data_observer() -> Result<()>
+    {
+        use crate::server::Server;
+        let root = crate::test_support::tempdir()?;
+        let project = root.path().join("project");
+        crate::files::private_dir(&project)?;
+        let scope = crate::service::canonical_project_scope(&project.canonicalize()?)?;
+        let options =
+            crate::test_support::warmed_open_options(root.path().join("state"), scope).await?;
+        let runtime = super::super::image_runtime(&options).await?;
+        for case in ["worker", "observer", "cancel", "publish"] {
+            let maintenance = crate::service::acquire_maintenance_permit(&options).await?;
+            let directory = crate::files::ensure_private_directory(&root.path().join(case))?;
+            let identity = directory.identity();
+            let stage = ImageStage::new(
+                directory,
+                runtime.binary.clone(),
+                runtime.lifecycle_root.clone(),
+                Some(maintenance),
+            )?;
+            let source = stage.directory.path().to_path_buf();
+            let target = root.path().join("active");
+            let seal =
+                Server::quiescence_at(&source, runtime.lifecycle_root.as_deref(), CLEANUP).await?;
+            let cancelled = BackupCancellation::default();
+            let worker = (case == "worker").then(|| stage.clone());
+            let observed = (case == "observer").then(|| stage.data.clone());
+            let released = Arc::downgrade(&stage.data);
+            if case == "cancel" {
+                cancelled.cancel();
+            }
+            let result = stage.activate(seal, &target, &cancelled);
+            if case == "publish" {
+                result?;
+                ensure!(released.upgrade().is_none());
+                ensure!(
+                    !source.exists() && crate::files::directory(&target)?.identity() == identity
+                );
+            } else {
+                let error = result
+                    .expect_err("an unsettled or cancelled restore must keep its original stage");
+                ensure!(error.to_string().contains(case), "{error:#}");
+                ensure!(
+                    !target.exists() && crate::files::directory(&source)?.identity() == identity
+                );
+            }
+            drop((worker, observed));
+            let retained = if case == "publish" { &target } else { &source };
+            crate::test_support::await_store_quiescence(
+                retained,
+                runtime.lifecycle_root.as_deref(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn cleanup_follows_new_observations_only() -> Result<()> {
