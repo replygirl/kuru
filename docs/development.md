@@ -87,9 +87,11 @@ Libtest substring matching may include related names. Review the filters
 printed in the job log when changing a shared API.
 
 Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
-use the full package. The same applies when the selector finds more than 128
-names, finds none, or observes no passing test on that host. A failed test
-fails the job immediately. Shared Cargo inputs and the Rust toolchain select
+use the full package. The filter list is split into batches of at most
+6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
+on Windows. A single name over that limit, no matches, or no passing test
+across the batches on that host triggers a full package run. A failed task
+stops the job immediately. Shared Cargo inputs and the Rust toolchain select
 all packages. Ubuntu secret-store tests run in an isolated D-Bus session.
 The separate PR title check and path-filtered engine reproducibility job
 still run.

@@ -1506,6 +1506,8 @@ async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures
 echo "invoke $*"
 case "$OUTCOME" in
   fail) exit 23 ;;
+  late) case "$*" in *case_085_*) exit 27 ;; esac
+        echo 'test result: ok. 1 passed; 0 failed' ;;
   empty) echo 'test result: ok. 0 passed; 0 failed' ;;
   *) echo 'test result: ok. 1 passed; 0 failed' ;;
 esac
@@ -1572,6 +1574,45 @@ esac
     let shared = tree().await;
     assert_eq!(select(&base, &shared, "ok", 0).await, [full]);
     assert!(select("bad-revision", &shared, "ok", 128).await.is_empty());
+
+    // A list that fits by count can still overflow a Windows shell. Keep
+    // every name, including the final partial batch, on the native task.
+    let long_source = "packages/kuru-core/tests/long.rs";
+    let before = tree().await;
+    let names: Vec<_> = (0..151)
+        .map(|i| format!("case_{i:03}_{}", "long_test_name_".repeat(6)))
+        .collect();
+    let prefix = format!("{full} -- -- ");
+    for length in [127, names.len()] {
+        repo.write(
+            long_source,
+            &names[..length]
+                .iter()
+                .map(|name| format!("#[test]\nfn {name}() {{}}\n"))
+                .collect::<String>(),
+        );
+        let head = tree().await;
+        let runs = select(&before, &head, "ok", 0).await;
+        assert!(runs.len() >= 2);
+        let mut dispatched = Vec::new();
+        for run in &runs {
+            let args = run.strip_prefix(&prefix).unwrap();
+            assert!(args.len() <= 6144);
+            dispatched.extend(args.split_whitespace());
+        }
+        assert_eq!(dispatched, names[..length]);
+        let empty = select(&before, &head, "empty", 0).await;
+        assert_eq!(empty.last().unwrap(), full);
+        assert_eq!(&empty[..runs.len()], &runs);
+        assert_eq!(empty.len(), runs.len() + 1);
+        let late = select(&before, &head, "late", 27).await;
+        assert_eq!(late, runs[..2]);
+    }
+    repo.write(
+        long_source,
+        &format!("#[test]\nfn {}() {{}}\n", "x".repeat(6145)),
+    );
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
 
     // A Windows-only fixture helper can change alongside an unrelated
     // test. The existing native case calls it through another function.
