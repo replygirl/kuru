@@ -70,6 +70,9 @@ filters to the ordinary package task. The selector identifies edited
 `#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
 looks for unchanged tests that call edited functions, including calls
 through helpers, and references to changed type and constant declarations.
+This includes plain and qualified function paths used as the sole argument
+of common Rust adapters on one line, such as `.filter_map(decode)` or
+`.and_then(kuru_core::decode)`. Other function values can escape detection.
 An edit to a field, variant or initializer counts even if the declaration
 header is unchanged. When the owner defines a unique top-level function,
 a receiver call like `items.contains(x)` does not count as a call to that
