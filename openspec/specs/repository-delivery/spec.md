@@ -368,6 +368,20 @@ Unix self-update MUST classify the resolved installed path against component-exa
 - **WHEN** an ordinary checked user-owned installation has path components resembling but outside manager installation roots
 - **THEN** it retains its verified release/source behavior without being falsely classified as package-manager-owned
 
+### Requirement: Review blocking work on shipped async paths
+
+Ordinary lint and tooling SHALL reject a listed direct blocking call in shipped async source in the runtime, connectors, memory, platform and terminal app unless that statement carries a nonempty local reason. Checks MUST include Windows source and Kuru's checked filesystem operations, exclude test-only code and name each violation. Contributor guidance MUST document the audit, remedies and scope limits.
+
+#### Scenario: New checked filesystem call
+
+- **WHEN** a contributor adds an unreviewed listed call in host or Windows async code
+- **THEN** the check reports its source and name even on a host where that target branch does not compile
+
+#### Scenario: Local reason
+
+- **WHEN** one statement has a review reason and another has an empty or missing one
+- **THEN** the second statement fails independently and an enclosing scope cannot allow both
+
 ### Requirement: Bootstrap completion and progress
 
 A compiler-free bootstrap SHALL bound release data and detect stalled downloads without a total download or decompression deadline. It MUST await the checked recovery helper's outcome before proceeding. A failed transfer, invalid frame or failed recovery MUST preserve the existing installation and its applicable recovery evidence.

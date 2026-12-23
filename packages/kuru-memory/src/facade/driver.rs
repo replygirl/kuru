@@ -158,7 +158,9 @@ impl MemoryStore {
         independent: bool,
     ) -> Result<(Self, SessionDriver)> {
         self.reconcile().await?;
-        let project = project.canonicalize().context("canonical driver project")?;
+        let project = tokio::fs::canonicalize(project)
+            .await
+            .context("canonical driver project")?;
         self.ensure_project_scope(&crate::service::canonical_project_scope(&project)?)?;
         let proof = Arc::new(Mutex::new(None));
         let (backend, presence, factory) = match &self.backend {
@@ -203,7 +205,7 @@ impl MemoryStore {
                     "driver data directory differs from the checked memory view"
                 );
                 ensure!(
-                    project == remote.session.project.canonicalize()?,
+                    project == tokio::fs::canonicalize(&remote.session.project).await?,
                     "driver project differs from the checked memory owner"
                 );
                 remote.ensure_writable()?;

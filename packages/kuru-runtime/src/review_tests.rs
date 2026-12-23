@@ -638,6 +638,7 @@ async fn accepted_file_mutation_survives_cancellation_without_replay() {
         assert!(turn_was_cancelled(&result.unwrap_err()));
         let checkpoint = harness
             .file_checkpoint(&checkpoint)
+            .await
             .unwrap()
             .expect("accepted file checkpoint disappeared after cancellation");
         assert_eq!(checkpoint.state, CheckpointState::Applied);

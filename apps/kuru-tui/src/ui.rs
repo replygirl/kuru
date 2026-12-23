@@ -3941,7 +3941,7 @@ async fn dispatch_controlled_inner(
             .join("\n"),
         Some(CommandId::FileCheckpoints) => {
             ensure!(args.is_empty(), "usage: /file-checkpoints");
-            serde_json::to_string_pretty(&harness.file_checkpoints(100)?)?
+            serde_json::to_string_pretty(&harness.file_checkpoints(100).await?)?
         }
         Some(CommandId::FileInspect) => {
             ensure!(
@@ -3950,7 +3950,8 @@ async fn dispatch_controlled_inner(
             );
             serde_json::to_string_pretty(
                 &harness
-                    .file_checkpoint(args)?
+                    .file_checkpoint(args)
+                    .await?
                     .context("file checkpoint does not exist")?,
             )?
         }
@@ -3980,10 +3981,11 @@ async fn dispatch_controlled_inner(
                 "usage: /file-prune ID [--discard-uncertain]"
             );
             let prior = harness
-                .file_checkpoint(id)?
+                .file_checkpoint(id)
+                .await?
                 .context("file checkpoint does not exist")?;
             ensure!(
-                harness.prune_file_checkpoint(id, discard)?,
+                harness.prune_file_checkpoint(id, discard).await?,
                 "file checkpoint disappeared before pruning"
             );
             if prior.state == kuru_connectors::CheckpointState::Applied {

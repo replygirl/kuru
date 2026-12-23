@@ -399,7 +399,7 @@ behind the platform, not a timeout.
 | `mise run run -- --provider demo` | Interactive offline harness |
 | `mise run format:fix` | Rust, TOML and documentation formatting |
 | `mise run format:check` | Rust, TOML and documentation formatting |
-| `mise run lint` | All-target Clippy with warnings as errors |
+| `mise run lint` | All-target Clippy with warnings as errors and the [async blocking check](#blocking-work-on-async-paths) |
 | `mise run lint:windows` | The same Clippy for `x86_64-pc-windows-msvc`, so `cfg(windows)` code is linted ([details](#lint-configuration-and-windows-target-lint)) |
 | `mise run typecheck` | Rust compilation checks for all targets/features on the host |
 | `mise run test` | Workspace behavioral and protocol tests |
@@ -1443,8 +1443,8 @@ The repository check in `lint:tooling` rejects:
 It reads text, so an allowance produced by a macro, or lint flags from outside
 the repository, stay outside it.
 
-Rust compiles `cfg(windows)` items only for a Windows target, so host `lint`
-never sees them. Every package with such code owns a `lint:windows` task. It
+Rust compiles `cfg(windows)` items only for a Windows target, so host Clippy
+on Unix skips them. Every package with such code owns a `lint:windows` task. It
 runs Clippy for `x86_64-pc-windows-msvc` with warnings as errors, and the root
 `lint:windows` aggregates those tasks. Install the target first with
 `mise run setup`, or with
@@ -1467,6 +1467,53 @@ on Ubuntu after `bundle-inputs`. It imports the run's verified archives with
 diagnostics only. The native-tests Windows jobs prove that the code compiles,
 links and behaves on Windows. hk does not run `lint:windows` before a push;
 run it locally when changing Windows code.
+
+## Blocking work on async paths
+
+Keep disk access and blocking process work off the thread polling a turn.
+Prefer an async API for a single independent read. For a checked operation,
+move the complete check and use together to a blocking worker. Give it the
+retained handles and ownership it needs and wait for settlement on
+cancellation. Dropping the future returned by `spawn_blocking` can leave
+the work running.
+
+The tool host uses the same worker boundary for serial file operations and
+parallel read preparation. It keeps approvals async, serializes mutations and
+drains accepted work before reporting an interruption. A file change that
+already started must settle with its checkpoint. A timeout cannot establish
+the outcome of a write.
+
+The same audit moved permission-store reads and writes, instruction and
+credential capture, backup image hashing and diagnostic ring writes off
+interactive paths. Standalone startup, export and exclusive maintenance
+retain checks with their lifecycle owners. Private IPC and process launches
+revalidate their retained directories at the handoff. Terminal frames stay
+with the terminal owner.
+
+`mise run lint`, `mise run lint:windows` and `mise run lint:tooling` all depend
+on `mise run //packages/kuru-delivery:check:repo`. The delivery package parses
+both platform branches of shipped async Rust in the terminal app, runtime,
+connectors, memory and platform. The list in
+`packages/kuru-delivery/src/repo/blocking.rs` includes `std::fs`, opening a
+file, thread sleep, checked directory operations and native tool helpers.
+Add a fixture there or in `tests/repo_validation.rs` when extending the list.
+
+If a synchronous check must stay at a particular boundary, put a nonempty
+reason on the line immediately before its statement. Explain which ownership
+or identity guarantee requires it. For example, the last check before native
+launch cannot leave an extra scheduling gap.
+
+```rust
+// blocking-review: Check the retained root immediately before native launch.
+root.revalidate()?;
+```
+
+The reason applies to one statement. Nested and following statements need
+their own review. The check follows simple imports and direct calls in async
+functions and blocks. It skips test-only code and recognizes synchronous
+worker closures. It cannot infer receiver types, follow indirect calls through
+synchronous helpers, resolve every alias or expand macros. Review those paths
+and any new worker boundaries in the change itself.
 
 ## Running a coverage partition by hand
 
