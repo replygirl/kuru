@@ -233,6 +233,11 @@ For a source installation, select the desired revision and install again, or run
 kuru update --source /path/to/kuru
 ```
 
+The native updater waits for the selected build to finish. It stops a stalled
+command after 30 minutes without output or a pipe closing. A longer build
+can finish as long as it keeps making progress. The separate background
+release check also waits while its bounded manifest is arriving.
+
 The native Unix source updater builds through the selected checkout's package-owned
 mise task and copies its verified output without executing it or modifying Cargo
 hardlinks. Ctrl-C waits for that same owned build and its children, or an already

@@ -2706,8 +2706,7 @@ fn update_helper_cache() -> Result<PathBuf> {
 
 #[cfg(windows)]
 async fn build_windows_source(source: &Path) -> Result<PathBuf> {
-    use kuru_delivery::command::{output, rooted};
-    use std::time::Duration;
+    use kuru_delivery::command::rooted;
     let source = source
         .canonicalize()
         .context("source checkout does not exist")?;
@@ -2739,7 +2738,8 @@ async fn build_windows_source(source: &Path) -> Result<PathBuf> {
             // The mr-boxington build cache is a maintainer tool.
             .env("KURU_MBX", "0")
             .env_remove("CARGO_BUILD_TARGET");
-        let result = output(&mut command, Duration::from_secs(1800))
+        let result = command
+            .source_output()
             .await
             .context("run source build through mise")?;
         print!("{}", String::from_utf8_lossy(&result.stdout));

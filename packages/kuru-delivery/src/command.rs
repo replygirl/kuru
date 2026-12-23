@@ -120,6 +120,66 @@ impl BlockingCommand {
     }
 }
 
+// Only the application's explicitly selected source commands use this
+// inactivity window. Maintainer and fixture callers keep total deadlines.
+pub(crate) struct SourceIdle(std::sync::Mutex<tokio::time::Instant>);
+
+impl SourceIdle {
+    pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(1800);
+
+    pub(crate) fn new() -> Self {
+        Self(std::sync::Mutex::new(
+            tokio::time::Instant::now() + Self::LIMIT,
+        ))
+    }
+
+    pub(crate) fn advance(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            tokio::time::Instant::now() + Self::LIMIT;
+    }
+
+    // One timer for both drains. Progress only extends the window, so
+    // the timer need not be rescheduled on every compiler output chunk.
+    pub(crate) async fn stalled(&self) {
+        loop {
+            let until = *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if tokio::time::Instant::now() >= until {
+                return;
+            }
+            tokio::time::sleep_until(until).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn source_observations_extend_only_the_idle_window() {
+    use tokio::time::{advance, timeout};
+    let idle = SourceIdle::new();
+    let stalled = idle.stalled();
+    tokio::pin!(stalled);
+    let interval = SourceIdle::LIMIT * 2 / 3;
+    for _ in 0..3 {
+        assert!(timeout(interval, &mut stalled).await.is_err());
+        idle.advance();
+    }
+    advance(interval).await;
+    assert!(
+        timeout(
+            interval / 2 + std::time::Duration::from_secs(1),
+            &mut stalled
+        )
+        .await
+        .is_ok()
+    );
+}
+
 pub async fn output(
     command: &mut Command,
     timeout: std::time::Duration,
@@ -747,6 +807,15 @@ mod windows {
             timeout: Duration,
             limit: u64,
         ) -> io::Result<Output> {
+            self.capture(Some(timeout), limit).await
+        }
+
+        /// Capture the selected source build until completion or inactivity.
+        pub async fn source_output(&mut self) -> io::Result<Output> {
+            self.capture(None, OUTPUT_LIMIT).await
+        }
+
+        async fn capture(&mut self, timeout: Option<Duration>, limit: u64) -> io::Result<Output> {
             if limit > OUTPUT_LIMIT {
                 return Err(io::Error::other("requested output limit is too large"));
             }
@@ -785,15 +854,50 @@ mod windows {
             let mut stdout_eof = false;
             let mut stderr_eof = false;
             let mut phase = "read native stdout/stderr";
-            let captured = tokio::time::timeout(timeout, async {
-                tokio::try_join!(
-                    read(&mut stdout, &mut stdout_bytes, &mut stdout_eof, limit),
-                    read(&mut stderr, &mut stderr_bytes, &mut stderr_eof, limit)
-                )?;
+            let idle = timeout.is_none().then(super::SourceIdle::new);
+            let capture = async {
+                let drain = async {
+                    tokio::try_join!(
+                        read(
+                            &mut stdout,
+                            &mut stdout_bytes,
+                            &mut stdout_eof,
+                            limit,
+                            idle.as_ref()
+                        ),
+                        read(
+                            &mut stderr,
+                            &mut stderr_bytes,
+                            &mut stderr_eof,
+                            limit,
+                            idle.as_ref()
+                        )
+                    )
+                };
+                if let Some(idle) = idle.as_ref() {
+                    tokio::select! {
+                        result = drain => result?,
+                        _ = idle.stalled() => return Err(io::Error::new(io::ErrorKind::TimedOut, "source build stalled")),
+                    };
+                } else {
+                    drain.await?;
+                }
                 phase = "wait for native process tree quiescence";
-                child.wait(Duration::from_secs(5)).await
-            })
-            .await;
+                if idle.is_some() {
+                    wait_for_job(&mut child, super::SourceIdle::LIMIT).await
+                } else {
+                    child.wait(Duration::from_secs(5)).await
+                }
+            };
+            let captured = if let Some(timeout) = timeout {
+                tokio::time::timeout(timeout, capture)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(io::Error::new(io::ErrorKind::TimedOut, "tool timed out"))
+                    })
+            } else {
+                capture.await
+            };
             // The trace is diagnostic-only and only ever read on the failure
             // path below; stop sampling as soon as the timed future settles,
             // on both success and failure, so no sampler task outlives this call.
@@ -802,15 +906,14 @@ mod windows {
                 let _ = sampler.await;
             }
             let error = match captured {
-                Ok(Ok(status)) => {
+                Ok(status) => {
                     return Ok(Output {
                         status,
                         stdout: stdout_bytes,
                         stderr: stderr_bytes,
                     });
                 }
-                Ok(Err(error)) => error,
-                Err(_) => io::Error::new(io::ErrorKind::TimedOut, "tool timed out"),
+                Err(error) => error,
             };
             // Keep partial/completed output outside the timed future, including
             // a root's final failure when an enclosing Job still has a live
@@ -878,6 +981,11 @@ mod windows {
                     }
                 }
                 if let Ok(mut trace) = trace.lock() {
+                    // A progressing source build can run indefinitely. Keep
+                    // the last half hour of ten-second diagnostic samples.
+                    if trace.len() == 180 {
+                        trace.remove(0);
+                    }
                     trace.push(point);
                 }
             }
@@ -893,8 +1001,19 @@ mod windows {
         bytes: &mut Vec<u8>,
         eof: &mut bool,
         limit: u64,
+        idle: Option<&super::SourceIdle>,
     ) -> io::Result<()> {
-        (&mut *pipe).take(limit + 1).read_to_end(bytes).await?;
+        let mut reader = (&mut *pipe).take(limit + 1);
+        loop {
+            let n = reader.read_buf(bytes).await?;
+            if let Some(idle) = idle {
+                // Positive bytes or the first EOF from this pipe.
+                idle.advance();
+            }
+            if n == 0 {
+                break;
+            }
+        }
         if bytes.len() as u64 > limit {
             return Err(io::Error::other("tool output exceeds limit"));
         }
@@ -902,9 +1021,34 @@ mod windows {
         pipe.close(Duration::from_secs(5)).await
     }
 
+    async fn wait_for_job(
+        child: &mut NativeChild,
+        idle: Duration,
+    ) -> io::Result<std::process::ExitStatus> {
+        let mut progress = child.cleanup_progress();
+        let mut until = tokio::time::Instant::now() + idle;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            let observed = child.cleanup_progress();
+            if observed != progress {
+                progress = observed;
+                until = tokio::time::Instant::now() + idle;
+            } else if tokio::time::Instant::now() >= until {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "native process tree cleanup stalled",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn terminate(child: &mut NativeChild) -> io::Result<()> {
         let termination = child.terminate();
-        let reaped = child.wait(Duration::from_secs(5)).await;
+        // Renew only for root exit or a decreasing active member count.
+        let reaped = wait_for_job(child, Duration::from_secs(5)).await;
         match (termination, reaped) {
             (Ok(()), Ok(_)) => Ok(()),
             (termination, reaped) => Err(io::Error::other(format!(

@@ -454,6 +454,12 @@ variable is set, otherwise `%LOCALAPPDATA%\kuru\update-helpers`.
 For a source installation, select the desired revision and install it again, or
 run `kuru update --source /path/to/kuru`.
 
+Each native source command can run while it produces output. A 30-minute
+gap with no output or pipe closure stalls the build before publication.
+Kuru continues to drain both streams after its Unix diagnostic preview fills.
+Background update notices also limit read inactivity, so a manifest can arrive
+over several successive reads.
+
 The native Unix source updater invokes the selected checkout's package-owned mise
 build directly and copies its verified output without executing it. Read-only
 Cargo hardlinks remain build inputs. Ctrl-C waits for the same owned build and its
