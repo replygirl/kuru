@@ -31,6 +31,10 @@ fi
 # test the owners, including both sides of a cross-package move.
 shared=false
 if changed Cargo.toml Cargo.lock .cargo rust-toolchain.toml; then shared=true; fi
+consumers=
+if ! "$shared"; then
+    consumers=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" | cut -d' ' -f1 | sort -u)
+fi
 for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     project=${manifest%/Cargo.toml}
     [[ $project =~ ^(apps|packages)/[a-z0-9-]+$ && -f $manifest ]] || exit 1
@@ -39,10 +43,20 @@ for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     }; then
         checks+=("//$project:lint")
         tests+=("//$project:test")
-    elif changed clippy.toml; then
-        checks+=("//$project:lint")
+    else
+        if grep -Fxq "$project" <<< "$consumers"; then tests+=("//$project:test"); fi
+        if changed clippy.toml; then checks+=("//$project:lint"); fi
     fi
 done
 if ((${#checks[@]})); then tools+=(rust); fi
 checks+=(cospec:validate cospec:managed:check)
+# Even a test without cfg annotations can depend on native filesystem,
+# process or terminal behavior. Tooling-only diffs keep their Linux checks.
+hosts='["ubuntu-latest"]'
+if (( ${#tests[@]} )) && { "$shared" || changed 'apps/kuru-tui' 'packages/*/*.rs' \
+        'packages/*/Cargo.toml' 'packages/*/mise.toml' 'packages/*/tests' \
+        packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
+    hosts='["ubuntu-latest","macos-latest","windows-latest"]'
+fi
+printf 'hosts=%s\n' "$hosts"
 printf 'tools=%s\nchecks=%s\ntests=%s\n' "${tools[*]}" "${checks[*]}" "${tests[*]-}"
