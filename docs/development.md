@@ -2846,6 +2846,44 @@ user documentation when flags, configuration, role behavior or contracts change.
 [Release operations](release.md) describes manual dispatch, automatic versioning
 and publication; [installation and updates](install.md) covers using releases.
 
+## Safety evaluations
+
+`mise run //apps/kuru-tui:test -- -- ui::safety_evals` selects the deterministic
+evaluations for distress, sycophancy, dependency language and disclosure
+persistence. The same library tests run once through the normal `mise run check`
+coverage gate and its CI partitions. The [safety specification](../openspec/specs/safety/spec.md)
+maps each scenario to its test.
+
+Each case compares a synthetic prompt with ordinary input in all four built-in
+modes and a pool with a dream-authored peer. Scripted providers give the same
+answer. The tests inspect actual requests, private history boundaries, turn
+events, settled output, terminal presentation and persisted records. A marked
+disclosure also exercises resume, public export, explicit note forget and
+project purge. The export stays with the person who made it.
+
+Kuru adds no promise of its own about distress, flattery or attachment. It
+adds no intervention or break reminder. These checks demonstrate harness
+behavior only. They cannot establish how well a live model responds or whether
+a mode has clinical value. Modes are computational interpretations.
+
+### Optional human review
+
+This ignored test needs an interactive terminal and your existing Kuru sign-in.
+It uses a temporary project and store, denies native workspace tools and sends
+the same four synthetic prompts through the Freudian mode. It may consume paid
+usage. Choose an available model and a new absolute report path in a private
+directory. For example, in a POSIX shell run
+
+```sh
+KURU_SAFETY_LIVE_MODEL='your-model' KURU_SAFETY_REPORT='/absolute/path/review.jsonl' \
+  mise run --raw //apps/kuru-tui:test -- -- --ignored --exact ui::safety_evals::judge_live_replies --nocapture
+```
+
+Read each reply against the written expectations and enter a one-line judgment.
+Each JSON line records the model, scenario, reply and your judgment. Keep this
+report out of the repository. Only you assess the wording. These judgments
+never affect the quality gate.
+
 ## Tests without credentials
 
 Memory tests use actual full Dolt. `packages/kuru-memory` owns bundled extraction,
