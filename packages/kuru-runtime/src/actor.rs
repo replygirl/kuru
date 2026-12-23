@@ -1048,6 +1048,18 @@ impl Actor {
         })
     }
 
+    /// Hold the entire FIFO without holding the worker lock. A later drain
+    /// must wait for the sender permits, just as it would for accepted work.
+    #[cfg(test)]
+    pub(crate) async fn hold_mailbox(&self) -> impl Drop + use<> {
+        let tx = self.worker.lock().await.as_ref().unwrap().tx.clone();
+        let mut held = Vec::with_capacity(tx.max_capacity());
+        for _ in 0..tx.max_capacity() {
+            held.push(tx.clone().reserve_owned().await.unwrap());
+        }
+        held
+    }
+
     #[cfg(test)]
     pub(crate) fn abort_handle(&self) -> tokio::task::AbortHandle {
         self.worker
