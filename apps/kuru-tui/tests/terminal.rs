@@ -4392,7 +4392,11 @@ async fn headless_compaction_notices_keep_streams_clean_after_success_and_sigint
 fn real_pty_reports_actual_optional_context_omission_without_erasing_history() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let sentinel = "older-context-remains-stored";
-    let long_prompt = format!("{sentinel} {}", "x".repeat(12_000));
+    // Allow the full current tool catalog but force the older input
+    // to exceed the window on its own, as in the headless fixture.
+    const WINDOW: usize = 8192;
+    let long_prompt = format!("{sentinel} {}", "x".repeat(WINDOW * 2));
+    assert!(kuru_core::estimated_tokens_for_bytes(long_prompt.len() as u64) > WINDOW as u64);
     let first = sandbox
         .command("demo")
         .args(["run", &long_prompt, "--json"])
@@ -4408,7 +4412,7 @@ fn real_pty_reports_actual_optional_context_omission_without_erasing_history() -
         .context("first run has no session")?;
     let config_path = sandbox.root.path().join("config/kuru/config.toml");
     let config = format!(
-        "assumed_context_window_tokens = 4000\ncontext_output_reserve_tokens = 256\n{}",
+        "assumed_context_window_tokens = {WINDOW}\ncontext_output_reserve_tokens = 256\n{}",
         std::fs::read_to_string(&config_path)?
     );
     std::fs::write(config_path, config)?;

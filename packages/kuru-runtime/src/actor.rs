@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::{
     COMPLETION_TIMEOUT, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence,
-    ProviderSink, STREAM_IDLE_TIMEOUT, collect_completion, largest_fitting_context_prefix,
-    measure_provider_context,
+    ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion,
+    largest_fitting_context_prefix, measure_provider_context,
 };
 use kuru_core::{
     Completion, CompletionRequest, ContentBlock, ContextBudget, ContextCompactionPolicy,
@@ -835,7 +835,36 @@ impl WorkerSource {
                         if let Some(batches) = &work.tool_batches
                             && !calls.is_empty()
                         {
-                            let marker = batches.propose(&namespace, &work.invocation, calls)?;
+                            // Only the connector can measure a pending native
+                            // continuation. Size all mandatory IDs once, with
+                            // optional history removable by normal preflight.
+                            let empty = calls
+                                .iter()
+                                .map(|call| {
+                                    Message::tool_result(
+                                        &call.id,
+                                        Value::String(String::new()),
+                                        false,
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            let (next, _) = ordinary_request(
+                                &work,
+                                &namespace,
+                                &[],
+                                &[],
+                                retained_summary.as_ref(),
+                                &[],
+                                &[],
+                                &empty,
+                            )?;
+                            let required = work
+                                .cancellation
+                                .wait(provider.estimate_context(&next))
+                                .await?;
+                            let budget = ToolResultBudget::share(&required, calls.len());
+                            let marker =
+                                batches.propose(&namespace, &work.invocation, calls, budget)?;
                             work.memory
                                 .checkpoint_session(
                                     &namespace,

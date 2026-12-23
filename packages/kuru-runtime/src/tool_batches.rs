@@ -8,10 +8,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use kuru_connectors::ToolResultBudget;
 use kuru_core::{InvocationStart, Message, ToolCall};
 use kuru_memory::MemoryStore;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::tool_cards::ToolCardBinding;
 
@@ -27,6 +29,7 @@ struct Batch {
     session: String,
     invocation: String,
     key: String,
+    budget: ToolResultBudget,
     pending: VecDeque<OutstandingCall>,
     // Dispatch admits a prefix in proposal order. A wave can settle anywhere
     // inside that prefix. The remaining suffix never entered a tool.
@@ -64,6 +67,7 @@ impl ToolBatches {
         namespace: &str,
         invocation: &InvocationStart,
         calls: Vec<ToolCall>,
+        budget: ToolResultBudget,
     ) -> Result<(String, Value)> {
         let mut batches = self.lock();
         ensure!(
@@ -80,6 +84,7 @@ impl ToolBatches {
             session: session.clone(),
             invocation: invocation.invocation_id.clone(),
             key: format!("tool-batch/{identity}"),
+            budget,
             pending: calls
                 .into_iter()
                 .map(|mut call| {
@@ -100,6 +105,19 @@ impl ToolBatches {
         let marker = batch.marker(0);
         batches.insert(invocation.actor_id.clone(), batch);
         Ok(marker)
+    }
+
+    pub(crate) fn result_context(&self, actor: &str, call: &ToolCall) -> ResultContext {
+        let batches = self.lock();
+        let batch = &batches[actor];
+        ResultContext {
+            owner: batch.key.clone(),
+            budget: batch.budget,
+            id: Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{}:{}", batch.invocation, call.id).as_bytes(),
+            ),
+        }
     }
 
     pub(crate) fn admit(&self, actor: &str, call: &ToolCall, card: Option<ToolCardBinding>) {
@@ -217,4 +235,11 @@ impl ToolBatches {
             batch.admitted,
         )))
     }
+}
+
+pub(crate) struct ResultContext {
+    // Existing batch ownership binds the exact private namespace and session.
+    pub owner: String,
+    pub budget: ToolResultBudget,
+    pub id: Uuid,
 }
