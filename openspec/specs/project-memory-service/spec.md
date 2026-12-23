@@ -36,11 +36,11 @@ The service SHALL expose only private local IPC and SHALL require a bounded, ver
 
 ### Requirement: Idle shutdown and safe recovery
 
-After startup handoff, the service SHALL begin shutdown as soon as the last attachment has released and every accepted operation has settled, with no idle window. Shutdown SHALL stop accepting and retire its endpoint, close pools, await its owned supervisor and Dolt reap, and release leases in that order.
+After startup handoff, starter departure or starter silence, the service SHALL begin shutdown as soon as the last attachment has released and every accepted operation has settled, with no idle window. Shutdown SHALL stop accepting and retire its endpoint, close pools, await its owned supervisor and Dolt reap, and release leases in that order.
 
 #### Scenario: Awaiting the starter
 - **WHEN** another client attaches and detaches before the client that started the service
-- **THEN** the service remains available for its starter within the startup budget and retires once empty after that budget if the starter never arrives.
+- **THEN** the service remains available until authenticated handoff, starter pipe closure or the startup silence bound. Losing the starter never revokes another attachment or unsettled work.
 
 #### Scenario: Explicit maintenance
 - **WHEN** explicit maintenance retains the starter election gate

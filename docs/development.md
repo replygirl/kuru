@@ -884,9 +884,9 @@ departing permit's owner lock.
 
 After startup handoff the service retires when its final attachment task
 joins. Fixtures choose their lifetime policy with `ServeKnobs` in `service.rs`.
-It carries the admission rule, the first-attachment deadline, the lock
-recheck interval and the test hooks. `Admission` is `Starter(token)`
-(retire only after the attachment presenting that token has attached),
+It carries the admission rule, starter departure signal, first-attachment
+silence window, lock recheck interval and test hooks. `Admission` is
+`Starter(token)` (only a matching attachment marks the starter reached),
 `AnyAttachment` (the mixed-version fallback for an owner started without a
 token) or `Never`. `ServedOwner::serve` uses `Never` with no deadline, so an
 in-process fixture owner ends only by maintenance retirement, `restart` or lock
@@ -924,6 +924,14 @@ a `kuru memory status` or a second client cannot retire a new owner before its
 starter attaches. An owner started without one (a client from before the token,
 after an update replaced the executable) treats any authenticated attachment as
 reaching it.
+
+An elected starter passes `--watch-starter` and holds the sole writer of a
+private stdin pipe through its readiness wait. It drops the writer before
+handing the service process to its reaper. The owner observes EOF on a native
+thread and consults that signal only while there are no attachment tasks. An
+early disconnect can end the empty wait but never admits a starter, stops a
+peer or interrupts accepted work. A silent starter or a legacy launch without
+the pipe still has the post-publication startup silence window.
 
 While it opens, the owner publishes the open stages it has begun as a small
 private record beside its endpoint (`activity.json`, in `service/activity.rs`).

@@ -47,6 +47,10 @@ When the last client disconnects, the service finishes any work it already
 accepted and shuts down with its Dolt engine. A later command can reopen the
 project and use the saved sessions.
 
+If the command that started the service exits before connecting, the
+service still finishes work for any other clients. As soon as it has no
+clients or outstanding work, it closes.
+
 Kuru stores durable state in a separate Dolt database for each project:
 
 ```text
