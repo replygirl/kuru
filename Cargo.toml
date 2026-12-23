@@ -108,9 +108,17 @@ strip = true
 codegen-units = 1
 
 # Full-image update verification must also remain responsive in development.
-# Tests inherit this dependency-only optimization; workspace code stays at opt 0.
+# Tests inherit this dependency optimization.
 [profile.dev.package."sha2:0.11.0"]
 opt-level = 3
+
+# Keep the instrumented native installer fixture within the same archive
+# limit as an update from an older release. Retain test assertions and counters.
+[profile.test.package.kuru-memory]
+opt-level = 1
+
+[profile.test.package.kuru-core]
+opt-level = 1
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

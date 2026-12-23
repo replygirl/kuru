@@ -30,7 +30,7 @@ if [[ -n $project && $project != --cargo ]]; then
     exit
 fi
 
-# Only a library source edit can reach a consumer. Group inputs by
+# Source inspections may span apps and libraries. Group inputs by
 # validated manifest paths from the proposed tree, keeping arbitrary
 # tracked file names out of the parser and workflow outputs.
 if [[ $project == --cargo ]]; then
@@ -44,7 +44,7 @@ if [[ $project == --cargo ]]; then
     git show "$head:Cargo.toml" > "$scratch/Cargo.toml"
 else
     status=0
-    git diff --quiet --no-ext-diff "$base" "$head" -- 'packages/*/src/*.rs' || status=$?
+    git diff --quiet --no-ext-diff "$base" "$head" -- 'packages/*/src/*.rs' 'apps/*/src/*.rs' || status=$?
     if ((status != 1)); then exit "$status"; fi
 fi
 git ls-tree --name-only -r "$head" -- apps packages > "$scratch/tree"

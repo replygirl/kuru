@@ -1,7 +1,19 @@
 # Walk from edited Rust declarations to tests, qualifying symbols by
 # package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
-    name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0; wrapped = ""
+    name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0; wrapped = ""; depth = 0
+}
+# A local fn can precede the first read or call in its parent. Restore
+# the outer declaration after its nested helper, including one-line bodies.
+function end_scope() {
+    if (!depth) {
+        reset_scope()
+        return
+    }
+    name = parent_name[depth]
+    indent = parent_indent[depth]
+    arm = parent_arm[depth--]
+    wrapped = ""
 }
 function mark(symbol) {
     if (!(symbol in affected)) {
@@ -129,6 +141,12 @@ function scan(line, edited,    id, token, rest, before, form) {
         return
     }
     if (line ~ /^ *(pub(\([^)]*\))? +)?((const|async|unsafe) +)*fn +[A-Za-z_][A-Za-z0-9_]*[<( ]/) {
+        if (name && !data && match(line, /[^ ]/) - 1 > indent) {
+            parent_name[++depth] = name
+            parent_indent[depth] = indent
+            parent_arm[depth] = arm
+            arm = ""
+        }
         indent = match(line, /[^ ]/) - 1
         id = line
         sub(/^.*fn +/, "", id)
@@ -166,11 +184,14 @@ function scan(line, edited,    id, token, rest, before, form) {
     if (name && edited) mark_edit()
     if (name && !diff) {
         if (name in tests && index(line, "\"method\"")) wire_assertion(line)
-        # Tests can read their own Rust tree as data. They need both
-        # inputs, since package-relative fixture reads are also common.
-        if (!workspace && name in tests) {
+        # Source inspections often hide the filesystem walk in a helper.
+        # Require both a crate root and a source path. Only follow a reader
+        # across crates when it also walks up to the workspace groups.
+        if (index(line, "\"")) {
             if (index(line, "env!(\"CARGO_MANIFEST_DIR\")")) has_root[name] = 1
             if (line ~ /"(src|tests)(\/[^"]*[.]rs)?"/) reads_tree[name] = 1
+            if (index(line, "\"../..\"")) workspace_root[name] = 1
+            if (line ~ /"(apps|packages)"/) groups[name] = 1
         }
         # Match calls, type names and constants. Local variable names alone
         # (e.g. a binding named "open") are not evidence of a call.
@@ -194,7 +215,7 @@ function scan(line, edited,    id, token, rest, before, form) {
     # does not by itself end a Rust function. Require a closing line.
     if (name && ((line ~ /^ *} *(\/\/.*)?$/ && match(line, /}/) - 1 == indent) ||
                  (data && line ~ /(;|[{].*[}]) *(\/\/.*)?$/) ||
-                 (line ~ /fn .*{.*} *$/))) reset_scope()
+                 (line ~ /fn .*{.*} *$/))) end_scope()
 }
 FNR == 1 {
     container = ""
@@ -296,11 +317,16 @@ END {
             break
         }
     }
-    # Never replace a full-owner fallback with only source inspections.
-    if (filtered) for (symbol in tests) {
-        if ((uses_label[symbol] || (has_root[symbol] && reads_tree[symbol])) && !(symbol in affected)) {
-            split(symbol, pair, SUBSEP)
-            print pair[2]
+    # Only widen an existing local filter. A source reader must never
+    # suppress the normal full-owner fallback on a missed production edit.
+    if (filtered || workspace) {
+        first = tail + 1
+        for (symbol in has_root) {
+            if (!reads_tree[symbol]) continue
+            if (workspace && !(workspace_root[symbol] && groups[symbol])) continue
+            mark(symbol)
         }
+        if (!workspace) for (symbol in uses_label) if (uses_label[symbol]) mark(symbol)
+        walk(first)
     }
 }
