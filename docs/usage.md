@@ -65,6 +65,14 @@ the race, Kuru displays that answer. Otherwise it adds the fixed marker `Turn
 interrupted; no completed answer was committed.` The marker survives later turns
 and session resume without claiming that external work was absent or rolled back.
 
+To keep the turn running, select a running parallel read with F6 and stop
+only that call with F8. The calling part receives one result per call in the
+original order. After an interruption, completed and failed results remain
+in that part's session history. Check any effect marked unknown before
+trying it again. An interrupted `run --json` batch can emit a status report
+with a `tools` array of per-call outcomes and no answer. Check the exit code
+first. A blocked output destination can leave a partial or missing report.
+
 `/retry` addresses only the last durably retained local submission. It reuses the
 same turn ID, exact prompt and target. A completed turn returns its stored result
 without another provider or tool call and without adding another displayed pair.
