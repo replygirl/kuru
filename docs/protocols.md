@@ -33,6 +33,15 @@ callback; `kuru login --no-browser` leaves opening the URL to you, and
 `kuru login --device` uses device authorization. `kuru auth` prints redacted
 local status as JSON. `kuru logout` requests revocation and signs out locally.
 
+The local listener waits up to ten minutes for a matching browser authorization.
+Five seconds of silence ends one callback read or write. Device polling starts
+only before the issuer's expiry, using ten minutes when no expiry was supplied.
+An admitted exchange can finish after either authorization wait. Native auth
+allows ten seconds to establish a connection and sixty seconds without response
+headers or further body data, with a separate response byte limit. Refresh
+permission limits starting each POST. The owner settles a sent rotation even
+after that permission expires or its caller leaves.
+
 The private auth store is `auth/openai` beneath Kuru's data directory, outside
 the project tool root. Only Kuru's store participates in login and refresh;
 another application's tokens are never imported. Session revisions prevent a

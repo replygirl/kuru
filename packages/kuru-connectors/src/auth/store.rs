@@ -196,6 +196,8 @@ impl Store {
         let lock = directory
             .lock_file(OsStr::new(LOCK))
             .context("open private authentication lease")?;
+        // No acquisition progress can be observed while another process
+        // holds the lease. Contention never authorizes removing its lock.
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             match lock.try_lock() {

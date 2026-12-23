@@ -21,6 +21,8 @@ pub use login::{BrowserLogin, DeviceLogin};
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const ISSUER: &str = "https://auth.openai.com";
+// No matching browser authorization, or no device decision when the issuer
+// omitted its own expiry. Neither limits transfer of an accepted response.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const REFRESH_SKEW: u64 = 300;
 
@@ -363,7 +365,6 @@ impl AuthManager {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         // A refresh can rotate its token after the caller disappears. The same
         // bounded worker owns its reactor, lease, response and durable write.
-        let deadline = allowance.deadline();
         let span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         std::thread::Builder::new()
@@ -393,10 +394,10 @@ impl AuthManager {
                 let _ = sender.send(result);
             })
             .context("start authentication refresh worker")?;
-        let remaining = allowance_wait(self.inner.http_timeout, deadline);
-        tokio::time::timeout(remaining, receiver)
+        // The worker enforces its lease, dispatch and transfer waits. After
+        // dispatch a still-interested caller must see the reconciled outcome.
+        receiver
             .await
-            .context("ChatGPT refresh deadline exceeded; completion remains owned")?
             .context("authentication refresh worker stopped")?
     }
 
@@ -548,25 +549,13 @@ impl AuthManager {
                 bail!("OpenAI authentication request outcome is uncertain; run kuru login")
             }
         };
-        let Some(response_time) = allowance
-            .deadline()
-            .checked_duration_since(std::time::Instant::now())
-        else {
-            ensure_pending(&lease, &pending)?;
-            bail!("OpenAI authentication request outcome is uncertain; run kuru login")
+        let response = match http::json_response(response).await {
+            Ok(response) => response,
+            Err(error) => {
+                ensure_pending(&lease, &pending)?;
+                return Err(error);
+            }
         };
-        let response =
-            match tokio::time::timeout(response_time, http::json_response(response)).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    ensure_pending(&lease, &pending)?;
-                    return Err(error);
-                }
-                Err(_) => {
-                    ensure_pending(&lease, &pending)?;
-                    bail!("OpenAI authentication request outcome is uncertain; run kuru login")
-                }
-            };
         let response: http::Tokens = match serde_json::from_value(response) {
             Ok(response) => response,
             Err(_) => {
