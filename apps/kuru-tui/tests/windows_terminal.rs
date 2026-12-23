@@ -369,19 +369,28 @@ async fn native_conpty_external_editor_releases_and_reclaims_the_console() -> Re
     terminal.composer("original")?;
     // The restored main screen may show earlier editor launches.
     for (marker, action) in [
-        ("x", b"fail\r".as_slice()),
-        ("xx", b"\x03"),
-        ("xxx", b"write\r"),
+        ("x", Some(b"fail\r".as_slice())),
+        ("xx", None),
+        ("xxx", Some(b"write\r".as_slice())),
     ] {
         terminal.committed_key(KeyCode::Char('o'), KeyModifiers::CONTROL)?;
         terminal.text(&[&format!("EDITOR_READY_{marker}")], READY)?;
-        terminal.send(action)?;
-        if action.starts_with(b"write") {
+        if let Some(line) = action {
+            terminal.send(line)?;
+        } else {
+            terminal.committed_key(KeyCode::Char('c'), KeyModifiers::CONTROL)?;
+        }
+        if action.is_some_and(|line| line.starts_with(b"write")) {
             terminal.text(&["VISUAL · draft updated", "new first", "0 turns"], READY)?;
             terminal.composer("edited second")?;
         } else {
             terminal.text(&["Editor failed or interrupted"], READY)?;
             terminal.composer("original")?;
+            if action.is_none() {
+                let receipt = std::fs::read_to_string(sequence.with_extension("interrupted"))
+                    .context("the foreground editor did not acknowledge a native Ctrl+C")?;
+                ensure!(receipt == marker, "wrong editor acknowledged Ctrl+C");
+            }
         }
         ensure!(terminal.input_mode()? == released);
         for entry in std::fs::read_dir(&sandbox.data)? {
