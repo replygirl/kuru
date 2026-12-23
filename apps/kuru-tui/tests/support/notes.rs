@@ -107,7 +107,10 @@ async fn native_notes_edit_then_forget_preserve_prompt_and_receipts() -> Result<
         #[cfg(unix)]
         terminal.wait_composer_frame(&["saved draft", "↵ send"], READY)?;
         #[cfg(windows)]
-        terminal.frame_text(&["saved draft", "↵ send"], READY)?;
+        {
+            terminal.composer("saved draft")?;
+            ensure!(terminal.screen().contains("↵ send"));
+        }
         ensure!(!terminal.screen().contains("NEW-WORDING"));
         terminal.send(b"\x03")?;
         #[cfg(unix)]
