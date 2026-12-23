@@ -2392,6 +2392,9 @@ fn real_pty_parallel_activity_tracks_each_same_name_call() -> Result<()> {
     let mut terminal = fixture("parallel-tool-activity")?;
     terminal.wait_composer_frame(&["activity · Calling file_read · 2 active"], READY_TIMEOUT)?;
     terminal.send(b"n")?;
+    // Both frames contain the tool name and a valid cursor trailer. Observe
+    // the count change before checking that the new frame has finished.
+    terminal.wait_text(&["activity · Calling file_read"], &["2 active"])?;
     terminal.wait_composer_frame(&["activity · Calling file_read"], READY_TIMEOUT)?;
     ensure!(
         !terminal.screen().contains("2 active"),
@@ -3201,6 +3204,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             post_turn: vec![HookCommand {
                 command: "/bin/sh".into(),
@@ -3211,6 +3215,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
@@ -3318,6 +3323,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             speaker_selected: vec![HookCommand {
                 command: "/bin/sh".into(),
@@ -3327,6 +3333,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
@@ -3439,6 +3446,7 @@ async fn hook_started_kuru_run_reaches_provider_without_reentering_hooks() -> Re
                 ],
                 timeout_ms: 15_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };

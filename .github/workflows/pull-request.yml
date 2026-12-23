@@ -1,0 +1,93 @@
+name: Pull request
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MISE_LOCKED: "1"
+  MISE_NO_HOOKS: "1"
+  MISE_EXEC_AUTO_INSTALL: "false"
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  KURU_MBX: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  # The branch rule requires this exact job name on every proposed merge.
+  ci-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select checks for the proposed merge
+        id: plan
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # On a stack, GitHub merges preceding PRs into a temporary first parent.
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse --verify HEAD^2)" = "$HEAD_SHA"
+          bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+          printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          experimental: true
+          version: 2026.9.18
+          install_args: ${{ steps.plan.outputs.tools }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: contains(steps.plan.outputs.tools, 'rust')
+        with:
+          cache-bin: false
+          shared-key: quality-lint
+          save-if: "false"
+      - name: Prepare selected lint components
+        if: contains(steps.plan.outputs.checks, ':lint') || contains(steps.plan.outputs.checks, 'format:code')
+        run: rustup component add clippy rustfmt --toolchain 1.99.0
+      - name: Install app-owned documentation tools
+        if: contains(steps.plan.outputs.checks, 'docs:check')
+        run: mise run //apps/kuru-docs:setup:tools
+      - name: Run selected static checks
+        env:
+          CHECKS: ${{ steps.plan.outputs.checks }}
+        run: |
+          read -ra tasks <<< "$CHECKS"
+          (( ${#tasks[@]} > 0 ))
+          for task in "${tasks[@]}"; do mise run "$task"; done
+      - name: Install delivery fixture tools
+        if: contains(steps.plan.outputs.tests, '//packages/kuru-delivery:test')
+        run: mise run //packages/kuru-delivery:setup:test-tools
+      - name: Install the native secret-store fixture tools
+        if: contains(steps.plan.outputs.tests, 'kuru-platform:') || contains(steps.plan.outputs.tests, 'kuru-tui:') || contains(steps.plan.outputs.tests, 'kuru-connectors:')
+        timeout-minutes: 13
+        id: secrets
+        run: |
+          timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null update
+          timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null install -y --no-install-recommends dbus gnome-keyring libsecret-tools
+      - name: Test changed packages
+        if: steps.plan.outputs.tests != ''
+        env:
+          TESTS: ${{ steps.plan.outputs.tests }}
+          KEYRING: ${{ steps.secrets.outcome }}
+        run: |
+          read -ra tasks <<< "$TESTS"
+          runner=()
+          if [[ $KEYRING == success ]]; then
+            runner=(bash packages/kuru-delivery/support/with-secret-service.sh)
+          fi
+          for task in "${tasks[@]}"; do "${runner[@]}" mise run "$task"; done
+      - name: Require unchanged dependency locks
+        run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock packages/kuru-memory/mise.lock Cargo.lock

@@ -148,7 +148,7 @@ The native parser and published configuration schema SHALL define the same bound
 
 ### Requirement: Lifecycle-hook schema parity
 
-The native configuration parser and published `configuration.v1.schema.json` SHALL accept the same strict bounded hook tables for `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected`. Each entry SHALL contain only the documented command, argument, and optional bound fields; arrays SHALL retain declaration order and follow existing layer replacement and managed-constraint semantics. Both paths MUST reject unknown events or fields, empty commands, invalid arguments, unsupported result options, and values outside the documented count, byte, or duration bounds before hook activation.
+The native configuration parser and published `configuration.v1.schema.json` SHALL accept the same strict bounded hook tables for `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected`. Each entry SHALL contain only the documented command, argument, optional bound fields and, for tool events alone, an optional `matcher` table with a required `tool` glob and an optional exact MCP `alias`. Arrays SHALL retain declaration order and follow existing layer replacement and managed-constraint semantics. Both paths MUST reject unknown events or fields, empty commands, invalid arguments, unsupported result options, malformed matchers, and values outside the documented count, byte, or duration bounds before hook activation. Native validation SHALL name the event and entry for an invalid matcher and reject an unconfigured MCP alias.
 
 #### Scenario: Documented hook chain is accepted
 
@@ -159,6 +159,11 @@ The native configuration parser and published `configuration.v1.schema.json` SHA
 
 - **WHEN** a hook entry contains an unknown field, an empty command, or an out-of-range output limit
 - **THEN** native validation and schema validation reject it before workspace review or process startup
+
+#### Scenario: Unsupported hook matchers
+
+- **WHEN** an entry uses an empty pattern, unsupported glob syntax or a matcher on a turn or speaker event
+- **THEN** native and schema validation both reject it
 
 ### Requirement: Personal update notice preference
 
