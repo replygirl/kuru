@@ -237,6 +237,12 @@ will try again on a later start." when the stage is receipted, otherwise the
 not-retried notice quoted below. A service started on behalf of a command has no
 terminal and reports none.
 
+The client and owner each report their own private protocol version. If Kuru
+reports an incompatible memory service after an upgrade, finish the other
+project sessions with the matching executable and let the previous owner
+exit, then reopen the project. This check takes place before a session claim.
+It requires no edits to project data, service records or locks.
+
 Writable runtime commands attach to the private project memory service with
 independent session driver claims. Attachments do not own the service process
 and an inspection handle cannot stop it. A client can leave without affecting
@@ -395,6 +401,12 @@ bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
 only its own reader. Page bounds do not limit the number of retained identities;
 individual larger records remain subject to the existing service envelope.
+
+The session list, public export and settled-turn picker each use one
+committed revision throughout their reads. Other sessions may continue
+writing. A fork keeps the selected public prefix and uses the project's
+current memory. Private histories and topology stay with the project.
+Only completed reads count as progress during a long predecessor walk.
 
 Writable opens apply compatible Dolt schema upgrades in order before making a
 store available. Each step is built on an isolated internal branch and reaches

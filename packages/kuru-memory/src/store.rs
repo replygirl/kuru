@@ -25,6 +25,7 @@ mod candidate_reconciliation;
 mod public_transcript_proof;
 mod session_claims;
 mod session_queries;
+mod session_read;
 use public_transcript_proof::PublicTranscriptProof;
 mod state_read_cut;
 pub use candidate_reconciliation::{
@@ -3017,101 +3018,19 @@ impl MemoryStore {
     ) -> Result<SessionCatalogPage> {
         self.readable()?;
         ensure!(
-            limit <= MAX_SESSION_SOURCE_ROWS,
-            "session catalog limit cannot exceed {MAX_SESSION_SOURCE_ROWS}"
-        );
-        if let Some(cursor) = cursor {
-            validate_session_catalog_cursor(cursor)?;
-        }
-        if let Some(revision) = expected_revision {
-            validate_revision_identity("session catalog expected revision", revision)?;
-            ensure!(cursor.is_some(), "catalog revision requires a continuation");
-        }
-        ensure!(
             self.schema_version().await? >= 7,
             "session catalog requires an upgraded memory view"
         );
         let _guard = self.shared.write.lock().await;
-        let mut transaction = self.pool.begin().await?;
-        let captured_revision: String = crate::pool::within(
-            QUERY_TIMEOUT,
-            sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')").fetch_one(&mut *transaction),
+        session_read::catalog_page(
+            &self.pool,
+            &self.branch,
+            lifecycle_state,
+            cursor,
+            expected_revision,
+            limit,
         )
         .await
-        .context("session catalog revision deadline exceeded")??;
-        if let Some(expected) = expected_revision {
-            ensure!(
-                captured_revision == expected,
-                "session catalog continuation revision changed"
-            );
-        }
-        let cursor_order = cursor
-            .map(|cursor| i64::try_from(cursor.updated_order))
-            .transpose()
-            .context("session catalog cursor order exceeds SQL range")?
-            .unwrap_or(i64::MAX);
-        let cursor_id = cursor.map_or(&[][..], |cursor| cursor.session_id.as_bytes());
-        let query_limit = i64::try_from(limit.saturating_add(1))
-            .context("session catalog query limit exceeds SQL range")?;
-        let (total_rows, states, floor) = session_queries::page_bounds(
-            &mut transaction,
-            lifecycle_state,
-            cursor_order,
-            query_limit,
-        )
-        .await?;
-        let mut source = sqlx::query(session_queries::PAGE)
-            .bind(states[0])
-            .bind(states[1])
-            .bind(floor)
-            .bind(cursor_order)
-            .bind(cursor_order)
-            .bind(cursor_id)
-            .bind(query_limit)
-            .fetch(&mut *transaction);
-        let mut records = Vec::new();
-        let mut budget = SessionSourceBudget::new(limit);
-        let mut has_more = false;
-        while let Some(row) = crate::pool::within(QUERY_TIMEOUT, source.try_next())
-            .await
-            .context("session catalog row deadline exceeded")??
-        {
-            let record = decode_session_catalog_row(&row)?;
-            if lifecycle_state.is_some_and(|state| state != record.lifecycle_state) {
-                bail!("session catalog query returned a different lifecycle state");
-            }
-            let row_bytes = serde_json::to_vec(&record)?.len();
-            ensure!(
-                !records.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
-                "stored session catalog row exceeds the response byte bound"
-            );
-            if !budget.try_include(row_bytes)? {
-                has_more = true;
-                break;
-            }
-            records.push(record);
-        }
-        drop(source);
-        transaction.commit().await?;
-        let next = has_more.then(|| {
-            let last = records
-                .last()
-                .expect("a continuation requires one retained catalog row");
-            SessionCatalogCursor {
-                updated_order: last.updated_order,
-                session_id: last.session_id.clone(),
-            }
-        });
-        let page = SessionCatalogPage {
-            lifecycle_state,
-            view: self.branch.clone(),
-            revision: captured_revision,
-            records,
-            total_rows: u64::try_from(total_rows).context("session catalog count is negative")?,
-            next,
-        };
-        validate_session_catalog_page(&page)?;
-        Ok(page)
     }
 
     /// Read the current exact catalog row for one session identity.
@@ -3120,20 +3039,11 @@ impl MemoryStore {
         session_id: &str,
     ) -> Result<Option<SessionCatalogRecord>> {
         self.readable()?;
-        session_identity("session identity", session_id, 128)?;
         ensure!(
             self.schema_version().await? >= 7,
             "session catalog requires an upgraded memory view"
         );
-        let row = crate::pool::within(
-            QUERY_TIMEOUT,
-            sqlx::query(session_queries::SESSION)
-                .bind(session_id.as_bytes())
-                .fetch_optional(self.pool.as_ref()),
-        )
-        .await
-        .context("session catalog record deadline exceeded")??;
-        row.map(|row| decode_session_catalog_row(&row)).transpose()
+        session_read::catalog_record(&self.pool, session_id).await
     }
 
     pub async fn create_session_catalog(
@@ -3236,39 +3146,71 @@ impl MemoryStore {
     async fn mutate_session_catalog(
         &self,
         label: &str,
-        mutation: SessionLifecycleMutation,
+        mut mutation: SessionLifecycleMutation,
     ) -> Result<SessionLifecycleOutcome> {
         self.writable()?;
-        let guard = self.shared.write.clone().lock_owned().await;
-        self.check_session_lifecycle_claim(&mutation)?;
-        // One write budget, taken once this write holds the write lock and
-        // before its first pool acquisition, bounds the reads before its
-        // pending record, its acquisition, the fork validation, the write and
-        // its session's return, so that work fits the service client's wait;
-        // the write-lock wait and a later reconciliation are outside it.
-        let deadline = write_deadline();
-        let receipted = crate::pool::within_until(deadline, async {
-            ensure!(
-                self.schema_version().await? >= 7,
-                "session lifecycle requires an upgraded memory view"
-            );
-            self.resolve_uncertain().await?;
-            let Some(receipt) = &self.logical_receipt else {
-                return Ok(None);
-            };
-            if !operation_receipt_matches(&self.pool, receipt).await? {
-                return Ok(None);
-            }
-            load_session_lifecycle_outcome(&self.pool, &receipt.physical_id, mutation.session_id())
+        let (guard, deadline) = loop {
+            let guard = self.shared.write.clone().lock_owned().await;
+            self.check_session_lifecycle_claim(&mutation)?;
+            let deadline = write_deadline();
+            let receipted = crate::pool::within_until(deadline, async {
+                ensure!(
+                    self.schema_version().await? >= 7,
+                    "session lifecycle requires an upgraded memory view"
+                );
+                self.resolve_uncertain().await?;
+                let Some(receipt) = &self.logical_receipt else {
+                    return Ok(None);
+                };
+                if !operation_receipt_matches(&self.pool, receipt).await? {
+                    return Ok(None);
+                }
+                load_session_lifecycle_outcome(
+                    &self.pool,
+                    &receipt.physical_id,
+                    mutation.session_id(),
+                )
                 .await
                 .map(Some)
-        })
-        .await
-        .context("session lifecycle write deadline exceeded")??;
-        if let Some(outcome) = receipted {
-            self.note_session_catalog_outcome(&outcome)?;
-            return Ok(outcome);
-        }
+            })
+            .await
+            .context("session lifecycle write deadline exceeded")??;
+            if let Some(outcome) = receipted {
+                self.note_session_catalog_outcome(&outcome)?;
+                return Ok(outcome);
+            }
+            // A fork reads its predecessor chain on the captured immutable view.
+            // Let other sessions write while we walk. On re-entry the receipt and
+            // claim checks run again, and apply locks and compares the exact source.
+            let SessionLifecycleMutation::Fork {
+                source_session_id,
+                expected_source_generation,
+                source_node_id,
+                validated,
+                ..
+            } = &mut mutation
+            else {
+                break (guard, deadline);
+            };
+            if validated.is_some() {
+                break (guard, deadline);
+            }
+            let captured = revision(&self.pool).await?;
+            drop(guard);
+            let pool = self.shared.server.pool(&captured).await?;
+            ensure!(
+                revision(&pool).await? == captured,
+                "session fork revision did not resolve"
+            );
+            let proof = validate_session_fork_source(
+                &pool,
+                source_session_id,
+                *expected_source_generation,
+                source_node_id,
+            )
+            .await?;
+            *validated = Some(Box::new(proof));
+        };
         let store = self.clone();
         let label = label.to_owned();
         tokio::spawn(async move {
@@ -3280,37 +3222,6 @@ impl MemoryStore {
             );
             let session_id = mutation.session_id().to_owned();
             let (mut connection, id) = write_session(&store.pool, deadline).await?;
-            let mutation = match mutation {
-                SessionLifecycleMutation::Fork {
-                    source_session_id,
-                    expected_source_generation,
-                    source_node_id,
-                    child_session_id,
-                    label,
-                    validated: None,
-                } => {
-                    let validated = crate::pool::within_until(
-                        deadline,
-                        validate_session_fork_source(
-                            &mut connection,
-                            &source_session_id,
-                            expected_source_generation,
-                            &source_node_id,
-                        ),
-                    )
-                    .await
-                    .context("session fork predecessor traversal deadline exceeded")??;
-                    SessionLifecycleMutation::Fork {
-                        source_session_id,
-                        expected_source_generation,
-                        source_node_id,
-                        child_session_id,
-                        label,
-                        validated: Some(Box::new(validated)),
-                    }
-                }
-                mutation => mutation,
-            };
             *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
@@ -3358,18 +3269,6 @@ impl MemoryStore {
         limit: usize,
     ) -> Result<PublicTranscriptPage> {
         self.readable()?;
-        session_identity("public transcript session", session_id, 128)?;
-        ensure!(
-            limit <= MAX_SESSION_SOURCE_ROWS,
-            "public transcript limit cannot exceed {MAX_SESSION_SOURCE_ROWS}"
-        );
-        if let Some(cursor) = cursor {
-            validate_public_transcript_cursor(cursor)?;
-            ensure!(
-                cursor.session_id == session_id,
-                "public transcript continuation changed session"
-            );
-        }
         ensure!(
             self.schema_version().await? >= 7,
             "public transcript requires an upgraded memory view"
@@ -3380,14 +3279,7 @@ impl MemoryStore {
         // not hold the mutable writer guard.
         let captured_revision = {
             let _guard = self.shared.write.lock().await;
-            let captured = revision(&self.pool).await?;
-            if let Some(cursor) = cursor {
-                ensure!(
-                    cursor.revision == captured,
-                    "public transcript continuation revision changed"
-                );
-            }
-            captured
+            revision(&self.pool).await?
         };
         let pool = self.shared.server.pool(&captured_revision).await?;
         ensure!(
@@ -3398,257 +3290,16 @@ impl MemoryStore {
             migrations::validate_historical(&pool).await? >= 7,
             "public transcript requires an upgraded immutable memory view"
         );
-        #[cfg(test)]
-        public_page_fixture::reach().await;
-        let mut transaction = pool.begin().await?;
-
-        let catalog_row = crate::pool::within(
-            QUERY_TIMEOUT,
-            sqlx::query(session_queries::SESSION)
-                .bind(session_id.as_bytes())
-                .fetch_optional(&mut *transaction),
+        session_read::transcript_page(
+            &pool,
+            &self.branch,
+            &captured_revision,
+            &self.public_transcript_proof,
+            session_id,
+            cursor,
+            limit,
         )
         .await
-        .context("public transcript catalog deadline exceeded")??
-        .context("public transcript session does not exist")?;
-        let catalog = decode_session_catalog_row(&catalog_row)?;
-        ensure!(
-            catalog.session_id == session_id,
-            "public transcript catalog returned a different session"
-        );
-        if let Some(cursor) = cursor {
-            ensure!(
-                cursor.head_node_id == catalog.head_node_id,
-                "public transcript continuation head changed"
-            );
-        }
-
-        let pending = if let Some(pending_node_id) = &catalog.pending_node_id {
-            let pending = crate::pool::within(
-                QUERY_TIMEOUT,
-                load_public_turn(&mut transaction, pending_node_id),
-            )
-            .await
-            .context("public transcript pending turn deadline exceeded")??
-            .context("session catalog pending turn does not exist")?;
-            ensure!(
-                pending.origin_session_id == session_id
-                    && pending.settlement == PublicTurnSettlement::Pending,
-                "session catalog pending turn coordinates are invalid"
-            );
-            Some(pending)
-        } else {
-            None
-        };
-
-        let page_head = catalog.head_node_id.clone();
-        let requested = cursor.map(|cursor| cursor.next.clone()).or_else(|| {
-            page_head
-                .clone()
-                .map(|node_id| PublicTranscriptPosition::Turn { node_id })
-                .or_else(|| {
-                    catalog
-                        .legacy_prefix
-                        .as_ref()
-                        .map(|prefix| PublicTranscriptPosition::Legacy {
-                            sequence: prefix.through_sequence,
-                        })
-                })
-        });
-        if let Some(PublicTranscriptPosition::Legacy { sequence }) = &requested {
-            let prefix = catalog
-                .legacy_prefix
-                .as_ref()
-                .context("public transcript has no legacy prefix")?;
-            ensure!(
-                *sequence >= prefix.first_sequence && *sequence <= prefix.through_sequence,
-                "public transcript legacy continuation is outside the proven prefix"
-            );
-        }
-
-        let previous_proof = self
-            .public_transcript_proof
-            .lock()
-            .expect("public proof lock")
-            .clone()
-            .filter(|proof| {
-                proof.matches(&self.branch, session_id, &captured_revision, &page_head)
-            });
-        let reused_proof = previous_proof
-            .as_ref()
-            .filter(|proof| cursor.is_none() || proof.admits(&requested));
-        let mut records = Vec::new();
-        let mut budget = SessionSourceBudget::new(limit);
-        let mut next = None;
-        let mut turn_count = reused_proof.map_or(0, |proof| proof.turn_count);
-        let mut found_requested_turn =
-            !matches!(requested, Some(PublicTranscriptPosition::Turn { .. }));
-        let mut current = if reused_proof.is_some() {
-            match &requested {
-                Some(PublicTranscriptPosition::Turn { node_id }) => Some(node_id.clone()),
-                _ => None,
-            }
-        } else {
-            page_head.clone()
-        };
-        crate::pool::within(QUERY_TIMEOUT, async {
-            while let Some(node_id) = current {
-                let metadata = load_public_turn_metadata(&mut transaction, &node_id)
-                    .await?
-                    .context("public transcript predecessor turn does not exist")?;
-                ensure!(
-                    metadata.node_id == node_id
-                        && metadata.settlement != PublicTurnSettlement::Pending,
-                    "public transcript chain contains an invalid settled turn"
-                );
-                if reused_proof.is_none() {
-                    turn_count = turn_count
-                    .checked_add(1)
-                    .context("public transcript turn count overflowed")?;
-                }
-                let is_requested = matches!(
-                    &requested,
-                    Some(PublicTranscriptPosition::Turn { node_id: requested }) if requested == &node_id
-                );
-                if is_requested {
-                    found_requested_turn = true;
-                }
-                if !matches!(requested, Some(PublicTranscriptPosition::Legacy { .. }))
-                    && found_requested_turn
-                    && next.is_none()
-                {
-                    let record = load_public_turn(&mut transaction, &node_id)
-                        .await?
-                        .context("public transcript returned turn does not exist")?;
-                    let entry = PublicTranscriptEntry::Turn {
-                        record: record.clone(),
-                    };
-                    let row_bytes = serde_json::to_vec(&entry)?.len();
-                    ensure!(
-                        !records.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
-                        "stored public turn exceeds the response byte bound"
-                    );
-                    if budget.try_include(row_bytes)? {
-                        records.push(entry);
-                    } else {
-                        next = Some(PublicTranscriptPosition::Turn {
-                            node_id: node_id.clone(),
-                        });
-                    }
-                }
-                current = metadata.predecessor_node_id;
-                if reused_proof.is_some() && next.is_some() {
-                    break;
-                }
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await
-        .context("public transcript predecessor traversal deadline exceeded")??;
-        ensure!(
-            found_requested_turn,
-            "public transcript continuation is not reachable from the captured head"
-        );
-
-        if next.is_none()
-            && let Some(prefix) = &catalog.legacy_prefix
-        {
-            let legacy_start = match &requested {
-                Some(PublicTranscriptPosition::Legacy { sequence }) => *sequence,
-                _ => prefix.through_sequence,
-            };
-            let mut source = sqlx::query("SELECT sequence, session_id, role, content_format, content FROM messages WHERE namespace = ? AND sequence >= ? AND sequence <= ? ORDER BY sequence DESC")
-                .bind(prefix.namespace.as_bytes())
-                .bind(prefix.first_sequence)
-                .bind(legacy_start)
-                .fetch(&mut *transaction);
-            while let Some(row) = crate::pool::within(QUERY_TIMEOUT, source.try_next())
-                .await
-                .context("legacy public transcript row deadline exceeded")??
-            {
-                let sequence: i64 = row.try_get("sequence")?;
-                let stored_session = row
-                    .try_get::<Option<Vec<u8>>, _>("session_id")?
-                    .map(String::from_utf8)
-                    .transpose()
-                    .context("legacy transcript session identity is not UTF-8")?;
-                ensure!(
-                    stored_session
-                        .as_deref()
-                        .is_none_or(|stored| stored == prefix.source_session_id),
-                    "legacy transcript row belongs to a different session"
-                );
-                let message = decode_message(
-                    String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)
-                        .context("legacy transcript role is not UTF-8")?,
-                    &row.try_get::<String, _>("content_format")?,
-                    &row.try_get::<String, _>("content")?,
-                )?;
-                let entry = PublicTranscriptEntry::Legacy { sequence, message };
-                let row_bytes = serde_json::to_vec(&entry)?.len();
-                ensure!(
-                    !records.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
-                    "stored legacy transcript row exceeds the response byte bound"
-                );
-                if budget.try_include(row_bytes)? {
-                    records.push(entry);
-                } else {
-                    next = Some(PublicTranscriptPosition::Legacy { sequence });
-                    break;
-                }
-            }
-            drop(source);
-        }
-
-        let total_rows = turn_count
-            .checked_add(
-                catalog
-                    .legacy_prefix
-                    .as_ref()
-                    .map_or(0, |prefix| prefix.row_count),
-            )
-            .context("public transcript total count overflowed")?;
-        transaction.commit().await?;
-        let mut page = PublicTranscriptPage {
-            session_id: session_id.to_owned(),
-            view: self.branch.clone(),
-            revision: captured_revision,
-            head_node_id: page_head,
-            pending,
-            records,
-            total_rows,
-            next: next.map(|next| PublicTranscriptCursor {
-                session_id: session_id.to_owned(),
-                revision: String::new(),
-                head_node_id: None,
-                next,
-            }),
-        };
-        if let Some(next) = &mut page.next {
-            next.revision = page.revision.clone();
-            next.head_node_id = page.head_node_id.clone();
-        }
-        while serde_json::to_vec(&page)?.len() > MAX_SESSION_SOURCE_BYTES {
-            let removed = page
-                .records
-                .pop()
-                .context("public transcript metadata exceeds the response byte bound")?;
-            page.next = Some(PublicTranscriptCursor {
-                session_id: page.session_id.clone(),
-                revision: page.revision.clone(),
-                head_node_id: page.head_node_id.clone(),
-                next: public_transcript_entry_position(&removed),
-            });
-        }
-        validate_public_transcript_page(&page)?;
-        #[cfg(test)]
-        public_page_fixture::before_publish().await;
-        *self
-            .public_transcript_proof
-            .lock()
-            .expect("public proof lock") =
-            PublicTranscriptProof::completed(previous_proof, &page, requested, turn_count);
-        Ok(page)
     }
 
     /// Capture the next bounded session-private source page at this view's
@@ -5080,18 +4731,13 @@ impl MemoryStore {
 }
 
 async fn validate_session_fork_source(
-    connection: &mut MySqlConnection,
+    pool: &MemoryPool,
     source_session_id: &str,
     expected_source_generation: u64,
     source_node_id: &str,
 ) -> Result<ValidatedSessionFork> {
-    let mut transaction = connection.begin().await?;
-    let source = sqlx::query(session_queries::SESSION)
-        .bind(source_session_id.as_bytes())
-        .fetch_optional(&mut *transaction)
+    let source = session_read::catalog_record(pool, source_session_id)
         .await?
-        .map(|row| decode_session_catalog_row(&row))
-        .transpose()?
         .ok_or(SessionLifecycleRejected(SessionLifecycleRefusal::Missing))?;
     if source.lifecycle_generation != expected_source_generation {
         return Err(SessionLifecycleRejected(SessionLifecycleRefusal::GenerationChanged).into());
@@ -5100,29 +4746,33 @@ async fn validate_session_fork_source(
         return Err(SessionLifecycleRejected(SessionLifecycleRefusal::SourceRemoved).into());
     }
 
-    let selected = load_public_turn(&mut transaction, source_node_id)
-        .await?
-        .ok_or(SessionLifecycleRejected(
-            SessionLifecycleRefusal::SourceNodeMissing,
-        ))?;
+    let mut connection = pool.acquire().await?;
+    let selected = crate::pool::within(
+        QUERY_TIMEOUT,
+        load_public_turn(&mut connection, source_node_id),
+    )
+    .await
+    .context("session fork selected turn lookup stalled")??
+    .ok_or(SessionLifecycleRejected(
+        SessionLifecycleRefusal::SourceNodeMissing,
+    ))?;
     if selected.settlement == PublicTurnSettlement::Pending {
         return Err(SessionLifecycleRejected(SessionLifecycleRefusal::SourceNodePending).into());
     }
 
     let mut current = source.head_node_id.clone();
     let mut reachable = false;
-    let mut traversed = 0_u64;
+    let mut predecessors = session_read::Predecessors::default();
     while let Some(node_id) = current {
-        let node = load_public_turn(&mut transaction, &node_id)
-            .await?
+        let node = crate::pool::within(QUERY_TIMEOUT, load_public_turn(&mut connection, &node_id))
+            .await
+            .context("session fork predecessor lookup stalled")??
             .context("session fork predecessor turn does not exist")?;
         ensure!(
             node.node_id == node_id && node.settlement != PublicTurnSettlement::Pending,
             "session fork predecessor chain is invalid"
         );
-        traversed = traversed
-            .checked_add(1)
-            .context("session fork predecessor count overflowed")?;
+        predecessors.observe(&node_id)?;
         if node_id == source_node_id {
             ensure!(
                 node == selected,
@@ -5138,7 +4788,6 @@ async fn validate_session_fork_source(
             SessionLifecycleRejected(SessionLifecycleRefusal::SourceNodeUnreachable).into(),
         );
     }
-    transaction.commit().await?;
     Ok(ValidatedSessionFork { source, selected })
 }
 
@@ -9484,10 +9133,10 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn long_public_transcript_pages_cover_one_pinned_revision_exactly_once() -> Result<()> {
-        let store = MemoryStore::temporary().await?;
-        let session_id = "long-public-session";
+    async fn seed_long_transcript(
+        store: &MemoryStore,
+        session_id: &str,
+    ) -> Result<Vec<PublicTurnRecord>> {
         let mut turns = Vec::with_capacity(1025);
         let mut predecessor = None;
         for index in 0..1025 {
@@ -9528,6 +9177,75 @@ mod tests {
             )
             .await?;
 
+        Ok(turns)
+    }
+
+    #[tokio::test]
+    async fn concurrent_deep_forks_share_exact_prefixes_including_a_fork_of_a_fork() -> Result<()> {
+        let store = MemoryStore::temporary().await?;
+        let session = "long-fork-source";
+        let turns = seed_long_transcript(&store, session).await?;
+        let fork = |index: usize, child: &'static str| {
+            store.fork_session_catalog(session, 0, &turns[index].node_id, child, child)
+        };
+        tokio::try_join!(fork(0, "oldest"), fork(512, "middle"), fork(1024, "newest"))?;
+        store
+            .fork_session_catalog("middle", 0, &turns[178].node_id, "grandchild", "grandchild")
+            .await?;
+        for (child, last) in [
+            ("oldest", 0),
+            ("middle", 512),
+            ("newest", 1024),
+            ("grandchild", 178),
+        ] {
+            let mut expected = turns[..=last].iter().rev();
+            let cut = store.begin_state_read_cut().await?;
+            let mut cursor = None;
+            loop {
+                let page = cut
+                    .public_transcript_page(child, cursor.as_ref(), 97)
+                    .await?;
+                ensure!(page.total_rows == (last + 1) as u64 && page.pending.is_none());
+                for row in page.records {
+                    let PublicTranscriptEntry::Turn { record } = row else {
+                        bail!("unexpected legacy row")
+                    };
+                    ensure!(
+                        expected.next() == Some(&record),
+                        "{child} diverged from source"
+                    );
+                }
+                cursor = page.next;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            ensure!(expected.next().is_none());
+            cut.close().await?;
+        }
+        store.close().await
+    }
+
+    #[test]
+    fn cyclic_predecessors_cannot_extend_a_walk_indefinitely() {
+        for chain in [vec!["x"], vec!["a", "b"], vec!["x", "y", "z"]] {
+            let mut walked = session_read::Predecessors::default();
+            walked.observe("entry").unwrap();
+            assert!(
+                chain
+                    .iter()
+                    .cycle()
+                    .take(16)
+                    .any(|node| walked.observe(node).is_err())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn long_public_transcript_pages_cover_one_pinned_revision_exactly_once() -> Result<()> {
+        let store = MemoryStore::temporary().await?;
+        let session_id = "long-public-session";
+        seed_long_transcript(&store, session_id).await?;
         let mut cursor = None;
         let mut first_cursor = None;
         let mut revision = None;

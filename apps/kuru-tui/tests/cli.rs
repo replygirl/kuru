@@ -2555,8 +2555,6 @@ async fn session_lifecycle_cli_is_provider_free_and_matches_resume_continue_and_
                 &source_node,
                 "--child-id",
                 child,
-                "--label",
-                "durable fork",
             ])
             .stdout,
         )
@@ -2585,13 +2583,18 @@ async fn session_lifecycle_cli_is_provider_free_and_matches_resume_continue_and_
                 .iter()
                 .all(|row| row["id"] != source)
         );
-        assert!(
-            active
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| row["id"] == child)
+        let listed = active
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == child)
+            .unwrap();
+        assert_eq!(
+            listed["label"],
+            format!("Fork of durable source · {source}")
         );
+        assert_eq!(listed["turns"], 1);
+        assert!(listed["last_completed_speaker"].is_string());
 
         let refused = env.run(&["--resume", &source, "run", "must not dispatch"]);
         assert!(!refused.status.success());
