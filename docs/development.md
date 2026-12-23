@@ -1481,11 +1481,14 @@ Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
 keep full-executable verification responsive. Update the workspace profile
 selector alongside any SHA-2 version change.
 
-The test profile also applies level 1 optimization to `kuru-memory` and
-`kuru-core`. Compiling those crates costs more on a cold build. Their smaller
-generated code keeps the instrumented CLI, including the full embedded engine,
-within the 128 MiB limit enforced by older updaters. Debug assertions, overflow
-checks, coverage counters and the release profile retain their settings.
+The test profile uses size optimization for external dependencies and level 1
+for `kuru-memory` and `kuru-core`. The explicit SHA-2 setting still takes
+precedence. Cold test builds spend more time compiling dependencies. Cargo
+can reuse them as you edit the app, runtime and integration tests, which keep
+their usual optimization level. This gives the instrumented CLI and its
+full embedded engine room under the 128 MiB limit enforced by older updaters.
+Debug assertions, overflow checks, coverage counters and the release profile
+retain their settings.
 `mise run //apps/kuru-tui:test:embedded-runtime` reports the input size and
 exercises a clean installation and update using the same byte limit.
 
@@ -1912,7 +1915,7 @@ memory content.
 `KURU_EMBEDDED_TEST_BINARY` when set, and otherwise Cargo's own `kuru` for the
 test (`CARGO_BIN_EXE_kuru`). The coverage partitions run `cargo test` without
 `--release` and do not set that variable, so there the test runs the
-instrumented test-profile (unoptimized) build, copied privately because
+instrumented test-profile build, copied privately because
 `LLVM_PROFILE_FILE` is set. The private snapshot allows up to twice the
 archive limit before stripping, including compiler metadata. Hashing and copying
 check the selected file's original length. On macOS the debug CLI exports only
