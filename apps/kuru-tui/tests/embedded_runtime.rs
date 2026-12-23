@@ -124,6 +124,89 @@ fn compiler_metadata_is_allowed_only_in_a_bounded_exact_snapshot() -> Result<()>
     Ok(())
 }
 
+#[cfg(unix)]
+async fn strip_private_copy(staged: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut strip = {
+        let mut strip = Command::new("/usr/bin/strip");
+        strip.args(["-u", "-r"]);
+        strip
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut strip = {
+        let mut strip = Command::new("strip");
+        strip.arg("--strip-all");
+        // The report uses the original artifact's mapping records. Leave
+        // all executable instrumentation and __llvm_prf_* sections intact.
+        #[cfg(target_os = "linux")]
+        strip.args([
+            "--remove-section=__llvm_covfun",
+            "--remove-section=__llvm_covmap",
+        ]);
+        strip
+    };
+    let output = kuru_delivery::command::output(strip.arg(staged), PREPARE_INPUT_TIMEOUT)
+        .await
+        .context("remove symbols from the private packaging copy")?;
+    ensure!(
+        output.status.success(),
+        "debug-symbol removal failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+// Exercise the coverage-only distinction under an ordinary Linux test build.
+// This small program is independent of the workspace coverage inventory.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn private_linux_copy_records_coverage_without_duplicate_source_maps() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        async fn run(cmd: &mut Command) -> Result<Vec<u8>> {
+            let output = kuru_delivery::command::output(cmd, PREPARE_INPUT_TIMEOUT).await?;
+            ensure!(
+                output.status.success(),
+                "{cmd:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(output.stdout)
+        }
+        async fn sections(path: &Path) -> Result<String> {
+            let data = run(Command::new("readelf").args(["-W", "-S"]).arg(path)).await?;
+            Ok(String::from_utf8(data)?)
+        }
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("example.rs");
+        let original = root.path().join("example");
+        let copy = root.path().join("copy");
+        let profile = root.path().join("example.profraw");
+        fs::write(&source, "fn main() { println!(\"fixture\"); }")?;
+        run(Command::new("rustc")
+            .arg("-Cinstrument-coverage")
+            .arg(source)
+            .arg("-o")
+            .arg(&original))
+        .await?;
+        fs::copy(&original, &copy)?;
+        strip_private_copy(&copy).await?;
+        let reporting = sections(&original).await?;
+        let running = sections(&copy).await?;
+        for name in ["__llvm_covfun", "__llvm_covmap"] {
+            ensure!(
+                reporting.contains(name) && !running.contains(name),
+                "expected {name} only in reporting input"
+            );
+        }
+        for name in ["__llvm_prf_cnts", "__llvm_prf_data", "__llvm_prf_names"] {
+            ensure!(running.contains(name), "missing profile section {name}");
+        }
+        let out = run(Command::new(copy).env("LLVM_PROFILE_FILE", &profile)).await?;
+        ensure!(out == b"fixture\n" && fs::metadata(profile)?.len() > 0);
+        Ok(())
+    })
+    .await
+}
+
 async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<PathBuf> {
     let mut held = File::open(source).context("open selected Cargo artifact")?;
     let before = regular_file_info(&held)?;
@@ -161,25 +244,8 @@ async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<P
         "selected packaging input is not an independent exact copy"
     );
 
-    #[cfg(target_os = "macos")]
-    let mut strip = Command::new("/usr/bin/strip");
-    #[cfg(target_os = "macos")]
-    strip.args(["-u", "-r"]).arg(&staged);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut strip = Command::new("strip");
-    #[cfg(all(unix, not(target_os = "macos")))]
-    strip.arg("--strip-all").arg(&staged);
     #[cfg(unix)]
-    {
-        let output = kuru_delivery::command::output(&mut strip, PREPARE_INPUT_TIMEOUT)
-            .await
-            .context("remove symbols from the private packaging copy")?;
-        ensure!(
-            output.status.success(),
-            "debug-symbol removal failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    strip_private_copy(&staged).await?;
 
     let current = File::open(source).context("reopen selected Cargo artifact")?;
     let after = regular_file_info(&held)?;
