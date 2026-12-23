@@ -59,6 +59,75 @@ fn report(level: f64) -> Completion {
 }
 
 #[tokio::test]
+async fn active_declaration_reports_names_without_exposing_the_human_account() -> Result<()> {
+    use kuru_core::declaration::{Claim, Departure, ModeDeclaration, Statement};
+    kuru_memory::test_support::closing(async {
+        let mut declaration = ModeDeclaration::empty(Mode::Ifs);
+        declaration.statements.insert(
+            "facing.source".into(),
+            Statement::Value(json!({"report_or_draft":0.3})),
+        );
+        declaration
+            .statements
+            .insert("peering.direct".into(), Statement::None);
+        declaration.claims.insert(
+            "peering.direct".into(),
+            Claim {
+                sources: vec!["HUMAN_SOURCE".into()],
+                disputed_because: Some("HUMAN_DISPUTE".into()),
+                departure: Some(Departure {
+                    rule: "runtime.equal_peers".into(),
+                    reason: "HUMAN_DEPARTURE".into(),
+                }),
+            },
+        );
+        let profile = declaration.resolve(config().max_parts)?;
+        let project = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = Fake::new(|_| answer("ready"));
+        let mut harness = Harness::new_with_test_profile(
+            config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await?;
+        assert_eq!(&harness.mode_inspection().declaration, &declaration);
+        let output = harness.run("test").await?;
+        assert_eq!(scores(&output)[0].2, Some(0.3));
+        let notices: Vec<_> = output
+            .events
+            .iter()
+            .filter(|event| event.kind() == "mode-policy")
+            .collect();
+        assert_eq!(notices.len(), 1);
+        let wire = serde_json::to_string(notices[0])?;
+        let replayed: Event = serde_json::from_str(&wire)?;
+        let Event::ModePolicy { notice, .. } = replayed else {
+            anyhow::bail!("missing mode notice")
+        };
+        assert_eq!(notice.defaults["roles.order"], "seed_order");
+        assert_eq!(notice.departures["peering.direct"], "runtime.equal_peers");
+        assert!(!wire.contains("HUMAN_"));
+        let forged = wire.replace("seed_order", "HUMAN_FORGED");
+        assert!(matches!(
+            serde_json::from_str::<Event>(&forged)?,
+            Event::Withheld { .. }
+        ));
+        for request in provider.requests.lock().unwrap().iter() {
+            assert!(!request.instructions.contains("HUMAN_"));
+            assert!(!serde_json::to_string(&request.messages)?.contains("HUMAN_"));
+        }
+        harness.shutdown(false).await?;
+        memory.close().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn fading_counts_completed_turns_of_one_session_only() -> Result<()> {
     kuru_memory::test_support::closing(async {
         for (duration, carried) in [(1, false), (3, true)] {

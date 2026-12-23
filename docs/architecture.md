@@ -41,6 +41,13 @@ Stable IDs identify parts. Switching a mode selects a different topology;
 provider/model/effort are independent configuration choices. Adding a framework
 belongs in `kuru-core`, keeping provider code unchanged.
 
+A mode starts as a [declaration of independent statements](../packages/kuru-core/README.md#mode-statements).
+Resolution records the source of each omitted choice and checks all supplied
+choices together before activation. The runtime exposes the complete account
+for inspection. Only known default and departure names enter a `mode-policy`
+event. Sources, disputes and explanations never enter provider requests.
+Explicitly stated built-ins with no departures have no notice.
+
 Core defines each built-in mode as a validated reference profile with six
 separable, pure decision components: roles (seeds and coverage), peering
 (eligible edges and relationships), flow (recipients and contribution envelopes),

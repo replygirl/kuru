@@ -2140,6 +2140,13 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
             String::from_utf8_lossy(&output.stderr)
         );
         let result: Value = serde_json::from_slice(&output.stdout)?;
+        assert!(
+            result["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["kind"] != "mode-policy")
+        );
         let selections: Vec<_> = result["events"]
             .as_array()
             .unwrap()

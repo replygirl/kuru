@@ -33,3 +33,55 @@ identity seed changes require explicit migration because IDs address durable
 memories. Never silently reset or recreate existing data to resolve an unknown
 schema; preserve recoverable backups and test upgrades with persisted fixtures.
 See [memory storage](../../docs/memory.md) for the storage and recovery contract.
+
+## Mode statements
+
+`declaration::ModeDeclaration` is the portable policy input. Resolve it with
+`resolve(max_parts)` before starting a session. Built-ins and authored profiles
+use this same conversion. The example below supplies a value for contact,
+explicitly declines a carryover score and takes the other defaults.
+
+```json
+{
+  "mode": "ifs",
+  "statements": {
+    "peering.direct": { "standing": "value", "value": true },
+    "facing.history": { "standing": "none" }
+  }
+}
+```
+
+Inspect `profile.inspection.declaration` for the original choices and claims.
+Each omitted key appears in `profile.inspection.defaults` with the name of
+its source and the actual choice applied. An explicit none has a defined
+effect in the table below. A required value refuses none.
+
+| Statement | Value and default | Effect of none |
+| --- | --- | --- |
+| `roles.seeds` | Full ordered parts with canonical equal-peer instructions, using the framework seeds by default | Required |
+| `roles.order` | Permutation of seed IDs, in seed order by default | Required |
+| `roles.required` | Roles that must stay covered, initially all seed roles | Required |
+| `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
+| `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
+| `facing.source` | `report` by default or `{"report_or_draft": 0.25}` with an authored level in the unit interval | Required |
+| `facing.history` | Optional prior weight strictly between zero and one and a positive number of completed turns, for example `{"weight": 0.3, "turns": 3}` | No carryover, also the default |
+| `facing.precedence` | `target_then_focus` by default, `focus_then_target` or `activation_then_target_then_focus` | Required |
+| `facing.fallback` | `authored_order` by default or `stable_id` | Stable identity order |
+| `facing.passing` | `fixed` by default or `after_report` | Keep one speaker |
+| `visibility.history`, `visibility.notes`, `visibility.transcript` | Independent switches for own history, own notes and the public transcript, each on by default | Omit that optional source |
+| `memory.proposals` | Maximum suggestions per participant in a dream, zero to two, default two | Consolidate without membership suggestions |
+
+Resolution reports a list of refusals, each with a statement path, rule, origin
+and explanation. For example, an out-of-range history weight names
+`facing.history` and `runtime.current_signal`. Unknown statements fail
+`declaration.known`. Missing mandatory input and another identity's private
+history remain outside the authority of a mode.
+
+The optional `claims` map uses the same keys as supplied statements. Each
+entry has a nonempty `sources` array, optional `disputed_because` text and
+an optional `departure` with an applicable `rule` and a human-readable
+`reason`. For example, a framework that proposes a permanent manager can
+record a departure under `runtime.equal_peers`. Use `replace_contested` to
+check a different statement and its own account without changing the rest.
+A rejected replacement leaves the original intact. These records are for
+human inspection and do not enter requests or grant capabilities.

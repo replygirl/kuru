@@ -47,6 +47,7 @@ pub use model_catalog::{
 pub use permissions::{
     NativeTool, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
 };
+pub use policy::declaration;
 pub use policy::{
     ActorPhase, ConsolidationPlan, ContextSource, Contribution, FacingDecision, FacingInput,
     FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy, RelationshipOrigin,

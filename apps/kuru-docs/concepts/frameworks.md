@@ -9,6 +9,11 @@ turn flow, speaker choice, visibility, and memory. These describe decisions
 while Kuru's runtime keeps control of tool permissions, resource limits, and
 private histories.
 
+A mode can explicitly turn off an optional behavior or leave the choice
+open. An open choice uses a named default. The activity trace lists those
+defaults and any rules that required a departure from the framework.
+Sources and explanations of disputed claims stay out of the parts' prompts.
+
 <FrameworkPortrait />
 
 ## Who speaks

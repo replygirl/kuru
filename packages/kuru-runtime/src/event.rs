@@ -282,6 +282,10 @@ pub enum Event {
         actor: String,
         detail: String,
     },
+    ModePolicy {
+        actor: String,
+        notice: kuru_core::declaration::ModeNotice,
+    },
     ActorLifecycle {
         actor: String,
         notice: ActorNotice,
@@ -367,6 +371,7 @@ impl Event {
     pub fn kind(&self) -> &str {
         match self {
             Self::InputAdded { .. } => "input-added",
+            Self::ModePolicy { .. } => "mode-policy",
             Self::ActorLifecycle { .. } => "actor-lifecycle",
             Self::Compaction { .. } => "compaction",
             Self::Active { .. } => "active",
@@ -391,6 +396,7 @@ impl Event {
     pub fn actor(&self) -> &str {
         match self {
             Self::InputAdded { actor, .. }
+            | Self::ModePolicy { actor, .. }
             | Self::ActorLifecycle { actor, .. }
             | Self::Compaction { actor, .. }
             | Self::Active { actor, .. }
@@ -415,6 +421,7 @@ impl Event {
 
     pub fn detail(&self) -> String {
         match self {
+            Self::ModePolicy { notice, .. } => wire_json(notice),
             Self::ActorLifecycle { notice, .. } => wire_json(notice),
             Self::Compaction { notice, .. } => wire_json(notice),
             Self::InputAdded { detail, .. }
@@ -447,6 +454,11 @@ impl Event {
     pub fn projected(self) -> Self {
         let actor = project_detail(self.actor().into());
         match self {
+            Self::ModePolicy { notice, .. } if notice.valid() => Self::ModePolicy { actor, notice },
+            Self::ModePolicy { .. } => Self::Withheld {
+                kind: "mode-policy".into(),
+                actor,
+            },
             Self::ActorLifecycle { notice, .. } if notice.valid() => {
                 Self::ActorLifecycle { actor, notice }
             }
@@ -647,6 +659,12 @@ impl Event {
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
             "input-added" => Self::InputAdded { actor, detail },
+            "mode-policy" => serde_json::from_str(&detail)
+                .map(|notice| Self::ModePolicy {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "speaker-selection" if detail.trim_start().starts_with('{') => {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
