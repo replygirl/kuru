@@ -174,6 +174,37 @@ async fn inspect_refs(
     Ok(())
 }
 
+// Historical migration refs may predate this store's identity. Read them
+// like the native validator, on one detached, authenticated session.
+#[cfg(test)]
+pub(crate) async fn fixture_refs(
+    server: &Server,
+    branches: &[(String, String, i64)],
+) -> Result<Vec<BackupRef>> {
+    let main = server.pool("main").await?;
+    let mut connection = main.acquire().await?.detach();
+    let result = async {
+        let mut refs = Vec::new();
+        for (name, head, dirty) in branches {
+            select(&mut connection, name, head).await?;
+            refs.push(BackupRef {
+                kind: BackupRefKind::Branch,
+                name: name.clone(),
+                head: head.clone(),
+                working: Some(BackupWorkingSet {
+                    working_root: root(&mut connection, "WORKING").await?,
+                    staged_root: root(&mut connection, "STAGED").await?,
+                    dirty: *dirty != 0,
+                }),
+            });
+        }
+        Ok::<_, anyhow::Error>(refs)
+    }
+    .await;
+    connection.close().await?;
+    result
+}
+
 async fn select(
     connection: &mut MySqlConnection,
     reference: &str,
