@@ -276,6 +276,63 @@ impl Sandbox {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_shell_requires_f9_and_collects_the_owned_job() -> Result<()> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let _serial = SERIAL.lock().await;
+    let sandbox = Sandbox::warmed().await?;
+    let outcome = (|| {
+        let mut terminal = sandbox.start(
+            "composer-shell",
+            "app",
+            &["--allow-shell"],
+            true,
+            "demo",
+            &[
+                ("KURU_OTHER", "must-not-arrive"),
+                ("PSModulePath", r"Z:\bogus-parent"),
+            ],
+        )?;
+        terminal.frame_text(&["↵ send"], sandbox.startup)?;
+        // A paste can appear as an ordinary series of console keystrokes,
+        // including a return. Even an existing allow cannot make it executable.
+        let ready = sandbox.project.join("verified");
+        terminal.send(b"!Set-Content verified ok\r#still-editing")?;
+        terminal.composer("#still-editing")?;
+        terminal.text(&["F9 run shell", "0 turns", "!Set-Content"], READY)?;
+        ensure!(!ready.exists());
+        terminal.committed_key(KeyCode::F(9), KeyModifiers::NONE)?;
+        terminal.frame_text(&["User shell command", "exit 0", "↵ send"], READY)?;
+        ensure!(std::fs::read_to_string(&ready)?.trim() == "ok");
+        let command = "!if(!($env:KURU_OTHER)-and ([Console]::In.Read() -eq -1) -and $env:PSModulePath -notlike '*bogus*'){exit 7}";
+        terminal.send(command.as_bytes())?;
+        terminal.composer(command)?;
+        terminal.committed_key(KeyCode::F(9), KeyModifiers::NONE)?;
+        terminal.frame_text(
+            &["User shell command", "exit 7", "0 turns", "↵ send"],
+            READY,
+        )?;
+        let wait = "!$f=[IO.File]::Open('job-held','Create','ReadWrite','None'); Start-Sleep 300";
+        terminal.send(wait.as_bytes())?;
+        terminal.composer(wait)?;
+        terminal.committed_key(KeyCode::F(9), KeyModifiers::NONE)?;
+        let marker = sandbox.project.join("job-held");
+        terminal.wait("PowerShell holds a private file", READY, |_| {
+            marker.exists()
+        })?;
+        terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
+        terminal.frame_text(&["Cancelled shell · check effects", "↵ send"], READY)?;
+        std::fs::remove_file(&marker)
+            .context("native Job retained the open file after cancellation")?;
+        terminal.send(b"still typing")?;
+        terminal.composer("still typing")?;
+        terminal.send(b"\x03")?;
+        ensure!(terminal.finish(EXIT)?["status"] == 0);
+        Ok(())
+    })();
+    sandbox.release(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation()
 -> Result<()> {
     let _serial = SERIAL.lock().await;

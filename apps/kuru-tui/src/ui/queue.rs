@@ -2,7 +2,17 @@
 
 use std::collections::VecDeque;
 
-use super::{Picker, SavedDraft, View, commands::BusyAction, composer};
+use super::{
+    KeyCode, KeyEvent, KeyEventKind, Picker, SavedDraft, TerminalEvent, View, commands::BusyAction,
+    composer,
+};
+
+// Native Windows console input cannot distinguish a pasted return from
+// Enter. Keep it in the draft and require a separate function key there.
+#[cfg(windows)]
+pub(super) const RUN_SHELL: KeyCode = KeyCode::F(9);
+#[cfg(unix)]
+pub(super) const RUN_SHELL: KeyCode = KeyCode::Enter;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
@@ -58,8 +68,32 @@ impl Queue {
 }
 
 impl View {
+    /// This is the only source of direct shell submissions. Neither the
+    /// queue nor a later prompt or slash-command expansion passes here.
+    pub(super) fn take_shell_draft(&mut self, event: &TerminalEvent) -> Option<String> {
+        if matches!(event, TerminalEvent::Key(KeyEvent {
+            kind: KeyEventKind::Press, code: RUN_SHELL, modifiers, ..
+        }) if modifiers.is_empty())
+            && self.input.starts_with('!')
+            && self.idle_composer()
+            && !self.input[1..].trim().is_empty()
+        {
+            self.memory_notice = None;
+            return Some(self.take_draft().0);
+        }
+        None
+    }
+
     pub(super) fn submit_input(&mut self) -> Option<String> {
         if self.input.trim().is_empty() {
+            return None;
+        }
+        if let Some(command) = self.input.strip_prefix('!') {
+            self.notify(if command.trim().is_empty() {
+                "Enter a command after !"
+            } else {
+                "Shell draft kept · submit when idle to run"
+            });
             return None;
         }
         let action = if self.busy {
@@ -71,17 +105,23 @@ impl View {
             self.notify(reason);
             return None;
         }
-        self.command_completion = None;
-        self.edits = Default::default();
-        let text = std::mem::take(&mut self.input);
-        let cursor = std::mem::take(&mut self.cursor);
-        let chips = std::mem::take(&mut self.paste_chips);
+        let draft = self.take_draft();
         if action == BusyAction::Queue {
-            self.queue.push((text, cursor, chips));
+            self.queue.push(draft);
             None
         } else {
-            Some(text)
+            Some(draft.0)
         }
+    }
+
+    fn take_draft(&mut self) -> SavedDraft {
+        self.command_completion = None;
+        self.edits = Default::default();
+        (
+            std::mem::take(&mut self.input),
+            std::mem::take(&mut self.cursor),
+            std::mem::take(&mut self.paste_chips),
+        )
     }
 
     pub(super) fn queue_control(&mut self, key: char) {

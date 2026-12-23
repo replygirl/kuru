@@ -261,6 +261,10 @@ impl ShellRegistry {
                 owner.cancel();
             }
         }
+        self.wait_for_cleanup().await
+    }
+
+    pub(crate) async fn wait_for_cleanup(&self) -> Result<()> {
         let handoff = tokio::time::Instant::now() + CLEANUP_IDLE;
         loop {
             let changed = self.inner.changed.notified();

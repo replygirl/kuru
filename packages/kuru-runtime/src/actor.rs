@@ -278,7 +278,7 @@ impl PublicInputOverride {
                     && pending.continuation_of_node_id.as_deref() == Some(primary.as_str())
                     && pending.user_entry.is_none()
             }
-            PublicTurnKind::LegacyContinuation => false,
+            PublicTurnKind::LegacyContinuation | PublicTurnKind::ShellEvidence => false,
         })
     }
 }
@@ -1177,6 +1177,10 @@ async fn provider_user_entry(
     user: &Message,
     cancellation: &CancellationToken,
 ) -> Result<Message> {
+    // A direct command has no actor admission, rewrite or pending attempt.
+    if record.kind == PublicTurnKind::ShellEvidence {
+        return Ok(user.clone());
+    }
     let key = crate::engine::pre_turn_rewrite_key(scope, &record.node_id);
     let rewrite = cancellation
         .wait(async {

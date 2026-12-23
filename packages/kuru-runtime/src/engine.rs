@@ -47,6 +47,9 @@ use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
 
+mod user_shell;
+pub use user_shell::UserShellEvidence;
+
 pub use crate::event::StateReport;
 use crate::{
     actor::{Actor, PublicInputOverride, Work},
@@ -6591,7 +6594,9 @@ async fn session_from_cut(
             let PublicTranscriptEntry::Turn { record } = entry else {
                 continue;
             };
-            if record.settlement == PublicTurnSettlement::Completed {
+            if record.settlement == PublicTurnSettlement::Completed
+                && record.kind != kuru_memory::PublicTurnKind::ShellEvidence
+            {
                 turns = turns
                     .checked_add(1)
                     .context("session completed-turn count overflowed")?;
@@ -8340,6 +8345,82 @@ mod publication_tests {
             memory.close().await.unwrap();
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn user_shell_evidence_reaches_first_prompt_and_forks_without_actor_work() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let provider = Arc::new(CountingProvider::default());
+            let blocked = crate::hook_platform_tests::fake_hook(
+                ": > actor-hook; exit 1",
+                "[IO.File]::WriteAllText('actor-hook',''); exit 1",
+            );
+            let mut harness = Harness::new(
+                Config {
+                    mode: Mode::Ifs,
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    dream_every: 0,
+                    dream_on_exit: false,
+                    allow_shell: true,
+                    hooks: kuru_core::LifecycleHooks {
+                        pre_tool: vec![blocked.clone()],
+                        post_tool: vec![blocked],
+                        ..Default::default()
+                    },
+                    ..Config::default()
+                },
+                project.path(), memory.clone(), provider.clone(), None,
+            ).await?;
+            let session = harness.session.id.clone();
+            let target = harness.topology.parts[0].id.clone();
+            let cancel = CancellationToken::new();
+            #[cfg(unix)]
+            let command = "printf 'sk-%s' 'abcdefghijklmnop'; printf err-output >&2; exit 7 # sk-zyxwvutsrqponmlk";
+            #[cfg(windows)]
+            let command = "[Console]::Out.Write('sk-' + 'abcdefghijklmnop'); [Console]::Error.Write('err-output'); exit 7 # sk-zyxwvutsrqponmlk";
+            let first = harness.run_user_shell(command, &cancel, None).await?.unwrap();
+            let second = harness.run_user_shell(command, &cancel, None).await?.unwrap();
+            assert_ne!(first.node_id, second.node_id);
+            assert_eq!(first.text, second.text);
+            assert_eq!(first.exit_code, Some(7));
+            assert_eq!(first.text.matches("[REDACTED:recognized-secret]").count(), 2);
+            assert!(!project.path().join("actor-hook").exists());
+            assert!(memory.composer_history(&session).await?.prompts.is_empty());
+            assert!(memory.history(&harness.checked_namespace(&target)?, 8).await?.is_empty());
+            assert_eq!(harness.history().await?, [user(&first.text), user(&second.text)]);
+            assert_eq!(harness.session.turns, 0);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+            let child = harness.fork_session(&session, &first.node_id, "prefix").await?;
+            assert_eq!(harness.session.turns, 0);
+            let inherited = memory.public_transcript_page(&child, None, 8).await?;
+            assert!(matches!(inherited.records.as_slice(),
+                [PublicTranscriptEntry::Turn { record }]
+                    if record.origin_session_id == session && record.node_id == first.node_id
+            ));
+            harness.run_controlled("first question", Some(&target), "first", &cancel).await?;
+            {
+                let instructions = provider.instructions.lock().unwrap();
+                assert!(instructions.iter().any(|text|
+                    text.matches("User shell command").count() == 1 && text.contains("err-output")
+                ));
+                assert!(instructions.iter().all(|text|
+                    !text.contains("sk-abcdefghijklmnop") && !text.contains("sk-zyxwvutsrqponmlk")
+                ));
+            }
+            harness.resume_session(&session).await?;
+            assert_eq!(harness.session.turns, 0);
+            assert!(harness.session.last_completed_speaker.is_none());
+            let page = memory.public_transcript_page(&session, None, 8).await?;
+            assert!(matches!(page.records.as_slice(), [
+                PublicTranscriptEntry::Turn { record: latest },
+                PublicTranscriptEntry::Turn { record: earlier },
+            ] if latest.node_id == second.node_id && earlier.node_id == first.node_id));
+            harness.shutdown(false).await?;
+            memory.close().await
+        }).await
     }
 
     #[tokio::test]

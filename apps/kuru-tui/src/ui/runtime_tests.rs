@@ -161,7 +161,8 @@ impl Provider for CapturingProvider {
 fn command_text(outcome: DispatchOutcome) -> String {
     match outcome {
         DispatchOutcome::Command(text) => text,
-        DispatchOutcome::Session { .. }
+        DispatchOutcome::Shell(_)
+        | DispatchOutcome::Session { .. }
         | DispatchOutcome::Sessions(_)
         | DispatchOutcome::SessionBoundaries { .. }
         | DispatchOutcome::Turn(_) => {
@@ -252,6 +253,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         let first = match dispatch(&mut h, &models, "hello").await.unwrap() {
             DispatchOutcome::Turn(result) => result,
             DispatchOutcome::Command(_)
+            | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
             | DispatchOutcome::SessionBoundaries { .. } => {
@@ -279,6 +281,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         let retry = match dispatch(&mut h, &models, "/retry").await.unwrap() {
             DispatchOutcome::Turn(result) => result,
             DispatchOutcome::Command(_)
+            | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
             | DispatchOutcome::SessionBoundaries { .. } => {

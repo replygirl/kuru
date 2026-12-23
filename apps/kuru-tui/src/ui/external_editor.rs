@@ -32,20 +32,6 @@ pub(super) fn requested(event: &TerminalEvent) -> bool {
 }
 
 impl View {
-    pub(super) fn editor_ready(&self) -> bool {
-        !self.busy
-            && self.instruction_prompt.is_none()
-            && self.permission_prompt.is_none()
-            && self.permission_rows.is_none()
-            && self.picker.is_none()
-            && self.saved_input.is_none()
-            && self.recall.is_none()
-            && self.transcript_search.is_none()
-            && !self.transcript_navigation.selection.keyboard
-            && self.mentions.is_none()
-            && self.palette().is_none()
-    }
-
     pub(super) fn finish_editor(&mut self, result: Edit<(&'static str, String)>) {
         match result {
             Err(reason) => self.notify(format!("{reason} · draft kept")),

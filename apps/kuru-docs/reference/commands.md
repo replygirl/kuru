@@ -7,7 +7,8 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | Key                                                                          | Action                                                                          |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | <kbd>Enter</kbd> (↵)                                                         | Send while idle, queue while busy or accept a selection                         |
-| <kbd>F9</kbd> during work                                                    | Queue the draft                                                                 |
+| `!command` while idle                                                        | Run your command with Enter on Unix or F9 on Windows                            |
+| <kbd>F9</kbd> during work                                                    | Queue an ordinary prompt                                                        |
 | <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>                                   | Select the next / previous queued entry                                         |
 | <kbd>Alt</kbd>+<kbd>D</kbd>                                                  | Discard the selected entry                                                      |
 | <kbd>Alt</kbd>+<kbd>E</kbd>                                                  | Return the selected entry to the composer for editing                           |
@@ -82,6 +83,26 @@ Paste chips and whole-block rejection require bracketed-paste events, currently
 received on Unix. Windows receives console keystrokes and cannot identify an
 atomic paste block. Review multiline input before sending it.
 
+## Run your own command
+
+Type `!git status --short` in an idle composer and press <kbd>Enter</kbd>
+on macOS or Linux. On Windows press <kbd>F9</kbd>. A return from the
+Windows console stays in your shell draft so pasting cannot submit it.
+Busy shell drafts never queue. Headless and custom prompts cannot invoke
+the escape.
+
+The usual [shell permissions](./tools#shell-authority) apply. Deny blocks
+the command. Choose Once for this request only. Session and Always may
+also authorize later requests from parts. Press <kbd>Esc</kbd> to cancel.
+Kuru stops the group or Job it owns. A process that leaves it can survive.
+
+Commands run in the project root with closed input and the built-in
+shell's limited environment. They skip actor hooks. **They are not
+sandboxed.** Kuru records the command, bounded output and exit status as
+user evidence without starting a turn. Subsequent prompts may include
+that history. Only recognizable secrets are filtered from the command
+and output. Keep sensitive data out of both.
+
 ## Use your editor
 
 Press <kbd>Ctrl</kbd>+<kbd>O</kbd> while idle to open the entire draft,
@@ -153,6 +174,7 @@ pause while an instruction or permission prompt awaits an answer.
 - `/help`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
 - Session commands and other pickers are refused while busy. The draft stays editable.
+- Shell drafts beginning with `!` stay in the composer for explicit submission.
 - Other commands and custom prompts wait alongside messages. A queued
   `/model`, `/mode` or `/effort` with a value affects only the entries after it.
 

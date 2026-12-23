@@ -353,6 +353,7 @@ impl ToolInvocationContext {
 
 enum ToolInvocationOrigin {
     DirectUser,
+    ComposerShell(Arc<AtomicBool>),
     Actor(ToolInvocationContext),
     ActorUnattributed,
 }
@@ -916,6 +917,49 @@ impl ToolHost {
         )
         .await
         .result
+    }
+
+    /// The interactive composer owns one foreground command while no actor
+    /// work is running. Dropping dispatch closes its native caller. Await the
+    /// retained cleanup before giving the composer back, keeping the host open.
+    pub async fn execute_user_shell(
+        &self,
+        command: &str,
+        approval: Option<&ApprovalSender>,
+        hold: crate::InvocationHold,
+        cancelled: impl std::future::Future<Output = ()>,
+    ) -> Result<Option<String>> {
+        let result = {
+            let launched = Arc::new(AtomicBool::new(false));
+            let dispatch = self.execute_dispatch(
+                "shell",
+                json!({"command": command}),
+                approval,
+                None,
+                false,
+                ToolInvocationOrigin::ComposerShell(launched.clone()),
+                None,
+                Some(hold),
+                None,
+            );
+            tokio::pin!(dispatch);
+            tokio::select! {
+                biased;
+                // Never advance permission review after cancellation. Once
+                // launched, collect a result already delivered by the owner
+                // before dropping the caller and interrupting pending work.
+                () = cancelled => if launched.load(Ordering::Relaxed) {
+                    futures::FutureExt::now_or_never(dispatch)
+                } else {
+                    None
+                },
+                outcome = &mut dispatch => Some(outcome),
+            }
+        };
+        if result.is_none() {
+            self.shells.wait_for_cleanup().await?;
+        }
+        result.map(|outcome| outcome.result).transpose()
     }
 
     /// Actor calls additionally review any newly applicable instruction graph.
@@ -1507,7 +1551,7 @@ impl ToolHost {
                 execution.map_err(ToolFailure::built_in)
             }
             "shell" => {
-                let execution: Result<_> = async {
+                let execution: Result<ToolExecution> = async {
                     let limit = args
                         .get("timeout_ms")
                         .map(|value| {
@@ -1522,6 +1566,9 @@ impl ToolHost {
                     let command = string(&args, "command")?;
                     if let Some(effect) = effect {
                         effect.store(true, Ordering::Release);
+                    }
+                    if let ToolInvocationOrigin::ComposerShell(launched) = origin {
+                        launched.store(true, Ordering::Relaxed);
                     }
                     #[cfg(unix)]
                     let result = shell_with_progress(
@@ -2117,6 +2164,9 @@ impl FileTools {
         let lease = store.lease()?;
         let id = match origin {
             ToolInvocationOrigin::DirectUser => uuid::Uuid::new_v4().to_string(),
+            ToolInvocationOrigin::ComposerShell(_) => {
+                bail!("shell authority cannot admit a file tool")
+            }
             ToolInvocationOrigin::Actor(context) => context.receipt_id()?,
             ToolInvocationOrigin::ActorUnattributed => {
                 bail!("actor file mutation lacks admitted provider invocation provenance")
@@ -5431,6 +5481,90 @@ mod tests {
         );
         let listed = host.execute("file_list", json!({})).await.unwrap();
         assert!(!listed.contains("escape") && !listed.contains("alias"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_user_shell_releases_its_lease_and_keeps_the_host_usable() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let host = ToolHost::new(
+            root.path(),
+            &Config {
+                allow_shell: true,
+                ..Default::default()
+            },
+        )?;
+        #[cfg(unix)]
+        let (waiting, next) = (
+            ": > ready; sleep 300 & wait",
+            "printf recovered; : > completed",
+        );
+        #[cfg(windows)]
+        let (waiting, next) = (
+            "[IO.File]::WriteAllText('ready',''); Start-Sleep -Seconds 300",
+            "[Console]::Out.Write('recovered'); [IO.File]::WriteAllText('completed','')",
+        );
+        let lease = Arc::new(());
+        assert!(
+            host.execute_user_shell(waiting, None, lease.clone(), std::future::ready(()))
+                .await?
+                .is_none()
+        );
+        assert!(!root.path().join("ready").exists());
+        let cancelled = async {
+            while !tokio::fs::try_exists(root.path().join("ready"))
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(120),
+            host.execute_user_shell(waiting, None, lease.clone(), cancelled),
+        )
+        .await
+        .context("shell never reached readiness and cancellation")??;
+        assert!(result.is_none());
+        assert_eq!(Arc::strong_count(&lease), 1);
+        // Delay the foreground caller until the native completion wakes it,
+        // then make cancellation ready in that same poll.
+        struct Wake(tokio::sync::Notify);
+        impl std::task::Wake for Wake {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+            }
+        }
+        let ready = Arc::new(Wake(tokio::sync::Notify::new()));
+        let waker = std::task::Waker::from(ready.clone());
+        let (stop, receive) = tokio::sync::oneshot::channel();
+        let mut call = std::pin::pin!(host.execute_user_shell(next, None, lease, async {
+            let _ = receive.await;
+        }));
+        let output = tokio::time::timeout(Duration::from_secs(120), async {
+            loop {
+                if let std::task::Poll::Ready(result) = call
+                    .as_mut()
+                    .poll(&mut std::task::Context::from_waker(&waker))
+                {
+                    return result;
+                }
+                ready.0.notified().await;
+                // Permission workers can wake the caller before launch.
+                // Race only the wake following the command's own output.
+                if root.path().join("completed").exists() {
+                    let _ = stop.send(());
+                    return call.await;
+                }
+            }
+        })
+        .await
+        .context("the next shell command never returned a receipt")??
+        .context("cancellation discarded an already delivered receipt")?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&output)?["stdout"],
+            "recovered"
+        );
+        host.shutdown().await
     }
 
     #[tokio::test]

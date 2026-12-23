@@ -787,6 +787,11 @@ pub struct LegacySessionTurnResume {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "transition", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionTurnCheckpoint {
+    /// A filtered user message with no pending work or model answer.
+    ShellEvidence {
+        expected_generation: u64,
+        occurrence_id: String,
+    },
     Admit {
         expected_generation: u64,
         turn_id: String,
@@ -874,6 +879,7 @@ pub enum PublicTurnSettlement {
 #[serde(rename_all = "snake_case")]
 pub enum PublicTurnKind {
     Primary,
+    ShellEvidence,
     Continuation,
     LegacyContinuation,
 }
@@ -4685,6 +4691,7 @@ impl MemoryStore {
                 .bind(record.turn_id.as_bytes())
                 .bind(match record.kind {
                     PublicTurnKind::Primary => "primary",
+                    PublicTurnKind::ShellEvidence => "shell_evidence",
                     PublicTurnKind::Continuation => "continuation",
                     PublicTurnKind::LegacyContinuation => "legacy",
                 })
@@ -5040,6 +5047,7 @@ enum EncodedSessionTurnCheckpoint {
     Admit {
         expected_generation: u64,
         turn_id: String,
+        shell_evidence: bool,
         label: Option<String>,
         expected_transcript_rows: Option<u64>,
         user_entry: String,
@@ -5798,7 +5806,17 @@ async fn apply_session_turn_checkpoint(
     if catalog.lifecycle_generation != expected_generation {
         return Err(SessionTurnRejected(SessionTurnRefusal::GenerationChanged).into());
     }
-    let node_id = public_turn_node_id(session_id, turn_id)?;
+    let node_id = if matches!(
+        checkpoint,
+        EncodedSessionTurnCheckpoint::Admit {
+            shell_evidence: true,
+            ..
+        }
+    ) {
+        public_shell_evidence_node_id(session_id, turn_id)?
+    } else {
+        public_turn_node_id(session_id, turn_id)?
+    };
     let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
         .fetch_one(Observed(transaction))
         .await?;
@@ -5806,6 +5824,7 @@ async fn apply_session_turn_checkpoint(
 
     match checkpoint {
         EncodedSessionTurnCheckpoint::Admit {
+            shell_evidence,
             label,
             expected_transcript_rows,
             user_entry,
@@ -5866,14 +5885,31 @@ async fn apply_session_turn_checkpoint(
             if load_public_turn(transaction, &node_id).await?.is_some() {
                 return Err(SessionTurnRejected(SessionTurnRefusal::TurnAlreadyExists).into());
             }
+            // A command is already complete. It advances the public head
+            // directly, without opening a retryable turn or naming a speaker.
+            let (kind, settlement, head, pending) = if *shell_evidence {
+                (
+                    PublicTurnKind::ShellEvidence,
+                    PublicTurnSettlement::Completed,
+                    Some(&node_id),
+                    None,
+                )
+            } else {
+                (
+                    PublicTurnKind::Primary,
+                    PublicTurnSettlement::Pending,
+                    predecessor_node_id.as_ref(),
+                    Some(&node_id),
+                )
+            };
             let record = PublicTurnRecord {
                 node_id: node_id.clone(),
                 origin_session_id: session_id.into(),
                 turn_id: turn_id.clone(),
-                kind: PublicTurnKind::Primary,
+                kind,
                 continuation_of_node_id: None,
                 predecessor_node_id: predecessor_node_id.clone(),
-                settlement: PublicTurnSettlement::Pending,
+                settlement,
                 user_entry: Some(
                     serde_json::from_str(user_entry)
                         .context("encoded public user entry is malformed")?,
@@ -5883,11 +5919,13 @@ async fn apply_session_turn_checkpoint(
                 record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
             };
             validate_public_turn(&record)?;
-            sqlx::query("INSERT INTO session_public_turns (node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry, speaker_id, terminal_entries, record_format) VALUES (?, ?, ?, 'primary', NULL, ?, 'pending', ?, NULL, NULL, ?)")
+            sqlx::query("INSERT INTO session_public_turns (node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry, speaker_id, terminal_entries, record_format) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?)")
                 .bind(&record.node_id)
                 .bind(record.origin_session_id.as_bytes())
                 .bind(record.turn_id.as_bytes())
+                .bind(if *shell_evidence { "shell_evidence" } else { "primary" })
                 .bind(record.predecessor_node_id.as_deref())
+                .bind(if *shell_evidence { "completed" } else { "pending" })
                 .bind(user_entry)
                 .bind(&record.record_format)
                 .execute(Observed(transaction))
@@ -5895,8 +5933,8 @@ async fn apply_session_turn_checkpoint(
             let updated = if let Some(superseded_pending) = superseded_pending {
                 sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), head_node_id = ?, pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id = ?")
                     .bind(label.as_deref())
-                    .bind(predecessor_node_id.as_deref())
-                    .bind(&node_id)
+                    .bind(head)
+                    .bind(pending)
                     .bind(next_order)
                     .bind(session_id.as_bytes())
                     .bind(i64::try_from(expected_generation)?)
@@ -5904,9 +5942,10 @@ async fn apply_session_turn_checkpoint(
                     .execute(Observed(transaction))
                     .await?
             } else {
-                sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id IS NULL")
+                sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), head_node_id = ?, pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id IS NULL")
                     .bind(label.as_deref())
-                    .bind(&node_id)
+                    .bind(head)
+                    .bind(pending)
                     .bind(next_order)
                     .bind(session_id.as_bytes())
                     .bind(i64::try_from(expected_generation)?)
@@ -6077,7 +6116,7 @@ async fn apply_session_turn_checkpoint(
                         .bind(match kind {
                             PublicTurnKind::Continuation => "continuation",
                             PublicTurnKind::LegacyContinuation => "legacy",
-                            PublicTurnKind::Primary => unreachable!("primary cannot be admitted as a continuation"),
+                            PublicTurnKind::Primary | PublicTurnKind::ShellEvidence => unreachable!("user entries cannot be admitted as a continuation"),
                         })
                         .bind(continuation.continuation_of_node_id.as_deref())
                         .bind(continuation.predecessor_node_id.as_deref())
@@ -6414,10 +6453,25 @@ pub fn validate_public_turn_id(turn_id: &str) -> Result<()> {
 }
 
 pub fn public_turn_node_id(origin_session_id: &str, turn_id: &str) -> Result<String> {
+    user_entry_node_id(b"kuru.public-turn.node.v1", origin_session_id, turn_id)
+}
+
+pub fn public_shell_evidence_node_id(
+    origin_session_id: &str,
+    occurrence_id: &str,
+) -> Result<String> {
+    user_entry_node_id(
+        b"kuru.shell-evidence.node.v1",
+        origin_session_id,
+        occurrence_id,
+    )
+}
+
+fn user_entry_node_id(domain: &[u8], origin_session_id: &str, turn_id: &str) -> Result<String> {
     session_identity("origin session identity", origin_session_id, 128)?;
     validate_public_turn_id(turn_id)?;
     let mut digest = Sha256::new();
-    hash_context_field(&mut digest, b"kuru.public-turn.node.v1");
+    hash_context_field(&mut digest, domain);
     hash_context_field(&mut digest, origin_session_id.as_bytes());
     hash_context_field(&mut digest, turn_id.as_bytes());
     Ok(digest
@@ -6552,6 +6606,15 @@ fn validate_public_turn_coordinates(record: &PublicTurnMetadata) -> Result<()> {
     validate_public_turn_id(&record.turn_id)?;
     validate_public_node_id("public turn node", &record.node_id)?;
     let expected_node_id = match record.kind {
+        PublicTurnKind::ShellEvidence => {
+            ensure!(
+                record.continuation_of_node_id.is_none()
+                    && record.has_user_entry
+                    && record.settlement == PublicTurnSettlement::Completed,
+                "shell evidence must be a completed user entry"
+            );
+            public_shell_evidence_node_id(&record.origin_session_id, &record.turn_id)?
+        }
         PublicTurnKind::Primary => {
             ensure!(
                 record.continuation_of_node_id.is_none() && record.has_user_entry,
@@ -6614,6 +6677,18 @@ pub(crate) fn validate_public_turn(record: &PublicTurnRecord) -> Result<()> {
         );
     }
     match record.settlement {
+        PublicTurnSettlement::Completed if record.kind == PublicTurnKind::ShellEvidence => {
+            ensure!(
+                record.speaker_id.is_none()
+                    && record.terminal_entries.is_empty()
+                    && record
+                        .user_entry
+                        .as_ref()
+                        .and_then(Message::plain_text)
+                        .is_some(),
+                "shell evidence requires plain user text without an answer"
+            );
+        }
         PublicTurnSettlement::Pending => {
             ensure!(
                 record.speaker_id.is_some() == !record.terminal_entries.is_empty(),
@@ -6867,6 +6942,7 @@ async fn load_public_turn_metadata(
 fn decode_public_turn_kind(kind: &str) -> Result<PublicTurnKind> {
     Ok(match kind {
         "primary" => PublicTurnKind::Primary,
+        "shell_evidence" => PublicTurnKind::ShellEvidence,
         "continuation" => PublicTurnKind::Continuation,
         "legacy" => PublicTurnKind::LegacyContinuation,
         _ => bail!("stored public turn kind is unsupported"),
@@ -7240,7 +7316,11 @@ pub(crate) fn validate_session_turn_checkpoint(
 ) -> Result<()> {
     session_identity("public turn session", session_id, 128)?;
     let (expected_generation, turn_id) = match checkpoint {
-        SessionTurnCheckpoint::Admit {
+        SessionTurnCheckpoint::ShellEvidence {
+            expected_generation,
+            occurrence_id: turn_id,
+        }
+        | SessionTurnCheckpoint::Admit {
             expected_generation,
             turn_id,
             ..
@@ -7267,6 +7347,15 @@ pub(crate) fn validate_session_turn_checkpoint(
     );
     validate_public_turn_id(turn_id)?;
     match checkpoint {
+        SessionTurnCheckpoint::ShellEvidence { .. } => {
+            ensure!(
+                messages.len() == 1
+                    && messages[0].role == "user"
+                    && messages[0].plain_text().is_some(),
+                "shell evidence requires exactly one plain user entry"
+            );
+            validate_public_message(&messages[0])?;
+        }
         SessionTurnCheckpoint::Admit {
             label,
             expected_transcript_rows,
@@ -7342,6 +7431,17 @@ fn encode_session_turn_checkpoint(
     messages: &[Message],
 ) -> Result<EncodedSessionTurnCheckpoint> {
     match checkpoint {
+        SessionTurnCheckpoint::ShellEvidence {
+            expected_generation,
+            occurrence_id,
+        } => Ok(EncodedSessionTurnCheckpoint::Admit {
+            expected_generation: *expected_generation,
+            turn_id: occurrence_id.clone(),
+            shell_evidence: true,
+            label: None,
+            expected_transcript_rows: None,
+            user_entry: serde_json::to_string(&messages[0])?,
+        }),
         SessionTurnCheckpoint::Admit {
             expected_generation,
             turn_id,
@@ -7350,6 +7450,7 @@ fn encode_session_turn_checkpoint(
         } => Ok(EncodedSessionTurnCheckpoint::Admit {
             expected_generation: *expected_generation,
             turn_id: turn_id.clone(),
+            shell_evidence: false,
             label: label.clone(),
             expected_transcript_rows: *expected_transcript_rows,
             user_entry: serde_json::to_string(&messages[0])?,
@@ -8735,6 +8836,39 @@ mod tests {
             terminal_entries: vec![],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
         }
+    }
+
+    #[test]
+    fn shell_evidence_requires_one_distinct_settled_plain_user_entry() -> Result<()> {
+        let mut record = pending_public_turn();
+        let checkpoint = SessionTurnCheckpoint::ShellEvidence {
+            expected_generation: 0,
+            occurrence_id: record.turn_id.clone(),
+        };
+        let session = record.origin_session_id.clone();
+        let validate =
+            |entries: &[Message]| validate_session_turn_checkpoint(&session, entries, &checkpoint);
+        validate(record.user_entry.as_slice())?;
+        assert!(validate(&[]).is_err());
+        assert!(validate(&[Message::text("assistant", "answer")]).is_err());
+        let mut tool = Message::tool_result("call", json!({}), false);
+        tool.role = "user".into();
+        assert!(validate(&[tool]).is_err());
+
+        record.kind = PublicTurnKind::ShellEvidence;
+        record.settlement = PublicTurnSettlement::Completed;
+        assert!(
+            validate_public_turn(&record).is_err(),
+            "turn and evidence share an ID"
+        );
+        record.node_id = public_shell_evidence_node_id(&session, &record.turn_id)?;
+        validate_public_turn(&record)?;
+        record.speaker_id = Some("speaker".into());
+        assert!(validate_public_turn(&record).is_err());
+        record.speaker_id = None;
+        record.settlement = PublicTurnSettlement::Pending;
+        assert!(validate_public_turn(&record).is_err());
+        Ok(())
     }
 
     #[test]
@@ -10225,6 +10359,42 @@ mod tests {
         assert_eq!(store.history_window(namespace, 8).await?.total_rows, 3);
         store.close().await?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn shell_evidence_commits_one_user_row_with_its_public_head() -> Result<()> {
+        let store = MemoryStore::temporary().await?;
+        let session = "shell-session";
+        let namespace = "project/transcript/shell-session";
+        store.create_session_catalog(session, Mode::Ifs, "").await?;
+        let user = [Message::text("user", "User shell command: echo hello")];
+        let checkpoint = |expected_generation| SessionTurnCheckpoint::ShellEvidence {
+            expected_generation,
+            occurrence_id: "first".into(),
+        };
+        let append = |checkpoint| {
+            let (store, user) = (&store, &user);
+            async move {
+                store
+                    .checkpoint_session_turn(namespace, session, user, &[], &checkpoint)
+                    .await
+            }
+        };
+        assert!(append(checkpoint(1)).await.is_err());
+        append(checkpoint(0)).await?;
+        assert!(append(checkpoint(0)).await.is_err());
+        let page = store.public_transcript_page(session, None, 16).await?;
+        assert!(page.pending.is_none());
+        assert!(matches!(
+            page.records.as_slice(),
+            [PublicTranscriptEntry::Turn { record }]
+                if record.kind == PublicTurnKind::ShellEvidence
+                    && record.user_entry.as_slice() == user
+                    && record.speaker_id.is_none()
+                    && record.terminal_entries.is_empty()
+        ));
+        assert_eq!(store.history(namespace, 16).await?, user);
+        store.close().await
     }
 
     #[tokio::test]

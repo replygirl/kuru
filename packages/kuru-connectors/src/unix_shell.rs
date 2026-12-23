@@ -668,6 +668,10 @@ impl ShellRegistry {
         for control in controls {
             control.cancelled.store(true, Ordering::Release);
         }
+        self.wait_for_cleanup().await
+    }
+
+    pub(crate) async fn wait_for_cleanup(&self) -> Result<()> {
         let handoff = tokio::time::Instant::now() + self.cleanup_idle();
         loop {
             let until = self
