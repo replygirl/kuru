@@ -130,6 +130,59 @@ pub(crate) struct SessionBoundary {
     label: String,
 }
 
+fn boundary_label(record: &kuru_memory::PublicTurnRecord) -> String {
+    let line = |text: &str, limit: usize| {
+        let mut chars = text
+            .chars()
+            .take(1024)
+            .map(|c| {
+                if c.is_control() || c.is_whitespace() {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .scan(true, |space, c| {
+                let skip = *space && c == ' ';
+                *space = c == ' ';
+                Some((!skip).then_some(c))
+            })
+            .flatten();
+        let mut value: String = chars.by_ref().take(limit).collect();
+        if chars.next().is_some() {
+            value.push('…');
+        }
+        value
+    };
+    // Only public text blocks may supply words. In particular, never project
+    // tool payloads or reasoning summaries into the picker.
+    let words = record
+        .user_entry
+        .iter()
+        .chain(
+            record
+                .terminal_entries
+                .iter()
+                .filter(|message| message.role == "assistant"),
+        )
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block {
+            kuru_core::ContentBlock::Text { text } => {
+                let value = line(text, 100);
+                (!value.is_empty()).then_some(value)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "No public text".into());
+    let speaker = line(record.speaker_id.as_deref().unwrap_or("unknown"), 24);
+    let status = if record.settlement == kuru_memory::PublicTurnSettlement::Interrupted {
+        " · interrupted"
+    } else {
+        ""
+    };
+    format!("{speaker}{status} · {words}")
+}
+
 fn encode_transcript_cursor(cursor: &kuru_memory::PublicTranscriptCursor) -> Result<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let bytes = serde_json::to_vec(cursor)?;
@@ -208,6 +261,7 @@ pub(crate) enum DispatchOutcome {
         session_id: String,
         boundaries: Vec<SessionBoundary>,
         next: Option<String>,
+        cut: Option<kuru_memory::StateReadCut>,
     },
     Turn(ControlledTurnOutput),
 }
@@ -261,6 +315,7 @@ pub struct View {
     command_registry: Arc<commands::Registry>,
     saved_input: Option<SavedDraft>,
     queue: queue::Queue,
+    naming_fork: Option<String>,
     paste_chips: composer::PasteChips,
     history: composer::SubmittedHistory,
     recall: Option<Recall>,
@@ -299,6 +354,7 @@ pub struct View {
     session_boundaries: Vec<SessionBoundary>,
     session_boundaries_session: Option<String>,
     session_boundaries_next: Option<String>,
+    boundary_cut: Option<kuru_memory::StateReadCut>,
     pub scroll: u16,
     pub frame: u64,
     pub motion: bool,
@@ -584,6 +640,7 @@ impl View {
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
             queue: queue::Queue::default(),
+            naming_fork: None,
             paste_chips: composer::PasteChips::default(),
             history: composer::SubmittedHistory::default(),
             recall: None,
@@ -616,6 +673,7 @@ impl View {
             session_boundaries: Vec::new(),
             session_boundaries_session: None,
             session_boundaries_next: None,
+            boundary_cut: None,
             scroll: 0,
             frame: 0,
             motion,
@@ -1285,7 +1343,10 @@ impl View {
         if self.picker.is_some() {
             let len = self.options().len();
             match key.code {
-                KeyCode::Esc => self.picker = None,
+                KeyCode::Esc => {
+                    self.boundary_cut = None;
+                    self.picker = None;
+                }
                 KeyCode::Up => self.selected = self.selected.saturating_sub(1),
                 KeyCode::Down => self.selected = (self.selected + 1).min(len.saturating_sub(1)),
                 KeyCode::PageDown if self.picker == Some(Picker::SessionBoundaries) => {
@@ -1315,15 +1376,27 @@ impl View {
                             return Some(format!("/resume {}", session.id));
                         }
                         Some(Picker::SessionBoundaries) => {
-                            let selected = value.as_deref()?;
+                            // Display words may repeat, even for the same speaker.
+                            let query = self.query.to_lowercase();
                             let boundary = self
                                 .session_boundaries
                                 .iter()
-                                .find(|boundary| boundary.label == selected)?;
-                            return Some(format!(
+                                .filter(|row| row.label.to_lowercase().contains(&query))
+                                .nth(self.selected)?;
+                            self.naming_fork = Some(format!(
                                 "/session-fork {} {}",
                                 boundary.session_id, boundary.node_id
                             ));
+                            self.boundary_cut = None;
+                            self.saved_input = Some((
+                                std::mem::take(&mut self.input),
+                                self.cursor,
+                                std::mem::take(&mut self.paste_chips),
+                            ));
+                            self.cursor = 0;
+                            self.query.clear();
+                            self.status = "Name the fork".into();
+                            return None;
                         }
                         None => return None,
                     };
@@ -1427,17 +1500,44 @@ impl View {
             self.input = input;
             self.cursor = cursor;
             self.paste_chips = chips;
-            self.status = "Session rename cancelled".into();
+            self.status = if self.naming_fork.take().is_some() {
+                "Fork cancelled".into()
+            } else {
+                "Session rename cancelled".into()
+            };
             return None;
         }
-        if self.mention_key(key) || self.palette_key(key) {
+        if self.naming_fork.is_some() {
+            match key.code {
+                KeyCode::Enter => {
+                    let command = self.naming_fork.take()?;
+                    let label = std::mem::take(&mut self.input);
+                    self.cursor = 0;
+                    self.paste_chips.clear();
+                    return Some(if label.trim().is_empty() {
+                        command
+                    } else {
+                        format!("{command} {}", label.trim())
+                    });
+                }
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::F(_) | KeyCode::Up | KeyCode::Down => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        if self.naming_fork.is_none() && (self.mention_key(key) || self.palette_key(key)) {
             return None;
         }
-        if self.permission_prompt.is_none() && self.handle_recall_key(key) {
+        if self.naming_fork.is_none()
+            && self.permission_prompt.is_none()
+            && self.handle_recall_key(key)
+        {
             self.command_completion = None;
             return None;
         }
-        if self.recall.is_none()
+        if self.naming_fork.is_none()
+            && self.recall.is_none()
             && key.code == KeyCode::Char('f')
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
@@ -2828,7 +2928,9 @@ async fn apply_completion(
             session_id,
             boundaries,
             next,
+            cut,
         }) => {
+            view.boundary_cut = cut;
             view.session_boundaries = boundaries;
             view.session_boundaries_session = Some(session_id.clone());
             view.session_boundaries_next = next;
@@ -3577,6 +3679,7 @@ where
                     let tx = tx.clone();
                     let models = view.models.clone();
                     let command_registry = view.command_registry.clone();
+                    let boundary_cut = view.boundary_cut.take();
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -3592,6 +3695,7 @@ where
                             &operation_cancellation,
                             turn_id.as_deref(),
                             DispatchReviews {
+                                boundary_cut,
                                 permission: Some(ApprovalSender::new(approval_tx)),
                                 instructions: Some(InstructionReviewSender::new(instruction_tx)),
                             },
@@ -3652,6 +3756,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    boundary_cut: Option<kuru_memory::StateReadCut>,
     permission: Option<ApprovalSender>,
     instructions: Option<InstructionReviewSender>,
 }
@@ -3689,6 +3794,7 @@ async fn dispatch_controlled_inner(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        boundary_cut,
         permission: approval,
         instructions: instruction_approval,
     } = reviews;
@@ -3942,7 +4048,9 @@ async fn dispatch_controlled_inner(
             });
         }
         Some(CommandId::Resume) => {
-            ensure!(!args.is_empty(), "usage: /resume SESSION");
+            if args.is_empty() {
+                return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
+            }
             ensure!(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
@@ -3972,8 +4080,11 @@ async fn dispatch_controlled_inner(
                 fields.next().is_none(),
                 "usage: /session-boundaries SESSION [PAGE]"
             );
-            let catalog = harness
-                .memory()
+            let cut = match (cursor.as_ref(), boundary_cut) {
+                (Some(_), Some(cut)) => cut,
+                _ => harness.memory().begin_state_read_cut().await?,
+            };
+            let catalog = cut
                 .session_catalog_record(session_id)
                 .await?
                 .context("session is absent from this project")?;
@@ -3981,8 +4092,7 @@ async fn dispatch_controlled_inner(
                 catalog.lifecycle_state == SessionLifecycleState::Active,
                 "restore this session before choosing a fork boundary"
             );
-            let page = harness
-                .memory()
+            let page = cut
                 .public_transcript_page(session_id, cursor.as_ref(), 128)
                 .await?;
             let next = page
@@ -4003,13 +4113,7 @@ async fn dispatch_controlled_inner(
                     PublicTranscriptEntry::Turn { record } => Some(SessionBoundary {
                         session_id: session_id.into(),
                         node_id: record.node_id.clone(),
-                        label: format!(
-                            "{} · {:?} · {} · {}",
-                            record.turn_id,
-                            record.settlement,
-                            record.speaker_id.as_deref().unwrap_or("unknown"),
-                            record.node_id
-                        ),
+                        label: boundary_label(&record),
                     }),
                     PublicTranscriptEntry::Legacy { .. } => None,
                 })
@@ -4021,6 +4125,12 @@ async fn dispatch_controlled_inner(
             return Ok(DispatchOutcome::SessionBoundaries {
                 session_id: session_id.into(),
                 boundaries,
+                cut: if next.is_some() {
+                    Some(cut)
+                } else {
+                    cut.close().await?;
+                    None
+                },
                 next,
             });
         }
@@ -4052,8 +4162,7 @@ async fn dispatch_controlled_inner(
                 .next()
                 .filter(|value| !value.is_empty())
                 .context("usage: /session-fork SESSION NODE [LABEL]")?;
-            let label = fields.next().unwrap_or("Fork").trim();
-            ensure!(!label.is_empty(), "fork label cannot be empty");
+            let label = fields.next().unwrap_or_default().trim();
             let child = harness.fork_session(session, node, label).await?;
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
@@ -5225,6 +5334,56 @@ mod tests {
     }
 
     #[test]
+    fn session_picker_repeated_words_keep_exact_boundaries_and_a_private_draft() {
+        let mut view = fixture();
+        let row = kuru_memory::PublicTurnRecord {
+            node_id: "a".repeat(64),
+            origin_session_id: "other".into(),
+            turn_id: "interrupted".into(),
+            kind: kuru_memory::PublicTurnKind::Primary,
+            continuation_of_node_id: None,
+            predecessor_node_id: None,
+            settlement: kuru_memory::PublicTurnSettlement::Interrupted,
+            user_entry: Some(Message::text(
+                "user",
+                format!("\n履歴\x07\t\rnew  {}", "z".repeat(4096)),
+            )),
+            speaker_id: Some("part-b".into()),
+            terminal_entries: vec![Message::text("tool", "excluded payload")],
+            record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
+        };
+        let label = boundary_label(&row);
+        assert!(label.starts_with("part-b · interrupted · 履歴 new "));
+        assert!(label.ends_with('…') && label.chars().count() <= 128);
+        assert!(!label.contains("excluded") && !label.chars().any(char::is_control));
+        view.session_boundaries = ["first", "second"]
+            .into_iter()
+            .map(|node| SessionBoundary {
+                session_id: "other".into(),
+                node_id: node.into(),
+                label: label.clone(),
+            })
+            .collect();
+        view.insert("my draft");
+        view.open_picker(Picker::SessionBoundaries);
+        view.key(key(KeyCode::Char('履')));
+        view.key(key(KeyCode::Down));
+        view.key(key(KeyCode::Enter));
+        for key in ['f', 'r'] {
+            assert!(
+                view.key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL))
+                    .is_none()
+            );
+        }
+        assert!(view.transcript_search.is_none() && view.recall.is_none());
+        assert_eq!(
+            view.key(key(KeyCode::Enter)),
+            Some("/session-fork other second".into())
+        );
+        assert_eq!(view.saved_input.as_ref().unwrap().0, "my draft");
+    }
+
+    #[test]
     fn session_picker_actions_preserve_drafts_and_use_exact_catalog_identities() {
         let mut view = fixture();
         view.sessions = vec![
@@ -5258,10 +5417,10 @@ mod tests {
             label: "turn-other · Completed · part-a · node-other".into(),
         }];
         view.open_picker(Picker::SessionBoundaries);
-        assert_eq!(
-            view.key(key(KeyCode::Enter)),
-            Some("/session-fork other node-other".into())
-        );
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(view.input.is_empty());
+        view.insert("new name");
+        assert_eq!(view.key(key(KeyCode::Esc)), None);
         assert_eq!(view.input, "retained draft");
 
         let cursor = kuru_memory::PublicTranscriptCursor {
