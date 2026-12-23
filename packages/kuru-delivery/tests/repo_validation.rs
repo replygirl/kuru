@@ -2146,6 +2146,40 @@ fn local() { check(1); }
         [format!("run {task} -- -- inferred local")]
     );
 
+    // Each integration target has its own HTTP handlers. A changed test
+    // in the same PR can hide the loss of another handler's callers.
+    let handler = r#"async fn complete() { reply(1); }
+impl Server {
+    fn start() { router.route("/reply", post(complete)); }
+}
+#[test]
+fn through_handler() { Server::start(); }
+#[test]
+fn independent() { check(1); }
+#[test]
+fn also_changed() { check(2); }
+"#;
+    let path = "packages/kuru-core/tests/first.rs";
+    repo.write(path, handler);
+    repo.write(
+        "packages/kuru-core/tests/second.rs",
+        &handler
+            .replace("through_handler", "through_other_handler")
+            .replace("also_changed", "not_changed"),
+    );
+    let before = tree().await;
+    let changed = handler.replace("reply(1)", "reply(3)");
+    repo.write(path, &changed);
+    let only_handler = tree().await;
+    // An empty package filter still calls for a full pass.
+    assert_eq!(select(&before, &only_handler, "ok", 0).await, [full]);
+    repo.write(path, &changed.replace("check(2)", "check(4)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- also_changed through_handler")]
+    );
+
     // A bare function name and a method share a spelling. A changed
     // test must not hide other callers of either declaration.
     let collisions = r#"pub fn unpack() { check(1); }
