@@ -264,7 +264,9 @@ impl ReplyBudget {
     pub(crate) const fn deadline(self) -> std::time::Duration {
         match self {
             Self::Operation => OPERATION_TIMEOUT,
-            Self::Backup => crate::backup::SQL_TIMEOUT,
+            // Leave room for the owner's final checked growth observation
+            // and coalesced frame before deciding the owner has gone silent.
+            Self::Backup => crate::backup::BACKUP_IDLE.saturating_add(OPERATION_TIMEOUT),
         }
     }
 }
@@ -1840,38 +1842,19 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
             );
             let source = store.backup_source_identity(authority.project_path.clone())?;
             let cancellation = crate::BackupCancellation::default();
-            let preparing =
-                crate::backup::prepare_from_owner(store, source, &target, &cancellation);
-            tokio::pin!(preparing);
-            let mut byte = [0u8; 1];
-            let prepared = tokio::select! {
-                biased;
-                read = client.read(&mut byte) => {
-                    cancellation.cancel();
-                    // Await the same accepted work. An uncertain SQL unwind
-                    // retains its named image and existing source supervisor;
-                    // a native validation worker returns only after owned reap.
-                    let _settled = (&mut preparing).await;
-                    return Err(match read {
-                        Ok(0) | Err(_) => OutcomeClientLeft::Gone,
-                        Ok(_) => OutcomeClientLeft::ProtocolViolation,
-                    }.into());
-                }
-                prepared = &mut preparing => prepared?,
-            };
-            // Observe ready EOF once more at the publication boundary. No
-            // async step separates this observation from the absent move.
-            tokio::select! {
-                biased;
-                read = client.read(&mut byte) => {
-                    cancellation.cancel();
-                    return Err(match read {
-                        Ok(0) | Err(_) => OutcomeClientLeft::Gone,
-                        Ok(_) => OutcomeClientLeft::ProtocolViolation,
-                    }.into());
-                }
-                () = std::future::ready(()) => {}
-            }
+            let prepared = progress::prepare_backup(
+                client,
+                &authority.service_generation,
+                id,
+                &cancellation,
+                Box::pin(crate::backup::prepare_from_owner(
+                    store,
+                    source,
+                    &target,
+                    &cancellation,
+                )),
+            )
+            .await?;
             Ok(ServiceValue::Backup(prepared.publish(&cancellation)?))
         }
         call => match progress::reporting(&call) {

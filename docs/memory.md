@@ -756,6 +756,17 @@ runtime caches are excluded. Verification restores a separate private image and
 checks its native graph, refs, supported schemas and stored values. Inventory and
 hash checks alone are insufficient.
 
+A slow backup can take longer than four hours while work advances. During
+copy and validation, Kuru watches for four hours without checked progress,
+including changes in the size of the private copy, native output and
+completed SQL work. The attached service also reports progress while hashing
+the captured image. These signals contain no memory contents.
+
+If the connection fails before publication, the owner cancels the operation
+and retains its private stage through cleanup. If the final reply goes missing
+after publication, run `kuru memory verify PATH` on that destination to check
+the result. Kuru never automatically replays the backup.
+
 Restore into an absent memory target. For the same canonical workspace, select a
 separate data directory; for another workspace, explicitly select remapping:
 

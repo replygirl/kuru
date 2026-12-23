@@ -258,8 +258,9 @@ impl BackupConnection {
             .ssl_mode(MySqlSslMode::Disabled);
         crate::pool::within(crate::store::QUERY_TIMEOUT, async {
             let mut connection = sqlx::MySqlConnection::connect_with(&options).await?;
+            crate::pool::advanced();
             let datadir: String = sqlx::query_scalar("SELECT @@datadir")
-                .fetch_one(&mut connection)
+                .fetch_one(crate::pool::Observed(&mut connection))
                 .await?;
             ensure!(
                 same_directory(Path::new(&datadir), &server.directory.join("data"))?,
@@ -268,7 +269,7 @@ impl BackupConnection {
             let row = sqlx::query(
                 "SELECT instance_id, project_scope FROM kuru_instance WHERE singleton = 1",
             )
-            .fetch_one(&mut connection)
+            .fetch_one(crate::pool::Observed(&mut connection))
             .await?;
             let (instance, scope) = identity.sql_identity();
             ensure!(
@@ -279,7 +280,7 @@ impl BackupConnection {
             Ok::<_, anyhow::Error>(connection)
         })
         .await
-        .context("authenticate dedicated native backup connection deadline exceeded")?
+        .context("dedicated native backup connection authentication stalled")?
     }
 }
 

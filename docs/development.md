@@ -2542,6 +2542,17 @@ resource transitions proved by exact handler completion and current claim
 identity; they do not invent durable registration receipts. Add the variant's sample and
 classification row to `service/rpc/contract_tests.rs`.
 
+The dedicated backup exchange uses the same authenticated progress frames.
+Its SQL, native and metadata workers retain the original request counter.
+Only a quiet copy needs a bounded metadata walk. A higher file count or
+byte total under the retained image or restore data directory can renew
+the four-hour silence check. The client leaves one ordinary response
+interval for the final observation and frame. Preparation must finish any
+pending frame before the last peer check and exclusive publication.
+An unconfirmed native SQL copy stays unpublished. Query cancellation uses
+the original retained connection ID and requires an actual terminal response
+and the exact command's return to idle before reporting settlement.
+
 `service/rpc/protocol-surface.txt` pins the wire surface to `PROTOCOL_MAJOR`
 and `PROTOCOL_MINOR` in `service.rs`. It records one sampled shape per variant
 for requests and for the nested wire enums they carry: content blocks, turn
