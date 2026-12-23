@@ -1,7 +1,7 @@
 # Walk from edited Rust declarations to tests, qualifying symbols by
 # package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
-    name = ""; annotated = 0; changed_attr = 0; data = 0
+    name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0
 }
 function mark(symbol) {
     if (!(symbol in affected)) {
@@ -9,10 +9,76 @@ function mark(symbol) {
         queue[++tail] = symbol
     }
 }
+function mark_edit() {
+    # A top-level function cannot be a receiver method. An indented
+    # declaration might be one, including when its signature wraps.
+    if (indent) possible_method[name] = 1
+    else free_edit[name] = 1
+    if (arm) mark(arm)
+    mark(name)
+}
 function reference(id, receiver,    symbol) {
     symbol = owner SUBSEP id
-    if (symbol != name && !seen[symbol, name, receiver]++)
-        callers[symbol] = callers[symbol] " " (receiver ? "." : "") name
+    edge(symbol, name, receiver)
+    if (arm) edge(symbol, arm, receiver)
+}
+function edge(symbol, caller, receiver) {
+    if (symbol != caller && !seen[symbol, caller, receiver]++)
+        callers[symbol] = callers[symbol] " " (receiver ? "." : "") caller
+}
+# A Rust match arm like FileCommand::ReadBack may be the only link
+# between a library call and a client that runs .args(["file", "read-back"]).
+# Give the arm an internal name and stop at the next sibling or closing brace.
+function command_scope(line,    width, token, words) {
+    width = match(line, /[^ ]/) - 1
+    if (arm && width >= 0 && width <= arm_indent && line !~ /^ *} *=>/) arm = ""
+    if (match(line, /^ *[A-Z][A-Za-z0-9_]*Command::[A-Z][A-Za-z0-9_]*/)) {
+        token = substr(line, 1, RLENGTH)
+        gsub(/[ _]/, "", token)
+        sub(/Command::/, "/", token)
+        arm = owner SUBSEP "@" tolower(token)
+        arm_indent = width
+    }
+    if (!diff && match(line, /[.]args\(\[ *"[a-z][a-z0-9-]*", *"[a-z][a-z0-9-]*"/)) {
+        split(substr(line, RSTART, RLENGTH), words, /"/)
+        token = words[2] "/" words[4]
+        gsub(/-/, "", token)
+        reference("@" token, 0)
+    }
+}
+# An integration test may only see the text displayed by the binary.
+# Keep old and new labels from the expanded declaration. All entries
+# can affect the order or number of matches, including unchanged ones.
+function labels(line,    token, keys, i, n) {
+    while (match(line, /"[^"\\]+"/)) {
+        token = substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+        if (length(token) < 5 || token !~ /[ \/]/) continue
+        if (diff) {
+            if (!listed[token, name]++) tables[token] = tables[token] " " name
+        } else if (token in tables) {
+            n = split(tables[token], keys, " ")
+            for (i = 1; i <= n; ++i)
+                if (keys[i] in affected) uses_label[name] = 1
+        }
+    }
+}
+# A captured JSON-RPC exchange can be the only link between a client
+# and a test. Collect changed literal values from both sides of the diff.
+# A test must actually name the method in a request object.
+function wire_edit(line,    words, i, n) {
+    if (name in tests || !index(line, "\"")) return
+    n = split(line, words, /"/)
+    for (i = 2; i < n; i += 2)
+        if (words[i] ~ /^[A-Za-z_][A-Za-z0-9_.\/-]*$/)
+            literal[owner, words[i]] = 1
+}
+function wire_assertion(line,    fields) {
+    while (match(line, /"method" *: *"[A-Za-z_][A-Za-z0-9_.\/-]*"/)) {
+        split(substr(line, RSTART, RLENGTH), fields, /"/)
+        observes[name, fields[4]] = 1
+        line = substr(line, RSTART + RLENGTH)
+    }
 }
 # The sole argument to these adapters is callable. Do not interpret
 # arbitrary bindings such as check(decode) as calls to a function decode.
@@ -41,12 +107,12 @@ function scan(line, edited,    id, token, rest, receiver) {
             declarations[name]++
             # A rustfmt top-level function cannot have a receiver. Nested
             # functions stay conservative since the signature can wrap.
-            if (indent == 0) standalone[name] = 1
+            if (indent == 0) standalone[name]++
             if (line ~ /^ *pub +/) exported[name] = 1
         }
         if (annotated) {
             tests[name] = 1
-            if (changed_attr) mark(name)
+            if (changed_attr) mark_edit()
         }
         annotated = changed_attr = 0
     } else if (!name && line ~ /^ *(pub(\([^)]*\))? +)?(enum|struct|type|trait|const|static) +[A-Za-z_]/) {
@@ -62,8 +128,12 @@ function scan(line, edited,    id, token, rest, receiver) {
             data = 1
         }
     }
-    if (name && edited) mark(name)
+    if (!workspace && (data || (!diff && name in tests)) && index(line, "\"")) labels(line)
+    if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
+    if (edited) wire_edit(line)
+    if (name && edited) mark_edit()
     if (name && !diff) {
+        if (name in tests && index(line, "\"method\"")) wire_assertion(line)
         # Tests can read their own Rust tree as data. They need both
         # inputs, since package-relative fixture reads are also common.
         if (!workspace && name in tests) {
@@ -103,6 +173,7 @@ manifest {
     if ($0 ~ /^[a-z0-9-]+([.]workspace)? *=/) {
         dependency = $1
         sub(/[.=].*/, "", dependency)
+        imports[owner] = imports[owner] " packages/" dependency
         users["packages/" dependency] = users["packages/" dependency] " " owner
     }
     next
@@ -122,7 +193,9 @@ manifest {
         previous[owner, old] = 1
         removed = 0
     }
-    if (name) mark(name)
+    wire_edit(substr($0, 2))
+    if (!workspace && data) labels(substr($0, 2))
+    if (name) mark_edit()
     next
 }
 /^[+ ]/ { scan(substr($0, 2), substr($0, 1, 1) == "+") }
@@ -139,10 +212,14 @@ END {
             }
             continue
         }
-        if (declarations[symbol] > 1) continue
+        # A free function and a method can share a name. Keep a uniquely
+        # identified edit in either group without following every new/open.
+        if (declarations[symbol] > 1 &&
+            !(free_edit[symbol] && standalone[symbol] == 1) &&
+            !(possible_method[symbol] && declarations[symbol] - standalone[symbol] == 1)) continue
         count = split(callers[symbol], refs, " ")
         for (j = 1; j <= count; ++j) {
-            if (sub(/^[.]/, "", refs[j]) && standalone[symbol]) continue
+            if (sub(/^[.]/, "", refs[j]) && standalone[symbol] && !possible_method[symbol]) continue
             mark(refs[j])
         }
         if (workspace && exported[symbol]) {
@@ -153,9 +230,24 @@ END {
             }
         }
     }
+    # Only add wire assertions. Keep an empty local selection empty so
+    # pr-tests still runs the full owner when ordinary tracing failed.
+    if (filtered || workspace) for (key in observes) {
+        split(key, pair, SUBSEP)
+        symbol = pair[1] SUBSEP pair[2]
+        if (symbol in affected) continue
+        count = split(pair[1] imports[pair[1]], crates, " ")
+        for (j = 1; j <= count; ++j) {
+            if (!((crates[j], pair[3]) in literal)) continue
+            if (workspace) print pair[1], pair[2]
+            else print pair[2]
+            affected[symbol] = 1
+            break
+        }
+    }
     # Never replace a full-owner fallback with only source inspections.
-    if (filtered) for (symbol in reads_tree) {
-        if (has_root[symbol] && !(symbol in affected)) {
+    if (filtered) for (symbol in tests) {
+        if ((uses_label[symbol] || (has_root[symbol] && reads_tree[symbol])) && !(symbol in affected)) {
             split(symbol, pair, SUBSEP)
             print pair[2]
         }
