@@ -149,7 +149,7 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
                     target,
                     focus,
                     live: &live,
-                    drafts: &draft_ids,
+                    candidates: &draft_ids,
                     activation: &activation,
                     previous_completed: previous,
                     authored_order: &authored,
@@ -379,7 +379,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
                     target,
                     focus,
                     live: &live,
-                    drafts,
+                    candidates: drafts,
                     activation,
                     previous_completed: previous,
                     authored_order: &authored,
@@ -412,7 +412,7 @@ fn facing_parity_covers_activation_focus_relationship_and_dream_only_tie() {
             target: None,
             focus: None,
             live: &dream_live,
-            drafts: &dream_ids,
+            candidates: &dream_ids,
             activation: &BTreeMap::new(),
             previous_completed: None,
             authored_order: &authored,
@@ -465,7 +465,7 @@ struct OtherFacing;
 impl FacingPolicy for OtherFacing {
     fn choose(&self, input: FacingInput<'_>) -> anyhow::Result<FacingDecision> {
         Ok(FacingDecision {
-            speaker: input.drafts.iter().next_back().unwrap().clone(),
+            speaker: input.candidates.iter().next_back().unwrap().clone(),
             reason: "test-alternative",
         })
     }
@@ -575,7 +575,7 @@ fn components_can_be_replaced_independently_and_invalid_results_refuse() {
                 target: None,
                 focus: None,
                 live: &live,
-                drafts: &drafts,
+                candidates: &drafts,
                 activation: &BTreeMap::new(),
                 previous_completed: None,
                 authored_order: &ids

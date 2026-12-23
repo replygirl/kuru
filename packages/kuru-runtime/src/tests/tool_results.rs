@@ -282,3 +282,199 @@ async fn direct_peer_reply_is_part_of_the_bounded_result() -> Result<()> {
     })
     .await
 }
+
+fn consultation_policy() -> (Config, kuru_core::ModeProfile) {
+    use kuru_core::{
+        ModeProfile,
+        visibility::{Flow, Source, VisibilityRule, VisibilityRules},
+    };
+    let mut profile = ModeProfile::builtin(Mode::Freudian);
+    let ids = profile.roles.authored_order();
+    let (sender, peer) = (&ids[0], &ids[1]);
+    profile.visibility = Arc::new(VisibilityRules {
+        withhold: vec![
+            VisibilityRule {
+                id: "hide-author".into(),
+                actor: Some(sender.clone()),
+                source: Source::Attribution {
+                    sender: peer.clone(),
+                    flow: Flow::Consultation,
+                },
+                from_turn: 1,
+                until_turn: Some(2),
+            },
+            VisibilityRule {
+                id: "hide-response".into(),
+                actor: Some(sender.clone()),
+                source: Source::Receive {
+                    sender: peer.clone(),
+                    flow: Flow::Consultation,
+                },
+                from_turn: 2,
+                until_turn: Some(3),
+            },
+        ],
+    });
+    (
+        Config {
+            mode: Mode::Freudian,
+            provider: "demo".into(),
+            model: "demo".into(),
+            dream_every: 0,
+            dream_on_exit: false,
+            ..Config::default()
+        },
+        profile,
+    )
+}
+
+#[tokio::test]
+async fn bounded_consultation_follows_the_current_visibility_rule() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let (config, profile) = consultation_policy();
+        let ids = profile.roles.authored_order();
+        let (sender, peer) = (&ids[0], &ids[1]);
+        let recipient = peer.clone();
+        let provider = Fake::new(move |request| {
+            if request.instructions.contains("Phase: peer consultation") {
+                return answer(&format!("sensitive-body {}:TAIL", "z".repeat(14000)));
+            }
+            if request.instructions.contains("Phase: speak") && current(request).is_empty() {
+                return answer("asking").with_calls(vec![call(
+                    "peer_send",
+                    json!({"to":recipient, "message":"consult"}),
+                )]);
+            }
+            answer("done")
+        });
+        let project = tempfile::tempdir()?;
+        let mut harness = Harness::new_with_test_profile(
+            config,
+            project.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await?;
+        for rule in [None, Some("hide-author"), Some("hide-response")] {
+            let outcome = harness.run_for("consult", Some(sender)).await?;
+            assert_eq!(outcome.text, "done");
+            if let Some(expected) = rule {
+                assert!(outcome.events.iter().any(|event| matches!(
+                    event, crate::Event::Visibility { actor, rule, .. }
+                        if actor == sender && rule == expected
+                )));
+            }
+            let requests = std::mem::take(&mut *provider.requests.lock().unwrap());
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|request| request.instructions.contains("Phase: peer consultation"))
+                    .count(),
+                1
+            );
+            let mut continuations = requests.iter().filter(|request| {
+                request.instructions.contains("Phase: speak") && !current(request).is_empty()
+            });
+            let next = continuations.next().expect("speaker continuation");
+            assert!(continuations.next().is_none());
+            assert_eq!(next.current_message_count, Some(1));
+            let receipts = current(next);
+            let output = receipts[0]["output"].as_str().unwrap();
+            assert!(serde_json::to_vec(output)?.len() <= 8192 + 2);
+            assert!(output.starts_with("delivered "));
+            assert_eq!(
+                output.contains(&format!("Peer {peer} replied")),
+                rule.is_none()
+            );
+            assert_eq!(
+                output.contains("A peer replied"),
+                rule == Some("hide-author")
+            );
+            let admitted = rule != Some("hide-response");
+            assert_eq!(output.contains("sensitive-body"), admitted);
+            assert_eq!(output.contains("B omitted"), admitted);
+            assert_eq!(output.ends_with(":TAIL"), admitted);
+        }
+        harness.shutdown(false).await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn retained_consultation_requires_current_access_without_repeating_the_request() -> Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        const SECRET: &str = "omitted-peer-sentinel";
+        let (config, profile) = consultation_policy();
+        let ids = profile.roles.authored_order();
+        let recipient = ids[1].clone();
+        let reference = Mutex::new(None::<String>);
+        let provider = Fake::new(move |request| {
+            if request.instructions.contains("Phase: peer consultation") {
+                return answer(&format!(
+                    "{} {SECRET} {}",
+                    "a".repeat(6800),
+                    "b".repeat(6800)
+                ));
+            }
+            if !request.instructions.contains("Phase: speak") {
+                return answer("ready");
+            }
+            let mut id = reference.lock().unwrap();
+            if let Some(receipt) = current(request).first() {
+                let text = receipt["output"].as_str().unwrap();
+                if id.is_none() {
+                    assert!(!text.contains(SECRET));
+                    let (_, marker) = text.split_once("result_id=").unwrap();
+                    *id = Some(marker.split_once(')').unwrap().0.to_owned());
+                    return answer("retained");
+                }
+                if receipt["is_error"] == true {
+                    assert!(text.contains("tool result unavailable"));
+                    assert!(!text.contains(SECRET));
+                    return answer("unavailable");
+                }
+                assert!(output(receipt)["text"].as_str().unwrap().contains(SECRET));
+                return answer("recovered");
+            }
+            let next = match id.as_ref() {
+                None => call("peer_send", json!({"to":recipient,"message":"consult"})),
+                Some(id) => call(
+                    "tool_result_read",
+                    json!({"result_id":id,"offset":6600,"limit":512}),
+                ),
+            };
+            answer("asking").with_calls(vec![next])
+        });
+        let project = tempfile::tempdir()?;
+        let mut harness = Harness::new_with_test_profile(
+            config,
+            project.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await?;
+        for expected in ["retained", "unavailable", "unavailable", "recovered"] {
+            let outcome = harness.run_for("consult", Some(&ids[0])).await?;
+            assert_eq!(outcome.text, expected);
+        }
+        assert_eq!(
+            provider
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|request| request.instructions.contains("Phase: peer consultation"))
+                .count(),
+            1
+        );
+        harness.shutdown(false).await?;
+        Ok(())
+    })
+    .await
+}

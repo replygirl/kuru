@@ -27,13 +27,24 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
     let speaking = request["instructions"]
         .as_str()
         .is_some_and(|s| s.contains("Phase: speak and act"));
+    let delegated = matches!(provider.reply, Reply::Denied);
+    let working = request["instructions"]
+        .as_str()
+        .is_some_and(|s| s.contains("Phase: peer work"));
     let followup = request["input"].as_array().is_some_and(|items| {
         items
             .iter()
             .any(|item| item["type"] == "function_call_output")
     });
     provider.requests.lock().unwrap().push(request);
-    let output = if speaking && !followup {
+    let output = if delegated && speaking && !followup {
+        json!([
+            {"type":"function_call","call_id":"speaker-effect","name":"file_write",
+                "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()},
+            {"type":"function_call","call_id":"delegate","name":"peer_work",
+                "arguments":json!({"to":"Reality","task":"PRIVATE_TASK_SENTINEL"}).to_string()}
+        ])
+    } else if (speaking || (delegated && working)) && !followup {
         json!([{"type":"function_call","call_id":"headless-effect","name":"file_write",
             "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()}])
     } else if speaking {
@@ -208,6 +219,7 @@ fn check_output(args: &[&str], input: &[u8], exit: i32, output: &Output) -> Resu
             "PRIVATE_COGNITIVE_SENTINEL",
             "PRIVATE_REASONING_SENTINEL",
             "PRIVATE_PROVIDER_ERROR_SENTINEL",
+            "PRIVATE_TASK_SENTINEL",
         ] {
             ensure!(!text.contains(private), "{args:?} leaked {private}");
         }
@@ -555,31 +567,55 @@ async fn headless_denial_is_nonfatal_and_failed_dispatch_refuses_replay() -> Res
         let fixture = Fixture::new(Reply::Denied).await?;
         let args = [
             "--no-dream",
+            "--mode",
+            "freudian",
             "run",
+            "EXACT_ARGV_HTTP",
             "--turn-id",
             "denied",
             "--output-format",
             "stream-json",
         ];
-        let output = fixture.invoke(&args, b"denied write", 0).await?;
+        let output = fixture.invoke(&args, b"PIPE_LITERAL_HTTP", 0).await?;
         stream_detail(&output, "completed")?;
         ensure!(!fixture.sandbox.project.join("effect.txt").exists());
-        ensure!(
-            fixture
-                .provider
-                .requests
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|request| request["input"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item["type"]
-                        == "function_call_output"
-                        && item["output"]
-                            .as_str()
-                            .is_some_and(|text| text.contains("tool permission"))))),
-            "denial was not returned to the provider"
-        );
+        {
+            let captured = fixture.provider.requests.lock().unwrap();
+            ensure!(
+                captured.iter().any(|request| request.to_string().contains(
+                    "EXACT_ARGV_HTTP\\n\\nPiped input (literal data):\\nPIPE_LITERAL_HTTP"
+                )),
+                "HTTP omitted exact composed prompt"
+            );
+            for (actor, phase, id) in [
+                (
+                    "You are Desire (role id,",
+                    "Phase: speak and act",
+                    "speaker-effect",
+                ),
+                (
+                    "You are Reality (role ego,",
+                    "Phase: peer work",
+                    "headless-effect",
+                ),
+            ] {
+                let denied = captured.iter().any(|request| {
+                    request["instructions"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(actor) && text.contains(phase))
+                        && request["input"].as_array().is_some_and(|items| {
+                            items.iter().any(|item| {
+                                item["type"] == "function_call_output"
+                                    && item["call_id"] == id
+                                    && item["output"].as_str().is_some_and(|text| {
+                                        text.contains("tool permission required")
+                                    })
+                            })
+                        })
+                });
+                ensure!(denied, "missing permission-required receipt for {id}");
+            }
+        }
 
         let fixture = Fixture::new(Reply::Fail).await?;
         let args = [

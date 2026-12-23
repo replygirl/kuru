@@ -83,7 +83,8 @@ pub struct FacingInput<'a> {
     pub target: Option<&'a str>,
     pub focus: Option<(&'a str, usize)>,
     pub live: &'a BTreeSet<String>,
-    pub drafts: &'a BTreeSet<String>,
+    /// Eligible identities, from successful drafts or direct admission.
+    pub candidates: &'a BTreeSet<String>,
     pub activation: &'a BTreeMap<String, f64>,
     pub previous_completed: Option<&'a str>,
     pub authored_order: &'a [String],
@@ -183,6 +184,7 @@ pub struct ModeProfile {
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
     pub activation: crate::ActivationPolicy,
+    pub work: crate::WorkPolicy,
     pub visibility: Arc<dyn VisibilityPolicy>,
     pub memory: Arc<dyn MemoryPolicy>,
 }
@@ -194,6 +196,7 @@ impl ModeProfile {
 
     pub fn validate(&self, max_parts: usize) -> Result<()> {
         self.activation.validate()?;
+        self.work.validate()?;
         let seeds = self.roles.seeds();
         if let Some(fault) = declaration::role_faults(
             &seeds,
@@ -533,16 +536,16 @@ impl FacingPolicy for ReferenceFacing {
             });
         }
         let maximum = input
-            .drafts
+            .candidates
             .iter()
             .filter_map(|id| input.activation.get(id).copied())
             .max_by(f64::total_cmp);
         let tied = input
-            .drafts
+            .candidates
             .iter()
             .filter(|id| input.activation.get(*id).copied() == maximum)
             .collect::<Vec<_>>();
-        ensure!(!tied.is_empty(), "no successful deliberating peers");
+        ensure!(!tied.is_empty(), "no eligible speaking peers");
         if tied.len() > 1 || maximum.is_none() {
             if let Some(previous) = input.previous_completed
                 && maximum.is_some()

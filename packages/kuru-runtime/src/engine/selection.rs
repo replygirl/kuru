@@ -1,7 +1,9 @@
 //! Selection is local to this turn. Project reports remain available as
 //! modeled state, but are never the input to a fresh speaking decision.
 use super::*;
-use kuru_core::{FacingDecision, PriorActivation, SilentChoice};
+use kuru_core::{
+    Contribution, FacingDecision, PriorActivation, SilentChoice, SpeakerInputs, TurnOrder,
+};
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
@@ -18,7 +20,7 @@ impl Harness {
     pub(super) fn choose_speaker(
         &self,
         target: Option<&str>,
-        drafts: &BTreeMap<String, String>,
+        candidates: &BTreeSet<String>,
     ) -> Result<Choice> {
         let policy = self.profile.activation;
         let live = self
@@ -27,15 +29,15 @@ impl Harness {
             .filter(|(_, actor)| actor.available())
             .map(|(id, _)| id.clone())
             .collect::<BTreeSet<_>>();
-        let drafted = drafts
-            .keys()
-            .filter(|id| live.contains(*id))
+        let candidates = candidates
+            .intersection(&live)
             .cloned()
             .collect::<BTreeSet<_>>();
-        let activation = drafted
+        let drafted = self.profile.work.order == TurnOrder::DeliberateThenSpeak;
+        let activation = candidates
             .iter()
             .filter_map(|id| {
-                let current = policy.current(self.activation.reports.get(id).copied(), true)?;
+                let current = policy.current(self.activation.reports.get(id).copied(), drafted)?;
                 let prior = self.session.activation_history.get(id).copied();
                 Some((id.clone(), policy.score(current, prior, self.session.turns)))
             })
@@ -58,7 +60,7 @@ impl Harness {
             target,
             focus,
             live: &live,
-            drafts: &drafted,
+            candidates: &candidates,
             activation: &activation,
             previous_completed: self.session.last_completed_speaker.as_deref(),
             authored_order: &authored_order,
@@ -73,8 +75,8 @@ impl Harness {
             ensure!(decision.speaker == focus, "mode redirected an active focus");
         } else {
             ensure!(
-                drafted.contains(&decision.speaker),
-                "mode selected an undrafted speaker"
+                candidates.contains(&decision.speaker),
+                "mode selected an ineligible speaker"
             );
             ensure!(
                 activation.is_empty() || activation.contains_key(&decision.speaker),
@@ -93,7 +95,7 @@ impl Harness {
         drafts: &BTreeMap<String, String>,
     ) -> (String, &'static str) {
         let decision = self
-            .choose_speaker(None, drafts)
+            .choose_speaker(None, &drafts.keys().cloned().collect())
             .expect("valid built-in facing choice")
             .decision;
         (decision.speaker, decision.reason)
@@ -102,15 +104,17 @@ impl Harness {
     pub(super) fn record_activation_history(
         &self,
         session: &mut Session,
-        drafts: &BTreeMap<String, String>,
+        candidates: &BTreeSet<String>,
     ) {
         let policy = self.profile.activation;
         session.activation_history.retain(|id, prior| {
             self.actors.contains_key(id) && policy.prior_weight(*prior, session.turns) > 0.0
         });
         if policy.history.is_some() {
-            for id in drafts.keys() {
-                if let Some(value) = policy.current(self.activation.reports.get(id).copied(), true)
+            let drafted = self.profile.work.order == TurnOrder::DeliberateThenSpeak;
+            for id in candidates {
+                if let Some(value) =
+                    policy.current(self.activation.reports.get(id).copied(), drafted)
                 {
                     session.activation_history.insert(
                         id.clone(),
@@ -175,22 +179,32 @@ impl Harness {
             .iter()
             .find(|r| r.id == speaker)
             .cloned();
-        let contributions =
-            self.profile
-                .flow
-                .shared_contributions(&speaker, relation.as_ref(), drafts);
-        validate_contributions(&speaker, relation.as_ref(), drafts, &contributions)?;
-        let shared = contributions
-            .into_iter()
-            .filter_map(|contribution| {
-                let named = self.admit_flow(&speaker, &contribution.sender, Flow::Contribution)?;
-                Some(if named {
-                    json!({"sender":contribution.sender,"text":contribution.text})
-                } else {
-                    json!({"text":contribution.text})
-                })
-            })
-            .collect::<Vec<_>>();
+        let contributions = match self.profile.work.speaker_inputs {
+            SpeakerInputs::None => vec![],
+            SpeakerInputs::OwnOrMembers => {
+                let selected =
+                    self.profile
+                        .flow
+                        .shared_contributions(&speaker, relation.as_ref(), drafts);
+                validate_contributions(&speaker, relation.as_ref(), drafts, &selected)?;
+                selected
+            }
+            SpeakerInputs::AllContributions => {
+                let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
+                drafts
+                    .iter()
+                    .filter(|(id, _)| {
+                        *id == &speaker
+                            || (self.profile.peering.allows_direct(id, &speaker, &live)
+                                && self.profile.visibility.allows_delivery(id, &speaker, &live))
+                    })
+                    .map(|(id, text)| Contribution {
+                        sender: id.clone(),
+                        text: text.clone(),
+                    })
+                    .collect()
+            }
+        };
         self.emit_event(Event::SpeakerSelection {
             actor: speaker.clone(),
             reason: selection_reason.into(),
@@ -203,6 +217,18 @@ impl Harness {
                 .map(|r| r.kind.to_string())
                 .unwrap_or_else(|| "part".into()),
         });
+        let shared = contributions
+            .into_iter()
+            .filter_map(|contribution| {
+                let named = self.admit_flow(&speaker, &contribution.sender, Flow::Contribution)?;
+                self.record_delivery(&contribution.sender, &speaker, WorkMovement::Contribution);
+                Some(if named {
+                    json!({"sender":contribution.sender,"text":contribution.text})
+                } else {
+                    json!({"text":contribution.text})
+                })
+            })
+            .collect::<Vec<_>>();
         let prompt = format!(
             "User request: {effective_prompt}\nExplicit contributions to this speaking identity: {}\nRespond directly as the current conversational identity. Use tools to perform requested work when permitted. Do not narrate the whole pool.",
             serde_json::to_string(&shared)?

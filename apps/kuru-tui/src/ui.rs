@@ -32,7 +32,7 @@ use kuru_memory::{
 use kuru_runtime::{
     CancellationToken, ContextSnapshot, ControlledTurnOutput, Event, FacingProgress, Harness,
     INTERRUPTION_ROLE, INTERRUPTION_TEXT, RequestContext, ResponseOutcome, SessionSummary,
-    TurnLimitReason, TurnOutput, turn_was_cancelled,
+    TurnLimitReason, TurnOutput, WorkMovement, turn_was_cancelled,
 };
 use ratatui::{
     Terminal,
@@ -768,6 +768,14 @@ impl View {
             .unwrap_or(0);
     }
 
+    fn route_to(&mut self, from: &str, to: &str) -> String {
+        self.routes.push((from.into(), to.into()));
+        if self.routes.len() > 6 {
+            self.routes.remove(0);
+        }
+        format!("→ {}", self.actor_name(to))
+    }
+
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
             // The inbox receipt binds the exact draft, including when the
@@ -927,6 +935,19 @@ impl View {
             ),
             Event::Mcp { actor, detail } => ("mcp".into(), actor, detail),
             Event::Dream { actor, detail } => ("dream".into(), actor, detail),
+            Event::PeerWork { actor, route } => {
+                if actor == route.recipient {
+                    return;
+                }
+                let action = match route.movement {
+                    WorkMovement::Task(_) => "task",
+                    WorkMovement::Result(_) => "result",
+                    WorkMovement::Advice(_) => "advice",
+                    WorkMovement::Contribution => "contribution",
+                };
+                let to = self.route_to(&actor, &route.recipient);
+                ("peer".into(), actor, format!("{action} {to}"))
+            }
             Event::Peer { actor, envelope } => {
                 // Show routing, never the private message contained in the envelope.
                 let mut detail = "peer message".into();
@@ -934,11 +955,7 @@ impl View {
                     .pointer("/params/message/metadata/recipient")
                     .and_then(|value| value.as_str())
                 {
-                    detail = format!("→ {}", self.actor_name(to));
-                    self.routes.push((actor.clone(), to.into()));
-                    if self.routes.len() > 6 {
-                        self.routes.remove(0);
-                    }
+                    detail = self.route_to(&actor, to);
                 }
                 ("peer".into(), actor, detail)
             }
@@ -7357,6 +7374,37 @@ mod tests {
         }
         assert_eq!(view.routes.len(), 6);
         assert_eq!(view.routes.last(), Some(&(from.clone(), to.clone())));
+        for (movement, kind) in [
+            (WorkMovement::Task(1), "task"),
+            (WorkMovement::Result(1), "result"),
+            (WorkMovement::Advice(1), "advice"),
+            (WorkMovement::Contribution, "contribution"),
+        ] {
+            view.event(Event::PeerWork {
+                actor: to.clone(),
+                route: kuru_runtime::WorkRoute {
+                    recipient: from.clone(),
+                    movement,
+                },
+            });
+            assert!(
+                view.activity
+                    .last()
+                    .unwrap()
+                    .contains(&format!("{kind} → "))
+            );
+            assert_eq!(view.routes.last(), Some(&(to.clone(), from.clone())));
+            assert_eq!(view.routes.len(), 6);
+        }
+        let activity = view.activity.clone();
+        view.event(Event::PeerWork {
+            actor: from.clone(),
+            route: kuru_runtime::WorkRoute {
+                recipient: from.clone(),
+                movement: WorkMovement::Contribution,
+            },
+        });
+        assert_eq!(view.activity, activity);
         view.event(Event::State {
             actor: to.clone(),
             report: kuru_runtime::StateReport {

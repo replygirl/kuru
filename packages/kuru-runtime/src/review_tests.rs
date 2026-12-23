@@ -284,6 +284,7 @@ async fn captured_instruction_graph_reaches_provider_in_reviewed_order() {
 }
 
 struct OneToolProvider {
+    ask_peer: Mutex<Option<String>>,
     tool: Mutex<Option<ToolCall>>,
     receipt: Mutex<Option<tokio::sync::oneshot::Sender<CompletionRequest>>>,
     issued: AtomicUsize,
@@ -294,6 +295,7 @@ impl OneToolProvider {
         let (receipt, observed) = tokio::sync::oneshot::channel();
         (
             Arc::new(Self {
+                ask_peer: Mutex::new(None),
                 tool: Mutex::new(Some(tool)),
                 receipt: Mutex::new(Some(receipt)),
                 issued: AtomicUsize::new(0),
@@ -323,6 +325,15 @@ impl Provider for OneToolProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
         if request.instructions.contains("Phase: deliberate") {
             return Ok(reply("ready to use the requested tool"));
+        }
+        if let Some(recipient) = self.ask_peer.lock().unwrap().take() {
+            return Ok(reply("").with_calls(vec![call(
+                "hand-off",
+                "peer_work",
+                json!({
+                    "to":recipient, "task":"start the requested shell"
+                }),
+            )]));
         }
         let has_tool_receipt = request
             .messages
@@ -870,179 +881,238 @@ async fn assert_unknown_receipt(harness: &Harness, actor: &str, id: &str) {
 
 #[tokio::test]
 async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() {
-    kuru_memory::test_support::closing(async {
-        #[cfg(unix)]
-        use kuru_platform::unix::snapshot;
-        #[cfg(unix)]
-        use nix::{errno::Errno, sys::signal, unistd::Pid};
+    kuru_memory::test_support::closing(cancel_shell(false)).await
+}
 
-        #[cfg(unix)]
-        let command = "printf 'CARD_SAFE sk-proj-abcdefgh01234567'; printf '%s' \"$$\" > shell-owner.pid; exec /bin/sleep 120";
-        #[cfg(windows)]
-        let command = "$handle = [IO.File]::Open((Join-Path (Get-Location) 'shell-owner.lock'), 'Create','ReadWrite','None'); [Console]::WriteLine('CARD_SAFE sk-proj-abcdefgh01234567'); [IO.File]::WriteAllText((Join-Path (Get-Location) 'shell-owner.pid'), [string]$PID); Start-Sleep -Seconds 120";
-        let (provider, _unused_receipt) = OneToolProvider::new(call(
-            "held-shell",
-            "shell",
-            json!({
-                "command":command,
-                "timeout_ms":120000
-            }),
-        ));
-        let (project, mut harness) = fixture(
-            Config {
-                allow_shell: true,
-                #[cfg(unix)]
-                hooks: cancelled_post_tool_hook(),
-                ..config(Mode::Freudian)
-            },
-            provider.clone(),
-        )
-        .await;
-        let target = harness.topology.parts[0].id.clone();
-        let mut events = harness.subscribe();
-        let cards = harness.tool_card_feed();
-        let session_id = harness.session.id.clone();
-        let cancellation = CancellationToken::new();
-        let controlled = cancellation.clone();
-        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-        // The join also encloses the cancelled post-tool hook's run and the host's
-        // quiesce bound.
-        #[cfg(unix)]
-        let gap = crate::progress_wait::dream_gap_bound(
-            &cancelled_post_tool_hook().post_tool[0],
-            watch.hooks.quiesce_bound(),
-        );
-        #[cfg(windows)]
-        let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
-        let mut task = tokio::spawn(async move {
-            let result = harness
-                .run_controlled(
-                    "start one owned shell",
-                    Some(&target),
-                    "owned-shell",
-                    &controlled,
-                )
-                .await;
-            (harness, result, target)
-        });
-        let pid_path = project.path().join("shell-owner.pid");
-        let pid = tokio::time::timeout(crate::tests::turn_admission_deadline(), async {
-            loop {
-                if let Ok(value) = std::fs::read_to_string(&pid_path)
-                    && let Ok(pid) = value.parse::<i32>()
-                    && pid > 0
-                    && cards.snapshot().0.iter().any(|card| card.call_id == "held-shell" && card.progress.as_ref().is_some_and(|progress| progress.snapshot().stdout.is_some_and(|preview| preview.text.contains("CARD_SAFE") && !preview.text.contains("sk-proj-"))))
-                {
-                    break pid;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("shell never published its admitted process identity");
-        #[cfg(windows)]
-        assert!(pid > 0 && std::fs::File::open(project.path().join("shell-owner.lock")).is_err());
-        let admitted_card = cards.snapshot().0.into_iter().find(|card| card.call_id == "held-shell").expect("real shell has no admitted card");
-        assert_eq!(admitted_card.session_id, session_id);
-        assert_eq!(admitted_card.turn_id, "owned-shell");
-        assert_eq!(admitted_card.source_view, "main");
-        assert_eq!(admitted_card.name, "shell");
-        assert_eq!(admitted_card.state, crate::ToolCardState::Pending);
-        cancellation.cancel();
-        let (mut harness, result, target) = crate::progress_wait::join_on_progress(
-            &mut task,
-            &mut watch,
-            gap,
-            "cancelled shell turn",
-            |(_, result, _)| crate::progress_wait::describe_result(&result),
-        )
-        .await;
-        assert!(turn_was_cancelled(&result.unwrap_err()));
-        let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| {
-                    matches!(event, crate::Event::ToolSettled { observation, .. }
-                    if observation.call_id == "held-shell"
-                        && observation.outcome == crate::ToolOutcome::Unknown
-                        && observation.result_sha256.is_none())
-                })
-                .count(),
-            1,
-            "the cancelled external invocation settles exactly once"
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, crate::Event::ToolSettled { .. }))
-                .count(),
-            1,
-            "no second settlement can be hidden behind a different outcome"
-        );
-        #[cfg(unix)]
-        assert_interrupted_post_tool(&project, &events, "held-shell",
-            "ERROR: tool outcome unknown after dispatch, check effects before retrying: turn cancelled");
-        assert_unknown_receipt(&harness, &target, "held-shell").await;
-        assert!(harness.metrics().counts().contains(&("tool_call", "unknown", 1)));
-        let settled_card = cards.snapshot().0.into_iter().find(|card| card.id == admitted_card.id).expect("cancelled card disappeared");
-        assert_eq!(settled_card.state, crate::ToolCardState::Settled(crate::ToolOutcome::Unknown));
-        assert!(settled_card.output.is_none() && settled_card.progress.is_none());
-        assert!(settled_card.stdout.as_deref().is_some_and(|text| text.contains("CARD_SAFE") && !text.contains("sk-proj-")));
-        let before_retry = cards.snapshot().0.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
-        let retry = harness
+#[tokio::test]
+async fn cancelling_a_waiting_requester_reaps_the_peer_shell_without_replay() {
+    kuru_memory::test_support::closing(cancel_shell(true)).await
+}
+
+async fn cancel_shell(hand_off: bool) {
+    #[cfg(unix)]
+    use kuru_platform::unix::snapshot;
+    #[cfg(unix)]
+    use nix::{errno::Errno, sys::signal, unistd::Pid};
+
+    #[cfg(unix)]
+    let command = "printf 'CARD_SAFE sk-proj-abcdefgh01234567'; printf '%s' \"$$\" > shell-owner.pid; exec /bin/sleep 120";
+    #[cfg(windows)]
+    let command = "$handle = [IO.File]::Open((Join-Path (Get-Location) 'shell-owner.lock'), 'Create','ReadWrite','None'); [Console]::WriteLine('CARD_SAFE sk-proj-abcdefgh01234567'); [IO.File]::WriteAllText((Join-Path (Get-Location) 'shell-owner.pid'), [string]$PID); Start-Sleep -Seconds 120";
+    let (provider, _unused_receipt) = OneToolProvider::new(call(
+        "held-shell",
+        "shell",
+        json!({
+            "command":command,
+            "timeout_ms":120000
+        }),
+    ));
+    let (project, mut harness) = fixture(
+        Config {
+            allow_shell: true,
+            #[cfg(unix)]
+            hooks: cancelled_post_tool_hook(),
+            ..config(Mode::Freudian)
+        },
+        provider.clone(),
+    )
+    .await;
+    let target = harness.topology.parts[0].id.clone();
+    let worker = if hand_off {
+        let worker = harness.topology.parts[1].id.clone();
+        *provider.ask_peer.lock().unwrap() = Some(worker.clone());
+        worker
+    } else {
+        target.clone()
+    };
+    let mut events = harness.subscribe();
+    let cards = harness.tool_card_feed();
+    let session_id = harness.session.id.clone();
+    let cancellation = CancellationToken::new();
+    let controlled = cancellation.clone();
+    let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+    // The join also encloses the cancelled post-tool hook's run and the host's
+    // quiesce bound.
+    #[cfg(unix)]
+    let gap = crate::progress_wait::dream_gap_bound(
+        &cancelled_post_tool_hook().post_tool[0],
+        watch.hooks.quiesce_bound(),
+    );
+    #[cfg(windows)]
+    let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
+    let mut task = tokio::spawn(async move {
+        let result = harness
             .run_controlled(
                 "start one owned shell",
                 Some(&target),
                 "owned-shell",
-                &CancellationToken::new(),
+                &controlled,
             )
-            .await
-            .unwrap_err();
-        assert!(retry.to_string().contains("may have reached external work"));
-        assert_eq!(provider.issued.load(Ordering::SeqCst), 1);
-        assert_eq!(cards.snapshot().0.iter().map(|card| card.id.clone()).collect::<Vec<_>>(), before_retry);
-        tokio::time::timeout(crate::tests::shutdown_guard(), harness.shutdown(false))
-            .await
-            .expect(
-                "owned shell cleanup exceeded shutdown_guard() (MCP cleanup plus one statement)",
-            )
-            .unwrap();
-        #[cfg(windows)]
-        std::fs::File::open(project.path().join("shell-owner.lock")).expect("owned shell retained the exclusive fixture handle");
-        #[cfg(unix)]
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                match signal::kill(Pid::from_raw(pid), None) {
-                    Err(Errno::ESRCH) => break,
-                    // The ID may be reused once shutdown reaped the shell. The
-                    // shell is this test process's direct child, so it remains,
-                    // running or as an unreaped zombie, exactly while some row
-                    // lists that ID under this parent; another user's or a
-                    // non-child process holding the ID is not the shell.
-                    Ok(()) | Err(Errno::EPERM) => {
-                        let parent = std::process::id();
-                        let unreaped: Vec<_> = snapshot::processes()
-                            .unwrap()
-                            .into_iter()
-                            .filter(|row| row.pid == pid.unsigned_abs() && row.ppid == parent)
-                            .collect();
-                        if unreaped.is_empty() {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-                    Err(error) => panic!("cannot inspect owned shell PID {pid}: {error}"),
-                }
+            .await;
+        (harness, result, target)
+    });
+    let pid_path = project.path().join("shell-owner.pid");
+    let pid = tokio::time::timeout(crate::tests::turn_admission_deadline(), async {
+        loop {
+            if let Ok(value) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = value.parse::<i32>()
+                && pid > 0
+                && cards.snapshot().0.iter().any(|card| {
+                    card.call_id == "held-shell"
+                        && card.progress.as_ref().is_some_and(|progress| {
+                            progress.snapshot().stdout.is_some_and(|preview| {
+                                preview.text.contains("CARD_SAFE")
+                                    && !preview.text.contains("sk-proj-")
+                            })
+                        })
+                })
+            {
+                break pid;
             }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!("owned shell PID {pid} remained live after successful shutdown")
-        });
-        harness.memory.close().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     })
     .await
+    .expect("shell never published its admitted process identity");
+    #[cfg(windows)]
+    assert!(pid > 0 && std::fs::File::open(project.path().join("shell-owner.lock")).is_err());
+    let admitted_card = cards
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|card| card.call_id == "held-shell")
+        .expect("real shell has no admitted card");
+    assert_eq!(admitted_card.session_id, session_id);
+    assert_eq!(admitted_card.turn_id, "owned-shell");
+    assert_eq!(admitted_card.actor_id, worker);
+    assert_eq!(admitted_card.source_view, "main");
+    assert_eq!(admitted_card.name, "shell");
+    assert_eq!(admitted_card.state, crate::ToolCardState::Pending);
+    cancellation.cancel();
+    let (mut harness, result, target) = crate::progress_wait::join_on_progress(
+        &mut task,
+        &mut watch,
+        gap,
+        "cancelled shell turn",
+        |(_, result, _)| crate::progress_wait::describe_result(&result),
+    )
+    .await;
+    assert!(turn_was_cancelled(&result.unwrap_err()));
+    let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                matches!(event, crate::Event::ToolSettled { observation, .. }
+                    if observation.call_id == "held-shell"
+                        && observation.outcome == crate::ToolOutcome::Unknown
+                        && observation.result_sha256.is_none())
+            })
+            .count(),
+        1,
+        "the cancelled external invocation settles exactly once"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, crate::Event::ToolSettled { .. }))
+            .count(),
+        1 + usize::from(hand_off),
+        "each accepted call must settle exactly once"
+    );
+    #[cfg(unix)]
+    assert_interrupted_post_tool(
+        &project,
+        &events,
+        "held-shell",
+        "ERROR: tool outcome unknown after dispatch, check effects before retrying: turn cancelled",
+    );
+    assert_unknown_receipt(&harness, &worker, "held-shell").await;
+    assert!(
+        harness
+            .metrics()
+            .counts()
+            .contains(&("tool_call", "unknown", 1))
+    );
+    let settled_card = cards
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|card| card.id == admitted_card.id)
+        .expect("cancelled card disappeared");
+    assert_eq!(
+        settled_card.state,
+        crate::ToolCardState::Settled(crate::ToolOutcome::Unknown)
+    );
+    assert!(settled_card.output.is_none() && settled_card.progress.is_none());
+    assert!(
+        settled_card
+            .stdout
+            .as_deref()
+            .is_some_and(|text| text.contains("CARD_SAFE") && !text.contains("sk-proj-"))
+    );
+    let before_retry = cards
+        .snapshot()
+        .0
+        .iter()
+        .map(|card| card.id.clone())
+        .collect::<Vec<_>>();
+    let retry = harness
+        .run_controlled(
+            "start one owned shell",
+            Some(&target),
+            "owned-shell",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(retry.to_string().contains("may have reached external work"));
+    assert_eq!(provider.issued.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        cards
+            .snapshot()
+            .0
+            .iter()
+            .map(|card| card.id.clone())
+            .collect::<Vec<_>>(),
+        before_retry
+    );
+    tokio::time::timeout(crate::tests::shutdown_guard(), harness.shutdown(false))
+        .await
+        .expect("owned shell cleanup exceeded shutdown_guard() (MCP cleanup plus one statement)")
+        .unwrap();
+    #[cfg(windows)]
+    std::fs::File::open(project.path().join("shell-owner.lock"))
+        .expect("owned shell retained the exclusive fixture handle");
+    #[cfg(unix)]
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match signal::kill(Pid::from_raw(pid), None) {
+                Err(Errno::ESRCH) => break,
+                // The ID may be reused once shutdown reaped the shell. The
+                // shell is this test process's direct child, so it remains,
+                // running or as an unreaped zombie, exactly while some row
+                // lists that ID under this parent; another user's or a
+                // non-child process holding the ID is not the shell.
+                Ok(()) | Err(Errno::EPERM) => {
+                    let parent = std::process::id();
+                    let unreaped: Vec<_> = snapshot::processes()
+                        .unwrap()
+                        .into_iter()
+                        .filter(|row| row.pid == pid.unsigned_abs() && row.ppid == parent)
+                        .collect();
+                    if unreaped.is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("cannot inspect owned shell PID {pid}: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("owned shell PID {pid} remained live after successful shutdown"));
+    harness.memory.close().await.unwrap();
 }
 
 #[tokio::test]

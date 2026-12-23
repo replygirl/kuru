@@ -25,6 +25,12 @@ struct FirstPathInstructions {
     active: Arc<std::sync::atomic::AtomicBool>,
 }
 
+pub(super) fn first_path_instructions() -> Arc<dyn InstructionGate> {
+    Arc::new(FirstPathInstructions {
+        active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    })
+}
+
 struct PublishPathInstructions(Arc<std::sync::atomic::AtomicBool>);
 
 #[async_trait]
@@ -122,9 +128,7 @@ async fn newly_activated_instructions_settle_stale_parallel_calls_without_effect
             max_output_bytes: 64 * 1024,
             matcher: None,
         });
-        let gate = Arc::new(FirstPathInstructions {
-            active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        });
+        let gate = first_path_instructions();
         let tools = ToolHost::new(project.path(), &config)?.with_instruction_gate(gate);
         let provider = Arc::new(TwoStaleFileCalls {
             speaking_requests: Mutex::new(Vec::new()),
@@ -358,8 +362,8 @@ async fn foreground_approval_is_operation_scoped_and_completed_retry_has_no_effe
 #[tokio::test]
 async fn deliberation_a2a_is_refused_as_an_unoffered_tool_without_dispatch() {
     kuru_memory::test_support::closing(async {
-        // Deliberation offers only cognition tools; a proposed `a2a_send` is
-        // settled as refused before permission evaluation or network dispatch.
+        // Workspace participation leaves explicit outbound A2A restricted
+        // to speaking. An unoffered send never reaches the network.
         let (url, hits, server) = peer().await;
         let (_project, mut harness) = harness(config(url, Some(PermissionAction::Ask)), true).await;
         let target = harness.topology.parts[0].id.clone();

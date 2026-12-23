@@ -25,7 +25,7 @@ pub use engine::{
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, StateReport,
-    ToolObservation, ToolOutcome, TurnLimitReason,
+    ToolObservation, ToolOutcome, TurnLimitReason, WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};

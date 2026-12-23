@@ -884,6 +884,13 @@ mod tests {
             actor: "PRIVATE_ACTOR".into(),
             envelope: json!({"body":"PRIVATE_PEER"}),
         });
+        encoder.event(Event::PeerWork {
+            actor: "PRIVATE_ACTOR".into(),
+            route: kuru_runtime::WorkRoute {
+                recipient: "PRIVATE_RECIPIENT".into(),
+                movement: kuru_runtime::WorkMovement::Task(1),
+            },
+        });
         encoder.event(Event::State {
             actor: "PRIVATE_ACTOR".into(),
             report: kuru_runtime::StateReport {
