@@ -1162,6 +1162,11 @@ impl Harness {
         self.events.subscribe()
     }
 
+    /// A read-only source of project names, available while a turn owns the harness.
+    pub fn mention_source(&self) -> kuru_connectors::MentionSource {
+        self.tools.mention_source()
+    }
+
     /// Shared checked grants for foreground inspection and revocation. This
     /// service retains no process-wide approval sender.
     pub fn permission_service(&self) -> Arc<PermissionService> {

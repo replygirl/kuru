@@ -517,7 +517,7 @@ impl Terminal {
     }
 
     pub fn wait_idle(&mut self) -> Result<()> {
-        self.wait_text(&["enter send"], &[])
+        self.wait_text(&["↵ send"], &[])
     }
 
     pub fn wait_composer_frame(&mut self, present: &[&str], timeout: Duration) -> Result<()> {
@@ -571,7 +571,7 @@ impl Terminal {
         if let Some(picker) = picker {
             self.wait_text(&[picker, "Esc back"], &[])
         } else {
-            self.wait_text(&["What shall we explore or build?", "enter send"], &[])
+            self.wait_text(&["What shall we explore or build?", "↵ send"], &[])
         }
     }
 
@@ -605,7 +605,7 @@ impl Terminal {
     /// Waits for a dream submitted by `submit` to finish, bounded by the
     /// caller's stated budget (the sandbox startup budget: a dream is memory
     /// work on the same store, unlike the frame and input waits that keep
-    /// READY_TIMEOUT). The welcome placeholder and `enter send` return only
+    /// READY_TIMEOUT). The welcome placeholder and `↵ send` return only
     /// when the operation clears `busy`; the activity panel keeps its
     /// `dream · …` entry and a later event can replace the busy status label,
     /// so the status row above the separator must also no longer lead with
@@ -628,13 +628,13 @@ impl Terminal {
                 });
             Ok(!dreaming
                 && screen.contains("What shall we explore or build?")
-                && screen.contains("enter send"))
+                && screen.contains("↵ send"))
         })
     }
 
     pub fn close_picker(&mut self, keys: &[u8]) -> Result<()> {
         self.send(keys)?;
-        self.wait_text(&["enter send"], &["Esc back"])
+        self.wait_text(&["↵ send"], &["Esc back"])
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<()> {
