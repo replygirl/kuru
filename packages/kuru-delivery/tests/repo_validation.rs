@@ -1767,6 +1767,29 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         "{layout}"
     );
 
+    // No caller in the package means the runner chooses every local
+    // test. This costs the same as a matched suite of the same size.
+    let runtime = "packages/kuru-runtime/tests/test.rs";
+    let suite = large("kuru_core::decide", 201);
+    repo.write(runtime, &suite);
+    let before = tree().await;
+    repo.write("apps/kuru-tui/tests/new.rs", "#[test]\nfn one() {}\n");
+    repo.write("packages/kuru-runtime/src/unused.rs", "fn unused() {}\n");
+    let separate = ["//apps/kuru-tui:test", "//packages/kuru-runtime:test"];
+    assert_eq!(batches(&plan(&before, &tree().await).await), separate);
+    // The owner has a genuine local match now, so both fit on one worker.
+    repo.write(runtime, &suite.replacen("decide()", "decide_again()", 1));
+    assert_eq!(
+        batches(&plan(&before, &tree().await).await),
+        ["//apps/kuru-tui:test //packages/kuru-runtime:test"]
+    );
+    // A removed test requires all 200 remaining ones, even with a match.
+    repo.write(
+        runtime,
+        &large("kuru_core::decide", 200).replacen("decide()", "decide_again()", 1),
+    );
+    assert_eq!(batches(&plan(&before, &tree().await).await), separate);
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,

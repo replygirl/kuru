@@ -68,25 +68,13 @@ if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed '
 fi
 printf 'hosts=%s\n' "$hosts"
 printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
-# The cross-crate walk already counts links to individual tests. A
-# selection of 200 names can occupy 15-25 minutes on its own on Windows.
-# Provision a separate worker for that package, even when there are only
-# two or three owners. This estimate never changes which tests execute.
+# Let the runner estimate the same selection it will execute. Reuse the
+# workspace walk across owners. A large fallback needs its own worker too.
 small=()
 large=()
 for ((i=0; i<${#tests[@]}; i++)); do
     task=${tests[i]}
-    project=${task#//}
-    project=${project%:test}
-    if "$shared" || grep -Fxq "$project" <<< "$dependency_owners"; then
-        # Full Cargo fallback. Estimate using the proposed tree's test
-        # declarations, including platform-specific ones.
-        status=0
-        count=$(git grep -h -E '^[[:space:]]*#\[(tokio::)?test(\(|\])' "$head" -- "$project/*.rs" | wc -l) || status=$?
-        if ((status > 1)); then exit "$status"; fi
-    else
-        count=$(awk -v p="$project" '$1 == p { n++ } END { print n+0 }' <<< "$reach")
-    fi
+    count=$(bash "$(dirname "$0")/pr-tests.sh" "$base" "$head" "$task" --count <<< "$reach")
     if ((count >= 200)); then large+=("$task"); else small+=("$task"); fi
 done
 groups=$(( (${#small[@]} + 3) / 4 ))
