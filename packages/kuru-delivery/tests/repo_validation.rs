@@ -1478,12 +1478,16 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let root = repo.0.path();
     let git = fixture_git::FixtureGit::new();
     git.git(root, &["init", "-q"]).await;
-    let tree = || async {
-        git.git(root, &["add", "-A"]).await;
-        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
+    // This unoptimized test has many await sites. Keep the process
+    // capture buffers out of its stack frame for both Git and the planner.
+    let tree = || {
+        Box::pin(async {
+            git.git(root, &["add", "-A"]).await;
+            String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
     };
     let plan = async |base: &str, head: &str| {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-checks.sh");
@@ -1491,9 +1495,13 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         cmd.args([script, base, head])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        let result = command::bounded_output(&mut cmd, launch_budget::until_job_deadline(), 65536)
-            .await
-            .unwrap();
+        let result = Box::pin(command::bounded_output(
+            &mut cmd,
+            launch_budget::until_job_deadline(),
+            65536,
+        ))
+        .await
+        .unwrap();
         assert_eq!(result.status.success(), base != "missing", "{result:?}");
         String::from_utf8(result.stdout).unwrap()
     };
