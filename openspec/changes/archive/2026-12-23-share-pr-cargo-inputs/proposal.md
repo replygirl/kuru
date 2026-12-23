@@ -7,7 +7,7 @@ The PR workflow uses a different Cargo test debug setting from the jobs that pop
 ## What Changes
 
 - Align the Cargo environment of `.github/workflows/pull-request.yml` with its native installation and quality lint producers.
-- Record the cache contract in `docs/development.md`.
+- Record the cache contract in `docs/development.md` and compare the producer and consumer settings in `packages/kuru-delivery/tests/release_workflow.rs`. Check workflow calls by the job's parsed `uses` field so YAML comments cannot create a false call.
 
 ## Impact
 

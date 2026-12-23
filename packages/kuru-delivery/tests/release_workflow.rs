@@ -2584,6 +2584,34 @@ fn windows_only_rust_is_linted_by_a_required_static_job() {
 }
 
 #[test]
+fn pull_request_cargo_settings_match_the_cache_producers() {
+    let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let settings = |name: &str| {
+        let yaml: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&fs::read_to_string(workflows.join(name)).unwrap()).unwrap();
+        yaml["env"]
+            .as_mapping()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, value)| {
+                let key = key.as_str().unwrap();
+                key.starts_with("CARGO_")
+                    .then(|| (key.to_owned(), value.clone()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let pr = settings("pull-request.yml");
+    assert!(pr.contains_key("CARGO_PROFILE_TEST_DEBUG"));
+    for producer in ["quality.yml", "native-tests.yml"] {
+        assert_eq!(
+            pr,
+            settings(producer),
+            "PR cache prefix differs from {producer}"
+        );
+    }
+}
+
+#[test]
 fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os() {
     let workflow = native_workflow();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2650,7 +2678,18 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     }
     assert!(!pr.contains("github.event.pull_request.base.sha"));
     assert!(!pr.contains("continue-on-error:"));
-    assert!(!pr.contains("native-tests.yml"));
+    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&pr).unwrap();
+    for call in parsed["jobs"]
+        .as_mapping()
+        .unwrap()
+        .values()
+        .filter_map(|job| job["uses"].as_str())
+    {
+        assert!(
+            !call.contains("native-tests.yml"),
+            "PR calls the full native suite via {call}"
+        );
+    }
     // One install job serves every OS; no Windows-only install job remains.
     assert!(!workflow.contains("windows-install"));
     assert_eq!(workflow.matches("\n  install:\n").count(), 1);
