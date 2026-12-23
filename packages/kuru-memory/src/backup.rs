@@ -129,6 +129,7 @@ impl CheckedBackup {
             serde_json::from_slice(&bytes).context("decode Kuru backup manifest")?;
         manifest.verify_image(&directory.path().join("image"))?;
         directory.revalidate()?;
+        crate::store::check_project_version(manifest.schema_version)?;
         let manifest_sha256 = Sha256::digest(bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -1514,6 +1515,87 @@ mod tests {
                 (Err(error), Err(cleanup)) => Err(error.context(format!("offline restore cleanup also failed: {cleanup:#}"))),
             })
         }).await
+    }
+
+    // An older application cannot export a newer store. Capture its native
+    // image directly and measure the real heads and working roots instead.
+    async fn newer_image(
+        fixture: &crate::test_support::NewerStore,
+        project: &Path,
+        image: &Path,
+        cancel: &BackupCancellation,
+    ) -> Result<BackupManifest> {
+        let server = fixture.open_raw(false).await?;
+        let result = async {
+            let scope = crate::service::canonical_project_scope(project)?;
+            let (origin_instance, origin_scope) = server.sql_origin();
+            let source = BackupSource {
+                project_path: crate::service::project_path_bytes(project),
+                storage_scope: scope.clone(),
+                history_scope: scope,
+                store_instance: server.instance().into(),
+                sql_origin_instance: origin_instance.into(),
+                sql_origin_scope: origin_scope.into(),
+            };
+            let refs =
+                crate::store::backup_validation::fixture_refs(&server, &fixture.before).await?;
+            let main = server.pool("main").await?;
+            let version = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
+                .fetch_one(main.as_ref())
+                .await?;
+            capture::copy(server.backup_connection()?, image.to_owned(), cancel).await?;
+            BackupManifest::new(source, version, refs, image)
+        }
+        .await;
+        let closed = server.close().await;
+        let manifest = result?;
+        closed?;
+        Ok(manifest)
+    }
+
+    #[tokio::test]
+    async fn newer_backup_refuses_before_publishing_target() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            use crate::{MemorySchema, NewerMemorySchema, test_support::NewerStore};
+            for schema in [MemorySchema::Project, MemorySchema::Usage] {
+                let root = crate::test_support::tempdir()?;
+                let parent = crate::files::directory(root.path())?;
+                let project = parent.create_private_directory(OsStr::new("source"))?;
+                let target = parent.create_private_directory(OsStr::new("target"))?;
+                let backup = parent.create_private_directory(OsStr::new("backup"))?;
+                let image = backup.create_private_directory(OsStr::new("image"))?;
+                let mut options = crate::test_support::warmed_open_options(
+                    root.path().join("state"),
+                    crate::service::canonical_project_scope(project.path())?,
+                )
+                .await?;
+                let fixture = NewerStore::commit(options.clone(), schema).await?;
+                let cancel = BackupCancellation::default();
+                let manifest = newer_image(&fixture, project.path(), image.path(), &cancel).await?;
+                manifest.write(&backup.path().join("backup.json"))?;
+                options.project_scope = crate::service::canonical_project_scope(target.path())?;
+                let error = restore(options.clone(), target.path(), backup.path(), true, &cancel)
+                    .await
+                    .err()
+                    .context("restored a newer schema")?;
+                assert_eq!(
+                    error.downcast_ref::<NewerMemorySchema>(),
+                    Some(&NewerMemorySchema {
+                        schema,
+                        found: fixture.supported + 1,
+                        supported: fixture.supported,
+                    }),
+                    "{error:#}"
+                );
+                assert!(!crate::store::MemoryStore::exists(
+                    &options.data_dir,
+                    &options.project_scope,
+                )?);
+                manifest.verify_image(image.path())?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]

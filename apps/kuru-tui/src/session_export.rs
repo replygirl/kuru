@@ -44,10 +44,6 @@ pub async fn export(
     output: Option<&Path>,
     cwd: &Path,
 ) -> Result<()> {
-    let catalog = memory
-        .session_catalog_record(session_id)
-        .await?
-        .context("session is absent from this project")?;
     let target = output
         .map(|output| OutputTarget::open_replace(output, cwd))
         .transpose()?;
@@ -67,20 +63,21 @@ pub async fn export(
     };
     let mut staged = StagedExport::new(staging_parent)?;
     let mut spool = staged.create_auxiliary(OsStr::new(SPOOL_NAME))?;
-    let snapshot = spool_newest_first(memory, session_id, &mut spool).await?;
+    let (catalog, snapshot) = memory
+        .with_state_read_cut(async |cut| {
+            let catalog = cut
+                .session_catalog_record(session_id)
+                .await?
+                .context("session is absent from this project")?;
+            let snapshot = spool_newest_first(cut, session_id, &mut spool).await?;
+            Ok((catalog, snapshot))
+        })
+        .await?;
     ensure!(
         snapshot.head_node_id == catalog.head_node_id
             && snapshot.pending.as_ref().map(|record| &record.node_id)
                 == catalog.pending_node_id.as_ref(),
         "session catalog changed before its public transcript was captured"
-    );
-    let current_catalog = memory
-        .session_catalog_record(session_id)
-        .await?
-        .context("session disappeared while its public transcript was exported")?;
-    ensure!(
-        current_catalog == catalog,
-        "session catalog changed during public transcript export"
     );
     render(
         staged.file_mut(),
@@ -128,7 +125,7 @@ struct Snapshot {
 }
 
 async fn spool_newest_first(
-    memory: &MemoryStore,
+    memory: &kuru_memory::StateReadCut,
     session_id: &str,
     spool: &mut File,
 ) -> Result<Snapshot> {
@@ -169,6 +166,8 @@ async fn spool_newest_first(
         if cursor.is_none() {
             return snapshot.context("session export did not capture a snapshot");
         }
+        #[cfg(test)]
+        tests::between_pages().await?;
     }
 }
 
@@ -337,9 +336,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn both_formats_reverse_more_than_one_page_and_32_mib_without_omission() -> Result<()> {
-        const ROWS: usize = 1025;
+    const ROWS: usize = 1025;
+
+    fn long_session(payload: &str) -> Result<(SessionCatalogRecord, Vec<PublicTurnRecord>)> {
         let session_id = "long-export-session";
         let nodes = (0..ROWS)
             .map(|index| public_turn_node_id(session_id, &format!("turn-{index:04}")))
@@ -358,28 +357,103 @@ mod tests {
             fork_provenance: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
-        let payload = "x".repeat(32 * 1024);
+        let turns = (0..ROWS)
+            .map(|index| PublicTurnRecord {
+                node_id: nodes[index].clone(),
+                origin_session_id: session_id.into(),
+                turn_id: format!("turn-{index:04}"),
+                kind: PublicTurnKind::Primary,
+                continuation_of_node_id: None,
+                predecessor_node_id: index.checked_sub(1).map(|prior| nodes[prior].clone()),
+                settlement: PublicTurnSettlement::Completed,
+                user_entry: Some(Message::text("user", format!("question-{index:04}"))),
+                speaker_id: Some("speaker-a".into()),
+                terminal_entries: vec![Message::text(
+                    "assistant",
+                    format!("answer-{index:04}:{payload}"),
+                )],
+                record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+            })
+            .collect();
+        Ok((catalog, turns))
+    }
+
+    tokio::task_local! {
+        static SIBLING: MemoryStore;
+    }
+
+    pub(super) async fn between_pages() -> Result<()> {
+        if let Ok(store) = SIBLING.try_with(Clone::clone) {
+            store
+                .rename_session("sibling", 0, "committed between pages")
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn session_export_keeps_all_records_while_another_session_commits() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let root = tempfile::tempdir()?;
+            let project = root.path().join("project");
+            std::fs::create_dir(&project)?;
+            let options = kuru_memory::test_support::warmed_open_options(
+                root.path().join("private"),
+                kuru_runtime::project_scope(&project)?,
+            )
+            .await?;
+            let (catalog, turns) = long_session("payload")?;
+            kuru_memory::test_support::seed_public_session(options.clone(), &catalog, &turns)
+                .await?;
+            let store = MemoryStore::open(options).await?;
+            store
+                .create_session("sibling", Mode::Ifs, "before export")
+                .await?;
+            let output = project.join("history.jsonl");
+            SIBLING
+                .scope(
+                    store.clone(),
+                    export(
+                        &store,
+                        &catalog.session_id,
+                        SessionExportFormat::Jsonl,
+                        Some(&output),
+                        &project,
+                    ),
+                )
+                .await?;
+            assert_eq!(
+                store
+                    .session_catalog_record("sibling")
+                    .await?
+                    .unwrap()
+                    .label,
+                "committed between pages"
+            );
+            store.close().await?;
+            let mut lines = BufReader::new(File::open(output)?).lines();
+            let manifest: serde_json::Value =
+                serde_json::from_str(&lines.next().context("manifest")??)?;
+            assert_eq!(manifest["total_rows"], ROWS);
+            assert_eq!(manifest["session"], serde_json::to_value(&catalog)?);
+            for expected in turns {
+                let entry: PublicTranscriptEntry =
+                    serde_json::from_str(&lines.next().context("omitted turn")??)?;
+                assert_eq!(entry, PublicTranscriptEntry::Turn { record: expected });
+            }
+            assert!(lines.next().is_none());
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn both_formats_reverse_more_than_one_page_and_32_mib_without_omission() -> Result<()> {
+        let (catalog, turns) = long_session(&"x".repeat(32 * 1024))?;
         let mut spool = tempfile::tempfile()?;
         let mut serialized_bytes = 0_u64;
-        for index in (0..ROWS).rev() {
-            let entry = PublicTranscriptEntry::Turn {
-                record: PublicTurnRecord {
-                    node_id: nodes[index].clone(),
-                    origin_session_id: session_id.into(),
-                    turn_id: format!("turn-{index:04}"),
-                    kind: PublicTurnKind::Primary,
-                    continuation_of_node_id: None,
-                    predecessor_node_id: index.checked_sub(1).map(|prior| nodes[prior].clone()),
-                    settlement: PublicTurnSettlement::Completed,
-                    user_entry: Some(Message::text("user", format!("question-{index:04}"))),
-                    speaker_id: Some("speaker-a".into()),
-                    terminal_entries: vec![Message::text(
-                        "assistant",
-                        format!("answer-{index:04}:{payload}"),
-                    )],
-                    record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
-                },
-            };
+        for record in turns.into_iter().rev() {
+            let entry = PublicTranscriptEntry::Turn { record };
             let bytes = serde_json::to_vec(&entry)?;
             serialized_bytes += u64::try_from(bytes.len())?;
             spool.write_all(&bytes)?;

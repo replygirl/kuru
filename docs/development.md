@@ -2495,6 +2495,20 @@ service envelope. SQL suppresses an individually oversized stored value before
 decoding, and exact reply encoding is checked before returning a page. Paging
 holds no write transaction or writer lease between calls.
 
+Session catalog pages, exact catalog records and public transcript pages can
+share that cut. Listing joins catalog entries with runtime state at the same
+revision, sampling driver presence separately. An export or boundary picker
+retains the cut through its last page. Ordinary one-shot reads still reject a
+continuation from a different revision. A fork checks its predecessor chain
+on a pinned reader before reacquiring write access and rechecking the source,
+claim and receipt.
+
+Long public page and fork requests can send `OperationProgress` before their
+final reply. Only a strictly increasing count of completed steps for the
+same request and owner generation renews the silence window. Sampling by
+itself cannot extend it. The service settles accepted work even if writing
+progress fails. A progress frame carries no authority to infer an outcome.
+
 Every remote cut has a dedicated read-only attachment. Candidate selection
 checks the exact captured open ref and head; it cannot transfer candidate write
 authority. `close` is idempotent, and cancellation or last-drop disconnect
