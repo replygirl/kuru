@@ -440,9 +440,11 @@ services after its installation pathname is replaced.
 
 On Windows, the current trusted executable performs replacement through a
 verified helper copy. It records publication before reporting success and waits
-for the old process to exit before cleanup. Publication has a two-minute
-acknowledgment deadline to allow for verified copies of the bundled executable;
-connection startup and individual protocol frames retain shorter deadlines.
+for the old process to exit before cleanup. The parent waits through slow verified
+copies as long as the helper advances. Two minutes without a completed step
+or image transfer triggers a stall report. Connection startup and incomplete
+messages have shorter limits. Only the final acknowledgment and verification
+of the installed file establish that replacement succeeded.
 Close other old Kuru instances if
 cleanup remains pending. Rerunning the normal PowerShell installer reconciles
 the private receipt, including an interrupted update where `kuru.exe` is absent.

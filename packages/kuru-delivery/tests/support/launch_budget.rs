@@ -76,17 +76,11 @@ use std::{sync::LazyLock, time::Duration};
 /// every run waits it out, and a longer allowance costs time, never a result.
 pub const CHILD_START_ALLOWANCE: Duration = Duration::from_secs(5);
 
-/// The Windows updating parent's waits on its trusted helper, in series, each
-/// with the wait it bounds as it reads in `src/update.rs` with whitespace
-/// removed (the pin test requires each there exactly once). On a failed
-/// handoff the parent has waited for the connection, the request and the
-/// publication acknowledgment (its frame deadline is clamped inside it), and
-/// the pipe close; it then waits for the helper's exit, and after an observed
-/// exit drains the helper's diagnostics to EOF before stopping the drain, whose
-/// pipe close cancels the in-flight read under its own bound. A successful
-/// handoff skips the exit wait and the drain. Verification before the handoff
-/// and the synchronous check of the acknowledged image have no bound of their
-/// own. The series and its constants are unchanged since v0.9.0.
+/// The previous Windows updater's serial waits on its trusted helper,
+/// paired with the corresponding wait sites in update.rs and update_channel.rs.
+/// Historical executables have one fixed publication interval. The current
+/// updater renews that interval on completed work. Tests still use the sum
+/// as an independent backstop for their fixed local fixtures.
 pub const UPDATE_HANDOFF_WAITS: [(&str, Duration); 7] = [
     ("listener.accept(&child,STARTUP)", STARTUP),
     (
@@ -106,8 +100,7 @@ pub const UPDATE_HANDOFF_WAITS: [(&str, Duration); 7] = [
     ("letclosed=pipe.close(CLEANUP).await;", CLEANUP),
 ];
 
-/// The longest the Windows updating parent waits on its trusted helper: the
-/// sum of [`UPDATE_HANDOFF_WAITS`].
+/// Test backstop derived from the original serial handoff waits.
 pub const fn update_handoff() -> Duration {
     let mut total = Duration::ZERO;
     let mut index = 0;

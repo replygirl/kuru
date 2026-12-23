@@ -7,9 +7,9 @@ use std::time::Duration;
 /// Connection establishment, each control frame already in flight and each
 /// pipe close.
 pub const STARTUP: Duration = Duration::from_secs(10);
-/// The authenticated helper verifies and durably copies full embedded images
-/// before acknowledging publication. That work has its own finite allowance;
-/// connection establishment and a frame already in flight keep their short limit.
+/// Maximum silence between verified helper work records. Only completed
+/// phase transitions and actual image I/O advance this counter. The final
+/// acknowledgment still requires its own identity and digest checks.
 pub const PUBLICATION: Duration = Duration::from_secs(120);
 /// Draining the helper's diagnostics and waiting for its exit after a failure.
 pub const CLEANUP: Duration = Duration::from_secs(10);
