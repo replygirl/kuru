@@ -67,6 +67,9 @@ if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed '
     hosts='["ubuntu-latest","macos-latest","windows-latest"]'
 fi
 printf 'hosts=%s\n' "$hosts"
+# A shared build change affects the linked binaries and their instrumented
+# forms, even if no application source lines changed.
+printf 'shared=%s\n' "$shared"
 printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
 # Let the runner estimate the same selection it will execute. Reuse the
 # workspace walk across owners. A large fallback needs its own worker too.

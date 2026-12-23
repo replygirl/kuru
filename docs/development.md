@@ -77,6 +77,15 @@ workflows. The cache key includes them even when only one profile is built.
 A PR never saves to those caches. Each runner prepares its own private Dolt
 bundle directory.
 
+After cache lookup the Ubuntu app worker uses the Linux coverage test
+debug setting. Otherwise line tables can push the unstripped executable
+above the 256 MiB limit for making a private fixture copy. When the Cargo
+change affects the whole workspace, that worker runs its existing
+selection once with the pinned LLVM instrumentation. This exercises size and child profile checks on
+the instrumented CLI after changes to the root profiles, shared dependencies
+or toolchain. A narrow dependency change keeps the ordinary job. Only the
+full coverage partitions produce evidence for the 95% gate.
+
 For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
 filters to the ordinary package task. The selector identifies edited
 `#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
@@ -1466,14 +1475,17 @@ otherwise it prints and asserts a not-run result. Setting
 `KURU_ENGINE_CONTRACT_REQUIRE_CROSS_OS=1` turns that not-run result into a
 failure, for a job that consumes such a capture.
 
-Development and test builds optimize only the pinned SHA-2 0.11.0 dependency to
-keep repeated full-executable update verification responsive. Cargo requires
-this version-specific profile override in the workspace root. Workspace code,
-debug assertions, coverage instrumentation, CPU dispatch and release profiles
-retain their existing settings; every update verification and deadline remains
-in effect. The coverage tool instruments workspace crates by default, so this
-dependency retains the same instrumentation selection as other external crates.
-Update the profile selector alongside any SHA-2 version change.
+Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
+keep full-executable verification responsive. Update the workspace profile
+selector alongside any SHA-2 version change.
+
+The test profile also applies level 1 optimization to `kuru-memory` and
+`kuru-core`. Compiling those crates costs more on a cold build. Their smaller
+generated code keeps the instrumented CLI, including the full embedded engine,
+within the 128 MiB limit enforced by older updaters. Debug assertions, overflow
+checks, coverage counters and the release profile retain their settings.
+`mise run //apps/kuru-tui:test:embedded-runtime` reports the input size and
+exercises a clean installation and update using the same byte limit.
 
 Coverage includes the application and all packages. Do not exclude hard-to-test
 runtime paths or add tautological assertions to inflate the score. Favor tests
