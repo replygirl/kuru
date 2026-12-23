@@ -68,6 +68,8 @@ mod queue;
 mod render;
 #[cfg(test)]
 mod runtime_tests;
+#[cfg(test)]
+mod safety_evals;
 mod scene;
 mod selection;
 mod syntax;
