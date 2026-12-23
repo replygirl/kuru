@@ -2471,11 +2471,22 @@ Each typed memory service operation (`ServiceCall`, `ViewOperation` and
 `LedgerOperation` in `packages/kuru-memory/src/service/rpc.rs`) has one entry in
 its exhaustive `contract()` match. The entry states whether a lost reply may
 hide a write, which durable receipt proves the outcome, and the reply budget.
-An outcome query may wait for the original handler to settle, within
-`OPERATION_TIMEOUT` minus a reply margin (`REPLY_MARGIN`), and it ends the wait
-as soon as its client disconnects or cancels. The wait relies on the same
-assumption as the uncertain-write fence: Dolt removes a session's process-list
-entry only after the session's running command returns. The store test
+A query for a missing reply can inspect exact main-view or usage proof
+without taking the writer guard. Each such positive-only probe allows
+2 s of SQL silence. Otherwise, the owner observes the active workers
+registered under the exact key when the wait began. It holds no writer
+guard or database session during that wait. Fresh SQL steps renew a
+30 s silence interval and can advance the querying attachment's own
+progress count. Registrations, unrelated activity and polling alone
+cannot extend the wait. An active but silent worker returns `InFlight`.
+After registration ends a guarded read has its own SQL inactivity check.
+Neither a dropped handler nor an inconclusive lookup proves absence.
+
+The owner watches for client departure while awaiting settlement, even
+when the progress frame is only partly written. A disconnect ends this
+wait without a final response. As in the uncertain-write fence, recovery
+assumes Dolt removes a session's process-list entry only after that
+session's running command returns. The store test
 `receipt_is_hidden_before_dolt_commit_and_durable_without_sql_commit` measures
 the receipt visibility that the lock-free probe depends on.
 A new variant does not compile until it has an entry. A durable write must carry

@@ -859,19 +859,17 @@ impl AttachmentState {
 
 const COMPLETED_RECEIPT_WINDOW: usize = 4096;
 
-/// Margin between local SQL silence and the client's operation silence.
-/// A receipt-bearing write can span many such intervals. Losing its
-/// reply still requires the outcome query and the uncertain-write fence.
-const REPLY_MARGIN: std::time::Duration =
-    OPERATION_TIMEOUT.saturating_sub(crate::store::QUERY_TIMEOUT);
-/// An outcome handler answers within this budget from its entry, so its reply
-/// fits the client's `OPERATION_TIMEOUT` from sending the request.
-const HANDLER_BUDGET: std::time::Duration = OPERATION_TIMEOUT.saturating_sub(REPLY_MARGIN);
-/// One lock-free probe: a pool acquire and one point read. Positive evidence
-/// only: a probe that does not finish within it answers nothing.
+/// A lock-free probe supplies positive evidence only. Stalled checkout
+/// or point read leaves the existing settlement check in charge.
 const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-const _: () =
-    assert!(HANDLER_BUDGET.as_nanos() > REPLY_MARGIN.as_nanos() + PROBE_BUDGET.as_nanos());
+// Allow a silent initial probe and worker, including both sampling steps,
+// to return an in-flight answer inside one client silence interval.
+const _: () = assert!(
+    crate::store::QUERY_TIMEOUT.as_nanos()
+        + PROBE_BUDGET.as_nanos()
+        + 2 * progress::SAMPLE.as_nanos()
+        < OPERATION_TIMEOUT.as_nanos()
+);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ReceiptKey {
@@ -881,7 +879,9 @@ struct ReceiptKey {
 
 #[derive(Default)]
 struct ProgressState {
-    running: HashMap<ReceiptKey, usize>,
+    // One counter per registered request, bounded by active attachments.
+    // Duplicate keys share a settlement condition, never a caller's clock.
+    running: HashMap<ReceiptKey, Vec<Arc<progress::RequestProgress>>>,
     completed: HashSet<ReceiptKey>,
     completed_order: VecDeque<ReceiptKey>,
     /// Keys a request ended without settling: its handler was dropped, so its
@@ -1018,6 +1018,7 @@ impl OutcomeClientLeft {
 struct RunningReceipt {
     progress: Arc<ReceiptProgress>,
     key: ReceiptKey,
+    steps: Arc<progress::RequestProgress>,
     settled: bool,
 }
 
@@ -1029,18 +1030,33 @@ impl RunningReceipt {
 }
 
 impl ReceiptProgress {
+    fn state(&self) -> std::sync::MutexGuard<'_, ProgressState> {
+        self.state.lock().unwrap_or_else(|poison| {
+            // Incomplete bookkeeping can no longer prove absence in this
+            // generation. Keep the active registrations for settlement.
+            let mut state = poison.into_inner();
+            state.unsettled_overflow = true;
+            state
+        })
+    }
+
     fn begin(self: &Arc<Self>, key: ReceiptKey) -> RunningReceipt {
-        let mut state = self.state.lock().expect("receipt progress lock");
-        *state.running.entry(key.clone()).or_default() += 1;
+        let steps = Arc::<progress::RequestProgress>::default();
+        self.state()
+            .running
+            .entry(key.clone())
+            .or_default()
+            .push(steps.clone());
         RunningReceipt {
             progress: self.clone(),
             key,
+            steps,
             settled: false,
         }
     }
 
     fn status(&self, key: &ReceiptKey) -> ReceiptProgressState {
-        let state = self.state.lock().expect("receipt progress lock");
+        let state = self.state();
         if state.running.contains_key(key) {
             ReceiptProgressState::Running
         } else if state.unsettled_overflow || state.unsettled.contains(key) {
@@ -1065,15 +1081,26 @@ impl ReceiptProgress {
         crate::store::QUERY_TIMEOUT
     }
 
-    /// Wait until `key` is no longer running, `wait_end` passes or the
-    /// querying client leaves. Holds no lock and no store connection. Enabling
-    /// the notification before each sample means no request end is missed.
+    /// Follow only workers already registered for this exact key. Sampling
+    /// their monotone counters cannot miss a step between timer ticks.
+    /// No lock or store connection is held while waiting.
     async fn await_settlement<S: AsyncRead + Unpin>(
         &self,
         key: &ReceiptKey,
-        wait_end: Instant,
         client: &mut S,
     ) -> SettlementWait {
+        let workers = self.state().running.get(key).cloned().unwrap_or_default();
+        let completed = || {
+            workers
+                .iter()
+                .fold(0_u64, |total, steps| total.saturating_add(steps.count()))
+        };
+        let silence = self.settlement_wait_limit();
+        let mut wait_end = Instant::now() + silence;
+        let mut seen = completed();
+        let mut poll = progress::sampling();
+        let reply_failed = progress::reply_failed();
+        tokio::pin!(reply_failed);
         #[cfg(test)]
         let _waiting = Waiting::enter(&self.seams.waiters);
         #[cfg(test)]
@@ -1084,6 +1111,8 @@ impl ReceiptProgress {
             notified.as_mut().enable();
             let sample = self.status(key);
             if !matches!(sample, ReceiptProgressState::Running) {
+                // Registration ended. Still require an exact guarded read.
+                progress::advanced();
                 break SettlementWait::Settled(sample);
             }
             #[cfg(test)]
@@ -1091,20 +1120,28 @@ impl ReceiptProgress {
                 entered = true;
                 self.wait_event(WaitEvent::Entered);
             }
+            let now = completed();
+            if now > seen {
+                progress::advanced();
+                wait_end = Instant::now() + silence;
+                seen = now;
+            }
+            if Instant::now() >= wait_end {
+                break SettlementWait::Exhausted;
+            }
             let mut byte = [0u8; 1];
             tokio::select! {
                 biased;
-                () = &mut notified => {}
+                () = &mut reply_failed => break SettlementWait::ClientGone,
                 // Cancel-safe: a losing read consumes nothing.
                 read = client.read(&mut byte) => break match read {
                     Ok(0) | Err(_) => SettlementWait::ClientGone,
                     // Framing is lost once a new request arrives unanswered.
                     Ok(_) => SettlementWait::ClientProtocolViolation,
                 },
-                () = tokio::time::sleep_until(wait_end) => break match self.status(key) {
-                    ReceiptProgressState::Running => SettlementWait::Exhausted,
-                    sample => SettlementWait::Settled(sample),
-                },
+                () = &mut notified => {}
+                _ = poll.tick() => {}
+                () = tokio::time::sleep_until(wait_end) => {}
             }
         };
         #[cfg(test)]
@@ -1189,14 +1226,13 @@ impl ReceiptProgress {
 impl Drop for RunningReceipt {
     fn drop(&mut self) {
         {
-            let mut state = self.progress.state.lock().expect("receipt progress lock");
-            let remaining = {
-                let remaining = state
-                    .running
-                    .get_mut(&self.key)
-                    .expect("registered receipt request");
-                *remaining -= 1;
-                *remaining
+            let mut state = self.progress.state();
+            let remaining = if let Some(workers) = state.running.get_mut(&self.key) {
+                workers.retain(|steps| !Arc::ptr_eq(steps, &self.steps));
+                workers.len()
+            } else {
+                state.unsettled_overflow = true;
+                0
             };
             if !self.settled {
                 // Marks are never evicted singly: that would let a later
@@ -1679,8 +1715,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                         state,
                         retirement,
                         progress,
-                        #[cfg(test)]
-                        running.is_some(),
+                        running.as_ref(),
                         request.id,
                         request.call,
                     )
@@ -1789,12 +1824,12 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
     state: &mut AttachmentState,
     retirement: Option<&Retirement>,
     progress: &ReceiptProgress,
-    #[cfg(test)] registered: bool,
+    registered: Option<&RunningReceipt>,
     id: Uuid,
     call: ServiceCall,
 ) -> Result<ServiceValue> {
     #[cfg(test)]
-    if registered {
+    if registered.is_some() {
         progress.pause_after_registration().await?;
     }
     match call {
@@ -1839,6 +1874,44 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Ok(ServiceValue::Backup(prepared.publish(&cancellation)?))
         }
+        call => match progress::reporting(&call) {
+            progress::Reporting::None => dispatch(store, state, retirement, id, call).await,
+            progress::Reporting::Dispatch => {
+                progress::serve(
+                    client,
+                    &authority.service_generation,
+                    id,
+                    registered,
+                    dispatch(store, state, retirement, id, call),
+                )
+                .await
+            }
+            progress::Reporting::WatchPeer => {
+                // Only calls which watch peer departure need separate halves.
+                let (mut reader, mut writer) = tokio::io::split(client);
+                progress::serve(
+                    &mut writer,
+                    &authority.service_generation,
+                    id,
+                    registered,
+                    process_with_peer(&mut reader, authority, store, state, progress, id, call),
+                )
+                .await
+            }
+        },
+    }
+}
+
+async fn process_with_peer<S: AsyncRead + Unpin>(
+    client: &mut S,
+    authority: &EndpointAuthority,
+    store: &MemoryStore,
+    state: &mut AttachmentState,
+    progress: &ReceiptProgress,
+    id: Uuid,
+    call: ServiceCall,
+) -> Result<ServiceValue> {
+    match call {
         ServiceCall::ReattachSessionDriver {
             original_id,
             original_generation,
@@ -1857,15 +1930,12 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
                 ));
             }
             match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
-                OutcomeGate::Read {
-                    sample: ReceiptProgressState::Completed,
-                    deadline,
-                } => tokio::time::timeout_at(
-                    deadline,
+                OutcomeGate::Read(ReceiptProgressState::Completed) => crate::pool::within(
+                    crate::store::QUERY_TIMEOUT,
                     dispatch(
                         store,
                         state,
-                        retirement,
+                        None,
                         id,
                         ServiceCall::ReattachSessionDriver {
                             original_id,
@@ -1901,12 +1971,9 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
             } else {
                 match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
                     OutcomeGate::InFlight => crate::SessionDriverOutcome::InFlight,
-                    OutcomeGate::Read {
-                        sample: ReceiptProgressState::Completed,
-                        deadline,
-                    } => {
-                        match tokio::time::timeout_at(
-                            deadline,
+                    OutcomeGate::Read(ReceiptProgressState::Completed) => {
+                        match crate::pool::within(
+                            crate::store::QUERY_TIMEOUT,
                             store.session_driver_outcome(
                                 identity,
                                 &original_generation,
@@ -2049,16 +2116,7 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
             )
             .await
         }
-        call if progress::supported(&call) => {
-            progress::serve(
-                client,
-                &authority.service_generation,
-                id,
-                dispatch(store, state, retirement, id, call),
-            )
-            .await
-        }
-        call => dispatch(store, state, retirement, id, call).await,
+        _ => bail!("unexpected memory operation while observing the peer"),
     }
 }
 
@@ -2285,19 +2343,14 @@ async fn candidate_reconciliation_outcome<S: AsyncRead + Unpin>(
         view: reconciliation_progress_view(query.branch, query.from, query.live),
         id: query.id,
     };
-    let (sample, deadline) = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
+    let sample = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
         OutcomeGate::Committed => unreachable!("candidate reconciliation has no lock-free probe"),
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateReconciliationOutcome(
                 CandidateReconciliationOutcome::InFlight,
             ));
         }
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::CandidateReconciliationOutcome(
-                CandidateReconciliationOutcome::StillUncertain,
-            ));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
     if !matches!(sample, ReceiptProgressState::Completed)
         && query.generation == authority.service_generation
@@ -2310,8 +2363,8 @@ async fn candidate_reconciliation_outcome<S: AsyncRead + Unpin>(
         state.candidates.len() < 8,
         "too many candidates on this attachment"
     );
-    let recovered = tokio::time::timeout_at(
-        deadline,
+    let recovered = crate::pool::within(
+        crate::store::QUERY_TIMEOUT,
         store.candidate_reconciliation_outcome(query.branch, query.from, query.live),
     )
     .await;
@@ -2350,19 +2403,18 @@ impl OutcomeProbe<'_> {
     /// `Ok(true)` only for the exact committed receipt. A receipt conflict
     /// is the fault the guarded read reports too; a miss, any other error or
     /// the probe's own timeout is discarded.
-    async fn committed(&self, deadline: Instant) -> Result<bool> {
-        let budget = PROBE_BUDGET.min(deadline.saturating_duration_since(Instant::now()));
+    async fn committed(&self) -> Result<bool> {
         let probed = match self {
             Self::None => return Ok(false),
             Self::MainReceipt { store, query } => {
-                tokio::time::timeout(
-                    budget,
+                crate::pool::within(
+                    PROBE_BUDGET,
                     store.probe_logical_receipt(query.id, query.method, query.argument_digest),
                 )
                 .await
             }
             Self::UsageProof { store, proof } => {
-                tokio::time::timeout(budget, async {
+                crate::pool::within(PROBE_BUDGET, async {
                     store.usage_ledger()?.inspect_proof_unguarded(proof).await
                 })
                 .await
@@ -2385,13 +2437,8 @@ enum OutcomeGate {
     Committed,
     /// The original request was still registered when the wait ended.
     InFlight,
-    /// Too little of the handler budget remains for a guarded read.
-    StillUncertain,
-    /// Run the guarded read by `deadline`, judging a miss by `sample`.
-    Read {
-        sample: ReceiptProgressState,
-        deadline: Instant,
-    },
+    /// Inspect the guarded evidence and judge a miss by this sample.
+    Read(ReceiptProgressState),
 }
 
 /// Sample the original request's progress; while it runs, probe for positive
@@ -2407,16 +2454,12 @@ async fn gate_outcome<S: AsyncRead + Unpin>(
     probe: OutcomeProbe<'_>,
     client: &mut S,
 ) -> Result<OutcomeGate> {
-    let deadline = Instant::now() + HANDLER_BUDGET;
     let mut sample = progress.status(key);
     if matches!(sample, ReceiptProgressState::Running) {
-        if probe.committed(deadline).await? {
+        if probe.committed().await? {
             return Ok(OutcomeGate::Committed);
         }
-        // Leave room for one more probe and a guarded read.
-        let wait_end = (Instant::now() + progress.settlement_wait_limit())
-            .min(deadline - REPLY_MARGIN - PROBE_BUDGET);
-        sample = match progress.await_settlement(key, wait_end, client).await {
+        sample = match progress.await_settlement(key, client).await {
             SettlementWait::Settled(sample) => sample,
             SettlementWait::Exhausted => return Ok(OutcomeGate::InFlight),
             SettlementWait::ClientGone => return Err(OutcomeClientLeft::Gone.into()),
@@ -2425,19 +2468,11 @@ async fn gate_outcome<S: AsyncRead + Unpin>(
             }
         };
         // Answer committed evidence before queueing behind later writers.
-        if probe.committed(deadline).await? {
+        if probe.committed().await? {
             return Ok(OutcomeGate::Committed);
         }
     }
-    if deadline.saturating_duration_since(Instant::now()) < REPLY_MARGIN {
-        return Ok(match sample {
-            ReceiptProgressState::Running => OutcomeGate::InFlight,
-            ReceiptProgressState::Completed | ReceiptProgressState::Unknown => {
-                OutcomeGate::StillUncertain
-            }
-        });
-    }
-    Ok(OutcomeGate::Read { sample, deadline })
+    Ok(OutcomeGate::Read(sample))
 }
 
 async fn ledger_outcome<S: AsyncRead + Unpin>(
@@ -2458,16 +2493,14 @@ async fn ledger_outcome<S: AsyncRead + Unpin>(
         id,
     };
     let probe = OutcomeProbe::UsageProof { store, proof };
-    let (state, deadline) = match gate_outcome(progress, &key, probe, client).await? {
+    let state = match gate_outcome(progress, &key, probe, client).await? {
         OutcomeGate::Committed => return Ok(ServiceValue::Outcome(OutcomeStatus::Committed)),
         OutcomeGate::InFlight => return Ok(ServiceValue::Outcome(OutcomeStatus::InFlight)),
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::Outcome(OutcomeStatus::StillUncertain));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
     let ledger = store.usage_ledger()?;
-    let queried = tokio::time::timeout_at(deadline, ledger.inspect_proof(proof)).await;
+    let queried =
+        crate::pool::within(crate::store::QUERY_TIMEOUT, ledger.inspect_proof(proof)).await;
     let status = match queried {
         Ok(Ok(true)) => OutcomeStatus::Committed,
         Ok(Ok(false))
@@ -2529,24 +2562,19 @@ async fn candidate_transition_outcome<S: AsyncRead + Unpin>(
         },
         id,
     };
-    let (sample, deadline) = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
+    let sample = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
         OutcomeGate::Committed => unreachable!("transition outcomes have no lock-free probe"),
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateTransitionOutcome(
                 CandidateTransitionResult::InFlight,
             ));
         }
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::CandidateTransitionOutcome(
-                CandidateTransitionResult::StillUncertain,
-            ));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
     let settled = matches!(sample, ReceiptProgressState::Completed)
         || original_generation != authority.service_generation;
-    let observed = tokio::time::timeout_at(
-        deadline,
+    let observed = crate::pool::within(
+        crate::store::QUERY_TIMEOUT,
         store.candidate_transition_observation(branch, base, target),
     )
     .await;
@@ -2596,21 +2624,16 @@ async fn candidate_outcome<S: AsyncRead + Unpin>(
         view: store.candidate_branch_for_id(id),
         id,
     };
-    let deadline = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
+    match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
         OutcomeGate::Committed => unreachable!("candidate creation has no lock-free probe"),
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateOutcome(
                 CandidateCreationOutcome::InFlight,
             ));
         }
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::CandidateOutcome(
-                CandidateCreationOutcome::StillUncertain,
-            ));
-        }
-        OutcomeGate::Read { deadline, .. } => deadline,
-    };
-    let result = tokio::time::timeout_at(deadline, store.candidate_for_id(id)).await;
+        OutcomeGate::Read(_) => {}
+    }
+    let result = crate::pool::within(crate::store::QUERY_TIMEOUT, store.candidate_for_id(id)).await;
     let outcome = match result {
         Ok(Ok(CandidateLookup::Open(candidate))) => {
             ensure!(
@@ -2670,16 +2693,13 @@ async fn reconcile_outcome<S: AsyncRead + Unpin>(
     } else {
         OutcomeProbe::None
     };
-    let (state, deadline) = match gate_outcome(progress, &key, probe, client).await? {
+    let state = match gate_outcome(progress, &key, probe, client).await? {
         OutcomeGate::Committed => return Ok(ServiceValue::Outcome(OutcomeStatus::Committed)),
         OutcomeGate::InFlight => return Ok(ServiceValue::Outcome(OutcomeStatus::InFlight)),
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::Outcome(OutcomeStatus::StillUncertain));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
-    let queried = tokio::time::timeout_at(
-        deadline,
+    let queried = crate::pool::within(
+        crate::store::QUERY_TIMEOUT,
         store.indexed_logical_outcome(query.view, query.id, query.method, query.argument_digest),
     )
     .await;
@@ -3785,6 +3805,23 @@ mod tests {
 
     fn is_unknown(progress: &ReceiptProgress, key: &ReceiptKey) -> bool {
         matches!(progress.status(key), ReceiptProgressState::Unknown)
+    }
+
+    #[test]
+    fn damaged_registration_state_can_no_longer_prove_absence() {
+        let registry = Arc::new(ReceiptProgress::default());
+        let key = receipt_key();
+        let running = registry.begin(key.clone());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = registry.state();
+            panic!("fixture interrupted registration");
+        }));
+        assert!(matches!(
+            registry.status(&key),
+            ReceiptProgressState::Running
+        ));
+        running.settle();
+        assert!(is_unknown(&registry, &key));
     }
 
     /// T14 (a): a later same-ID request whose handler was dropped makes the

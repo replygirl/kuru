@@ -7957,9 +7957,7 @@ mod tests {
         }
     }
 
-    /// Settlement wait events come from an outcome handler, which answers
-    /// within its handler budget of its entry, so every event precedes its
-    /// client's reply deadline (`OPERATION_TIMEOUT`).
+    /// Each fixture event should arrive within one silent reply interval.
     async fn next_wait_event(
         events: &mut tokio::sync::mpsc::UnboundedReceiver<rpc::WaitEvent>,
     ) -> Result<rpc::WaitEvent> {
@@ -9335,10 +9333,8 @@ mod tests {
                     transition: CandidateTransitionKind::Promote,
                     branch: branch.clone(), base: base.clone(), target: target.clone(),
                 };
-                // No inner bound: each query answers within its handler budget,
-                // but an accepted promotion is a multi-step candidate operation
-                // with no single product budget and may answer `InFlight` more
-                // than once, so the enclosing `FixtureDeadline` bounds the poll.
+                // An accepted promotion may answer `InFlight` more than
+                // once. The enclosing `FixtureDeadline` bounds the poll.
                 async {
                     loop {
                         let mut observer = attach_existing(&options, &project).await?

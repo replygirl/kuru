@@ -3,18 +3,52 @@
 use super::*;
 use std::sync::atomic::AtomicU64;
 
+/// Pace both sampling and publication. A tick alone never renews a wait.
+pub(super) const SAMPLE: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(super) fn sampling() -> tokio::time::Interval {
+    let mut sample = tokio::time::interval_at(Instant::now() + SAMPLE, SAMPLE);
+    sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    sample
+}
+
+#[derive(Default)]
+pub(super) struct RequestProgress {
+    completed: AtomicU64,
+    reply_failed: Notify,
+}
+
+impl RequestProgress {
+    fn advance(&self) {
+        let _ = self
+            .completed
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                count.checked_add(1)
+            });
+    }
+
+    pub(super) fn count(&self) -> u64 {
+        self.completed.load(Ordering::Relaxed)
+    }
+}
+
 tokio::task_local! {
-    static COMPLETED: Arc<AtomicU64>;
+    static REQUEST: Arc<RequestProgress>;
 }
 
 /// The count conveys no data and never proves a result. Only the
 /// dispatch task and its explicitly retained workers can contribute.
 pub(crate) fn advanced() {
-    let _ = COMPLETED.try_with(|n| {
-        let _ = n.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-            count.checked_add(1)
-        });
-    });
+    let _ = REQUEST.try_with(|progress| progress.advance());
+}
+
+/// Only the observational settlement wait listens. Accepted writes and
+/// guarded recovery must still run to completion after a reply failure.
+pub(super) async fn reply_failed() {
+    match REQUEST.try_with(Arc::clone) {
+        Ok(progress) => progress.reply_failed.notified().await,
+        Err(_) => std::future::pending().await,
+    }
 }
 
 /// A detached writer already owns settlement. Retain its request's
@@ -24,13 +58,20 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    match COMPLETED.try_with(Arc::clone) {
-        Ok(completed) => tokio::spawn(COMPLETED.scope(completed, work)),
+    match REQUEST.try_with(Arc::clone) {
+        Ok(completed) => tokio::spawn(REQUEST.scope(completed, work)),
         Err(_) => tokio::spawn(work),
     }
 }
 
-pub(super) fn supported(call: &ServiceCall) -> bool {
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Reporting {
+    None,
+    Dispatch,
+    WatchPeer,
+}
+
+pub(super) fn reporting(call: &ServiceCall) -> Reporting {
     match call {
         ServiceCall::SelectSessionDriver { .. }
         | ServiceCall::AppendMessage { .. }
@@ -57,20 +98,20 @@ pub(super) fn supported(call: &ServiceCall) -> bool {
         | ServiceCall::StateReadCutPage { .. }
         | ServiceCall::StateReadCutCatalog { .. }
         | ServiceCall::StateReadCutSession { .. }
-        | ServiceCall::StateReadCutTranscript { .. } => true,
-        ServiceCall::Backup { .. }
-        | ServiceCall::SessionDriverOutcome { .. }
+        | ServiceCall::StateReadCutTranscript { .. } => Reporting::Dispatch,
+        ServiceCall::SessionDriverOutcome { .. }
         | ServiceCall::ReattachSessionDriver { .. }
-        | ServiceCall::LiveSessionDrivers
-        | ServiceCall::RetireIfIdle
-        | ServiceCall::TryAcquireDreamLease
         | ServiceCall::Outcome { .. }
         | ServiceCall::CandidateOutcome { .. }
         | ServiceCall::CandidateReconciliationOutcome { .. }
         | ServiceCall::CandidateTransitionOutcome { .. }
         | ServiceCall::SelectedAbandonOutcome { .. }
-        | ServiceCall::LedgerOutcome { .. }
-        | ServiceCall::CloseStateReadCut { .. } => false,
+        | ServiceCall::LedgerOutcome { .. } => Reporting::WatchPeer,
+        ServiceCall::Backup { .. }
+        | ServiceCall::LiveSessionDrivers
+        | ServiceCall::RetireIfIdle
+        | ServiceCall::TryAcquireDreamLease
+        | ServiceCall::CloseStateReadCut { .. } => Reporting::None,
     }
 }
 
@@ -78,15 +119,17 @@ pub(super) async fn serve<S: AsyncWrite + Unpin, T>(
     stream: &mut S,
     generation: &str,
     id: Uuid,
+    registered: Option<&RunningReceipt>,
     operation: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    COMPLETED
-        .scope(Arc::default(), async {
+    let steps = registered
+        .map(|receipt| receipt.steps.clone())
+        .unwrap_or_default();
+    REQUEST
+        .scope(steps, async {
             // Coalesce progress so a large history does not produce a frame
             // per row. The clock alone never causes a message to be sent.
-            let pace = std::time::Duration::from_secs(1);
-            let mut sample = tokio::time::interval_at(Instant::now() + pace, pace);
-            sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut sample = sampling();
             let mut sent = 0;
             tokio::pin!(operation);
             loop {
@@ -95,7 +138,7 @@ pub(super) async fn serve<S: AsyncWrite + Unpin, T>(
                     result = &mut operation => return result,
                     _ = sample.tick() => {}
                 }
-                let completed = COMPLETED.with(|n| n.load(Ordering::Relaxed));
+                let completed = REQUEST.with(|progress| progress.count());
                 if completed > sent {
                     let frame = ServiceReply {
                         id,
@@ -110,12 +153,20 @@ pub(super) async fn serve<S: AsyncWrite + Unpin, T>(
                     tokio::pin!(writing);
                     let written = tokio::select! {
                         result = &mut operation => {
+                            // A waiting query may have observed EOF or a
+                            // pipelined byte during this partial write.
+                            if result.as_ref().is_err_and(|e| e.is::<OutcomeClientLeft>()) {
+                                return result;
+                            }
                             writing.await.map_err(|_| OutcomeClientLeft::Gone)?;
                             return result;
                         }
                         result = &mut writing => result,
                     };
                     if written.is_err() {
+                        // Keep the notification if a probe is still running
+                        // and its settlement wait has yet to start.
+                        REQUEST.with(|progress| progress.reply_failed.notify_one());
                         let _ = operation.await;
                         return Err(OutcomeClientLeft::Gone.into());
                     }
@@ -142,7 +193,7 @@ pub(super) async fn read_reply<S: AsyncRead + Unpin>(
         match reply.response {
             ServiceResponse::OperationProgress(count) => {
                 ensure!(
-                    supported(&request.call) && count > completed,
+                    reporting(&request.call) != Reporting::None && count > completed,
                     "invalid memory operation progress"
                 );
                 completed = count;
@@ -170,6 +221,218 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn outcome_follows_its_worker_then_waits_for_actual_evidence() -> Result<()> {
+        let registry = Arc::new(ReceiptProgress::default());
+        let key = ReceiptKey {
+            view: "main".into(),
+            id: Uuid::new_v4(),
+        };
+        let worker = registry.begin(key.clone());
+        let query = ServiceRequest::new(
+            "current",
+            ServiceCall::Outcome {
+                original_id: key.id,
+                original_generation: "current".into(),
+                view: key.view.clone(),
+                method: "put_many".into(),
+                argument_digest: "fixture".into(),
+            },
+        );
+        let silence = crate::store::QUERY_TIMEOUT;
+        let started = Instant::now();
+        let (mut client, mut owner) = tokio::io::duplex(2048);
+        let accepted = async {
+            let (_original_peer, mut original_stream) = tokio::io::duplex(2048);
+            serve(
+                &mut original_stream,
+                "current",
+                key.id,
+                Some(&worker),
+                async {
+                    spawn_write(async move {
+                        for _ in 0..5 {
+                            tokio::time::sleep(silence / 2).await;
+                            crate::pool::advanced();
+                        }
+                    })
+                    .await?;
+                    Ok(())
+                },
+            )
+            .await?;
+            worker.settle();
+            Ok::<_, anyhow::Error>(())
+        };
+        let checking = async {
+            let (mut read, mut write) = tokio::io::split(&mut owner);
+            serve(&mut write, &query.generation, query.id, None, async {
+                let gate = gate_outcome(&registry, &key, OutcomeProbe::None, &mut read).await?;
+                ensure!(matches!(
+                    gate,
+                    OutcomeGate::Read(ReceiptProgressState::Completed)
+                ));
+                // The guarded read can still take nearly an interval.
+                crate::pool::within(silence, tokio::time::sleep(silence * 3 / 4)).await?;
+                Ok(())
+            })
+            .await?;
+            let reply = ServiceReply {
+                id: query.id,
+                generation: query.generation.clone(),
+                response: ServiceResponse::Success(Box::new(ServiceValue::Outcome(
+                    OutcomeStatus::StillUncertain,
+                ))),
+            };
+            write_frame(&mut write, &reply, OPERATION_FRAME_LIMIT, OPERATION_TIMEOUT).await
+        };
+        let ((), (), reply) =
+            tokio::try_join!(accepted, checking, read_reply(&mut client, &query))?;
+        ensure!(started.elapsed() > OPERATION_TIMEOUT * 2);
+        ensure!(matches!(
+            resolve_response(reply)?,
+            ServiceValue::Outcome(OutcomeStatus::StillUncertain)
+        ));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unrelated_and_later_registrations_cannot_extend_a_silent_wait() -> Result<()> {
+        let registry = Arc::new(ReceiptProgress::default());
+        let key = ReceiptKey {
+            view: "main".into(),
+            id: Uuid::new_v4(),
+        };
+        let worker = registry.begin(key.clone());
+        let foreign = registry.begin(ReceiptKey {
+            view: "other".into(),
+            id: key.id,
+        });
+        let (mut owner, _client) = tokio::io::duplex(16);
+        let mut events = registry.watch_waits();
+        let silence = crate::store::QUERY_TIMEOUT;
+        let began = Instant::now();
+        let traffic = async {
+            ensure!(events.recv().await == Some(WaitEvent::Entered));
+            let later = registry.begin(key.clone());
+            for _ in 0..6 {
+                tokio::time::sleep(silence / 4).await;
+                later.steps.advance();
+                foreign.steps.advance();
+                registry
+                    .begin(ReceiptKey {
+                        view: "main".into(),
+                        id: Uuid::new_v4(),
+                    })
+                    .settle();
+            }
+            later.settle();
+            Ok::<_, anyhow::Error>(())
+        };
+        let checking = async {
+            let gate = gate_outcome(&registry, &key, OutcomeProbe::None, &mut owner).await?;
+            ensure!(matches!(gate, OutcomeGate::InFlight));
+            ensure!(began.elapsed() >= silence && began.elapsed() < silence * 5 / 4);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(traffic, checking)?;
+        drop(worker);
+        ensure!(matches!(
+            registry.status(&key),
+            ReceiptProgressState::Unknown
+        ));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unread_progress_releases_the_wait_without_aborting_the_writer() -> Result<()> {
+        let registry = Arc::new(ReceiptProgress::default());
+        let key = ReceiptKey {
+            view: "main".into(),
+            id: Uuid::new_v4(),
+        };
+        let worker = registry.begin(key.clone());
+        let mut events = registry.watch_waits();
+        // Keep both ends alive while refusing to read the progress frame.
+        let (client, owner) = tokio::io::duplex(1);
+        let (mut read, mut write) = tokio::io::split(owner);
+        let checking = serve(&mut write, "current", Uuid::new_v4(), None, async {
+            gate_outcome(&registry, &key, OutcomeProbe::None, &mut read).await?;
+            Ok(())
+        });
+        let advancing = async {
+            ensure!(events.recv().await == Some(WaitEvent::Entered));
+            loop {
+                worker.steps.advance();
+                tokio::time::sleep(crate::store::QUERY_TIMEOUT / 3).await;
+            }
+        };
+        let started = Instant::now();
+        let result = tokio::select! {
+            result = tokio::time::timeout(OPERATION_TIMEOUT * 3 / 2, checking) => result?,
+            result = advancing => return result,
+        };
+        ensure!(started.elapsed() >= OPERATION_TIMEOUT);
+        ensure!(matches!(
+            result.unwrap_err().downcast_ref::<OutcomeClientLeft>(),
+            Some(OutcomeClientLeft::Gone)
+        ));
+        ensure!(registry.waiters_for_test() == 0);
+        ensure!(matches!(
+            registry.status(&key),
+            ReceiptProgressState::Running
+        ));
+        drop(client);
+        worker.settle();
+        ensure!(matches!(
+            registry.status(&key),
+            ReceiptProgressState::Completed
+        ));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn outcome_detects_lost_framing_during_a_partial_progress_write() -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let registry = Arc::new(ReceiptProgress::default());
+        let key = ReceiptKey {
+            view: "main".into(),
+            id: Uuid::new_v4(),
+        };
+        let worker = registry.begin(key.clone());
+        let mut events = registry.watch_waits();
+        let (mut client, owner) = tokio::io::duplex(1);
+        let (mut read, mut write) = tokio::io::split(owner);
+        let checking = serve(&mut write, "current", Uuid::new_v4(), None, async {
+            gate_outcome(&registry, &key, OutcomeProbe::None, &mut read).await?;
+            Ok(())
+        });
+        let violate = async {
+            ensure!(events.recv().await == Some(WaitEvent::Entered));
+            worker.steps.advance();
+            // Read a single byte then pipeline a request without draining
+            // the progress frame. The owner must stop writing immediately.
+            client.read_u8().await?;
+            client.write_u8(0).await?;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, sent) = tokio::time::timeout(OPERATION_TIMEOUT / 2, async {
+            tokio::join!(checking, violate)
+        })
+        .await?;
+        sent?;
+        ensure!(matches!(
+            result.unwrap_err().downcast_ref::<OutcomeClientLeft>(),
+            Some(OutcomeClientLeft::ProtocolViolation)
+        ));
+        ensure!(registry.waiters_for_test() == 0);
+        ensure!(matches!(
+            registry.status(&key),
+            ReceiptProgressState::Running
+        ));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn owned_writer_renews_only_its_request_and_coalesces_results() -> Result<()> {
         let request = ServiceRequest::with_id(
             "current",
@@ -181,7 +444,7 @@ mod tests {
         let (mut client, mut owner) = tokio::io::duplex(2048);
         let began = Instant::now();
         let writer = async {
-            serve(&mut owner, &request.generation, request.id, async {
+            serve(&mut owner, &request.generation, request.id, None, async {
                 spawn_write(async {
                     for _ in 0..4 {
                         tokio::time::sleep(OPERATION_TIMEOUT / 2).await;
@@ -205,7 +468,7 @@ mod tests {
         let other = async {
             let (mut other_client, mut other_owner) = tokio::io::duplex(2048);
             let other_request = history_request();
-            let stuck = serve(&mut other_owner, "current", other_request.id, async {
+            let stuck = serve(&mut other_owner, "current", other_request.id, None, async {
                 // An unrelated task spawned while this request is active
                 // must not inherit the request's progress.
                 tokio::spawn(async {
@@ -235,19 +498,16 @@ mod tests {
     #[tokio::test]
     async fn actual_write_reports_sql_progress_through_its_settlement_worker() -> Result<()> {
         let store = MemoryStore::temporary().await?;
-        let count = Arc::<AtomicU64>::default();
+        let count = Arc::<RequestProgress>::default();
         let value = serde_json::json!(1);
         // Without a logical receipt this write needs no preflight SQL.
         // All database work happens on the retained worker.
-        let result = COMPLETED
+        let result = REQUEST
             .scope(count.clone(), store.put("progress", &value))
             .await;
         store.close().await?;
         result?;
-        ensure!(
-            count.load(Ordering::Relaxed) > 3,
-            "worker did not report SQL results"
-        );
+        ensure!(count.count() > 3, "worker did not report SQL results");
         Ok(())
     }
 
@@ -258,7 +518,7 @@ mod tests {
             let (mut client, mut owner) = tokio::io::duplex(4096);
             let began = Instant::now();
             let sender = async {
-                serve(&mut owner, &request.generation, request.id, async {
+                serve(&mut owner, &request.generation, request.id, None, async {
                     for _ in 0..4 {
                         tokio::time::sleep(OPERATION_TIMEOUT / 2).await;
                         advanced();
@@ -278,7 +538,7 @@ mod tests {
             ensure!(began.elapsed() >= OPERATION_TIMEOUT * 2);
             // One advance followed by a stall. Sampling the same value must
             // never send another progress frame or extend the silence window.
-            let stuck = serve(&mut owner, &request.generation, request.id, async {
+            let stuck = serve(&mut owner, &request.generation, request.id, None, async {
                 advanced();
                 std::future::pending::<Result<()>>().await
             });
@@ -299,7 +559,7 @@ mod tests {
             for close_early in [false, true] {
                 let (client, mut owner) = tokio::io::duplex(1);
                 let (done, settled) = tokio::sync::oneshot::channel();
-                let operation = serve(&mut owner, &request.generation, request.id, async {
+                let operation = serve(&mut owner, &request.generation, request.id, None, async {
                     advanced();
                     tokio::time::sleep(OPERATION_TIMEOUT / 2).await;
                     let _ = done.send(());

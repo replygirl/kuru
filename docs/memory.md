@@ -291,6 +291,14 @@ changes can keep an operation moving for longer. The client waits up to
 session's activity cannot extend that wait. A progress report never proves
 that a write committed.
 
+If a write reply disappears, Kuru checks the original request's exact
+receipt. A matching main-view or usage receipt can confirm success before
+the writer returns. Otherwise, recovery waits while the registered writer
+makes progress. If that worker goes silent, Kuru can report the write as
+still in flight. A missing receipt cannot establish failure while a worker
+may still be running. Further writes stay blocked until the outcome is
+known.
+
 A writable session keeps at least one attachment across a cancelled or failed
 memory call. Kuru does not resend the request; the reply is still recovered from
 its durable receipt. When a call on the session's main connection is cancelled or
