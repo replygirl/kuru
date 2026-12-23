@@ -180,6 +180,10 @@ pub enum Command {
     },
     /// Consolidate private memories and consider reversible membership changes.
     Dream,
+    /// Cancel the background exit dream identified in a closing notice.
+    CancelDream {
+        id: uuid::Uuid,
+    },
     UndoDream,
     /// Invoke a workspace/MCP tool directly.
     Tool {
@@ -946,6 +950,9 @@ pub async fn execute(cli: Cli) -> Result<()> {
 }
 
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    if let Some(Command::CancelDream { id }) = &cli.command {
+        return crate::exit_dream::cancel(*id).await;
+    }
     let mut invocation_signal = None;
     // Input completes before paths, configuration/trust or any configured
     // provider, tool, memory or diagnostic authority can activate.
@@ -1520,6 +1527,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // lease until the owned supervisor has reaped Dolt.
     let mut memory_to_close = existing_memory.clone();
     let mut run_delivery = None;
+    let mut background = None;
     let result = async {
         let preferences = if let Some(memory) = &existing_memory {
             Harness::load_preferences(memory, &cwd).await?
@@ -1774,7 +1782,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             );
             return Ok(());
         }
-        let _retained_data = retain_data()?;
+        let retained_data = Arc::new(retain_data()?);
         let memory = match existing_memory {
             Some(memory) => memory,
             None => {
@@ -1827,6 +1835,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             .with_skill_gate(prompt_gate, has_skills);
         let update_notice_enabled = config.update.notice;
         let presentation_ui = config.ui.clone();
+        let login = provider.login_binding();
+        // Only the installed CLI can dispatch its own private worker. Library
+        // callers retain the ordinary awaited runtime shutdown.
+        let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel();
+        let exit_sender = install_diagnostics.then_some(exit_tx);
         let mut harness = Harness::with_admission_and_instructions(
             config,
             &cwd,
@@ -1855,7 +1868,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 ).await;
                 let succeeded = delivery.as_ref().is_ok_and(|delivery| delivery.result.is_ok());
                 let cleanup = match &mut delivery {
-                    Ok(delivery) => delivery.shutdown(&mut harness, succeeded).await,
+                    Ok(delivery) => delivery.shutdown(&mut harness, exit_sender).await,
                     Err(_) => harness.shutdown(false).await,
                 };
                 report_actor_notices(&harness);
@@ -1980,6 +1993,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     notice,
                     registry,
                     Some(config_projection),
+                    exit_sender,
                 )
                 .await;
                 // This function returns only after owned terminal restoration.
@@ -1994,6 +2008,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
             Some(Command::Mcp { .. }) => unreachable!("MCP command returned before memory setup"),
             _ => unreachable!("early-return commands handled above"),
+        }
+        if let Ok(plan) = exit_rx.try_recv() {
+            let generation = memory_to_close
+                .as_ref()
+                .expect("retained foreground memory")
+                .handoff_generation()?;
+            background = Some(plan.launch(&root, &retained_data, login, generation).await?);
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -2024,10 +2045,14 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // The stdout-only worker cannot extend the project writer lifetime.
     drop(project_startup);
     drop(project_maintenance);
-    if let Some(delivery) = run_delivery {
+    let result = if let Some(delivery) = run_delivery {
         delivery.finish(settled).await
     } else {
         settled
+    };
+    match background {
+        Some(worker) => worker.finish(result).await,
+        None => result,
     }
 }
 
@@ -2285,6 +2310,7 @@ fn command_claim_categories(
             | Command::Logout
             | Command::Canary { .. }
             | Command::Doctor { .. }
+            | Command::CancelDream { .. }
             | Command::Config
             | Command::Update { .. }
             | Command::Trust { .. },
@@ -2444,7 +2470,7 @@ fn safe_path(path: &Path) -> String {
 
 /// Advisory OS locks release when the process exits, including crashes. Keep the
 /// file itself: unlinking lockfiles would allow competing locks on new inodes.
-struct ProjectLease {
+pub(crate) struct ProjectLease {
     _file: File,
     _directory: Directory,
 }
@@ -2453,7 +2479,7 @@ fn project_lease(data: &Path, cwd: &Path) -> Result<ProjectLease> {
     checked_project_lease(data, cwd, false)
 }
 
-fn project_startup_lease(data: &Path, cwd: &Path) -> Result<ProjectLease> {
+pub(crate) fn project_startup_lease(data: &Path, cwd: &Path) -> Result<ProjectLease> {
     checked_project_lease(data, cwd, true)
 }
 
