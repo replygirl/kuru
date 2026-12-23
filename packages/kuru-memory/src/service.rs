@@ -508,6 +508,10 @@ impl AttachmentFactory {
         &self.authority.store_instance
     }
 
+    pub(crate) fn generation(&self) -> &str {
+        &self.authority.service_generation
+    }
+
     pub(crate) async fn connect(&self) -> Result<ServiceAttachment> {
         let mut stream = connect_local(
             &self.locator.data,
@@ -1316,6 +1320,15 @@ pub(crate) async fn inspect_existing(
         options.read_only,
         "memory inspection requires read-only options"
     );
+    attach_published(options, project).await
+}
+
+/// One authenticated probe. A handoff must not start or wait for a
+/// successor if the issuing client's owner disappeared between processes.
+pub(crate) async fn attach_published(
+    options: &crate::store::OpenOptions,
+    project: &Path,
+) -> Result<Option<ServiceAttachment>> {
     ensure_project_scope(project, &options.project_scope)?;
     options.config.validate()?;
     try_attach(&options.data_dir, &options.project_scope, project).await

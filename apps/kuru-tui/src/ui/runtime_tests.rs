@@ -964,6 +964,7 @@ async fn first_run_indicator_is_drawn_before_input_then_recorded_outside_the_tra
                 crate::commands::Registry::default(),
                 None,
                 Default::default(),
+                None,
             )
             .await
         });
@@ -1111,6 +1112,7 @@ async fn failed_initial_tui_draw_never_marks_the_notice_shown() {
             crate::commands::Registry::default(),
             None,
             Default::default(),
+            None,
         )
         .await
         .unwrap_err();
@@ -1156,6 +1158,7 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
                 crate::commands::Registry::default(),
                 None,
                 Default::default(),
+                None,
             )
             .await
         });

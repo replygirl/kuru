@@ -40,6 +40,10 @@ fn finish_dispatch(result: anyhow::Result<()>) -> anyhow::Result<std::process::E
 }
 
 async fn dispatch() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-exit-dream"))
+    {
+        return Box::pin(kuru::exit_dream::worker(std::env::args_os().nth(2))).await;
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--internal-update-helper"))

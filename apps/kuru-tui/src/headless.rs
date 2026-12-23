@@ -595,7 +595,11 @@ fn classify(error: &anyhow::Error) -> (&'static str, &'static str, i32) {
 impl Delivery {
     /// Keep exit dreaming and cleanup on the original operation token. A
     /// signal cannot turn a completed journal into a cancelled journal.
-    pub(crate) async fn shutdown(&mut self, harness: &mut Harness, dream: bool) -> Result<()> {
+    pub(crate) async fn shutdown(
+        &mut self,
+        harness: &mut Harness,
+        sender: Option<crate::exit_dream::Sender>,
+    ) -> Result<()> {
         // A failed batch has no answer to serialize. Submit only public
         // settlement metadata to the existing stdout worker while owned
         // cleanup proceeds. A signal never waits on a blocked destination.
@@ -621,7 +625,8 @@ impl Delivery {
                 }
             }
         }
-        let shutdown = harness.shutdown_controlled(dream, &self.cancellation);
+        let fresh = self.result.as_ref().is_ok_and(|result| !result.reused);
+        let shutdown = crate::exit_dream::shutdown(harness, fresh, sender, &self.cancellation);
         tokio::pin!(shutdown);
         let cleanup = loop {
             tokio::select! {

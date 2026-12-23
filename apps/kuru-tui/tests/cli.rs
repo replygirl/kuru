@@ -9,6 +9,8 @@ use std::{
     sync::atomic::Ordering,
 };
 
+#[path = "support/exit_dream.rs"]
+mod exit_dream;
 #[path = "support/memory.rs"]
 mod memory;
 
@@ -4878,6 +4880,134 @@ fn headless_json_remains_machine_readable_when_old_context_is_omitted() {
         String::from_utf8_lossy(&export.stderr)
     );
     assert!(String::from_utf8_lossy(&export.stdout).contains(sentinel));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exit_dream_cancel_after_headless_return_awaits_cleanup_and_retry_stays_completed()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use anyhow::{Context, ensure};
+        use kuru_delivery::command::{Command, output};
+        let sandbox = Sandbox::warmed().await;
+        let provider = exit_dream::HeldDream::start(sandbox.root.path()).await?;
+        let budget = kuru_memory::test_support::fixture_deadline(1, 1);
+        let run = |resume: Option<&str>| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
+            #[cfg(windows)]
+            command.fixture_allow_independent_service();
+            command
+                .arg("-C")
+                .arg(&sandbox.project)
+                .arg("--data-dir")
+                .arg(&sandbox.data)
+                .args(["--provider", "responses", "--model", "fixture", "--config"])
+                .arg(&provider.config)
+                .env("KURU_FIXTURE_KEY", "fixture")
+                .env("XDG_CONFIG_HOME", sandbox.root.path().join("config"))
+                .env(
+                    kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                    sandbox.root.owner_diagnostic_path(),
+                );
+            if let Some(session) = resume {
+                command.args(["--resume", session]);
+            }
+            command.args(["run", "exit case", "--turn-id", "completed-exit", "--json"]);
+            command
+        };
+        let first = output(&mut run(None), budget).await?;
+        let notice = std::str::from_utf8(&first.stderr)?;
+        ensure!(first.status.success(), "{notice}");
+        let answer: Value = serde_json::from_slice(&first.stdout)?;
+        ensure!(answer["text"] == "SAVED_EXIT_ANSWER");
+        let id = notice
+            .split_once("kuru cancel-dream ")
+            .context("missing cancel notice")?
+            .1
+            .split_once('`')
+            .context("missing cancel ID")?
+            .0;
+        uuid::Uuid::parse_str(id)?;
+        tokio::time::timeout(budget, provider.started.notified())
+            .await
+            .context("held provider never received exit work")?;
+
+        let mut options = kuru_memory::test_support::warmed_open_options(
+            sandbox.data.clone(),
+            kuru_runtime::project_scope(&sandbox.project)?,
+        )
+        .await?;
+        options.read_only = true;
+        let inspector = kuru_memory::MemoryStore::attach_existing_for_inspection(
+            options,
+            sandbox.project.canonicalize()?,
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
+        )
+        .await?
+        .context("worker released the owner while its provider was pending")?;
+        let observed = async {
+            let cancel = |id: &str| {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
+                command
+                    .args(["cancel-dream", id])
+                    .current_dir(&sandbox.project);
+                command
+            };
+            let wrong = output(&mut cancel(&uuid::Uuid::new_v4().to_string()), budget).await?;
+            ensure!(!wrong.status.success());
+            ensure!(inspector.live_session_drivers().await?.len() == 1);
+            ensure!(
+                inspector
+                    .candidate_inventory(None, 1)
+                    .await?
+                    .candidates
+                    .len()
+                    == 1
+            );
+            let cancelled = output(&mut cancel(id), budget).await?;
+            ensure!(
+                cancelled.status.success(),
+                "{}",
+                String::from_utf8_lossy(&cancelled.stderr)
+            );
+            ensure!(
+                cancelled.stdout.is_empty() && inspector.live_session_drivers().await?.is_empty()
+            );
+            ensure!(
+                inspector
+                    .candidate_inventory(None, 1)
+                    .await?
+                    .candidates
+                    .is_empty()
+            );
+            let stale = output(&mut cancel(id), budget).await?;
+            ensure!(
+                !stale.status.success(),
+                "finished worker accepted a second cancellation"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        inspector.close().await?;
+        observed?;
+        provider.release.send_replace(true);
+        let retry = output(
+            &mut run(Some(answer["session"].as_str().context("missing session")?)),
+            budget,
+        )
+        .await?;
+        ensure!(
+            retry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&retry.stderr)
+        );
+        ensure!(
+            retry.stdout == first.stdout,
+            "completed retry changed the answer"
+        );
+        ensure!(!std::str::from_utf8(&retry.stderr)?.contains("cancel-dream"));
+        Ok(())
+    })
+    .await
 }
 
 // The Unix PTY acceptance also covers piped input and signals. Exercise the

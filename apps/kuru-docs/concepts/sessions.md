@@ -167,12 +167,13 @@ The terminal command `/undo-dream` restores the previous membership change. It i
 
 Every dream reads membership from its isolated Dolt candidate before inference. Its histories, summaries and proposed membership become active together after validation. Dream writes leave session focus and modeled-state reports unchanged. Cancellation before promotion leaves live memory unchanged. An accepted promotion may finish after cancellation; Kuru reconciles its result before further work. Dream writers are serialized within the project. New conversations and reports are retained when live memory advances: Kuru merges the captured live revision into the private candidate, then promotes only its exact checked result. If both sides changed membership, the candidate remains open for explicit resolution, including when their membership values match. This never repeats proposal inference. An outdated candidate cannot overwrite later conversations. Undo adds a compensating revision while preserving chats, modeled-state reports and preferences written afterward. Inspect revisions with `/memory-history` or `kuru memory history`.
 
-Dreaming uses provider calls and can add to the cost of a session. It is a bounded consolidation operation, not an unbounded background process.
+Dreaming uses provider calls and can add to the cost of a session.
 
 A turn's answer is durable before periodic dreaming starts. Its returned event
 trace ends at that response; later dream events remain visible as maintenance
-activity and cannot suppress the answer. Session-end dreaming has a finite
-30-second deadline, after which Kuru still attempts normal actor and tool cleanup.
+activity and cannot suppress the answer. An exit dream can keep working
+after the shell returns. It has no overall time limit. Completion, cancellation
+and provider failure all trigger actor, tool and memory cleanup.
 
 ## Choose the triggers
 
@@ -190,7 +191,17 @@ Set `dream_every = 0` to disable periodic dreaming and `dream_on_exit = false` t
 kuru --no-dream
 ```
 
-Explicit dreaming remains available. A scripted conversation prints its completed answer before performing any configured exit dream.
+Explicit dreaming remains available. After normal quit with completed work
+or a successful new scripted turn, Kuru hands the exit dream to a separate
+Kuru process. The shell returns once the worker has claimed the session.
+The worker keeps that session busy and uses its captured provider and
+workspace without asking for approvals. A repeated completed turn ID starts
+no new dream.
+
+The closing notice on stderr includes the exact `kuru cancel-dream ID`
+command. Run it as the same user on the same machine to stop that dream
+and wait for cleanup. After an interruption, check `kuru memory history`
+for published changes and `kuru memory candidates` for retained work.
 
 ## Script a turn
 
