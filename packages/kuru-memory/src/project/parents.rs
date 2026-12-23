@@ -11,6 +11,9 @@ use std::{
     sync::Arc,
 };
 
+mod sources;
+pub use sources::{ParentRows, ParentSnapshot};
+
 #[derive(Clone)]
 pub struct ParentDirectories {
     project: Project,
@@ -24,6 +27,23 @@ pub struct ParentDirectories {
 pub struct ParentList {
     pub entries: Vec<ParentDirectory>,
     pub stop: Option<ParentStop>,
+}
+
+impl ParentList {
+    /// A reviewed number refers to one ordered selection in the same tree.
+    pub fn same_selection(&self, other: &Self) -> bool {
+        self.stop == other.stop
+            && self.entries.len() == other.entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(&other.entries)
+                .all(|(left, right)| {
+                    Arc::ptr_eq(&left.tree.data, &right.tree.data)
+                        && left.directory == right.directory
+                        && left.instance == right.instance
+                })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -59,6 +79,15 @@ impl ParentDirectory {
 }
 
 impl ParentDirectories {
+    pub fn check_binding(&self, project: &Project, child: &MemoryStore) -> Result<()> {
+        ensure!(
+            Arc::ptr_eq(&self.project.workspace, &project.workspace)
+                && child.checked_data_root()? == self.data.path(),
+            "parent discovery belongs to another workspace or data directory"
+        );
+        child.ensure_project_scope(&project.scope())
+    }
+
     pub fn new(project: Project, data: Arc<Directory>) -> Self {
         Self {
             project,
@@ -262,18 +291,21 @@ impl ParentDirectory {
         Ok((options, executable))
     }
 
-    /// The task owns both the read and cleanup if the command disappears.
     pub async fn inspect(&self) -> Result<(), InspectionFailure> {
+        self.capture(Arc::default()).await.map(drop)
+    }
+
+    /// The task owns both the read and cleanup if the caller disappears.
+    async fn capture(
+        &self,
+        grants: Arc<[kuru_core::visibility::NamespaceGrant]>,
+    ) -> Result<ParentSnapshot, InspectionFailure> {
         let parent = self.clone();
         tokio::spawn(async move {
             let store = parent.open().await?;
-            let status = store.status().await;
+            let records = parent.snapshot(&store, grants).await;
             store.close().await.map_err(classify)?;
-            let status = status.map_err(classify)?;
-            if !status.read_only || status.branch != "main" || status.project != parent.scope {
-                return Err(InspectionFailure::Changed);
-            }
-            Ok(())
+            records.map_err(classify)
         })
         .await
         .map_err(|_| InspectionFailure::Unavailable)?

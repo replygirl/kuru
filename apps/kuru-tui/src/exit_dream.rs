@@ -131,7 +131,7 @@ impl Request {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
-        Harness::with_admission_and_instructions(
+        let mut harness = Harness::with_admission_and_instructions(
             plan.config,
             root.path(),
             plan.instructions,
@@ -139,7 +139,9 @@ impl Request {
             provider,
             tools,
         )
-        .await
+        .await?;
+        crate::parents::bind(&mut harness, state.clone(), false)?;
+        Ok(harness)
     }
 }
 

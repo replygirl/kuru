@@ -15,7 +15,7 @@ use kuru_connectors::{
 use kuru_core::ModelInfo;
 use kuru_platform::fs::DirectoryExclusion;
 
-mod destinations;
+pub(crate) mod destinations;
 pub(crate) mod session;
 
 pub(crate) async fn run(

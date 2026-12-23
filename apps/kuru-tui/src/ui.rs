@@ -429,6 +429,7 @@ pub struct View {
     memory_notice: Option<String>,
     /// Escaped managed memory directory reported by `/status`.
     memory_directory: Option<String>,
+    parent_report: kuru_runtime::ParentReport,
     completion_locked: bool,
     notification_pending: bool,
     targets: pointer::Targets,
@@ -544,6 +545,7 @@ impl View {
             notice_until: 0,
             memory_notice: None,
             memory_directory: None,
+            parent_report: kuru_runtime::ParentReport::default(),
             completion_locked: false,
             notification_pending: false,
             targets: pointer::Targets::default(),
@@ -675,13 +677,14 @@ impl View {
             .as_ref()
             .map_or_else(|| "Usage: unavailable".to_owned(), format_session_usage);
         format!(
-            "Session: {}\nProject: {}\n{}\nModel: {}\nEffort: {}\nMode: {}\nFocus: {}\nTurns: {}\n{}",
+            "Session: {}\nProject: {}\n{}{}\nModel: {}\nEffort: {}\nMode: {}\nFocus: {}\nTurns: {}\n{}",
             self.session,
             self.project,
             self.memory_directory.as_deref().map_or_else(
                 || "Memory: unavailable".to_owned(),
                 crate::memory_notice::status_line
             ),
+            crate::parents::indicator(&self.parent_report),
             self.model,
             self.effort,
             self.mode,
@@ -1192,14 +1195,14 @@ impl View {
                 self.memory_notice = None;
                 self.key(key)
             }
-            TerminalEvent::Paste(_) if self.review.is_some() => return (false, None),
+            TerminalEvent::Paste(_) if self.review.is_some() || self.account.reviewing => {
+                return (false, None);
+            }
             TerminalEvent::Paste(text) if let Some(notes) = &mut self.notes => {
                 notes.paste(&text);
                 None
             }
-            TerminalEvent::Paste(_)
-                if self.transcript_navigation.selection.keyboard || self.account.reviewing =>
-            {
+            TerminalEvent::Paste(_) if self.transcript_navigation.selection.keyboard => {
                 return (false, None);
             }
             TerminalEvent::Paste(text) => {
@@ -1286,11 +1289,11 @@ impl View {
             }
             return None;
         }
-        if self.notes.is_some() {
-            return self.note_key(key);
-        }
         if self.account.reviewing {
             return self.account.review_key(key, self.targets.account_review);
+        }
+        if self.notes.is_some() {
+            return self.note_key(key);
         }
         if self.review.is_some() {
             return self.review_key(key);
@@ -3289,6 +3292,14 @@ async fn apply_completion(
         if !harness.review_pending() {
             view.usage = Some(harness.session_usage().await?);
         }
+        if let Some(report) = harness.parent_report()
+            && report != &view.parent_report
+        {
+            if let Some(notice) = crate::parents::omissions(report) {
+                view.notify(notice);
+            }
+            view.parent_report = report.clone();
+        }
     }
     if !can_continue {
         view.withdraw_queue();
@@ -4173,7 +4184,6 @@ where
                     let boundary_cut = view.boundary_cut.take();
                     let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
                     let inspection = view.review.take().and_then(|panel| panel.request);
-                    let private_data = terminal_signals.private_data.clone();
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -4199,7 +4209,6 @@ where
                                     boundary_cut,
                                     note_update,
                                     inspection,
-                                    private_data,
                                     permission: Some(approval),
                                     instructions: Some(InstructionReviewSender::new(instruction_tx)),
                                 },
@@ -4275,7 +4284,6 @@ struct DispatchReviews {
     note_update: Option<Box<notes::Panel>>,
     inbox: Option<kuru_runtime::TurnInbox>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
-    private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     permission: Option<ApprovalSender>,
     instructions: Option<InstructionReviewSender>,
 }
@@ -4317,7 +4325,6 @@ async fn dispatch_controlled_inner(
         note_update,
         inbox,
         boundary_cut,
-        private_data,
         permission: approval,
         instructions: instruction_approval,
     } = reviews;
@@ -4412,14 +4419,7 @@ async fn dispatch_controlled_inner(
             format!("Activated {} · {}", relation.kind, relation.id)
         }
         Some(CommandId::Memory) => serde_json::to_string_pretty(&harness.memory_for(args).await?)?,
-        Some(CommandId::Parents) => {
-            crate::parents::terminal(
-                harness.workspace_project().clone(),
-                private_data.context("parent inspection needs the private data directory")?,
-                args,
-            )
-            .await?
-        }
+        Some(CommandId::Parents) => crate::parents::terminal(harness, args).await?,
         Some(CommandId::MemoryCandidates) => serde_json::to_string_pretty(
             &harness
                 .candidate_inventory(

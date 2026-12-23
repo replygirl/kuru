@@ -563,6 +563,34 @@ list starts at the nearest parent, skips missing stores and names the
 reason for a failed check. A linked worktree uses the parents of its
 corresponding path in the main checkout.
 
+On each turn and dream a part or relationship can read its own notes and
+rolling summaries from these directories. Both the mode and stable identity
+must match. A mode can also read a shared store declared in both projects
+when that identity has read access. The current phase and visibility rules
+apply. Parent transcripts, private histories, state reports, membership,
+preferences and unpublished dreams stay in the parent.
+
+Kuru labels each inherited row with its directory and treats it as optional
+data. It keeps local context first, then the nearest parent's records, and
+counts omitted notes and summaries in the context report. Each operation
+uses one committed revision per parent and closes every reader before
+inference. If a parent changes during the read, needs maintenance or cannot
+be checked, Kuru names the omission and continues. The next turn checks
+again. These reads grant no workspace, instruction or tool access.
+
+In the terminal, `/status` includes a count of active parents after the
+first check. Use `/parents` to see the numbered directories and current
+destination. If a parent needs confirmation, check its name and use
+`/parents approve N` for that number. A changed list, login or destination
+requires a fresh inspection. The choice belongs to this parent store and
+the selected ChatGPT account or Responses endpoint. Another child using
+the same destination can reuse it. Changing an API key alone keeps the
+same endpoint. The offline demo has no external recipient.
+
+Headless runs leave out unconfirmed sources and report them on standard
+error. A trusted workspace cannot grant confirmation. The standalone
+`kuru memory parents` checks physical access without selecting a provider.
+
 `kuru memory parents stop` or `/parents stop` sets a private limit here.
 Projects in this directory and below it stop looking above this point.
 A child can still see this directory's own store. The limit works even if
@@ -574,10 +602,12 @@ configuration. A stop survives a project purge. If a setting is unreadable,
 discovery stops there with a warning. The CLI can inspect and change the
 limit even when repository configuration is invalid.
 
-Each inspection closes its read-only view. Open the named project directly
-to upgrade its database or change its own memory. Forget, purge, export and
-backup in a child cover only that child's project. Inspection does not send
-any parent content to a provider.
+Open the named project directly to upgrade its database or use
+`kuru memory notes` and `kuru memory forget` there. Project writes,
+dreams and undo stay local. Forget, purge, export and backup in a child
+cover only that child's project. The child can retain answers or notes it
+generated using a parent as context. Removing the original does not erase
+those later records.
 
 ## Earlier worktree stores
 

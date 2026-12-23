@@ -9,7 +9,9 @@ mod links;
 mod origin;
 mod parents;
 pub use origin::WorkspaceOrigin;
-pub use parents::{ParentDirectories, ParentDirectory, ParentList, ParentStop};
+pub use parents::{
+    ParentDirectories, ParentDirectory, ParentList, ParentRows, ParentSnapshot, ParentStop,
+};
 
 /// The retained directories cover one resolution. Callers still have to
 /// review configuration, tools and grants in the exact workspace.

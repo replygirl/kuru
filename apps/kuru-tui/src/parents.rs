@@ -1,9 +1,18 @@
-//! Parent inspection is independent of configured engines and providers.
-use std::{io, sync::Arc};
+//! Fixed inspection stays independent of provider configuration. The session
+//! view adds recipient checks to the same physical selection.
+use std::{
+    io::{self, Write},
+    sync::Arc,
+};
 
-use anyhow::{Result, bail};
-use kuru_memory::project::{ParentDirectories, Project};
+use anyhow::{Context, Result, bail};
+use futures::future::BoxFuture;
+use kuru_connectors::ContextDestination;
+use kuru_memory::project::{ParentDirectories, ParentDirectory, Project};
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
+use kuru_runtime::{
+    Harness, ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState,
+};
 
 use crate::{cli::ParentChoice, memory_notice::display_directory};
 
@@ -32,53 +41,141 @@ pub(crate) async fn inspect(
         Ok(Some(Arc::new(data)))
     })
     .await??;
-    report(project, data, choice).await
+    let mut report = ParentReport::default();
+    if let Some(data) = data {
+        let tree = ParentDirectories::new(project.clone(), data);
+        if let Some(choice) = choice {
+            tree.set_stop(choice == ParentChoice::Stop).await?;
+        }
+        let list = tree.discover().await?;
+        report.stop = list.stop;
+        for parent in list.entries {
+            let state = match parent.inspect().await {
+                Ok(()) => ParentState::Eligible,
+                Err(issue) => ParentState::Unavailable(issue),
+            };
+            report.entries.push((parent.directory().to_owned(), state));
+        }
+    }
+    Ok(render(
+        &project,
+        &report,
+        choice == Some(ParentChoice::Allow),
+    ))
 }
 
-pub(crate) async fn terminal(project: Project, data: Arc<Directory>, args: &str) -> Result<String> {
-    let choice = match args {
-        "" => None,
-        "stop" => Some(ParentChoice::Stop),
-        "allow" => Some(ParentChoice::Allow),
-        _ => bail!("usage: /parents [stop|allow]"),
+pub(crate) fn bind(harness: &mut Harness, data: Arc<Directory>, interactive: bool) -> Result<()> {
+    let tree = ParentDirectories::new(harness.workspace_project().clone(), data.clone());
+    harness.bind_parent_memory(tree, Arc::new(Approvals { data, interactive }))
+}
+
+struct Approvals {
+    data: Arc<Directory>,
+    interactive: bool,
+}
+
+impl ParentApprovals for Approvals {
+    fn check<'a>(
+        &'a self,
+        parent: &'a ParentDirectory,
+        destination: &'a ContextDestination,
+        decision: ParentDecision,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            anyhow::ensure!(
+                self.interactive || matches!(decision, ParentDecision::Check),
+                "parent confirmation requires an interactive session"
+            );
+            crate::authentication::destinations::parent(
+                self.data.clone(),
+                parent,
+                destination,
+                decision,
+            )
+            .await
+        })
+    }
+
+    fn report<'a>(&'a self, report: &'a ParentReport) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !self.interactive
+                && let Some(message) = omissions(report)
+            {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = writeln!(io::stderr().lock(), "{message}");
+                })
+                .await;
+            }
+        })
+    }
+}
+
+pub(crate) async fn terminal(harness: &mut Harness, args: &str) -> Result<String> {
+    let action = match args.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [] => ParentCommand::Inspect,
+        ["stop"] => ParentCommand::Stop(true),
+        ["allow"] => ParentCommand::Stop(false),
+        ["approve", number] => {
+            ParentCommand::Approve(number.parse().context("Choose a number from /parents.")?)
+        }
+        _ => bail!("usage: /parents [stop|allow|approve N]"),
     };
-    report(project, Some(data), choice).await
+    let allow = matches!(action, ParentCommand::Stop(false));
+    let confirmed = match action {
+        ParentCommand::Approve(number) => Some(number),
+        _ => None,
+    };
+    let project = harness.workspace_project().clone();
+    let report = harness.parent_command(action).await?;
+    let selection = render(&project, report, allow);
+    Ok(match confirmed {
+        Some(number) => format!("Confirmed parent {number}.\n{selection}"),
+        None => selection,
+    })
 }
 
-async fn report(
-    project: Project,
-    data: Option<Arc<Directory>>,
-    choice: Option<ParentChoice>,
-) -> Result<String> {
+fn state_text(state: ParentState) -> String {
+    match state {
+        ParentState::Eligible => "readable".into(),
+        ParentState::NeedsApproval => "readable · destination not confirmed".into(),
+        ParentState::UnknownPermission => "could not verify the private confirmation".into(),
+        ParentState::UnknownDestination => "could not verify the provider destination".into(),
+        ParentState::Unavailable(issue) => issue.to_string(),
+    }
+}
+
+fn render(project: &Project, report: &ParentReport, allow: bool) -> String {
     let mut lines = Vec::new();
     if let Some(notice) = project.notice() {
         lines.push(notice.to_owned());
     }
-    let current = display_directory(project.memory_path());
-    let list = if let Some(data) = data {
-        let tree = ParentDirectories::new(project, data);
-        if let Some(choice) = choice {
-            tree.set_stop(choice == ParentChoice::Stop).await?;
-        }
-        tree.discover().await?
-    } else {
-        Default::default()
-    };
-    if choice == Some(ParentChoice::Allow) {
-        lines.push(format!("Parent discovery allowed above {current}."));
+    if allow {
+        lines.push(format!(
+            "Parent discovery allowed above {}.",
+            display_directory(project.memory_path())
+        ));
     }
-    if list.entries.is_empty() {
+    if report.entries.is_empty() {
         lines.push("No parent stores selected.".into());
     }
-    for (index, parent) in list.entries.iter().enumerate() {
-        let state = match parent.inspect().await {
-            Ok(()) => "readable".to_owned(),
-            Err(issue) => format!("left out · {issue}"),
-        };
-        let name = display_directory(parent.directory());
-        lines.push(format!("{}. {name} · {state}", index + 1));
+    if let Some(label) = &report.destination {
+        lines.push(format!("Destination · {label}"));
     }
-    if let Some(stop) = list.stop {
+    for (index, (directory, state)) in report.entries.iter().enumerate() {
+        let number = index + 1;
+        let name = display_directory(directory);
+        let detail = state_text(*state);
+        let omitted = if *state == ParentState::Eligible {
+            ""
+        } else {
+            "left out · "
+        };
+        lines.push(format!("{number}. {name} · {omitted}{detail}"));
+        if *state == ParentState::NeedsApproval {
+            lines.push(format!("   Allow this parent's notes, summaries and declared stores for this destination with /parents approve {number}."));
+        }
+    }
+    if let Some(stop) = &report.stop {
         let reason = if stop.unreadable {
             " · could not read the private choice"
         } else {
@@ -89,5 +186,49 @@ async fn report(
             display_directory(&stop.directory)
         ));
     }
-    Ok(lines.join("\n"))
+    lines.join("\n")
+}
+
+pub(crate) fn omissions(report: &ParentReport) -> Option<String> {
+    let mut issues = Vec::new();
+    if report.discovery_failed {
+        issues.push("Could not check parent memory.".into());
+    }
+    if let Some(stop) = &report.stop
+        && stop.unreadable
+    {
+        issues.push(format!(
+            "Could not read the private choice at {}. Higher parents left out.",
+            display_directory(&stop.directory)
+        ));
+    }
+    for (directory, state) in &report.entries {
+        if *state != ParentState::Eligible {
+            issues.push(format!(
+                "Parent {} left out · {}.",
+                display_directory(directory),
+                state_text(*state)
+            ));
+        }
+    }
+    (!issues.is_empty()).then(|| format!("{} Inspect /parents in a terminal.", issues.join(" ")))
+}
+
+pub(crate) fn indicator(report: &ParentReport) -> String {
+    let active = report
+        .entries
+        .iter()
+        .filter(|(_, state)| *state == ParentState::Eligible)
+        .count();
+    let omitted = report.entries.len() - active;
+    if report.discovery_failed {
+        " · parents unavailable · /parents".into()
+    } else if omitted > 0 {
+        format!(" · {active} parents in use · {omitted} left out · /parents")
+    } else if active > 0 {
+        let noun = if active == 1 { "parent" } else { "parents" };
+        format!(" · {active} {noun} in use · /parents")
+    } else {
+        String::new()
+    }
 }

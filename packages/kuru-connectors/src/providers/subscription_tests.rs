@@ -1357,8 +1357,15 @@ async fn interactive_subscription_requires_current_login_before_inference() {
         message("new session"),
     ])
     .await;
-    let (_initial, manager, _directory) = subscription(&peer).await;
+    let (initial, manager, _directory) = subscription(&peer).await;
     let session = SubscriptionSession::default();
+    let first = initial.destination().unwrap();
+    assert!(session.destination().is_none());
+    assert!(first.label().contains("account-one"));
+    assert_eq!(
+        first.approval_key("project"),
+        Some(ContextDestination::account_key("project", "account-one"))
+    );
     let login = SubscriptionLogin::capture(&manager).await.unwrap().unwrap();
     assert_eq!(login.account_id(), "account-one");
     assert_eq!(login.models().await.unwrap()[0].id, "model-future");
@@ -1377,8 +1384,25 @@ async fn interactive_subscription_requires_current_login_before_inference() {
         .unwrap();
     session.check_local_identity().await.unwrap();
     session.estimate_context(&request()).await.unwrap();
+    let current = session.destination().unwrap();
+    assert!(first != current);
+    assert_ne!(
+        first.approval_key("project"),
+        current.approval_key("project")
+    );
+    assert!(
+        collect_completion_for(&session, request(), None, Some(&first))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("destination changed")
+    );
+    assert_eq!(peer.requests.lock().await.len(), 1);
     assert_eq!(
-        session.complete(request()).await.unwrap().text_projection(),
+        collect_completion_for(&session, request(), None, Some(&current))
+            .await
+            .unwrap()
+            .text_projection(),
         "new session"
     );
     let requests = peer.requests.lock().await;
@@ -1410,6 +1434,13 @@ async fn replacement_login_rejects_old_provider_before_sending_pending_context()
             .unwrap();
         let replacement = native_catalog_provider(&manager).await.unwrap();
         assert_ne!(provider.login_binding(), replacement.login_binding());
+        let considered = provider.destination().unwrap();
+        let changed = replacement.destination().unwrap();
+        assert!(considered != changed);
+        assert_eq!(
+            considered.approval_key("project") == changed.approval_key("project"),
+            account == "account-one"
+        );
         let changed = provider.check_local_identity().await.unwrap_err();
         assert!(
             changed.to_string().contains("session changed"),
@@ -1789,9 +1820,10 @@ async fn subscription_sse_delta_reaches_observer_before_delayed_terminal() {
         .await
         .unwrap();
     let binding = provider.login_binding().unwrap();
+    let route = provider.destination().unwrap();
     let (sender, mut observed) = mpsc::channel(8);
     let mut sink = EventSink(sender);
-    let mut stream = Box::pin(provider.stream(request(), &mut sink));
+    let mut stream = Box::pin(provider.stream_to(&route, request(), &mut sink));
     let first = tokio::time::timeout(COMPLETION_TIMEOUT, async {
         tokio::select! {
             event = observed.recv() => event,
@@ -2132,4 +2164,92 @@ async fn explicit_retry_after_can_outlast_stream_idle_and_is_observable_before_s
         server
     );
     assert_eq!(completion.unwrap().text_projection(), "OK");
+}
+
+#[tokio::test]
+async fn a_recipient_change_during_a_tool_call_blocks_sizing_and_the_follow_up() {
+    struct Switch<'a> {
+        manager: &'a AuthManager,
+        provider: &'a SubscriptionSession,
+        switched: bool,
+    }
+
+    impl ProviderSink for Switch<'_> {
+        fn emit<'a>(
+            &'a mut self,
+            event: ProviderEvent,
+        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+            Box::pin(async move {
+                if !self.switched && matches!(event, ProviderEvent::Usage(_)) {
+                    self.manager
+                        .seed_test_session("new-access", "new-refresh", "account-two")
+                        .await?;
+                    let login = SubscriptionLogin::capture(self.manager).await?;
+                    // The active response is still bound to the first account.
+                    assert!(self.provider.bind(login).await.is_err());
+                    self.switched = true;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    let peer = Peer::new(vec![
+        stream(vec![
+            done(
+                0,
+                json!({"type":"function_call","call_id":"c1","name":"file_read","arguments":"{}"}),
+            ),
+            completed(),
+        ]),
+        message("new login"),
+    ])
+    .await;
+    let (_, manager, _directory) = subscription(&peer).await;
+    let provider = SubscriptionSession::default();
+    provider
+        .bind(SubscriptionLogin::capture(&manager).await.unwrap())
+        .await
+        .unwrap();
+    let first = provider.destination().unwrap();
+    let mut input = request();
+    input.instructions.push_str(" ALLOWED_PARENT_NOTE");
+    measure_provider_context_for(&provider, &input, Some(&first))
+        .await
+        .unwrap();
+    assert!(peer.requests.lock().await.is_empty());
+    let mut switch = Switch {
+        manager: &manager,
+        provider: &provider,
+        switched: false,
+    };
+    let answer = collect_completion_for(&provider, input.clone(), Some(&mut switch), Some(&first))
+        .await
+        .unwrap();
+    assert_eq!(answer.calls()[0].id, "c1");
+    assert!(switch.switched);
+    provider
+        .bind(SubscriptionLogin::capture(&manager).await.unwrap())
+        .await
+        .unwrap();
+    input
+        .messages
+        .push(Message::tool_result("c1", json!("PRIVATE_RESULT"), false));
+    let sizing = measure_provider_context_for(&provider, &input, Some(&first))
+        .await
+        .unwrap_err();
+    assert!(sizing.to_string().contains("destination changed"));
+    let dispatch = collect_completion_for(&provider, input, None, Some(&first))
+        .await
+        .unwrap_err();
+    assert!(dispatch.to_string().contains("destination changed"));
+    assert_eq!(peer.requests.lock().await.len(), 1);
+    provider.complete(request()).await.unwrap();
+    let requests = peer.requests.lock().await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].headers["chatgpt-account-id"], "account-one");
+    assert!(requests[0].body.to_string().contains("ALLOWED_PARENT_NOTE"));
+    assert_eq!(requests[1].headers["chatgpt-account-id"], "account-two");
+    let body = requests[1].body.to_string();
+    assert!(!body.contains("ALLOWED_PARENT_NOTE") && !body.contains("PRIVATE_RESULT"));
 }

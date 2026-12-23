@@ -2,8 +2,8 @@
 //! Active requests hold the same concrete provider through their last event.
 
 use super::{
-    AuthManager, Authentication, CompletionRequest, ContextEstimate, ModelInfo, Provider,
-    ProviderSink, ResponsesProvider,
+    AuthManager, Authentication, CompletionRequest, ContextDestination, ContextEstimate, ModelInfo,
+    Provider, ProviderSink, ResponsesProvider,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -67,6 +67,22 @@ impl SubscriptionSession {
 
 #[async_trait]
 impl Provider for SubscriptionSession {
+    fn destination(&self) -> Option<ContextDestination> {
+        self.0.try_read().ok()?.as_ref()?.destination()
+    }
+
+    async fn stream_to(
+        &self,
+        expected: &ContextDestination,
+        request: CompletionRequest,
+        sink: &mut dyn ProviderSink,
+    ) -> Result<()> {
+        self.active()
+            .await?
+            .stream_to(expected, request, sink)
+            .await
+    }
+
     fn login_binding(&self) -> Option<[u8; 32]> {
         self.0.try_read().ok()?.as_ref()?.login_binding()
     }
@@ -81,6 +97,17 @@ impl Provider for SubscriptionSession {
 
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {
         self.active().await?.estimate_context(request).await
+    }
+
+    async fn estimate_context_for(
+        &self,
+        expected: &ContextDestination,
+        request: &CompletionRequest,
+    ) -> Result<ContextEstimate> {
+        self.active()
+            .await?
+            .estimate_context_for(expected, request)
+            .await
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {

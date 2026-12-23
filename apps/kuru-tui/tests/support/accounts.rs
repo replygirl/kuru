@@ -964,3 +964,169 @@ async fn remote_logout_outcomes_leave_the_configured_api_key_working() -> Result
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parent_approval_names_the_store_rechecks_the_list_and_follows_the_account() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_core::{Mode, ModeProfile};
+        use kuru_memory::{MemoryStore, test_support::warmed_open_options};
+
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let mut sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let parent = sandbox.project.canonicalize()?;
+        let middle = parent.join("middle");
+        let child = middle.join("child");
+        let sibling = parent.join("sibling");
+        std::fs::create_dir_all(&child)?;
+        std::fs::create_dir(&sibling)?;
+        let scope = kuru_runtime::project_scope(&parent)?;
+        let options = warmed_open_options(sandbox.data.clone(), scope.clone()).await?;
+        let profile = ModeProfile::builtin(Mode::Freudian);
+        let result = async {
+            let store = MemoryStore::open(options.clone()).await?;
+            for part in profile.roles.seeds() {
+                let target = profile.locations(&scope, &part.id)?;
+                store
+                    .append(
+                        &target.notes,
+                        "note",
+                        &format!("VISIBLE_PARENT_NOTE_{}", part.id),
+                    )
+                    .await?;
+                store
+                    .append(&target.history, "assistant", "NEVER_SEND_RAW_HISTORY")
+                    .await?;
+            }
+            let revision = store.status().await?.revision;
+            store.close().await?;
+
+            sandbox.project = child.clone();
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["login", "--device"])?
+                    .status
+                    .success()
+            );
+            let child_run = |sandbox: &Sandbox| -> Result<String> {
+                let run = issuer.cli(sandbox, &["run", "fresh", "--json"])?;
+                let stderr = String::from_utf8(run.stderr)?;
+                ensure!(run.status.success(), "run failed: {stderr}");
+                let output: Value = serde_json::from_slice(&run.stdout)?;
+                ensure!(output["session"].is_string());
+                Ok(stderr)
+            };
+            let pending = child_run(&sandbox)?;
+            ensure!(
+                pending.contains(&format!("{parent:?}"))
+                    && pending.contains("destination not confirmed"),
+                "{pending}"
+            );
+            ensure!(!pending.contains("VISIBLE_PARENT_NOTE") && !pending.contains(FIRST));
+            let refused = issuer.provider.calls();
+            ensure!(refused > 0);
+            ensure!(
+                issuer
+                    .provider
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(_, body)| !body.contains("VISIBLE_PARENT_NOTE"))
+            );
+
+            let mut terminal =
+                issuer.terminal(&sandbox, "parent-access", "codex", &[], &["↵ send"])?;
+            terminal.send(b"/parents approve 1\r")?;
+            frame(
+                &mut terminal,
+                &["Inspect /parents before approving", "↵ send"],
+                "",
+            )?;
+            terminal.send(b"/parents\r")?;
+            frame(
+                &mut terminal,
+                &[
+                    FIRST,
+                    "destination not confirmed",
+                    "/parents approve 1",
+                    "↵ send",
+                ],
+                "",
+            )?;
+            sandbox.project = middle.clone();
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["memory", "parents", "stop"])?
+                    .status
+                    .success()
+            );
+            terminal.send(b"/parents approve 1\r")?;
+            frame(
+                &mut terminal,
+                &["selection or destination changed", "↵ send"],
+                "",
+            )?;
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["memory", "parents", "allow"])?
+                    .status
+                    .success()
+            );
+            ensure!(!MemoryStore::exists(
+                &sandbox.data,
+                &kuru_runtime::project_scope(&middle)?
+            )?);
+            sandbox.project = child;
+            terminal.send(b"/clear\r")?;
+            frame(&mut terminal, &["View cleared", "↵ send"], "")?;
+            terminal.send(b"/parents\r")?;
+            frame(
+                &mut terminal,
+                &[
+                    FIRST,
+                    "destination not confirmed",
+                    "/parents approve 1",
+                    "↵ send",
+                ],
+                "",
+            )?;
+            terminal.send(b"/parents approve 1\r")?;
+            frame(&mut terminal, &["Confirmed parent 1", "↵ send"], "")?;
+            terminal.send(b"/status\r")?;
+            frame(&mut terminal, &["1 parent in use", "↵ send"], "")?;
+            ensure!(issuer.provider.calls() == refused);
+            terminal.send(b"after approval\r")?;
+            frame(&mut terminal, &["REPLY_ALPHA", "↵ send"], "")?;
+            close(terminal)?;
+
+            let sent = issuer.provider.calls();
+            ensure!(sent > refused);
+            sandbox.project = sibling;
+            ensure!(!child_run(&sandbox)?.contains("left out"));
+            {
+                let requests = issuer.provider.requests.lock().unwrap();
+                for records in [&requests[refused..sent], &requests[sent..]] {
+                    ensure!(records.iter().any(|(account, body)| account == FIRST
+                        && body.contains("VISIBLE_PARENT_NOTE")
+                        && body.contains("Parent ")));
+                }
+                ensure!(
+                    requests
+                        .iter()
+                        .all(|(_, body)| !body.contains("NEVER_SEND_RAW_HISTORY"))
+                );
+            }
+            let store = MemoryStore::open(options).await?;
+            ensure!(store.status().await?.revision == revision);
+            store.close().await?;
+            Ok(())
+        }
+        .await;
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}

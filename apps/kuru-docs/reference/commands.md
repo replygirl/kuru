@@ -190,8 +190,8 @@ Queue controls pause during an instruction or permission review.
 
 - `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
-- While busy, Kuru refuses session commands and pickers, including `/login`,
-  `/logout`, `/parents`, `/dreams` and `/undo-dream`. The draft stays editable.
+- While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents` and
+  pickers including `/relationships`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
 - Other commands and custom prompts wait alongside messages. A queued
   `/model`, `/mode` or `/effort` with a value affects only the entries after it.
@@ -251,47 +251,47 @@ the session and select the saved text.
 
 ## Slash commands
 
-| Command                                      | Action                                                                                                           |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `/help`                                      | Show terminal help                                                                                               |
-| `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)              |
-| `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                         |
-| `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                       |
-| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                                                |
-| `/new`                                       | Start another session using current shared project memory                                                        |
-| `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
-| `/resume SESSION_ID`                         | Resume one exact active session                                                                                  |
-| `/export PATH`                               | Export this public session as Markdown                                                                           |
-| `/theme [NAME]`                              | Preview colors or apply a named palette for this run                                                             |
-| `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard                               |
-| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
-| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
-| `/compact [ID]`                              | Compact retained context for one or all active identities                                                        |
-| `/parts` or Ctrl+P                           | Inspect roles, activity and last modeled states, including archived parts                                        |
-| `/relationships [ID]`                        | Inspect a relationship's members, activity, retained history and notes                                           |
-| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                              |
-| `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                 |
-| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                |
-| `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                       |
-| `/focus auto`                                | Return to contextual speaker selection                                                                           |
-| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                 |
-| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                              |
-| `/notes NAME_OR_ID` or Ctrl+N                | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm                                |
-| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                           |
-| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                         |
-| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                 |
-| `/retry`                                     | Safely retry the last durably retained local submission                                                          |
-| `/cost`                                      | Show this session's reported usage and estimated API cost                                                        |
-| `/permissions`                               | Inspect session and saved tool grants                                                                            |
-| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                         |
-| `/memory-status`                             | Inspect the project's memory store and current revision                                                          |
-| `/parents [stop\|allow]`                     | Inspect parent stores or set this directory's [private limit](../concepts/memory#parent-directories)             |
-| `/memory-history`                            | List committed memory revisions                                                                                  |
-| `/dream`                                     | Run consolidation and report the published counts                                                                |
-| `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                            |
-| `/undo-dream`                                | Review and confirm undo of the latest eligible membership or stage change                                        |
-| `/quit`                                      | End the session                                                                                                  |
-| `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                   |
+| Command                                      | Action                                                                                                              |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `/help`                                      | Show terminal help                                                                                                  |
+| `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)                 |
+| `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                            |
+| `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                          |
+| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                                                   |
+| `/new`                                       | Start another session using current shared project memory                                                           |
+| `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork    |
+| `/resume SESSION_ID`                         | Resume one exact active session                                                                                     |
+| `/export PATH`                               | Export this public session as Markdown                                                                              |
+| `/theme [NAME]`                              | Preview colors or apply a named palette for this run                                                                |
+| `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard                                  |
+| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                             |
+| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                            |
+| `/compact [ID]`                              | Compact retained context for one or all active identities                                                           |
+| `/parts` or Ctrl+P                           | Inspect roles, activity and last modeled states, including archived parts                                           |
+| `/relationships [ID]`                        | Inspect a relationship's members, activity, retained history and notes                                              |
+| `/notes NAME_OR_ID` or Ctrl+N                | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm                                   |
+| `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
+| `/dream`                                     | Run consolidation and report the published counts                                                                   |
+| `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                               |
+| `/undo-dream`                                | Review and confirm undo of the latest eligible membership or stage change                                           |
+| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                                 |
+| `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                    |
+| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                   |
+| `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                          |
+| `/focus auto`                                | Return to contextual speaker selection                                                                              |
+| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                    |
+| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                                 |
+| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                              |
+| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                            |
+| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                    |
+| `/retry`                                     | Safely retry the last durably retained local submission                                                             |
+| `/cost`                                      | Show this session's reported usage and estimated API cost                                                           |
+| `/permissions`                               | Inspect session and saved tool grants                                                                               |
+| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
+| `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
+| `/memory-history`                            | List committed memory revisions                                                                                     |
+| `/quit`                                      | End the session                                                                                                     |
+| `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                      |
 
 Use <kbd>F1</kbd> or `/theme` to preview the highlighted colors. Type to filter,
 press <kbd>Enter</kbd> to apply or <kbd>Escape</kbd> to restore your colors.

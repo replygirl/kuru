@@ -1820,6 +1820,7 @@ pub enum InspectionFailure {
     NewerSchema,
     Damaged,
     Changed,
+    RevisionChanged,
     Unavailable,
 }
 
@@ -1844,6 +1845,7 @@ impl std::fmt::Display for InspectionFailure {
             Self::NewerSchema => f.write_str("memory requires a newer Kuru"),
             Self::Damaged => f.write_str("memory metadata is damaged or unreadable"),
             Self::Changed => f.write_str("project or store identity changed"),
+            Self::RevisionChanged => f.write_str("memory changed while reading"),
             Self::Unavailable => f.write_str("could not read the existing store safely"),
         }
     }

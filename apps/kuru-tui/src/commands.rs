@@ -254,8 +254,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Parents,
         name: "/parents",
-        usage: "/parents [stop|allow]",
-        summary: "Inspect parent stores or limit discovery above this directory",
+        usage: "/parents [stop|allow|approve N]",
+        summary: "Inspect parent stores, limit discovery or approve a destination",
     },
     CommandSpec {
         id: CommandId::Parts,

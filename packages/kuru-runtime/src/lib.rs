@@ -7,6 +7,7 @@ mod dream;
 mod engine;
 mod event;
 mod metrics;
+mod parents;
 mod progress;
 pub mod server;
 mod tool_batches;
@@ -35,6 +36,7 @@ pub use event::{
     ToolObservation, ToolOutcome, TurnLimitReason, WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
+pub use parents::{ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,

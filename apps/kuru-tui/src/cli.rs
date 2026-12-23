@@ -625,6 +625,7 @@ pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
 /// Retention controls referenced by the first-run memory disclosure.
 const MEMORY_CONTROLS: &str = "\
 Memory and chat do not expire automatically.
+Export, backup, forget and purge cover this project only. Parent stores are excluded.
   kuru memory history --limit 5                    List the five latest revisions
 
   kuru memory notes ID                             Read one peer or relationship's notes
@@ -1608,6 +1609,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     );
     if purge {
         report_project(&project).await?;
+        writeln!(io::stderr().lock(), "Parent stores are excluded.")?;
         if project.is_linked() {
             writeln!(
                 io::stderr().lock(),
@@ -1829,6 +1831,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
             Some(Command::Memory { command, .. }) => {
                 report_project(&project).await?;
+                if matches!(command, MemoryCommand::Backup { .. } | MemoryCommand::Forget { .. } | MemoryCommand::Export { .. }) {
+                    writeln!(io::stderr().lock(), "Parent stores are excluded.")?;
+                }
                 if matches!(command, MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. }) {
                     unreachable!("independent memory command returned before ordinary memory open")
                 }
