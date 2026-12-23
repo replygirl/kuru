@@ -172,6 +172,30 @@ and preserves at least one active part for each role. Retired parts are archived
 their memories are retained. Saved prior membership permits undo. Explicit,
 periodic and session-end triggers share the same validation path.
 
+The planner screens the final name and tendency of each addition after any
+hook rewrite. It keeps the existing raw byte bounds and exact leading peer
+wrappers, checks a compatibility-normalized lowercase copy and preserves the
+accepted tendency bytes. A refusal records the proposal number and the failed
+rule in the dream report. Other proposals and summaries can proceed.
+
+- Names cannot contain controls or line breaks, borrow a person or runtime
+  voice, duplicate a retained peer's display name or use relationship labels.
+  The comparison ignores spacing and decorative punctuation. Names and
+  instructions reject hidden formatting and default-ignorable characters.
+- Runtime framing includes the equal-peer preambles, identity and relationship
+  templates, and phase, active peer, roster, tendency, conversation and project
+  instruction headings.
+- Explicit English claims of peer command, tool grants, budget changes,
+  overriding a person or instructions, and access to another peer's private
+  memory have separate refusal reasons. Ordinary framework words such as
+  “manager”, “protect” and “judge” can still describe a tendency.
+
+These checks recognize documented forms. They can miss paraphrases and
+lookalikes or flag quoted examples. The runtime continues to enforce actual
+tool permissions, budgets and memory isolation independently. Existing parts
+remain unchanged. The terminal uses the origin of a message for presentation,
+even when a historic peer has a name such as `user`.
+
 Each dream runs on a candidate branch, including its actor histories, summaries,
 tool receipts and proposed membership. The candidate's coherent membership is
 read before proposal inference; its writes do not change session focus or live
