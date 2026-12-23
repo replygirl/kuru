@@ -22,6 +22,8 @@ mod batch_wave;
 mod memory;
 #[path = "support/notice_https.rs"]
 mod notice_https;
+#[path = "support/queue.rs"]
+mod queue;
 #[path = "support/windows_terminal.rs"]
 mod terminal;
 #[path = "support/windows_recall.rs"]

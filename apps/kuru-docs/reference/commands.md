@@ -6,7 +6,11 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 
 | Key                                              | Action                                                                           |
 | ------------------------------------------------ | -------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd>                                 | Send the input or select the highlighted picker item                             |
+| <kbd>Enter</kbd>                                 | Send while idle, queue while busy or select the highlighted picker item          |
+| <kbd>F9</kbd> during work                        | Queue the draft                                                                  |
+| <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>       | Select the next / previous queued entry                                          |
+| <kbd>Alt</kbd>+<kbd>D</kbd>                      | Discard the selected entry                                                       |
+| <kbd>Alt</kbd>+<kbd>E</kbd>                      | Return the selected entry to the composer for editing                            |
 | <kbd>Alt</kbd>+<kbd>Enter</kbd>                  | Insert a newline                                                                 |
 | <kbd>Left</kbd> / <kbd>Right</kbd>               | Move one displayed character (grapheme)                                          |
 | <kbd>Up</kbd> / <kbd>Down</kbd>                  | Move vertically; at the first/last line, browse this session's submitted prompts |
@@ -33,12 +37,32 @@ Prompt history is bounded and held only in memory for the current run. It is
 separate from durable conversation history and is grouped by session. Pasted
 text larger than 512 bytes or containing at least three line breaks appears as
 a compact chip; expand it to inspect the text or remove the exact pasted span.
-The composer accepts at most 128 KiB of draft text. An oversized paste is
+The draft and queued text share 128 KiB, including the line breaks needed
+when messages return to the composer. An oversized paste is
 rejected in full, leaving the draft unchanged.
 
 Paste chips and whole-block rejection require bracketed-paste events, currently
 received on Unix. Windows receives console keystrokes and cannot identify an
 atomic paste block; review multiline input before sending it.
+
+## Work with waiting input
+
+During a turn, compaction or dream, the queue shows numbered previews.
+Taking back a message puts it ahead of existing text. A command needs an
+empty composer. Submit an edit again to place it last. Queue controls
+pause while an instruction or permission prompt awaits an answer.
+
+- `/help`, `/status`, `/config`, `/parts`, `/cost` and `/quit` run immediately.
+  The roster and usage reflect the last settled state.
+- Session commands and pickers are refused while busy. The draft stays editable.
+- Other commands and custom prompts wait alongside messages. A queued
+  `/model`, `/mode` or `/effort` with a value affects only the entries after it.
+
+After each result, including a limited answer, Kuru submits the next entry
+with its own permission and instruction checks. Cancellation, failure,
+switching sessions or opening a picker puts waiting messages back in order
+before the current draft and lists withdrawn commands separately. The queue
+is temporary. Quitting reports the unsent count and drops those entries.
 
 ## Read the conversation
 

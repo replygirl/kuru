@@ -308,6 +308,58 @@ pub(crate) struct CommandRequest<'a> {
     pub args: &'a str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BusyAction {
+    Now,
+    Queue,
+    Refuse(&'static str),
+}
+
+impl CommandRequest<'_> {
+    pub(crate) fn while_busy(self) -> BusyAction {
+        use CommandId::*;
+        match self.id {
+            Help | Config | Status | Parts | Cost | Quit if self.args.is_empty() => BusyAction::Now,
+            Help | Config | Status | Parts | Cost | Quit => {
+                BusyAction::Refuse("This command takes no arguments")
+            }
+            Permissions | Sessions | SessionBoundaries => {
+                BusyAction::Refuse("Wait for this operation to finish before opening a picker")
+            }
+            Model | Effort | Mode if self.args.is_empty() => BusyAction::Refuse(
+                "Supply a value to queue this change, or open the picker after this operation",
+            ),
+            New | Resume | SessionFork | SessionRemove | SessionRename | SessionRestore => {
+                BusyAction::Refuse("Wait for this operation to finish before changing sessions")
+            }
+            Clear
+            | Compact
+            | Dream
+            | Effort
+            | Export
+            | FileCheckpoints
+            | FileInspect
+            | FilePrune
+            | FileUndo
+            | Focus
+            | Mcp
+            | Memory
+            | MemoryCandidateAbandon
+            | MemoryCandidateStatus
+            | MemoryCandidates
+            | MemoryHistory
+            | MemoryStatus
+            | Mode
+            | Model
+            | Notes
+            | Relate
+            | Retry
+            | Tools
+            | UndoDream => BusyAction::Queue,
+        }
+    }
+}
+
 pub(crate) fn parse(text: &str) -> Option<CommandRequest<'_>> {
     let (name, args) = text.split_once(' ').unwrap_or((text, ""));
     let id = BUILT_INS.iter().find(|spec| spec.name == name)?.id;
@@ -330,7 +382,7 @@ pub(crate) fn names_matching(prefix: &str) -> Vec<&'static str> {
 
 pub(crate) fn help_text() -> String {
     let mut help = String::from(
-        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nTab completes a leading slash command.\n",
+        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nTab completes a leading slash command.\nWhile busy, Enter or F9 queues. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
     );
     for spec in BUILT_INS {
         help.push_str(spec.usage);
@@ -408,6 +460,16 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
+    pub(crate) fn while_busy(&self, text: &str) -> BusyAction {
+        if let Some(command) = parse(text) {
+            command.while_busy()
+        } else if text.starts_with('/') && self.custom(text).is_none() {
+            BusyAction::Refuse("Unknown command · use /help")
+        } else {
+            BusyAction::Queue
+        }
+    }
+
     pub(crate) fn from_catalog(catalog: &PromptCatalog) -> Self {
         let custom = catalog
             .commands()
