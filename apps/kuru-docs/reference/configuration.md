@@ -214,8 +214,10 @@ directory. Use the same `--data-dir` or `KURU_DATA_DIR` for login and chat. See 
 
 Use [`kuru doctor`](/guide/troubleshooting) for a bounded local view of
 configuration, workspace trust, separate authentication routes, project
-memory, and the embedded engine. It does not test provider connectivity or
-repair local state.
+memory, and the embedded engine. Add `--online` to list models with the
+selected route and check for updates. A repository-selected Responses
+endpoint or key variable needs applicable workspace approval first. A
+ChatGPT credential needing refresh stays unchanged. Neither mode repairs state.
 
 The former `codex_command` setting has been removed. Delete it from existing
 TOML, retain `provider = "codex"`, and run `kuru login` to establish Kuru's own
@@ -302,8 +304,10 @@ research_peer = "https://example.com/a2a"
 MCP servers have exactly one transport: `command` or `url`. Stdio entries may have `args` and `env`; HTTP entries may not. HTTP `header_env` maps validated header names to environment-variable names, never literal values, and excludes protocol-owned headers. Resolved values are limited to 16 KiB each and 64 KiB across one server. Servers default enabled. A disabled alias performs no header resolution, spawn, connection, cache read, or route construction. `allow_tools` and `deny_tools` use bounded `*`/`?` patterns against original server names; deny wins and a nonempty allow list is selective. At most 64 MCP servers and 64 external agent endpoints are accepted. Endpoint URLs reject embedded credentials and fragments.
 
 An enabled OAuth table requires an HTTPS HTTP transport. Choose one configured
-`client_id`, one HTTPS `client_metadata_url`, or an authorization server that
-advertises dynamic registration. `scopes` is a restrictive ceiling; resource
+`client_id`, one HTTPS `client_metadata_url` with a non-root document path, or an authorization server that
+advertises dynamic registration. See [metadata clients](./mcp#client-metadata) for document and issuer requirements.
+Kuru reserves `Last-Event-ID` for [resuming HTTP responses](./mcp#http-recovery).
+`scopes` is a restrictive ceiling. Resource
 challenges remain authoritative. OAuth cannot share an alias with
 `Authorization` or `Proxy-Authorization` in `header_env`. Other validated
 headers remain resource-only. Credentials are stored in Kuru's native secret
@@ -384,13 +388,13 @@ keeps `.kuru/config.local.toml` personal; a tracked local file is rejected.
 Managed constraints may lock `update.notice = false`; conflicting personal
 values are rejected under the normal managed-policy rules.
 
-Only interactive mode with terminal stderr checks for a newer stable host
-release. Kuru makes a bounded HTTPS GET to
+Automatic notices require interactive mode with terminal stderr.
+Kuru makes a bounded HTTPS GET to
 `https://github.com/replygirl/kuru/releases/latest/download/SHA256SUMS`, with the
 fixed `kuru-update-notice` user agent and no account, project, provider,
 authentication or telemetry data. HTTPS redirects and system proxy settings
 are honored; GitHub and the proxy can observe the connecting IP address.
-The request is bounded to five seconds and the manifest to 64 KiB.
+The request stops after five seconds without a read. The manifest is limited to 64 KiB.
 
 A private `<data-directory>/update/notice.json` stores only bounded version,
 time and fixed outcome facts. Both successful and failed checks are cached for
@@ -404,8 +408,12 @@ or Homebrew when they own the installation.
 
 Notices never install, download a candidate, invoke a provider or change memory.
 They are suppressed for headless `run`, pure inspection, fixed account commands,
-`update`, `serve` and internal modes, and when stderr is not a terminal. There is
-no update-check command.
+`update`, `serve` and internal modes, and when stderr is not a terminal.
+
+`kuru doctor --online` explicitly requests the same manifest regardless of
+the automatic notice preference and leaves the cache untouched. It also
+requests the selected provider's model catalog when credentials and
+applicable workspace approval are present. Plain `kuru doctor` stays offline.
 
 ## Terminal presentation
 

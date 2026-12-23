@@ -12,6 +12,7 @@ mod mcp;
 mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;
+mod native_cleanup;
 pub mod permissions;
 #[cfg(windows)]
 mod process;
@@ -64,11 +65,12 @@ pub use permissions::{
     PermissionOutcome, PermissionService, PersistentGrant,
 };
 pub use providers::{
-    COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, ContextPrefixEstimate,
-    DemoProvider, Provider, ProviderEvent, ProviderFailureKind, ProviderReasoningSummary,
-    ProviderRetryOutcome, ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
-    discover_subscription_models, largest_fitting_context_prefix, provider,
-    provider_for_private_state, subscription_canary, subscription_canary_with_auth,
+    COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
+    ContextPrefixEstimate, DemoProvider, Provider, ProviderEvent, ProviderFailureKind,
+    ProviderReasoningSummary, ProviderRetryOutcome, ProviderSink, ResponsesProvider,
+    TextDeltaSource, collect_completion, discover_subscription_models,
+    largest_fitting_context_prefix, observe_responses_catalog, observe_subscription_catalog,
+    provider, provider_for_private_state, subscription_canary, subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{

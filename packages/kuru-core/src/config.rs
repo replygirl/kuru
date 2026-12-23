@@ -1114,7 +1114,34 @@ struct InstructionClaimEntry<'a> {
     content: &'a str,
 }
 
+enum WorkspaceSources {
+    Discover(Option<Arc<DirectoryExclusion>>),
+    UserMemoryOnly,
+}
+
 impl ConfigSnapshot {
+    /// A cross-project maintenance command must not inherit any one
+    /// repository's configuration, instructions, skills or prompt commands.
+    /// The invoking directory still bounds the managed-policy path check.
+    pub fn user_memory(
+        user: Option<&Path>,
+        workspace: &Path,
+        managed: Option<&Path>,
+    ) -> Result<MemoryConfig> {
+        Ok(Self::parse_with_sources_inner(
+            user,
+            None,
+            workspace,
+            None,
+            None,
+            managed,
+            &[],
+            InvocationOverrides::default(),
+            WorkspaceSources::UserMemoryOnly,
+        )?
+        .memory)
+    }
+
     pub fn parse(
         user: Option<&Path>,
         workspace: &Path,
@@ -1169,7 +1196,7 @@ impl ConfigSnapshot {
             managed,
             built_in_commands,
             overrides,
-            None,
+            WorkspaceSources::Discover(None),
         )
     }
 
@@ -1198,7 +1225,7 @@ impl ConfigSnapshot {
             managed,
             built_in_commands,
             overrides,
-            Some(exclusion),
+            WorkspaceSources::Discover(Some(exclusion)),
         )
     }
 
@@ -1212,7 +1239,7 @@ impl ConfigSnapshot {
         managed: Option<&Path>,
         built_in_commands: &[&str],
         overrides: InvocationOverrides,
-        directory_exclusion: Option<Arc<DirectoryExclusion>>,
+        sources: WorkspaceSources,
     ) -> Result<Self> {
         let workspace = workspace
             .canonicalize()
@@ -1221,28 +1248,41 @@ impl ConfigSnapshot {
             return Err(config_error("read", &workspace));
         }
         let mut instruction_cache = BTreeMap::new();
+        let (capture, prompt_catalog, ancestors, directory_exclusion) = match sources {
+            WorkspaceSources::UserMemoryOnly => (
+                InstructionCapture::new(),
+                PromptCatalog::default(),
+                Vec::new(),
+                None,
+            ),
+            WorkspaceSources::Discover(exclusion) => (
+                capture_instruction_sources(
+                    &workspace,
+                    &[],
+                    &mut instruction_cache,
+                    exclusion.as_deref(),
+                )?,
+                PromptCatalog::discover(
+                    &workspace,
+                    user_prompt_root,
+                    built_in_commands,
+                    exclusion.as_deref(),
+                )?,
+                ancestor_directories(&workspace).map_err(|_| config_error("read", &workspace))?,
+                exclusion,
+            ),
+        };
         let InstructionCapture {
             sources: instruction_sources,
             rendered: instructions,
             notices: instruction_notices,
             ..
-        } = capture_instruction_sources(
-            &workspace,
-            &[],
-            &mut instruction_cache,
-            directory_exclusion.as_deref(),
-        )?;
+        } = capture;
         let base_instruction_paths = instruction_sources
             .iter()
             .map(|source| source.path.clone())
             .collect();
         let base_instruction_cache_paths = instruction_cache.keys().cloned().collect();
-        let prompt_catalog = PromptCatalog::discover(
-            &workspace,
-            user_prompt_root,
-            built_in_commands,
-            directory_exclusion.as_deref(),
-        )?;
         let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
         let mut merged =
             toml::Value::try_from(Config::default()).expect("default config serializes");
@@ -1291,9 +1331,7 @@ impl ConfigSnapshot {
         if let Some(path) = user {
             layers.push((path.to_path_buf(), true, false));
         }
-        for directory in
-            ancestor_directories(&workspace).map_err(|_| config_error("read", &workspace))?
-        {
+        for directory in ancestors {
             layers.push((directory.join(".kuru/config.toml"), false, true));
         }
         let discovered_local = match discovered_local {
@@ -2040,6 +2078,9 @@ impl ConfigSnapshot {
 }
 
 impl Config {
+    /// Provider spellings accepted in configuration and invocation overrides.
+    pub const PROVIDERS: [&'static str; 3] = ["codex", "responses", "demo"];
+
     /// Decide a checked invocation. The caller must have validated the physical
     /// workspace root, protected paths and file target before using this result.
     pub fn permission_decision(
@@ -2125,7 +2166,7 @@ impl Config {
             }
         }
         ensure!(
-            matches!(self.provider.as_str(), "codex" | "responses" | "demo"),
+            Self::PROVIDERS.contains(&self.provider.as_str()),
             "provider must be codex, responses, or demo"
         );
         nonempty("model", &self.model, 256)?;
@@ -2346,6 +2387,7 @@ fn validate_mcp_header_name(name: &str) -> Result<()> {
                 | "content-length"
                 | "content-type"
                 | "host"
+                | "last-event-id"
                 | "mcp-protocol-version"
                 | "mcp-session-id"
                 | "te"
@@ -2384,6 +2426,10 @@ fn validate_mcp_oauth(oauth: &McpOAuthConfig) -> Result<()> {
         ensure!(
             parsed.scheme() == "https",
             "MCP OAuth client metadata URL must use HTTPS"
+        );
+        ensure!(
+            metadata_url.len() <= 2048 && parsed.path() != "/",
+            "MCP OAuth client metadata URL requires a non-root document path and at most 2048 bytes"
         );
     }
     ensure!(
@@ -3952,6 +3998,30 @@ mod memory_tests {
         assert!(config.offline);
         assert!(!config.cache_dir.as_ref().unwrap().exists());
         assert!(!config.dolt_binary.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn user_memory_respects_managed_policy_without_workspace_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("project");
+        let user = directory.path().join("user.toml");
+        let managed = directory.path().join("managed.toml");
+        std::fs::create_dir_all(project.join(".kuru")).unwrap();
+        std::fs::write(project.join(".kuru/config.toml"), "[invalid").unwrap();
+        std::fs::write(project.join("AGENTS.md"), [0xff]).unwrap();
+        std::fs::write(&user, "[memory]\nstartup_timeout_secs = 17").unwrap();
+        std::fs::write(
+            &managed,
+            "[defaults.memory]\noffline = true\n[constraints.memory]\noffline = true",
+        )
+        .unwrap();
+        let settings = || ConfigSnapshot::user_memory(Some(&user), &project, Some(&managed));
+        let memory = settings().unwrap();
+        assert!(memory.offline);
+        assert_eq!(memory.startup_timeout_secs, 17);
+        assert!(Config::load_memory(Some(&user), &project, None).is_err());
+        std::fs::write(&user, "[memory]\noffline = false").unwrap();
+        assert!(settings().is_err());
     }
 
     #[test]

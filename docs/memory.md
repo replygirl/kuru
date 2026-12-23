@@ -10,6 +10,7 @@ accepted work has settled.
 ```sh
 kuru memory inventory
 kuru memory import [--source-scope SCOPE]
+kuru memory import --all-projects
 kuru memory status
 kuru memory history
 kuru memory candidates --limit 16
@@ -41,6 +42,33 @@ consistent snapshot, and returns a bounded receipt with source and target
 scopes, counts, snapshot digest, and resulting revision. SQLite may rebuild its
 SHM sidecar while taking a snapshot; SHM bytes are not promised to remain
 identical. Imported content and receipts remain private project data.
+
+Run `kuru memory inventory` to see which legacy projects are present. To
+import them together, close older clients and run
+`kuru memory import --all-projects`. Each project keeps its original identity.
+Kuru applies user memory settings and managed policy. It skips workspace
+configuration, `--config`, and `-c` overrides. Select another data directory
+with `--data-dir` if needed. Use `--source-scope` separately for a moved project.
+
+The command returns JSON. An absent source returns `null`. If the inventory
+exceeds its limits, the whole command stops before the first import.
+Otherwise, `scopes` contains one result per project and `unresolved_rows`
+counts rows that could not be attributed.
+
+| Status | Meaning |
+| --- | --- |
+| `imported` | The validated receipt gives the row counts, revision and snapshot digest. |
+| `already_active` | The existing project was left alone. |
+| `suppressed` | A previous purge prevents re-import. |
+| `unresolved` | Kuru could not verify the destination safely. |
+| `refused` | The listed reason prevented this import. Other projects can proceed. |
+| `unconfirmed` | The operation may have taken effect. Check inventory and the project before retrying. |
+| `not_attempted` | An interrupt stopped new imports. |
+
+Ctrl+C lets the current import settle and sets `interrupted`. The command
+exits nonzero on interruption, unresolved rows, a refusal or uncertain work.
+Preserve the SQLite file and WAL, review the report, then run the command
+again to pick up eligible projects. Active projects are skipped.
 
 Status identifies the current project store, branch and revision. History lists
 committed memory updates in Dolt graph order, newest first; timestamps do not
@@ -237,6 +265,12 @@ will try again on a later start." when the stage is receipted, otherwise the
 not-retried notice quoted below. A service started on behalf of a command has no
 terminal and reports none.
 
+The client and owner each report their own private protocol version. If Kuru
+reports an incompatible memory service after an upgrade, finish the other
+project sessions with the matching executable and let the previous owner
+exit, then reopen the project. This check takes place before a session claim.
+It requires no edits to project data, service records or locks.
+
 Writable runtime commands attach to the private project memory service with
 independent session driver claims. Attachments do not own the service process
 and an inspection handle cannot stop it. A client can leave without affecting
@@ -396,6 +430,12 @@ read cut. Updates between pages cannot mix revisions, and closing a cut releases
 only its own reader. Page bounds do not limit the number of retained identities;
 individual larger records remain subject to the existing service envelope.
 
+The session list, public export and settled-turn picker each use one
+committed revision throughout their reads. Other sessions may continue
+writing. A fork keeps the selected public prefix and uses the project's
+current memory. Private histories and topology stay with the project.
+Only completed reads count as progress during a long predecessor walk.
+
 Writable opens apply compatible Dolt schema upgrades in order before making a
 store available. Each step is built on an isolated internal branch and reaches
 `main` only through a checked fast-forward after its committed receipt and
@@ -403,6 +443,14 @@ schema are validated. Failed or interrupted attempts remain preserved for
 inspection; Kuru does not reset or delete them during startup. A read-only open
 reports an older supported schema without changing it, and an unknown future or
 inconsistent schema fails without modifying the store.
+
+If Kuru reports `newer_memory_schema`, keep the project directory and backup
+intact and open them with a newer Kuru. The message identifies the project
+schema or the independently versioned usage ledger, the version found and the
+highest supported version. Opening memory stops before upgrades or recovery.
+Restoring a newer backup leaves the target absent. A running memory service
+advertising a newer project version also refuses admission before any session
+request. Reinstalling an older executable cannot downgrade the data.
 
 Startup also stops when retained migration attempts are ambiguous or exceed its
 bounded inventory. It preserves those branches and reports the condition for
