@@ -1,6 +1,5 @@
-# First input is Git's expanded diff. The second is the package's Rust source
-# at the proposed tree, including integration tests. Walk references backwards
-# from edited declarations to tests. Resolve calls by name within the owner.
+# Walk from edited Rust declarations to tests, qualifying symbols by
+# package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
     name = ""; annotated = 0; changed_attr = 0
 }
@@ -22,18 +21,22 @@ function scan(line, edited,    id, token, rest) {
         id = line
         sub(/^.*fn +/, "", id)
         sub(/[^A-Za-z0-9_].*/, "", id)
-        name = id
-        if (!diff) declarations[name]++
+        name = owner SUBSEP id
+        if (!diff) {
+            declarations[name]++
+            if (line ~ /^ *pub +/) exported[name] = 1
+        }
         if (annotated) {
-            tests[id] = 1
-            if (changed_attr) mark(id)
+            tests[name] = 1
+            if (changed_attr) mark(name)
         }
         annotated = changed_attr = 0
-    } else if (!name && edited && line ~ /^ *(pub(\([^)]*\))? +)?(enum|struct|type|trait|const|static) +[A-Za-z_]/) {
+    } else if (!name && line ~ /^ *(pub(\([^)]*\))? +)?(enum|struct|type|trait|const|static) +[A-Za-z_]/) {
         id = line
         sub(/^ *(pub(\([^)]*\))? +)?[a-z]+ +/, "", id)
         sub(/[^A-Za-z0-9_].*/, "", id)
-        mark(id)
+        if (line ~ /^ *pub +/) exported[owner, id] = 1
+        if (edited) mark(owner SUBSEP id)
     }
     if (name && edited) mark(name)
     if (name && !diff) {
@@ -44,16 +47,33 @@ function scan(line, edited,    id, token, rest) {
             token = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
-            if (token != "" && token != name && !seen[token, name]++)
+            token = owner SUBSEP token
+            if (token != name && !seen[token, name]++)
                 callers[token] = callers[token] " " name
         }
     }
     if (name && ((line ~ /^ *}/ && match(line, /}/) - 1 == indent) ||
                  (line ~ /fn .*{.*} *$/))) reset_scope()
 }
-BEGIN { diff = 1 }
-FILENAME != ARGV[1] {
-    if (diff) { diff = 0; reset_scope() }
+FNR == 1 {
+    reset_scope()
+    removed = 0
+    n = split(FILENAME, path, "/")
+    owner = workspace ? path[n-2] "/" path[n-1] : "local"
+    diff = path[n] == "diff"
+    manifest = path[n] == "manifest"
+}
+manifest {
+    # Kuru's internal package names match their directories. Dependencies
+    # are inherited as name.workspace or name = { workspace = true, ... }.
+    if ($0 ~ /^[a-z0-9-]+([.]workspace)? *=/) {
+        dependency = $1
+        sub(/[.=].*/, "", dependency)
+        users["packages/" dependency] = users["packages/" dependency] " " owner
+    }
+    next
+}
+!diff {
     scan($0, 0)
     next
 }
@@ -65,7 +85,7 @@ FILENAME != ARGV[1] {
         old = $0
         sub(/^.*fn +/, "", old)
         sub(/[^A-Za-z0-9_].*/, "", old)
-        previous[old] = 1
+        previous[owner, old] = 1
         removed = 0
     }
     if (name) mark(name)
@@ -73,12 +93,24 @@ FILENAME != ARGV[1] {
 }
 /^[+ ]/ { scan(substr($0, 2), substr($0, 1, 1) == "+") }
 END {
-    for (old in previous) if (!(old in tests)) exit
+    if (!workspace) for (old in previous) if (!(old in tests)) exit
     for (head = 1; head <= tail; ++head) {
         symbol = queue[head]
-        if (symbol in tests) { print symbol; continue }
+        split(symbol, pair, SUBSEP)
+        if (symbol in tests) {
+            if (workspace) print pair[1], pair[2]
+            else print pair[2]
+            continue
+        }
         if (declarations[symbol] > 1) continue
         count = split(callers[symbol], refs, " ")
         for (j = 1; j <= count; ++j) mark(refs[j])
+        if (workspace && exported[symbol]) {
+            count = split(users[pair[1]], crates, " ")
+            for (j = 1; j <= count; ++j) {
+                imported = crates[j] SUBSEP pair[2]
+                if (imported in callers) mark(imported)
+            }
+        }
     }
 }
