@@ -148,6 +148,7 @@ impl TemplateCreation {
         if let Err(error) = hold_before_effects(self.engine.timeout).await {
             tracing::error!("memory creation hold failed: {error:#}");
         }
+        // blocking-review: The creation owner retains the startup lock through staging and cleanup.
         let stage = files::ensure_private_directory(&self.stage)?;
         let created = Box::pin(creation_template::create_in(
             &self.root,
@@ -284,6 +285,7 @@ impl TemplateCreation {
     async fn set_aside(&self, stage: Directory) -> Result<()> {
         // A stage that cannot be listed may hold a copy: preserve it rather
         // than fail the fallback. Only preservation itself can fail the open.
+        // blocking-review: Check the first entry under startup exclusion to choose preservation or removal.
         let empty = match fs::read_dir(stage.path()) {
             Ok(mut entries) => entries.next().is_none(),
             Err(error) => {
@@ -299,6 +301,7 @@ impl TemplateCreation {
             drop(stage);
             return self.preserve().await;
         }
+        // blocking-review: Consume the retained empty stage before releasing startup exclusion.
         if let Err(error) = stage.remove_tree() {
             // An empty stage left behind is preserved by the next open's
             // recovery; this open creates its store in another one.

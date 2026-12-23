@@ -128,6 +128,7 @@ impl PrivateServiceListener {
     }
 
     pub async fn accept(&self) -> io::Result<UnixStream> {
+        // blocking-review: Check the socket parent before accepting a descriptor under the spawn lock.
         self.directory.revalidate()?;
         // Guard each synchronous poll, including accept's descriptor creation,
         // while retaining the existing future's independent readiness waiter.
@@ -137,6 +138,7 @@ impl PrivateServiceListener {
             accepting.as_mut().poll(cx)
         })
         .await?;
+        // blocking-review: Recheck the socket parent after accept before exposing the stream.
         self.directory.revalidate()?;
         Ok(stream)
     }
@@ -162,7 +164,9 @@ impl Drop for PrivateServiceListener {
 /// authentication remains the caller's responsibility.
 pub async fn connect(directory: &Directory, name: &OsStr) -> io::Result<UnixStream> {
     validate_component(name)?;
+    // blocking-review: Reject a moved parent before opening its private pinned handle.
     directory.revalidate()?;
+    // blocking-review: Pin the owner-private parent through the socket connection.
     let private = Directory::open(directory.path(), Privacy::OwnerOnly, NameRetention::Pinned)?;
     if private.identity() != directory.identity() {
         return Err(io::Error::new(
@@ -171,6 +175,7 @@ pub async fn connect(directory: &Directory, name: &OsStr) -> io::Result<UnixStre
         ));
     }
     let path = private.path().join(name);
+    // blocking-review: Check endpoint type and ownership immediately before native socket creation.
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.file_type().is_socket()
         || metadata.mode() & 0o077 != 0
@@ -186,6 +191,7 @@ pub async fn connect(directory: &Directory, name: &OsStr) -> io::Result<UnixStre
         UnixSocket::new_stream()?
     };
     let stream = socket.connect(&path).await?;
+    // blocking-review: Reject a parent swap during connect before exposing the stream.
     private.revalidate()?;
     Ok(stream)
 }

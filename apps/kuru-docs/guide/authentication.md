@@ -38,6 +38,11 @@ For device authorization:
 kuru login --device
 ```
 
+Kuru waits up to ten minutes for a valid browser callback. Device codes follow
+the issuer's expiry, with a ten-minute fallback. If you authorize in time,
+the token exchange can finish while it continues to receive data. Press
+Ctrl+C to cancel a pending login.
+
 After either sign-in flow succeeds, Kuru lists the available subscription model
 IDs. If that listing fails, sign-in remains successful; retry with
 `kuru --provider codex models`. Listing models sends no inference request.

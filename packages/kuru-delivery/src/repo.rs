@@ -9,6 +9,8 @@ use std::{
 use anyhow::{Context, Result};
 use toml::Value;
 
+#[path = "repo/blocking.rs"]
+mod blocking;
 #[path = "repo/lints.rs"]
 mod lints;
 #[path = "repo/workflows.rs"]

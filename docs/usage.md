@@ -13,22 +13,28 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 
 | Control | Action |
 | --- | --- |
-| Enter | Send the input |
+| Enter (↵) | Accept a command selection, send while idle or queue while busy |
+| F9 during work | Queue the draft for a later turn |
+| `@` at the start of a word | Find a project file or directory |
+| F10 in file suggestions | Include or hide ignored entries |
+| Alt+J / Alt+K | Select the next / previous waiting entry |
+| Alt+D / Alt+E | Discard the selected entry / return it for editing |
 | Alt+Enter | Insert a newline |
 | F2 / F3 / F4 | Select model / effort / framework |
 | F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
 | 1 / 2 / 3 / 4 (or Alt+1–4) | Answer a tool prompt: once / session / always / deny |
 | Type / paste in a picker | Filter the available choices |
-| Escape | Close a picker or cancel active work |
+| Escape | Close suggestions or a picker, then cancel active work |
 | Ctrl+C | Cancel active work; quit while idle |
 | Page Up / Page Down | Scroll the transcript |
-| Tab / Shift+Tab | Cycle matching slash-command names before their arguments |
+| Up / Down in suggestions | Move the highlight without editing |
+| Tab / Shift+Tab | Fill or cycle commands and local argument values |
 | `/help` | Show commands |
 | `/clear` | Clear this terminal's visible conversation while retaining stored history and session identity |
 | `/new` | Start a new public session using the current project memory |
 | `/resume`, `/sessions` | Open the session picker. ↵ resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
 | `/resume SESSION_ID` | Resume one exact active session |
-| `/export [PATH]` | Export the current public session as Markdown |
+| `/export PATH` | Export the current public session as Markdown |
 | `/status` | Show local session, project, memory directory, selections, turns, and known usage without a provider call |
 | `/tools` | Inspect filtered tools and disabled/live/stale/degraded MCP aliases without a provider call |
 | `/mcp login [--device\|--no-browser] ALIAS` | Sign in to one OAuth-enabled MCP alias |
@@ -82,9 +88,36 @@ refuses the retry and explains that entering a new prompt starts new work. Kuru
 never retries automatically and does not provide an arbitrary turn-history
 browser.
 
-Tab completion changes only the command name before the first argument; editing
-the draft starts a new completion cycle. `/clear` drops rendered conversation rows
-from this terminal, not durable turns, usage, or the current session. A resumed
+During a turn, compaction or dream, watch the numbered queue above the model
+controls. Taking back a message puts it before your draft. Take back a command
+only into an empty draft. Submitting the edit adds it at the end. The queue
+and draft share 128 KiB. Wait for any review prompt to clear before queueing.
+
+`/help`, `/status`, `/config`, `/parts`, `/cost` and `/quit` run immediately.
+Session changes and pickers must wait until idle. Other commands join the
+queue. Each result, even a limited answer, starts the next entry with its
+own permission checks. Cancellation, failure, switching sessions or opening
+a picker restores queued messages above your draft and lists withdrawn
+commands. Quitting drops waiting entries and reports how many were unsent.
+
+Start a draft with `/` to see commands, usage and descriptions. Matching ignores
+case and hyphens. An exact name comes first, followed by prefixes, later words
+in names and then words in descriptions. During work, each row says whether the
+command runs now, queues or is refused. Opening and browsing the list is local.
+
+Use Up and Down to choose. Tab fills only the name, keeping existing arguments.
+Tab and Shift+Tab cycle until you edit. Enter runs the highlighted command once
+or waits for a required argument. A description match needs an explicit selection.
+For commands that quit, remove or reverse saved work, type the full name or move
+the highlight to it. Otherwise Enter only fills the name.
+
+After a space, the composer hints at the remaining arguments. For a known model,
+effort, mode or part, press Tab or move to a value and press Enter to fill just
+that argument. Press Enter again to submit. With no selection, Enter submits
+what you typed. Escape dismisses suggestions and keeps your text. A second
+Escape cancels active work.
+
+`/clear` drops rendered conversation rows in this terminal. A resumed
 session still has its stored history. `/status` reports the current local view,
 including a `Memory:` line with the project's escaped memory directory; it does
 not ask the provider for an update.
@@ -111,6 +144,32 @@ Malformed or oversized entries are omitted with a bounded notice. See
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
+
+## Mention a project path
+
+Type `@` at the start of the draft or after whitespace. Try `@rvbk` to
+find `src/river_bank.rs`. Letters can be separated and case does not matter.
+Use Up and Down or Page Up and Page Down to choose a row. Enter or Tab replaces
+just the query with the project-relative path. A directory ends in `/`.
+Names with spaces, quotes or non-ASCII characters get double quotes with JSON
+escaping. Review the draft before sending or queuing it.
+
+Escape keeps the exact characters you typed, including a literal `@`. This
+works during a turn too. A second Escape cancels the turn. An address like
+`me@example.org` does not open the list. A bracketed paste stays literal.
+Windows delivers pasted text as keystrokes, so a pasted `@` can open the
+picker and a following Enter can select a result. Check the draft first.
+
+Kuru looks under the tool root, including hidden files. F10 also includes
+ignored entries. Links, protected names, private state and explicit read or
+list denials stay out. An ask rule allows the name to appear. Browsing names
+creates no grant and activates no nested instructions. Only the path text goes
+into your message. A part that needs the contents must request a separate
+tool read, with all normal checks.
+
+The list stops at 10,000 entries or 1 MiB of path names. Check the picker
+for omissions, unreadable entries or truncation. Dismiss and reopen to scan
+again. If a path would exceed the shared 128 KiB limit, the draft stays intact.
 
 ## Usage and context
 
@@ -419,6 +478,9 @@ output item's ID, kind, position and text length, never its text. It does not en
 `RUST_LOG`, capture prompts, tool arguments/results, credentials, or remote error
 text, and it does not change command stdout or TUI rendering. These files are
 operational diagnostics, not conversation history or semantic turn events.
+One background writer preserves record order and drains at command shutdown.
+If the disk falls behind, the queue retains the newest records that fit in
+256 KiB, the size of the ring.
 A turn's tool call refused before dispatch, because its name was not offered for
 that request and phase or because a `pre_tool` hook denied it, failed or returned
 an invalid rewrite, leaves one `kuru.tool` record. That record carries the

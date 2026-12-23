@@ -29,6 +29,7 @@ pub async fn export(
     let staging_parent = match target.as_ref() {
         Some(target) => &target.directory,
         None => {
+            // blocking-review: Standalone export retains the checked parent until its private spool is closed.
             temporary_parent = Directory::open(
                 &std::env::temp_dir(),
                 Privacy::Inherited,

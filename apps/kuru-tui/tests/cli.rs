@@ -4922,9 +4922,13 @@ fn cli_open_markers_are_written_to_standard_error_only_when_asked() {
 
 #[test]
 fn headless_json_remains_machine_readable_when_old_context_is_omitted() {
+    // Leave room for the live request and its tool definitions on every
+    // platform. The first prompt alone must exceed the follow-up window.
+    const WINDOW: usize = 8192;
     let env = Sandbox::new();
     let sentinel = "older-context-remains-stored";
-    let long_prompt = format!("{sentinel} {}", "x".repeat(12_000));
+    let long_prompt = format!("{sentinel} {}", "x".repeat(WINDOW * 2));
+    assert!(kuru_core::estimated_tokens_for_bytes(long_prompt.len() as u64) > WINDOW as u64);
     let first = env.run(&["run", &long_prompt, "--json"]);
     assert!(
         first.status.success(),
@@ -4932,21 +4936,24 @@ fn headless_json_remains_machine_readable_when_old_context_is_omitted() {
         String::from_utf8_lossy(&first.stderr)
     );
 
+    let initial: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let session = initial["session"].as_str().unwrap();
     let config_path = env.root.path().join("config/kuru/config.toml");
     let config = format!(
-        "assumed_context_window_tokens = 4000\ncontext_output_reserve_tokens = 256\n{}",
+        "assumed_context_window_tokens = {WINDOW}\ncontext_output_reserve_tokens = 256\n{}",
         std::fs::read_to_string(&config_path).unwrap()
     );
     std::fs::write(&config_path, config).unwrap();
 
-    let second = env.run(&["run", "short follow-up", "--json"]);
+    let second = env.run(&["--resume", session, "run", "short follow-up", "--json"]);
     assert!(
         second.status.success(),
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
     let result: Value = serde_json::from_slice(&second.stdout).unwrap();
-    assert!(result["text"].as_str().is_some());
+    assert_eq!(result["session"], session);
+    assert!(result["text"].as_str().unwrap().contains("short follow-up"));
     assert!(!String::from_utf8_lossy(&second.stdout).contains(sentinel));
     assert!(!String::from_utf8_lossy(&second.stderr).contains(sentinel));
 

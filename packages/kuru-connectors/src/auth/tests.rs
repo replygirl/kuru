@@ -20,6 +20,7 @@ use tokio::{
 };
 
 mod logout;
+mod progress;
 
 pub(super) fn jwt(account: &str, expiry: u64) -> String {
     format!(
@@ -93,10 +94,8 @@ impl Fixture {
             manager,
         }
     }
-    /// A refresh sends its token POST inside its allowance, `http_timeout`
-    /// (auth.rs:244-245,293-297; reqwest timeout http.rs:98). A browser login
-    /// sends it after reading the callback under `CALLBACK_TIMEOUT`
-    /// (login.rs:52,75); the bound covers that longer chain.
+    /// Bound fixture setup, allowing one local callback read and the
+    /// expected issuer dispatch. This is independent of transfer duration.
     async fn arrived(&self, count: usize) {
         tokio::time::timeout(CALLBACK_TIMEOUT + self.manager.inner.http_timeout, async {
             loop {
@@ -164,12 +163,8 @@ fn callback(login: &BrowserLogin) -> (u16, String, HashMap<String, String>) {
     let redirect = url::Url::parse(&query["redirect_uri"]).unwrap();
     (redirect.port().unwrap(), query["state"].clone(), query)
 }
-/// The callback socket closes when `BrowserLogin::run` drops it. For a valid
-/// callback that is after the request read (`CALLBACK_TIMEOUT`, login.rs:52),
-/// the token exchange (`http_timeout`, http.rs:98), the reply write
-/// (`CALLBACK_TIMEOUT`, login.rs:235) and `activate`'s lease (`http_timeout`,
-/// auth.rs:521-526). `test_issuer` keeps `http_timeout = IO_TIMEOUT`
-/// (auth.rs:119). Invalid callbacks close after the read and the write alone.
+/// This fixture sends a single request and expects a small local reply.
+/// Include time for the issuer and activation when the callback is valid.
 async fn callback_request(port: u16, target: &str, method: &str, host: &str) -> String {
     let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
         .await
@@ -715,7 +710,7 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
         record.revision = random(32).unwrap();
         lease.write(&record).unwrap();
     }
-    let budget = OperationBudget::new(Duration::from_secs(5));
+    let budget = OperationBudget::new();
     let current = fixture
         .manager
         .resolve_for_operation(&observed, &budget)
@@ -726,7 +721,7 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
     assert_eq!(fixture.count(), 0);
     assert!(budget.begin_rotation(Duration::from_secs(5)).is_err());
 
-    let next_budget = OperationBudget::new(Duration::from_secs(5));
+    let next_budget = OperationBudget::new();
     let next_start = fixture.manager.credentials_snapshot().await.unwrap();
     assert_eq!(
         fixture
@@ -1091,7 +1086,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
     fixture.seed().await;
     let original = fixture.bytes();
     let observed = fixture.manager.credentials_snapshot().await.unwrap();
-    let budget = OperationBudget::new(Duration::from_secs(5));
+    let budget = OperationBudget::new();
     let expired = budget.begin_rotation(Duration::ZERO).unwrap();
     assert!(
         fixture
@@ -1117,7 +1112,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
         .unwrap();
     let before = manager.inner.store.read().unwrap().unwrap();
     let observed = manager.credentials_snapshot().await.unwrap();
-    let budget = OperationBudget::new(Duration::from_secs(15));
+    let budget = OperationBudget::new();
     let allowance = budget.begin_rotation(Duration::from_secs(10)).unwrap();
     let mut refresh = {
         let manager = manager.clone();
