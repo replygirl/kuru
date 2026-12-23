@@ -1,0 +1,116 @@
+# Walk from edited Rust declarations to tests, qualifying symbols by
+# package. Only public names can cross a Cargo dependency edge.
+function reset_scope() {
+    name = ""; annotated = 0; changed_attr = 0
+}
+function mark(symbol) {
+    if (!(symbol in affected)) {
+        affected[symbol] = 1
+        queue[++tail] = symbol
+    }
+}
+function scan(line, edited,    id, token, rest) {
+    if (line ~ /^ *#\[(tokio::)?test(\(|\])/) {
+        reset_scope()
+        annotated = 1
+        changed_attr = edited
+        return
+    }
+    if (line ~ /^ *(pub(\([^)]*\))? +)?((const|async|unsafe) +)*fn +[A-Za-z_][A-Za-z0-9_]*[<( ]/) {
+        indent = match(line, /[^ ]/) - 1
+        id = line
+        sub(/^.*fn +/, "", id)
+        sub(/[^A-Za-z0-9_].*/, "", id)
+        name = owner SUBSEP id
+        if (!diff) {
+            declarations[name]++
+            if (line ~ /^ *pub +/) exported[name] = 1
+        }
+        if (annotated) {
+            tests[name] = 1
+            if (changed_attr) mark(name)
+        }
+        annotated = changed_attr = 0
+    } else if (!name && line ~ /^ *(pub(\([^)]*\))? +)?(enum|struct|type|trait|const|static) +[A-Za-z_]/) {
+        id = line
+        sub(/^ *(pub(\([^)]*\))? +)?[a-z]+ +/, "", id)
+        sub(/[^A-Za-z0-9_].*/, "", id)
+        if (line ~ /^ *pub +/) exported[owner, id] = 1
+        if (edited) mark(owner SUBSEP id)
+    }
+    if (name && edited) mark(name)
+    if (name && !diff) {
+        # Match calls, type names and constants. Local variable names alone
+        # (e.g. a binding named "open") are not evidence of a call.
+        rest = line
+        while (match(rest, /[A-Za-z_][A-Za-z0-9_]* *(\(|::<)|[A-Z][A-Za-z0-9_]*/)) {
+            token = substr(rest, RSTART, RLENGTH)
+            rest = substr(rest, RSTART + RLENGTH)
+            sub(/ *(\(|::<)$/, "", token)
+            token = owner SUBSEP token
+            if (token != name && !seen[token, name]++)
+                callers[token] = callers[token] " " name
+        }
+    }
+    if (name && ((line ~ /^ *}/ && match(line, /}/) - 1 == indent) ||
+                 (line ~ /fn .*{.*} *$/))) reset_scope()
+}
+FNR == 1 {
+    reset_scope()
+    removed = 0
+    n = split(FILENAME, path, "/")
+    owner = workspace ? path[n-2] "/" path[n-1] : "local"
+    diff = path[n] == "diff"
+    manifest = path[n] == "manifest"
+}
+manifest {
+    # Kuru's internal package names match their directories. Dependencies
+    # are inherited as name.workspace or name = { workspace = true, ... }.
+    if ($0 ~ /^[a-z0-9-]+([.]workspace)? *=/) {
+        dependency = $1
+        sub(/[.=].*/, "", dependency)
+        users["packages/" dependency] = users["packages/" dependency] " " owner
+    }
+    next
+}
+!diff {
+    scan($0, 0)
+    next
+}
+/^(@@|diff --git)/ { reset_scope(); next }
+/^(--- |[+][+][+] )/ { next }
+/^-/ {
+    if (substr($0, 2) ~ /^ *#\[(tokio::)?test(\(|\])/) removed = 1
+    if (removed && $0 ~ /^- *(async +)?fn +/) {
+        old = $0
+        sub(/^.*fn +/, "", old)
+        sub(/[^A-Za-z0-9_].*/, "", old)
+        previous[owner, old] = 1
+        removed = 0
+    }
+    if (name) mark(name)
+    next
+}
+/^[+ ]/ { scan(substr($0, 2), substr($0, 1, 1) == "+") }
+END {
+    if (!workspace) for (old in previous) if (!(old in tests)) exit
+    for (head = 1; head <= tail; ++head) {
+        symbol = queue[head]
+        split(symbol, pair, SUBSEP)
+        if (symbol in tests) {
+            if (workspace) print pair[1], pair[2]
+            else print pair[2]
+            continue
+        }
+        if (declarations[symbol] > 1) continue
+        count = split(callers[symbol], refs, " ")
+        for (j = 1; j <= count; ++j) mark(refs[j])
+        if (workspace && exported[symbol]) {
+            count = split(users[pair[1]], crates, " ")
+            for (j = 1; j <= count; ++j) {
+                imported = crates[j] SUBSEP pair[2]
+                if (imported in callers) mark(imported)
+            }
+        }
+    }
+}
