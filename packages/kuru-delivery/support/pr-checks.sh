@@ -45,4 +45,13 @@ for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
 done
 if ((${#checks[@]})); then tools+=(rust); fi
 checks+=(cospec:validate cospec:managed:check)
+# Even a test without cfg annotations can depend on native filesystem,
+# process or terminal behavior. Tooling-only diffs keep their Linux checks.
+hosts='["ubuntu-latest"]'
+if (( ${#tests[@]} )) && { "$shared" || changed 'apps/kuru-tui' 'packages/*/*.rs' \
+        'packages/*/Cargo.toml' 'packages/*/mise.toml' 'packages/*/tests' \
+        packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
+    hosts='["ubuntu-latest","macos-latest","windows-latest"]'
+fi
+printf 'hosts=%s\n' "$hosts"
 printf 'tools=%s\nchecks=%s\ntests=%s\n' "${tools[*]}" "${checks[*]}" "${tests[*]-}"
