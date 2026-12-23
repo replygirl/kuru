@@ -60,9 +60,12 @@ Workflow and script edits select repository tooling and delivery tests.
 Each changed Rust package runs all-target Clippy. Rust changes and native
 build inputs also run the selected tests on macOS and Windows in parallel
 with Linux. Even shared tests can encounter host-specific paths and process
-behavior. On each host, a package with at least 200 test names in the
-workspace impact analysis gets a dedicated worker. Full Cargo selections
-use the number of test declarations in the proposed tree as an estimate.
+behavior. On each host, a package with at least 200 estimated tests gets a
+dedicated worker. The planner asks the test runner for the size of its
+combined local and cross-package selection. When the runner would run
+the full package, including when an edit has no local match, it counts
+test declarations in the proposed tree. Platform-specific or ignored
+tests can still leave a filter empty at execution and trigger a full run.
 Other tasks share a worker in groups of up to four. The estimate affects
 scheduling only. The runner still computes the actual filters and fallbacks.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
@@ -86,8 +89,11 @@ An edit to a field, variant or initializer counts even if the declaration
 header is unchanged. A top-level function and an indented method can share
 a name. When an edit identifies a unique declaration in its group, the
 selector follows its callers. A top-level-only edit ignores receiver
-calls like `items.contains(x)`. Indented declarations may also have
-qualified callers. Ambiguous names can still stop an indirect trace.
+calls like `items.contains(x)`. When the only edit is to an identifiable
+method with an explicit `self` parameter, a bare call to a same-named
+free function in the package stays separate. Qualified paths such as
+`Reader::unpack(&reader)` remain candidates. Ambiguous names can still
+stop an indirect trace.
 
 A derived CLI parser can inspect a complete command tree without naming
 each subcommand. The selector follows a changed Rust type through named

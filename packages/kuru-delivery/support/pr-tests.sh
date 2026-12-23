@@ -8,6 +8,18 @@ head=${2:?expected head}
 task=${3:?expected package test task}
 [[ $task =~ ^//((apps|packages)/[a-z0-9-]+):test$ ]] || exit 2
 project=${BASH_REMATCH[1]}
+mode=${4:-run}
+[[ $mode == run || $mode == --count ]] || exit 2
+
+# In planning mode report the proposed tree's test declarations, including
+# platform-specific ones. The actual runner always delegates to the owner.
+full_suite() {
+    if [[ $mode == run ]]; then exec mise run "$task"; fi
+    local status=0
+    git grep -h -E '^[[:space:]]*#\[(tokio::)?test(\(|\])' "$head" -- "$project/*.rs" | wc -l || status=$?
+    if ((status > 1)); then exit "$status"; fi
+    exit 0
+}
 
 # Full owners for delivery, dependency/build inputs, fixtures outside Rust
 # and removals (including the old side of a rename). Fail on Git errors.
@@ -15,9 +27,9 @@ full_if_changed() {
     local status=0
     git diff --quiet --no-ext-diff --no-renames "$@" || status=$?
     if (( status > 1 )); then exit "$status"; fi
-    if (( status == 1 )); then exec mise run "$task"; fi
+    if (( status == 1 )); then full_suite; fi
 }
-if [[ $project == packages/kuru-delivery ]]; then exec mise run "$task"; fi
+if [[ $project == packages/kuru-delivery ]]; then full_suite; fi
 full_if_changed "$base" "$head" -- .cargo rust-toolchain.toml \
     "$project" ":(exclude)$project/*.rs"
 full_if_changed "$base" "$head" -- "$project/build.rs" "$project/tests/fixtures"
@@ -31,20 +43,32 @@ git diff --quiet --no-ext-diff "$base" "$head" -- Cargo.toml Cargo.lock 'apps/*/
 if ((status > 1)); then exit "$status"; fi
 if ((status == 1)); then
     owners=$(bash "$impact" "$base" "$head" --cargo)
-    if [[ -z $owners ]] || grep -Fxq "$project" <<< "$owners"; then exec mise run "$task"; fi
+    if [[ -z $owners ]] || grep -Fxq "$project" <<< "$owners"; then full_suite; fi
 fi
 local_names=$(bash "$impact" "$base" "$head" "$project")
 if [[ -z $local_names ]]; then full_if_changed "$base" "$head" -- "$project"; fi
-consumers=$(bash "$impact" "$base" "$head" | awk -v p="$project" '$1 == p { print $2 }')
+if [[ $mode == --count ]]; then
+    # The planner supplies the workspace walk on stdin. CI execution
+    # always recalculates it from the two checked trees.
+    reach=$(cat)
+else
+    reach=$(bash "$impact" "$base" "$head")
+fi
+consumers=$(awk -v p="$project" '$1 == p { print $2 }' <<< "$reach")
 names=$(printf '%s\n' "$local_names" "$consumers" | sed '/^$/d' | sort -u)
-if [[ -z $names ]]; then mise run "$task"; exit; fi
+if [[ -z $names ]]; then full_suite; fi
 # Windows mise tasks can pass through cmd.exe. Leave room for the
 # launcher and Cargo arguments. Validated names are ASCII, one byte each.
 limit=6144
 while IFS= read -r name; do
     [[ $name =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || exit 2
-    if (( ${#name} > limit )); then exec mise run "$task"; fi
+    if (( ${#name} > limit )); then full_suite; fi
 done <<< "$names"
+
+if [[ $mode == --count ]]; then
+    wc -l <<< "$names"
+    exit 0
+fi
 
 # An ignored or platform-specific case may be absent on this host. Check
 # execution across batches. pipefail stops on the first unsuccessful task.

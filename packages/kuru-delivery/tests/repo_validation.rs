@@ -1478,12 +1478,16 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let root = repo.0.path();
     let git = fixture_git::FixtureGit::new();
     git.git(root, &["init", "-q"]).await;
-    let tree = || async {
-        git.git(root, &["add", "-A"]).await;
-        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
+    // This unoptimized test has many await sites. Keep the process
+    // capture buffers out of its stack frame for both Git and the planner.
+    let tree = || {
+        Box::pin(async {
+            git.git(root, &["add", "-A"]).await;
+            String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
     };
     let plan = async |base: &str, head: &str| {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-checks.sh");
@@ -1491,9 +1495,13 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         cmd.args([script, base, head])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        let result = command::bounded_output(&mut cmd, launch_budget::until_job_deadline(), 65536)
-            .await
-            .unwrap();
+        let result = Box::pin(command::bounded_output(
+            &mut cmd,
+            launch_budget::until_job_deadline(),
+            65536,
+        ))
+        .await
+        .unwrap();
         assert_eq!(result.status.success(), base != "missing", "{result:?}");
         String::from_utf8(result.stdout).unwrap()
     };
@@ -1766,6 +1774,29 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         ],
         "{layout}"
     );
+
+    // No caller in the package means the runner chooses every local
+    // test. This costs the same as a matched suite of the same size.
+    let runtime = "packages/kuru-runtime/tests/test.rs";
+    let suite = large("kuru_core::decide", 201);
+    repo.write(runtime, &suite);
+    let before = tree().await;
+    repo.write("apps/kuru-tui/tests/new.rs", "#[test]\nfn one() {}\n");
+    repo.write("packages/kuru-runtime/src/unused.rs", "fn unused() {}\n");
+    let separate = ["//apps/kuru-tui:test", "//packages/kuru-runtime:test"];
+    assert_eq!(batches(&plan(&before, &tree().await).await), separate);
+    // The owner has a genuine local match now, so both fit on one worker.
+    repo.write(runtime, &suite.replacen("decide()", "decide_again()", 1));
+    assert_eq!(
+        batches(&plan(&before, &tree().await).await),
+        ["//apps/kuru-tui:test //packages/kuru-runtime:test"]
+    );
+    // A removed test requires all 200 remaining ones, even with a match.
+    repo.write(
+        runtime,
+        &large("kuru_core::decide", 200).replacen("decide()", "decide_again()", 1),
+    );
+    assert_eq!(batches(&plan(&before, &tree().await).await), separate);
 
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
@@ -2127,6 +2158,10 @@ fn through_path() { crate::unpack(); }
 #[test]
 fn free_case() { through_path(); }
 #[test]
+fn bare_case() { unpack(); }
+#[test]
+fn qualified_case() { Reader::unpack(&reader); }
+#[test]
 fn method_case() { reader.unpack(); }
 #[test]
 fn edited_case() { check(3); }
@@ -2143,7 +2178,9 @@ fn other_case() { check(4); }
     let free = tree().await;
     assert_eq!(
         select(&before, &free, "ok", 0).await,
-        [format!("{full} -- -- edited_case free_case")]
+        [format!(
+            "{full} -- -- bare_case edited_case free_case qualified_case"
+        )]
     );
     assert_eq!(
         select_for(&before, &free, task, "ok", 0).await,
@@ -2151,13 +2188,26 @@ fn other_case() { check(4); }
     );
     repo.write(source, &mixed.replace("check(2)", "check(9)"));
     let method = tree().await;
-    let selected = select(&before, &method, "ok", 0).await;
-    assert_eq!(selected.len(), 1);
-    assert!(
-        selected[0].contains("edited_case") && selected[0].contains("method_case"),
-        "{selected:?}"
+    assert_eq!(
+        select(&before, &method, "ok", 0).await,
+        [format!(
+            "{full} -- -- edited_case free_case method_case qualified_case"
+        )]
     );
-    assert!(!selected[0].contains("other_case"));
+    // Simultaneous edits require both call paths, as does uncertainty
+    // about whether an indented declaration has a receiver.
+    let all = format!("{full} -- -- bare_case edited_case free_case method_case qualified_case");
+    repo.write(
+        source,
+        &mixed
+            .replace("check(1)", "check(7)")
+            .replace("check(2)", "check(9)"),
+    );
+    let both = tree().await;
+    assert_eq!(select(&before, &both, "ok", 0).await, [all.as_str()]);
+    repo.write(source, &mixed.replace("&self,", "value: usize,"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [all]);
 
     // A subprocess test drives a command by argv, without naming its
     // implementation. A different variant uses the same dispatcher.
