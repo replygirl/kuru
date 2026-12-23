@@ -600,8 +600,9 @@ credential store, and tokens do not belong in TOML or project files.
 
 `kuru auth` prints redacted local status without creating credentials or opening
 project memory. It does not prove that a live model request will succeed.
-`kuru logout` clears Kuru's stored ChatGPT credentials; it does not change an
-API key supplied by the environment. Kuru refreshes its own session when needed;
+`kuru logout` requests [revocation](protocols.md#openai-authentication-and-models)
+and signs out locally. Environment API keys stay unchanged.
+Kuru refreshes its own session when needed;
 if refresh fails or its outcome is uncertain, follow the error's sign-in guidance.
 
 The `responses` provider uses the API key from `api_key_env`, which defaults to
@@ -651,6 +652,12 @@ Resolved values are limited to 16 KiB each and 64 KiB across one server.
 Resolved values stay out of configuration, status, diagnostics, and discovery
 cache records.
 
+Leave `Last-Event-ID` out of `header_env`. Kuru sets it when resuming an
+interrupted Streamable HTTP response by GET, using the same endpoint and
+headers. A session-bound HTTP 404 triggers one new session and a fresh tool
+listing. An expired tool call still fails and is never replayed. See the
+[MCP protocol](protocols.md#mcp) for limits and cancellation.
+
 Enabled OAuth aliases require HTTPS and one configured `client_id`, one
 `client_metadata_url`, or advertised dynamic registration. Configured scopes are
 a ceiling over challenge/metadata authority. OAuth rejects static
@@ -659,6 +666,16 @@ headers are sent only to the protected resource. Alias credentials are
 generation-bound native secret-store records with no plaintext fallback. Browser
 and advertised device login, redacted status, and local deletion are exposed by
 the `mcp` command family; remote revocation is a separate reported outcome.
+
+To use a public metadata client, replace `client_id` in the example with
+`client_metadata_url = "https://client.example.com/kuru.json"` and omit
+`client_secret_env`. Supply a non-root HTTPS document path with a URL of at
+most 2048 bytes. Host a JSON document listing `client_name`, `client_id` equal
+to that exact URL and `redirect_uris` including
+`http://127.0.0.1/oauth/callback`. Kuru chooses a loopback port for each
+browser login. The issuer must allow this port to vary and advertise
+`client_id_metadata_document_supported`. Without that advertisement, Kuru
+refuses login before authorization, even if dynamic registration is available.
 
 Servers default to `enabled = true`. A disabled server is reported without
 resolving its headers, starting its process, connecting, or loading cached tools.
@@ -719,7 +736,6 @@ cache. These optional settings control the extracted runtime:
 [memory]
 offline = false
 startup_timeout_secs = 30
-service_idle_timeout_secs = 30
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
@@ -737,14 +753,13 @@ directories that share a `cache_dir` share it. With `dolt_binary` set, new
 projects are built without the template. Corrupt existing caches fail without
 automatic repair. If activating a verified engine fails, the error reports the retained private
 staging directory for inspection; Kuru does not automatically retry that move.
-The idle timeout is 0–300 seconds (default 30). After the last checked attachment
-has closed and all its operations have settled, the project memory service keeps
-its engine available for that interval. Successive standalone `kuru run` calls
-can reuse it without restarting Dolt. An active attachment prevents idle
-retirement; its final detach starts a fresh interval. Zero selects immediate
-retirement. Explicit maintenance can retire an unused service immediately,
-without waiting for the interval. Retention owns memory only, not a provider or
-conversation driver.
+
+The project memory service and Dolt shut down as soon as the last client
+detaches and all accepted work finishes. Overlapping commands share the
+checked service. A later standalone command starts a fresh one and uses the
+same stored history. Existing files may keep `memory.service_idle_timeout_secs`
+(integer 0–300, default 30). Kuru still validates the key for compatibility.
+Its value has no effect on shutdown.
 
 The startup timeout is 1–300 seconds (default 30). When a command starts its
 project's memory service, the timeout means "no progress for this long", not a

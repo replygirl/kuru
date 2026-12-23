@@ -743,7 +743,7 @@ pub struct MemoryConfig {
     pub cache_dir: Option<PathBuf>,
     pub offline: bool,
     pub startup_timeout_secs: u64,
-    /// Retain an unused checked memory owner for sequential standalone calls.
+    /// Legacy compatibility field. The owner retires on the last settled detach.
     pub service_idle_timeout_secs: u64,
 }
 
@@ -2346,6 +2346,7 @@ fn validate_mcp_header_name(name: &str) -> Result<()> {
                 | "content-length"
                 | "content-type"
                 | "host"
+                | "last-event-id"
                 | "mcp-protocol-version"
                 | "mcp-session-id"
                 | "te"
@@ -2384,6 +2385,10 @@ fn validate_mcp_oauth(oauth: &McpOAuthConfig) -> Result<()> {
         ensure!(
             parsed.scheme() == "https",
             "MCP OAuth client metadata URL must use HTTPS"
+        );
+        ensure!(
+            metadata_url.len() <= 2048 && parsed.path() != "/",
+            "MCP OAuth client metadata URL requires a non-root document path and at most 2048 bytes"
         );
     }
     ensure!(
