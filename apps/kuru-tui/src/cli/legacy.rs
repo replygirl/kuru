@@ -1,7 +1,7 @@
 //! User-scoped maintenance. Every eligible target goes through the same
 //! admission, snapshot, validation and close as an explicit single import.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use kuru_core::MemoryConfig;
@@ -63,7 +63,7 @@ impl Outcome {
 }
 
 pub(super) async fn import_all(
-    data: &DirectoryExclusion,
+    data: &Arc<DirectoryExclusion>,
     config: MemoryConfig,
     signal: &mut Option<RunSignal>,
 ) -> Result<()> {
@@ -88,7 +88,7 @@ pub(super) async fn import_all(
 }
 
 async fn run(
-    data: &DirectoryExclusion,
+    data: &Arc<DirectoryExclusion>,
     signal: &mut Option<RunSignal>,
     mut options_for: impl FnMut(String) -> OpenOptions,
 ) -> Result<Option<Report>> {
@@ -104,18 +104,32 @@ async fn run(
     let Some(source) = inventory(data.path().to_owned()).await? else {
         return Ok(None);
     };
-    let retained = Directory::open(data.path(), Privacy::OwnerOnly, NameRetention::Movable)?;
-    data.verify_directory(&retained)?;
+    let data = data.clone();
+    let retained = tokio::task::spawn_blocking(move || -> Result<_> {
+        let retained = Directory::open(data.path(), Privacy::OwnerOnly, NameRetention::Movable)?;
+        data.verify_directory(&retained)?;
+        Ok(Arc::new(retained))
+    })
+    .await??;
     let mut scopes = Vec::with_capacity(source.scopes.len());
     for item in source.scopes {
         interrupted = interrupted || futures::poll!(interrupt.as_mut()).is_ready();
         let scope = item.scope;
+        let mut valid = true;
+        if !interrupted && matches!(item.status, LegacyScopeStatus::Unimported) {
+            let directory = retained.clone();
+            valid = tokio::task::spawn_blocking(move || directory.revalidate())
+                .await?
+                .is_ok();
+            // Cancellation can become ready while the directory is checked.
+            interrupted = futures::poll!(interrupt.as_mut()).is_ready();
+        }
         let outcome = match item.status {
             LegacyScopeStatus::Imported => Outcome::AlreadyActive,
             LegacyScopeStatus::Suppressed => Outcome::Suppressed,
             LegacyScopeStatus::Unresolved => Outcome::Unresolved,
             LegacyScopeStatus::Unimported if interrupted => Outcome::NotAttempted,
-            LegacyScopeStatus::Unimported if retained.revalidate().is_err() => Outcome::Unresolved,
+            LegacyScopeStatus::Unimported if !valid => Outcome::Unresolved,
             LegacyScopeStatus::Unimported => {
                 match MemoryStore::import_legacy(options_for(scope.clone()), None).await {
                     Ok(receipt) => Outcome::Imported { receipt },
@@ -145,7 +159,7 @@ mod tests {
             let root = kuru_memory::test_support::tempdir()?;
             let path = root.path().join("data");
             Directory::ensure_private(&path)?;
-            let data = DirectoryExclusion::new(&path)?;
+            let data = Arc::new(DirectoryExclusion::new(&path)?);
             let first = format!("project/{}", "1".repeat(64));
             let next = format!("project/{}", "2".repeat(64));
             let source = rusqlite::Connection::open(path.join("memory.sqlite3"))?;
