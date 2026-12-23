@@ -9,8 +9,8 @@ async fn main() -> anyhow::Result<()> {
     use anyhow::{Context, ensure};
     use kuru_platform::windows::{
         console::{
-            ConsoleModeGuard, TestMouse, configure_test_baseline, inject_focus, inject_mouse,
-            virtual_terminal_output_enabled,
+            ConsoleModeGuard, ConsoleTitle, TestMouse, configure_test_baseline, inject_focus,
+            inject_mouse, title_matches, title_starts_with, virtual_terminal_output_enabled,
         },
         process::{NativeSpawnSpec, StandardStream, inherited_stdio},
     };
@@ -88,6 +88,13 @@ async fn main() -> anyhow::Result<()> {
         "test baseline unexpectedly permits ANSI on stdout"
     );
     let observer = ConsoleModeGuard::capture()?;
+    const ORIGINAL_TITLE: &str = "Before Kuru · テスト";
+    let title = ConsoleTitle::capture()?;
+    title.set(ORIGINAL_TITLE)?;
+    ensure!(
+        title_matches(ORIGINAL_TITLE)?,
+        "could not establish fixture title"
+    );
     publish(
         &directory.join("before.json"),
         &json!({"input":before.input,"output":before.output}),
@@ -117,6 +124,8 @@ async fn main() -> anyhow::Result<()> {
             let result = (|| -> anyhow::Result<()> {
                 let session = kuru::ui::TerminalSession::enter(&mut std::io::stdout())?;
                 session.set_mouse_capture(&mut std::io::stdout(), false)?;
+                title.set("temporary error fixture")?;
+                ensure!(title_matches("temporary error fixture")?);
                 ensure!(
                     virtual_terminal_output_enabled(StandardStream::Output),
                     "owned TUI session did not enable the queried stdout VT mode"
@@ -243,6 +252,8 @@ async fn main() -> anyhow::Result<()> {
                     json!({"mouse":mouse})
                 } else if value["mode"].as_bool() == Some(true) {
                     json!({"input":observer.current()?.input})
+                } else if value["title"].as_bool() == Some(true) {
+                    json!({"active_title":title_starts_with("Kuru | ")?})
                 } else if value["cursor"].as_bool() == Some(true) {
                     // On Windows this reads the active CONOUT$ screen buffer,
                     // independently of ConPTY's lossy VT text projection.
@@ -260,16 +271,18 @@ async fn main() -> anyhow::Result<()> {
     // Observation belongs to this sibling fixture, after the real application
     // has exited; it does not trust an application-generated restoration claim.
     let after = observer.current()?;
+    let restored_title = title_matches(ORIGINAL_TITLE)?;
     publish(
         &directory.join("report.json"),
         &json!({
             "before":{"input":before.input,"output":before.output},
             "after":{"input":after.input,"output":after.output},
             "status":result.as_ref().ok(), "error":result.as_ref().err().map(|error|format!("{error:#}")),
-            "input_events":input_events
+            "input_events":input_events, "restored_title":restored_title
         }),
     )?;
     result?;
     ensure!(before == after, "actual console modes were not restored");
+    ensure!(restored_title, "actual console title was not restored");
     Ok(())
 }

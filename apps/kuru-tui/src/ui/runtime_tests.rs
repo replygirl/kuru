@@ -1371,7 +1371,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
             "authoritative completion"
         );
         assert_eq!(view.status, "Complete");
-        assert!(view.completion_signal_pending);
+        assert!(view.notification_pending);
         assert!(!view.busy);
         assert!(view.operation_start.is_none());
         assert_eq!(
@@ -1415,7 +1415,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         ));
         assert_eq!(view.transcript, transcript);
         assert_eq!(view.status, "Complete · stored result reused");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
         assert!(
             view.notice
                 .as_deref()
@@ -1445,7 +1445,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         ));
         assert_eq!(view.status, "Complete");
         assert_eq!(view.mode, "freudian");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
         assert!(
             view.notice
                 .as_deref()
@@ -1477,7 +1477,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         ));
         assert_eq!(view.status, "Failed · details in conversation");
         assert_eq!(view.mode, "freudian");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
         assert!(
             view.transcript
                 .last()
@@ -1515,11 +1515,11 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
             CompletionState::Settled { quit: false, .. }
         ));
         assert_eq!(view.status, "Cancelled · turn interrupted");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
 
         seed_stale_runtime(&mut view);
         view.begin_operation();
-        view.completion_signal_pending = true;
+        view.notification_pending = true;
         view.completion_locked = true;
         job = Some(tokio::spawn(std::future::pending()));
         let before = (
@@ -1548,7 +1548,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         .await
         .unwrap();
         assert_eq!(outcome, CompletionState::Stale);
-        assert!(view.completion_signal_pending);
+        assert!(view.notification_pending);
         assert_eq!(
             (
                 view.transcript,

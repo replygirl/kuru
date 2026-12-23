@@ -860,6 +860,43 @@ the automatic notice preference and leaves the cache untouched. It also
 requests the selected provider's model catalog when credentials and
 applicable workspace approval are present. Plain `kuru doctor` stays offline.
 
+## Terminal notifications and titles
+
+After your terminal reports losing focus, Kuru signals when a new turn
+finishes successfully or stops for permission or workspace instruction
+review. A review and the later answer are separate events. Returning to Kuru
+silences future signals until you leave again. If focus events never reach
+Kuru, it stays quiet. Failed or cancelled turns and stored replies from
+`/retry` stay quiet too.
+
+Choose a setting in your user configuration. For example, add
+`notifications = "bell"` under `[ui]` to keep just the bell.
+
+| Value | What the terminal receives |
+| --- | --- |
+| `desktop` (default) | A bell and, on recognized terminals, a desktop notification request reading “Kuru is ready” |
+| `bell` | Only the terminal bell |
+| `off` | Neither signal |
+
+The message is fixed. It contains no conversation, tool, file or session
+details. On Unix, Kuru recognizes kitty, Ghostty, iTerm2 and WezTerm from
+the terminal type or program. Unknown terminals and native Windows consoles
+use the bell alone. Your terminal and desktop settings determine whether
+you hear a sound or see a popup.
+
+In tmux, focus reports require `focus-events`. Kuru can wrap the desktop
+request for a recognized outer terminal. Forwarding also depends on the
+tmux [passthrough setting](https://github.com/tmux/tmux/wiki/FAQ). Kuru
+leaves your multiplexer settings alone. Screen and Zellij use only the bell.
+
+Titles are independent. On direct Unix terminals advertising `xterm`,
+`xterm-256color`, `xterm-kitty`, `xterm-ghostty`, `alacritty` or
+`alacritty-direct`, Kuru saves and restores the title on the terminal stack.
+On Windows it uses the native console title if it can retain the original.
+The temporary title reads `Kuru |` followed by a short, sanitized session
+ID. Other terminals keep their existing titles. Headless `kuru run`
+sends no title or notification.
+
 ## Terminal presentation
 
 Use `ui.theme` to choose `dark` (the default), `light`,

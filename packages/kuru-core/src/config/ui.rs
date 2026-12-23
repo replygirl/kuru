@@ -61,10 +61,22 @@ impl UiThemeName {
     }
 }
 
+/// Preferred signal after focus loss. Desktop falls back to the terminal
+/// bell wherever a notification cannot be requested reliably.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiNotifications {
+    #[default]
+    Desktop,
+    Bell,
+    Off,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     pub theme: UiThemeName,
+    pub notifications: UiNotifications,
     /// Hexadecimal RGB values for named semantic presentation roles.
     pub palette: BTreeMap<String, String>,
     /// Invocation-only. This catalog is never a setting, path or export.

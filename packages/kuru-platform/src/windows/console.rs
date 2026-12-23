@@ -43,6 +43,105 @@ fn mode(handle: &OwnedHandle) -> io::Result<u32> {
     Ok(value)
 }
 
+/// Retain the exact previous console title, including native UTF-16 that
+/// cannot round-trip through a Rust string. Only the console sees this value.
+pub struct ConsoleTitle {
+    original: Option<Vec<u16>>,
+}
+
+impl ConsoleTitle {
+    pub fn capture() -> io::Result<Self> {
+        Ok(Self {
+            original: Some(console_title(TITLE_CAP as u32)?),
+        })
+    }
+
+    pub fn set(&self, title: &str) -> io::Result<()> {
+        if self.original.is_none()
+            || title.len() >= TITLE_CAP
+            || title.chars().any(char::is_control)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid console title or released guard",
+            ));
+        }
+        let title = title.encode_utf16().chain([0]).collect::<Vec<_>>();
+        set_console_title(&title)
+    }
+
+    /// Retain ownership after a failure so the outer guard or Drop can retry.
+    pub fn restore(&mut self) -> io::Result<()> {
+        if let Some(original) = self.original.as_deref() {
+            set_console_title(original)?;
+            self.original = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ConsoleTitle {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+// SetConsoleTitleW accepts fewer than 64 KiB. Skip a truncated title
+// instead of attempting to restore a prefix or a guessed default.
+const TITLE_CAP: usize = 32 * 1024;
+
+fn console_title(capacity: u32) -> io::Result<Vec<u16>> {
+    use windows_sys::Win32::{
+        Foundation::{ERROR_SUCCESS, SetLastError},
+        System::Console::GetConsoleTitleW,
+    };
+
+    let mut raw = vec![u16::MAX; capacity as usize];
+    // SAFETY: raw holds capacity writable UTF-16 code units. Last error is
+    // per thread. An empty title can legitimately return zero.
+    let len = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        GetConsoleTitleW(raw.as_mut_ptr(), capacity) as usize
+    };
+    if len == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(0) {
+            return Err(error);
+        }
+    }
+    if len >= raw.len().saturating_sub(1) || raw[len] != 0 || raw[..len].contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "incomplete console title",
+        ));
+    }
+    raw.truncate(len + 1);
+    Ok(raw)
+}
+
+fn set_console_title(raw: &[u16]) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleTitleW;
+    assert_eq!(raw.last(), Some(&0));
+    // SAFETY: raw ends with a NUL and remains alive for the native call.
+    if unsafe { SetConsoleTitleW(raw.as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Compare with a fixture sentinel without disclosing the previous title.
+#[cfg(feature = "test-support")]
+pub fn title_matches(expected: &str) -> io::Result<bool> {
+    Ok(console_title(TITLE_CAP as u32)?
+        .into_iter()
+        .eq(expected.encode_utf16().chain([0])))
+}
+
+#[cfg(feature = "test-support")]
+pub fn title_starts_with(prefix: &str) -> io::Result<bool> {
+    Ok(console_title(TITLE_CAP as u32)?.starts_with(&prefix.encode_utf16().collect::<Vec<_>>()))
+}
+
 /// A human CLI stream may emit ANSI only if that exact inherited console
 /// output stream already has VT processing enabled. This does not change modes.
 pub fn virtual_terminal_output_enabled(channel: StandardStream) -> bool {
@@ -302,6 +401,25 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     .map(virtual_terminal_output_enabled);
     let mut guard = ConsoleModeGuard::capture()?;
     let before = guard.original();
+    let mut title = ConsoleTitle::capture()?;
+    title.set("before · 私")?;
+    assert!(console_title(4).is_err());
+    {
+        let temporary = ConsoleTitle::capture()?;
+        temporary.set("during")?;
+        assert!(title_matches("during")? && title_starts_with("dur")?);
+        assert!(temporary.set("bad\0title").is_err());
+    }
+    assert!(title_matches("before · 私")?);
+    {
+        let mut temporary = ConsoleTitle::capture()?;
+        temporary.set("")?;
+        assert!(title_matches("")?);
+        temporary.restore()?;
+        assert!(temporary.set("after restore").is_err());
+    }
+    assert!(title_matches("before · 私")?);
+    title.restore()?;
     let background = guard.background_rgb()?;
     let buffer = guard.buffer_info()?;
     let set_attribute = |attributes| {

@@ -223,6 +223,50 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
 }
 
 #[test]
+fn notification_preferences_match_the_schema_and_layering() {
+    use kuru_core::UiNotifications::{Bell, Desktop, Off};
+    let validator = schema();
+    let ui = &serde_json::from_str::<Value>(SCHEMA).unwrap()["properties"]["ui"];
+    assert_eq!(ui["default"]["notifications"], "desktop");
+    assert_eq!(ui["properties"]["notifications"]["default"], "desktop");
+    assert_eq!(parse_config("").unwrap().ui.notifications, Desktop);
+    for (value, preference) in [("desktop", Desktop), ("bell", Bell), ("off", Off)] {
+        let text = format!("[ui]\nnotifications='{value}'");
+        assert!(validator.is_valid(&json_from_toml(&text)));
+        assert_eq!(parse_config(&text).unwrap().ui.notifications, preference);
+    }
+    for value in ["true", "0", "'quiet'", "'Bell'"] {
+        let text = format!("[ui]\nnotifications={value}");
+        assert!(!validator.is_valid(&json_from_toml(&text)));
+        assert!(parse_config(&text).is_err());
+    }
+    let dir = TempDir::new().unwrap();
+    let user = dir.path().join("user.toml");
+    let managed = dir.path().join("managed.toml");
+    write(&user, "[ui]\nnotifications='off'");
+    let constraints = "[constraints.ui]\nnotifications='bell'";
+    write(&managed, constraints);
+    assert!(managed_schema().is_valid(&json_from_toml(constraints)));
+    let effective = |policy: Option<&Path>| {
+        ConfigSnapshot::parse_with_layers(
+            Some(&user),
+            dir.path(),
+            None,
+            None,
+            policy,
+            InvocationOverrides {
+                typed_config: vec!["ui.notifications='desktop'".into()],
+                ..InvocationOverrides::default()
+            },
+        )
+        .and_then(|snapshot| snapshot.finalize(&Default::default()))
+        .map(|config| config.ui.notifications)
+    };
+    assert_eq!(effective(None).unwrap(), Desktop);
+    assert!(effective(Some(&managed)).is_err());
+}
+
+#[test]
 fn theme_selector_schema_matches_every_builtin_and_checked_name() {
     let validator = schema();
     let document: Value = serde_json::from_str(SCHEMA).unwrap();

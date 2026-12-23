@@ -178,10 +178,12 @@ match, a scan still in progress, completion and an unavailable or stale scan.
 Restart a stale search to read the current revision. Search does not inspect
 private peer history or current provisional output.
 
-Mouse capture and terminal focus reporting start enabled and are restored on exit. An unfocused terminal receives a fixed bell after a new
-successful turn, without prompt or answer content. On Unix terminals advertising
-`xterm` or `xterm-256color`, Kuru saves and restores the title through the terminal
-stack and displays a sanitized session suffix. Other terminals keep their title.
+Mouse capture and focus reporting start enabled and are restored on exit.
+When the terminal reports focus loss, a new answer or a review request can
+trigger a bell and a “Kuru is ready” notification. Where the previous title
+can be restored, Kuru temporarily shows a sanitized session ID.
+See [terminal notifications and titles](/reference/configuration#terminal-notifications-and-titles)
+for supported terminals and quieter settings.
 
 ## Select and copy
 

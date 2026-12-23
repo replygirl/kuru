@@ -496,6 +496,12 @@ impl Terminal {
         Ok(serde_json::from_value(reply["input"].clone())?)
     }
 
+    pub fn check_kuru_title(&mut self) -> Result<()> {
+        let reply = self.control(serde_json::json!({"title":true}), READY)?;
+        ensure!(reply["active_title"] == true, "Kuru title unavailable");
+        Ok(())
+    }
+
     pub fn focus(&mut self, focused: bool) -> Result<()> {
         let reply = self.control(serde_json::json!({"focus":focused}), READY)?;
         ensure!(
@@ -706,6 +712,10 @@ impl Terminal {
                     "native console modes differ: {report}"
                 );
                 self.close_output(READY)?;
+                ensure!(
+                    report["restored_title"] == true,
+                    "native console title differs"
+                );
                 return Ok(report);
             }
             ensure!(

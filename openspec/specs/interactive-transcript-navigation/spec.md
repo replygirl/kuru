@@ -68,17 +68,27 @@ Mouse capture SHALL be enabled by default and restored by the existing terminal 
 
 ### Requirement: Safe owned terminal integration
 
-Session titles SHALL contain only a fixed application prefix and sanitized bounded session metadata. A title SHALL be changed only through a mechanism that supports restoring the actual previous title; unsupported mechanisms SHALL be skipped rather than reset to a guessed default. Successful nonreused turn completion while unfocused MAY emit one fixed content-free completion signal; errors, cancellation, commands, replay and stale completion MUST NOT emit it. Mouse, focus, paste, alternate-screen, raw-mode and any owned title state MUST be restored or restoration attempted on every exit path.
+Session titles SHALL contain only the fixed prefix and sanitized bounded
+session metadata. Kuru MUST change the title only after saving its actual
+previous value through a supported stack or native Windows API. Mouse,
+focus, paste, alternate screen, raw mode and owned titles MUST be restored
+or restoration attempted on every exit path. Headless execution MUST
+emit neither titles nor terminal signals.
 
 #### Scenario: Unsafe text and cleanup
 
 - **WHEN** session metadata contains control characters or terminal initialization, rendering or execution fails
-- **THEN** it cannot inject terminal escapes and every acquired terminal state is restored through the same guard
+- **THEN** escapes cannot be injected and the session guard restores all acquired state, including the previous title.
 
 #### Scenario: Unfocused completion
 
 - **WHEN** the current operation successfully completes a new turn while the terminal is unfocused
-- **THEN** only a fixed content-free signal is emitted, with no prompt, answer, actor-private text or raw error content
+- **THEN** only the configured fixed signal can be emitted, without prompt, answer, tool, path, actor-private text or raw error content.
+
+#### Scenario: Unsupported title mechanism
+
+- **WHEN** Kuru cannot preserve a known previous title
+- **THEN** the title is left alone regardless of the notification preference.
 
 ### Requirement: Local display items keep their position
 
@@ -185,3 +195,27 @@ while released and restore terminal modes on exit and error.
 
 - **WHEN** the user releases capture, resizes, retakes capture and exits
 - **THEN** the release indicator survives resize, mouse controls resume after recapture and the terminal is restored.
+
+### Requirement: Focused and unfocused turn signals
+
+An unfocused terminal SHALL receive one configured signal per successful
+new turn or newly opened permission or instruction review. Focused or
+unreported focus, failures, cancellation, commands, replay, stale results
+and redraws MUST stay quiet. The default SHALL combine a bell with fixed
+content-free desktop wording only on recognized terminals or a known
+forwarding path. Unsupported hosts SHALL receive the bell alone.
+
+#### Scenario: Review followed by completion
+
+- **WHEN** a turn starts waiting for permission or instruction review while unfocused, then finishes after the user refocuses the terminal
+- **THEN** one signal accompanies the wait. Redraws and the focused completion remain silent.
+
+#### Scenario: Capability and preference
+
+- **WHEN** a new turn completes after focus loss
+- **THEN** the default sends one bell and requests the same desktop wording on supported paths. Bell-only sends one bell and off emits neither. No host helper is required.
+
+#### Scenario: Silent outcomes
+
+- **WHEN** an exact retry replays a stored result, a turn is cancelled or the terminal never reports focus loss
+- **THEN** no bell or desktop request is sent.
