@@ -943,10 +943,12 @@ fn layout_with_cards<'a>(
         .item_id(index)
         .and_then(|id| view.completion_metadata.get(id))
     {
-        flow.literal(Line::from(Span::styled(
-            format!("  {metadata}"),
-            style(theme, MUTED),
-        )));
+        for line in metadata.lines() {
+            flow.literal(Line::from(Span::styled(
+                format!("  {line}"),
+                style(theme, MUTED),
+            )));
+        }
     }
     for (number, card) in view
         .tool_cards

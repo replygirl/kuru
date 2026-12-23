@@ -34,17 +34,27 @@ history and notes plus explicitly supplied member contributions.
 
 ### Requirement: Visibility delivery decisions precede peer effects
 
-The runtime SHALL require both the existing Peering decision and
-`VisibilityPolicy::allows_delivery` before it emits a peer-delivery event or
-queues peer mail. A rejected visibility decision SHALL produce the existing
-truthful cognitive-tool refusal and SHALL NOT enqueue mail, invoke a provider
-or weaken P6 permission enforcement.
+The runtime SHALL check the actor's knowledge, the existing Peering decision and `VisibilityPolicy::allows_delivery` before enqueuing peer mail or reporting delivery. An unknown or hidden name MUST receive the same unknown-or-ambiguous refusal. A known and forbidden peer MUST retain its truthful refusal. A refusal MUST NOT enqueue mail, invoke a recipient provider or weaken P6 permission enforcement.
 
 #### Scenario: Delivery visibility denial
 
-- **WHEN** a test-only visibility policy rejects an otherwise valid live peer
-  edge
+- **WHEN** a test-only visibility policy rejects an otherwise valid live peer edge
 - **THEN** no peer event, mailbox entry or recipient provider request occurs.
+
+#### Scenario: Hidden identity and relationship
+
+- **WHEN** an actor's policy excludes a peer from its knowledge
+- **THEN** that actor sees no peer in its roster, relationship members or name, ID and role lookup. The hidden peer does not make a visible match ambiguous.
+
+#### Scenario: Anonymous delivery
+
+- **WHEN** a flow is permitted but the recipient lacks knowledge of the sender or route
+- **THEN** the delivery carries the admitted content without the hidden attribution and the person's record retains the true sender.
+
+#### Scenario: Consultation and speaking contributions
+
+- **WHEN** peer mail, the return path of a consultation or a member's contribution is hidden from the speaking identity
+- **THEN** that identity receives no such content through the corresponding input, receipt or private append, even if the flow policy selected the recipient.
 
 ### Requirement: Effective memory namespace and state dispatch
 
@@ -102,3 +112,72 @@ Before reading a compaction source or a settled compaction summary, the runtime 
 #### Scenario: Policy changes after snapshot
 - **WHEN** effective policy or actor namespace changes after a source snapshot but before publication
 - **THEN** revalidation prevents publication under stale authority and leaves the previous summary/cursor projection usable.
+
+### Requirement: Part memory operations require request-scoped authority
+
+Kuru SHALL resolve opaque namespace capabilities from validated mode data and bounded recorded inputs. Profile, engine and actor checks MUST reject foreign private sources and mismatched grants before provider dispatch or usage. Part operations SHALL use the capability to select their own memory and only authorized declared stores. The person retains inspection access.
+
+#### Scenario: Separate readers and writers
+
+- **WHEN** one actor may write a declared store and another may read it
+- **THEN** the first may record an entry, the second sees it, and neither gains the reciprocal right or access to the other's private notes or history.
+
+#### Scenario: Recorded state withdraws access
+
+- **WHEN** a declared rule begins withholding a source or flow after a recorded session turn count
+- **THEN** later requests use the new decision, identical recorded inputs replay it, and no stored rows or earlier admitted history are deleted.
+
+#### Scenario: Withheld source is absent throughout request assembly
+
+- **WHEN** the selected actor cannot access a source
+- **THEN** the source is excluded before the read, fit estimate and provider request. Automatic and manual compaction and their published summaries cannot introduce it. Current inputs and required receipts stay present.
+
+#### Scenario: A forged binding reaches an actor
+
+- **WHEN** an actor receives a capability that disagrees with its identity, namespace, scope, session, phase, memory view or selected sources
+- **THEN** it refuses the work before dispatch, usage recording or private access.
+
+### Requirement: Withholding evidence belongs to the person
+
+Each turn SHALL make a content-free record of withheld sources and flows available to the person, including which actor, kind and rule were involved. The record MUST stay out of conversations and provider inputs. The four reference profiles SHALL preserve their existing source selection, namespace layout, speaker choice and dream isolation.
+
+#### Scenario: A denied source contains a unique marker
+
+- **WHEN** the runtime withholds that source
+- **THEN** the person's turn record identifies the actor, kind and rule without the marker, and the record does not appear in any part's input or history.
+
+### Requirement: Declarative consolidation and development
+
+Modes MAY declare an ordered consolidation plan and deterministic development steps. Kuru SHALL validate static declarations before opening a candidate and the effective plan against that candidate's captured topology before mutation or provider work. Development MUST depend only on declared, bounded, scope-checked observations. Rules MAY select a plan and advance stages, never change membership, authority or budgets.
+
+#### Scenario: Replay and scope
+
+- **WHEN** a declared rule evaluates the same observations and earlier stages twice
+- **THEN** the selected plan and stages match, including when the condition depends on elapsed time
+- **AND** unknown inputs, undeclared authors, invalid stages and malformed or cross-scope findings are rejected before use.
+
+#### Scenario: Inactive participant
+
+- **WHEN** a statically valid effective plan names a part absent from the captured active membership
+- **THEN** Kuru refuses the plan before a dream request or candidate write.
+
+#### Scenario: Structured findings
+
+- **WHEN** an authorized part records a declared finding during a turn or a dream
+- **THEN** the next eligible evaluation receives a checked structured observation without private prose
+- **AND** the runtime rejects undeclared codes and any attempt to supply another actor's identity.
+
+### Requirement: Development remains candidate-owned
+
+A changed development record SHALL be published only with the checked dream candidate. Other policies MAY read committed stages and MUST independently validate their own decisions. Undo SHALL restore membership and prior stages together in one compensating revision whenever either changed. Earlier membership-only undo, summaries, notes and later conversations MUST remain usable.
+
+#### Scenario: Promotion, cancellation and restore
+
+- **WHEN** an alternate mode stages a development change, with or without a roster change
+- **THEN** cancellation exposes no partial state, checked moved-base reconciliation preserves unrelated work and reopening after promotion sees the committed decision
+- **AND** undo restores the prior policy decision and active membership without deleting history or dream summaries.
+
+#### Scenario: Reference behavior
+
+- **WHEN** a reference mode consolidates
+- **THEN** its participants, order, prompt, phase, proposal limit, offered tools and namespace strings retain their approved behavior.

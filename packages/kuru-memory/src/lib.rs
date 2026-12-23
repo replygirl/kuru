@@ -19,12 +19,13 @@ mod store;
 pub use backup::{BackupCancellation, BackupResult, RestoreResult};
 
 pub use facade::{
-    ActiveExportSnapshot, Candidate, CandidateReconciliation, CandidateReconciliationRecovery,
-    CandidateReconciliationResolution, CandidateTransitionRecovery, CandidateTransitionResolution,
-    CandidateUnitRecovery, DreamLease, DriverPresence, ExportCursor, ExportPage,
-    LegacyImportOutcome, LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus,
-    MemoryStore, MemoryView, SelectedAbandonResolution, SelectedAbandonUncertain, SessionDriver,
-    StateReadCut, UsageLedger,
+    ActiveExportSnapshot, ActorMemory, Candidate, CandidateReconciliation,
+    CandidateReconciliationRecovery, CandidateReconciliationResolution,
+    CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
+    DriverPresence, ExportCursor, ExportPage, LegacyImportOutcome, LegacyInventoryScope,
+    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, SelectedAbandonResolution,
+    SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key,
+    pre_turn_rewrite_key,
 };
 pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal};
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};

@@ -221,3 +221,87 @@ fn all_builtins_are_fully_stated_and_keep_their_effects() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn scoped_choices_keep_their_effects_and_report_independent_faults() -> Result<()> {
+    let mut source = ModeDeclaration::empty(Mode::Ifs);
+    let roster = ModeProfile::builtin(Mode::Ifs).roles.authored_order();
+    let actor = &roster[0];
+    for (key, value) in [
+        (
+            "memory.stores",
+            json!([{"name":"shared","readers":[actor],"writers":[roster[1]]}]),
+        ),
+        (
+            "visibility.withhold",
+            json!([{"id":"defer","actor":actor,"source":{"kind":"read","store":"shared"},"until_turn":1}]),
+        ),
+        (
+            "memory.consolidation",
+            json!({"participants":[actor],"prompt":"Summarize your own work.","phase":"review","max_proposals_per_part":1}),
+        ),
+        (
+            "memory.development",
+            json!([{"name":"stage","subject":{"kind":"mode"},"steps":[{"when":{"kind":"completed-turns","minimum":2}}]}]),
+        ),
+    ] {
+        source
+            .statements
+            .insert(key.into(), Statement::Value(value));
+    }
+    let bytes = serde_json::to_vec(&source)?;
+    let profile = serde_json::from_slice::<ModeDeclaration>(&bytes)?.resolve(32)?;
+    assert_eq!(profile.inspection.declaration, source);
+    assert_eq!(profile.memory.declared_stores()[0].name, "shared");
+    assert_eq!(profile.visibility.rules()[0].id, "defer");
+    let plan = profile.memory.consolidation_plan(&roster);
+    assert_eq!(plan.participants, std::slice::from_ref(actor));
+    assert_eq!(plan.max_proposals_per_part, 1);
+    assert_eq!(
+        profile.inspection.defaults["memory.proposals"].choice,
+        Statement::Value(json!(1))
+    );
+    assert_eq!(profile.memory.development()[0].name, "stage");
+
+    let mut promoted = source.clone();
+    promoted
+        .statements
+        .insert("memory.proposals".into(), Statement::Value(json!(1)));
+    let Statement::Value(tracks) = promoted.statements.get_mut("memory.development").unwrap()
+    else {
+        unreachable!()
+    };
+    tracks[0]["steps"][0]["plan"] = json!(plan);
+    tracks[0]["steps"][0]["plan"]["max_proposals_per_part"] = json!(2);
+    let limit = promoted.resolve(32).err().unwrap();
+    assert_eq!(limit.0[0].statement, "memory.development");
+
+    source
+        .statements
+        .insert("memory.proposals".into(), Statement::None);
+    let conflict = source.resolve(32).err().unwrap();
+    assert_eq!(conflict.0[0].statement, "memory.proposals");
+    source.statements.remove("memory.proposals");
+    for (key, value) in &mut source.statements {
+        let Statement::Value(body) = value else {
+            unreachable!()
+        };
+        match key.as_str() {
+            "memory.stores" => body[0]["writers"] = json!(["missing"]),
+            "visibility.withhold" => body[0]["actor"] = json!("missing"),
+            "memory.consolidation" => body["participants"] = json!(["missing"]),
+            "memory.development" => body[0]["steps"][0]["when"]["minimum"] = json!(0),
+            _ => unreachable!(),
+        }
+    }
+    let faults = source.resolve(32).err().unwrap();
+    assert_eq!(
+        faults
+            .0
+            .into_iter()
+            .map(|fault| fault.statement)
+            .collect::<BTreeSet<_>>(),
+        source.statements.into_keys().collect::<BTreeSet<_>>()
+    );
+    Ok(())
+}

@@ -10,6 +10,9 @@ use std::{
 pub mod declaration;
 
 const MAX_PROPOSALS: usize = 2;
+pub mod development;
+pub mod visibility;
+use visibility::{SharedStore, VisibilityRule, VisibilityRules};
 
 pub trait RolesPolicy: Send + Sync {
     fn seeds(&self) -> Vec<Part>;
@@ -115,7 +118,18 @@ pub enum ContextSource {
 
 pub trait VisibilityPolicy: Send + Sync {
     fn context_sources(&self, identity: &str, phase: ActorPhase) -> Vec<ContextSource>;
+    fn context_sources_at(
+        &self,
+        identity: &str,
+        phase: ActorPhase,
+        _stages: &development::Stages,
+    ) -> Vec<ContextSource> {
+        self.context_sources(identity, phase)
+    }
     fn allows_delivery(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool;
+    fn rules(&self) -> &[VisibilityRule] {
+        &[]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +152,8 @@ impl StateKeys {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConsolidationPlan {
     pub participants: Vec<String>,
     pub prompt: String,
@@ -147,6 +162,12 @@ pub struct ConsolidationPlan {
 }
 
 pub trait MemoryPolicy: Send + Sync {
+    fn development(&self) -> &[development::DevelopmentTrack] {
+        &[]
+    }
+    fn declared_stores(&self) -> &[SharedStore] {
+        &[]
+    }
     fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String;
     fn transcript_namespace(&self, scope: &str, session: &str) -> String;
     fn state_keys(&self, scope: &str, mode: Mode) -> StateKeys;
@@ -184,6 +205,11 @@ impl ModeProfile {
         {
             anyhow::bail!("{}", fault.reason);
         }
+        let ids = seeds
+            .iter()
+            .map(|part| part.id.as_str())
+            .collect::<BTreeSet<_>>();
+        self.validate_visibility(&ids)?;
         for seed in &seeds {
             for phase in [
                 ActorPhase::Deliberate,
@@ -223,6 +249,7 @@ impl ModeProfile {
         let active = seeds.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
         let active_set = active.iter().cloned().collect::<BTreeSet<_>>();
         validate_consolidation_plan(&self.memory.consolidation_plan(&active), &active_set)?;
+        development::validate(self.memory.development(), &active_set)?;
         Ok(())
     }
 }
@@ -544,12 +571,35 @@ impl FacingPolicy for ReferenceFacing {
     }
 }
 
+impl VisibilityPolicy for VisibilityRules {
+    fn rules(&self) -> &[VisibilityRule] {
+        &self.withhold
+    }
+
+    fn context_sources(&self, identity: &str, _phase: ActorPhase) -> Vec<ContextSource> {
+        vec![
+            ContextSource::OwnHistory(identity.into()),
+            ContextSource::OwnNotes(identity.into()),
+            ContextSource::PublicTranscript,
+            ContextSource::ExplicitInput,
+        ]
+    }
+    fn allows_delivery(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool {
+        sender != recipient && active.contains(sender) && active.contains(recipient)
+    }
+}
+
 struct ReferenceVisibility {
     history: bool,
     notes: bool,
     transcript: bool,
+    withhold: Vec<VisibilityRule>,
 }
 impl VisibilityPolicy for ReferenceVisibility {
+    fn rules(&self) -> &[VisibilityRule] {
+        &self.withhold
+    }
+
     fn context_sources(&self, identity: &str, _phase: ActorPhase) -> Vec<ContextSource> {
         let mut sources = Vec::with_capacity(4);
         if self.history {
@@ -569,10 +619,27 @@ impl VisibilityPolicy for ReferenceVisibility {
     }
 }
 
-struct ReferenceMemory {
-    proposals: usize,
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredMemory {
+    #[serde(default)]
+    pub stores: Vec<SharedStore>,
+    #[serde(default)]
+    pub proposal_limit: Option<usize>,
+    #[serde(default)]
+    pub consolidation: Option<ConsolidationPlan>,
+    #[serde(default)]
+    pub development: Vec<development::DevelopmentTrack>,
 }
-impl MemoryPolicy for ReferenceMemory {
+
+impl MemoryPolicy for DeclaredMemory {
+    fn development(&self) -> &[development::DevelopmentTrack] {
+        &self.development
+    }
+    fn declared_stores(&self) -> &[SharedStore] {
+        &self.stores
+    }
+
     fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
         format!("{scope}/{mode}/identity/{identity}")
     }
@@ -588,7 +655,11 @@ impl MemoryPolicy for ReferenceMemory {
         }
     }
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan {
-        if self.proposals == 0 {
+        if let Some(plan) = &self.consolidation {
+            return plan.clone();
+        }
+        let proposals = self.proposal_limit.unwrap_or(MAX_PROPOSALS);
+        if proposals == 0 {
             return ConsolidationPlan {
                 participants: active_parts.to_vec(),
                 prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. No membership suggestions or other tools are available.".into(),
@@ -600,7 +671,7 @@ impl MemoryPolicy for ReferenceMemory {
             participants: active_parts.to_vec(),
             prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. You may suggest a new complementary member of an existing role or retire yourself if your role is redundantly covered. A suggestion is optional; do not manufacture changes. No other tools are available during dreaming.".into(),
             phase: "dream: consolidate your own memory, optionally propose membership changes".into(),
-            max_proposals_per_part: self.proposals,
+            max_proposals_per_part: proposals,
         }
     }
 }

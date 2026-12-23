@@ -641,6 +641,7 @@ mod tests {
             "peer_send",
             "relate",
             "state_report",
+            "record_finding",
             "remember",
             "a2a_send",
         ] {

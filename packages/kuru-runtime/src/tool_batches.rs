@@ -9,10 +9,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::ToolResultBudget;
-use kuru_core::{InvocationStart, Message, ToolCall};
-use kuru_memory::MemoryStore;
+use kuru_core::{InvocationStart, Message, ToolCall, visibility::NamespaceGrant};
+use kuru_memory::{ActorMemory, MemoryStore};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::tool_cards::ToolCardBinding;
@@ -27,8 +26,7 @@ pub(crate) struct OutstandingCall {
 }
 
 struct Batch {
-    namespace: String,
-    session: String,
+    grant: Arc<NamespaceGrant>,
     invocation: String,
     key: String,
     budget: ToolResultBudget,
@@ -66,7 +64,7 @@ impl ToolBatches {
 
     pub(crate) fn propose(
         &self,
-        namespace: &str,
+        grant: &Arc<NamespaceGrant>,
         invocation: &InvocationStart,
         calls: Vec<ToolCall>,
         budget: ToolResultBudget,
@@ -77,15 +75,14 @@ impl ToolBatches {
             "actor still has an unsettled tool batch"
         );
         let session = &invocation.session_id;
-        let identity = Sha256::digest(serde_json::to_vec(&(namespace, session))?)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
+        ensure!(
+            grant.request().session == session && grant.request().actor == invocation.actor_id,
+            "tool batch does not match actor grant"
+        );
         let batch = Batch {
-            namespace: namespace.into(),
-            session: session.clone(),
+            grant: grant.clone(),
             invocation: invocation.invocation_id.clone(),
-            key: format!("tool-batch/{identity}"),
+            key: ActorMemory::tool_batch_key(grant)?,
             budget,
             pending: calls
                 .into_iter()
@@ -167,7 +164,7 @@ impl ToolBatches {
     }
 
     pub(crate) async fn flush(&self, memory: &MemoryStore, actor: &str) -> Result<()> {
-        let (namespace, session, messages, marker) = {
+        let (grant, messages, marker) = {
             let mut batches = self.lock();
             let batch = batches
                 .get_mut(actor)
@@ -178,15 +175,15 @@ impl ToolBatches {
             );
             batch.writing = batch.receipts.len();
             (
-                batch.namespace.clone(),
-                batch.session.clone(),
+                batch.grant.clone(),
                 batch.receipts.clone(),
                 batch.marker(batch.saved + batch.writing),
             )
         };
         if !messages.is_empty() {
             memory
-                .checkpoint_session(&namespace, &session, &messages, &[marker])
+                .for_actor(grant)?
+                .checkpoint_tools(&messages, marker)
                 .await?;
         }
         let mut batches = self.lock();
@@ -202,6 +199,10 @@ impl ToolBatches {
 
     pub(crate) fn contains(&self, actor: &str) -> bool {
         self.lock().contains_key(actor)
+    }
+
+    pub(crate) fn grant(&self, actor: &str) -> Option<Arc<NamespaceGrant>> {
+        self.lock().get(actor).map(|batch| batch.grant.clone())
     }
 
     pub(crate) fn actors(&self) -> Vec<String> {
@@ -222,7 +223,7 @@ impl ToolBatches {
             .get_mut(actor)
             .context("interrupted tool batch disappeared")?;
         ensure!(
-            batch.session == session,
+            batch.grant.request().session == session,
             "tool batch belongs to another session"
         );
         if actual.as_ref() == Some(&batch.marker(batch.saved + batch.writing).1) {

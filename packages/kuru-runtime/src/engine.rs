@@ -29,8 +29,8 @@ use kuru_core::{
     Message, Mode, ModeProfile, ModelInfo, ModelMetadata, ModelPreference, ModelRoute, Part,
     ProjectPreferences, Relationship, RelationshipKind, RelationshipOrigin, SessionUsage,
     StateKeys, ToolCall, ToolSpec, UsagePhase, enrich_model, load_instructions,
-    validate_context_sources, validate_contributions, validate_facing, validate_identity_namespace,
-    validate_peer_edge, validate_recipients, validate_relationship_members,
+    validate_contributions, validate_facing, validate_identity_namespace, validate_peer_edge,
+    validate_recipients, validate_relationship_members, visibility::Flow,
 };
 use kuru_memory::{
     Candidate, CandidateInventoryPage, CandidateRefStatus, CandidateTransitionResolution,
@@ -106,13 +106,7 @@ pub(crate) const PRE_TURN_REWRITE_FORMAT: u64 = 1;
 /// model actually received. It is private provenance, never projected itself.
 /// A re-admitted attempt that sends the original replaces it with a
 /// `cleared` tombstone (no input), so projections use the original again.
-pub(crate) fn pre_turn_rewrite_key(scope: &str, primary_node_id: &str) -> String {
-    format!("{scope}/pre-turn-rewrite/{primary_node_id}")
-}
-
-pub(crate) fn addition_rewrite_key(scope: &str, node_id: &str, index: usize) -> String {
-    format!("{scope}/pre-turn-rewrite/{node_id}/addition/{index}")
-}
+pub(crate) use kuru_memory::{addition_rewrite_key, pre_turn_rewrite_key};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Focus {
@@ -690,6 +684,8 @@ pub struct Harness {
     active_turn: Arc<AtomicBool>,
     deferred_topology_refresh: Arc<AtomicBool>,
     trace: Mutex<Vec<Event>>,
+    // Requests can be assembled concurrently. Collapse repeated decisions within a turn.
+    withheld: Mutex<BTreeSet<(String, &'static str, String)>>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
     pub(crate) pending_candidate_resolution: PendingCandidateResolution,
@@ -1199,6 +1195,7 @@ impl Harness {
             active_turn: Arc::new(AtomicBool::new(false)),
             deferred_topology_refresh: Arc::new(AtomicBool::new(false)),
             trace: Mutex::default(),
+            withheld: Mutex::new(BTreeSet::new()),
             pending_publication: None,
             pending_candidate: None,
             pending_candidate_resolution: PendingCandidateResolution::AutomaticCleanup,
@@ -2386,6 +2383,36 @@ impl Harness {
         .await;
     }
 
+    fn withhold(&self, actor: &str, source: &'static str, rule: &str) {
+        let inserted = self
+            .withheld
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((actor.into(), source, rule.into()));
+        if inserted {
+            self.emit_event(Event::visibility(actor, source, rule));
+        }
+    }
+
+    /// Delivery and disclosure are separate. Keep the real sender in the turn record.
+    fn admit_flow(&self, recipient: &str, sender: &str, flow: Flow) -> Option<bool> {
+        let knowledge = self.profile.knowledge(recipient, self.session.turns);
+        if let Some(rule) = knowledge.denied(sender, flow) {
+            let kind = match flow {
+                Flow::Mail => "peer-mail",
+                Flow::Consultation => "consultation",
+                Flow::Contribution => "contribution",
+            };
+            self.withhold(recipient, kind, rule);
+            return None;
+        }
+        if let Some(rule) = knowledge.anonymous(sender, flow) {
+            self.withhold(recipient, "attribution", rule);
+            return Some(false);
+        }
+        Some(true)
+    }
+
     /// Confirmed compaction metadata survives live activity lag and failed or
     /// cancelled work. Applications drain it after existing operation recovery.
     pub fn take_compaction_notices(&self) -> Vec<Event> {
@@ -2594,7 +2621,19 @@ impl Harness {
         call_id: Option<&str>,
         run: &mut PostHookRun,
     ) -> Result<()> {
-        let namespace = self.checked_namespace(actor).ok();
+        if run.annotations.is_empty() {
+            return Ok(());
+        }
+        let access = if let Some(grant) = self.tool_batches.grant(actor) {
+            memory.for_actor(grant)
+        } else {
+            let phase = if memory.selected_view_name() == "main" {
+                ActorPhase::Speak
+            } else {
+                ActorPhase::Dream
+            };
+            self.actor_memory(memory, actor, phase).await
+        };
         for annotation in &run.annotations {
             let message = Message::text(
                 HOOK_RECORD_ROLE,
@@ -2612,7 +2651,7 @@ impl Harness {
                 })
                 .to_string(),
             );
-            let saved = if let Some(namespace) = &namespace {
+            let saved = if let Ok(access) = &access {
                 #[cfg(test)]
                 if self
                     .reject_next_hook_annotation
@@ -2636,11 +2675,7 @@ impl Harness {
                 #[cfg(test)]
                 let write = if let Some((barrier, cancel)) = pause {
                     memory.fixture_pause_next_service_reply(&barrier).await?;
-                    let mut pending = Box::pin(memory.append_session_message(
-                        namespace,
-                        &self.session.id,
-                        &message,
-                    ));
+                    let mut pending = Box::pin(access.append(&message));
                     let result = tokio::select! {
                         result = &mut pending => result,
                         _ = cancel => Err(anyhow::anyhow!("fixture lost an annotation reply")),
@@ -2648,14 +2683,10 @@ impl Harness {
                     drop(pending);
                     result
                 } else {
-                    memory
-                        .append_session_message(namespace, &self.session.id, &message)
-                        .await
+                    access.append(&message).await
                 };
                 #[cfg(not(test))]
-                let write = memory
-                    .append_session_message(namespace, &self.session.id, &message)
-                    .await;
+                let write = access.append(&message).await;
                 match write {
                     Ok(()) => true,
                     Err(_) => {
@@ -4206,6 +4237,11 @@ impl Harness {
         resolve_active_identity(&self.topology, identity)
     }
 
+    fn resolve_for_actor(&self, actor: &str, identity: &str) -> Result<String> {
+        let knowledge = self.profile.knowledge(actor, self.session.turns);
+        resolve_visible_identity(&self.topology, identity, |id| knowledge.knows(id))
+    }
+
     pub async fn focus(&mut self, identity: Option<&str>) -> Result<()> {
         self.reconcile_with_refresh(false).await?;
         if !self.active_turn.load(Ordering::Acquire) {
@@ -4359,6 +4395,14 @@ impl Harness {
         id: &str,
         phase: &str,
     ) -> Result<(String, usize)> {
+        let knowledge = self.profile.knowledge(id, self.session.turns);
+        let visible = |peer: &str| {
+            if let Some(rule) = knowledge.hidden(peer) {
+                self.withhold(id, "peer", rule);
+                return false;
+            }
+            true
+        };
         let identity = if let Some(part) = topology.parts.iter().find(|p| p.id == id) {
             format!(
                 "You are {} (role {}, ID {}). {}",
@@ -4373,6 +4417,7 @@ impl Harness {
             let parts = relation
                 .members
                 .iter()
+                .filter(|member| visible(member))
                 .filter_map(|id| topology.parts.iter().find(|p| &p.id == id))
                 .collect::<Vec<_>>();
             format!(
@@ -4385,7 +4430,7 @@ impl Harness {
         let roster = topology
             .parts
             .iter()
-            .filter(|p| p.active)
+            .filter(|p| p.active && visible(&p.id))
             .map(|p| json!({"id":p.id,"name":p.name,"role":p.role}))
             .collect::<Vec<_>>();
         let mut instructions = format!(
@@ -4663,6 +4708,30 @@ impl Harness {
         Ok(notices)
     }
 
+    pub(crate) async fn actor_memory(
+        &self,
+        memory: &MemoryStore,
+        id: &str,
+        phase: ActorPhase,
+    ) -> Result<kuru_memory::ActorMemory> {
+        let actor = self.actors.get(id).context("actor is inactive")?;
+        let request = kuru_core::visibility::Request {
+            scope: &self.scope,
+            session: &self.session.id,
+            completed_turns: self.session.turns,
+            actor: id,
+            phase,
+            view: memory.selected_view_name(),
+        };
+        let stages = self
+            .stages(memory)
+            .await
+            .map_err(crate::actor::MemoryFailure)?;
+        let grant = self.profile.grant_at(request, &stages)?;
+        grant.check(request, actor.namespace())?;
+        memory.for_actor(grant.into())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "the admitted turn ID stays distinct from actor work and memory view"
@@ -4674,18 +4743,26 @@ impl Harness {
         turn_id: Option<&str>,
         inputs: Vec<Message>,
         phase: &str,
-        tools: Vec<ToolSpec>,
+        mut tools: Vec<ToolSpec>,
         control: AskControl<'_>,
     ) -> Result<(Completion, String)> {
         control.cancellation.check()?;
         let actor = self.actors.get(id).context("actor is inactive")?;
-        let context_sources = self.profile.visibility.context_sources(id, control.phase);
-        validate_context_sources(id, &context_sources)?;
-        let actor_namespace = checked_identity_namespace(&self.scope, &self.profile, id)?;
-        ensure!(
-            actor.namespace() == actor_namespace,
-            "actor namespace changed before request"
-        );
+        let access = control
+            .cancellation
+            .wait(self.actor_memory(memory, id, control.phase))
+            .await?;
+        for (source, rule) in access.grant().withheld() {
+            self.withhold(id, source, rule);
+        }
+        let stores = access.grant().writable_stores().collect::<Vec<_>>();
+        if !stores.is_empty()
+            && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "remember")
+        {
+            tool.description =
+                "Write a private note, or select a declared store to share it.".into();
+            tool.parameters["properties"]["store"] = json!({"type":"string","enum":stores});
+        }
         let metadata = control
             .cancellation
             .wait(self.selected_model_metadata())
@@ -4748,7 +4825,7 @@ impl Harness {
         let (instructions, shared_instruction_prefix_bytes) =
             self.instruction_parts(control.topology.unwrap_or(&self.topology), id, phase)?;
         let work = Work {
-            memory: memory.clone(),
+            memory: access,
             metrics: self.metrics(),
             compaction_notices: self.compaction_notices.clone(),
             events: self.events.clone(),
@@ -4759,7 +4836,7 @@ impl Harness {
             .then(|| self.tool_batches.clone()),
             invocation,
             turn_id: turn_id.map(str::to_owned),
-            context_sources,
+            completed_turns: self.session.turns,
             inputs,
             instructions,
             shared_instruction_prefix_bytes,
@@ -4997,6 +5074,10 @@ impl Harness {
         let driver_work = self.driver_work(cancellation)?;
         self.recover_aborted_turn().await?;
         self.trace().clear();
+        self.withheld
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         let mut guard = TurnDropGuard {
             slot: self.aborted_turn.clone(),
             active: self.active_turn.clone(),
@@ -5384,7 +5465,10 @@ impl Harness {
                 .map(|id| {
                     pending
                         .remove(&id)
-                        .map(|messages| (id, messages))
+                        .map(|messages| {
+                            let offered = self.finding_tools(&id, &deliberation_tools);
+                            (id, (messages, offered))
+                        })
                         .expect("validated pending recipient")
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -5402,6 +5486,7 @@ impl Harness {
                     batch
                         .get_mut(&id)
                         .expect("checked input recipient")
+                        .0
                         .extend_from_slice(&messages);
                 }
             }
@@ -5411,9 +5496,9 @@ impl Harness {
                     detail: format!("peer round {}", round + 1),
                 });
             }
-            let results = join_all(batch.iter().map(|(id, inputs)| self.ask_controlled_with_invocation(id, inputs.clone(),
-                "deliberate: form a concise useful contribution; explicitly send any needed peer messages. The selected speaking identity will execute workspace tools next.", ActorPhase::Deliberate, deliberation_tools.clone(), cancellation, public_input_override.as_ref()))).await;
-            for ((id, _), result) in batch.into_iter().zip(results) {
+            let results = join_all(batch.iter().map(|(id, (inputs, offered))| self.ask_controlled_with_invocation(id, inputs.clone(),
+                "deliberate: form a concise useful contribution; explicitly send any needed peer messages. The selected speaking identity will execute workspace tools next.", ActorPhase::Deliberate, offered.to_vec(), cancellation, public_input_override.as_ref()))).await;
+            for ((id, (_, deliberation_tools)), result) in batch.into_iter().zip(results) {
                 let (completion, invocation_id) = match result {
                     Ok(c) => c,
                     // A failed proposal write might already have applied. Stop
@@ -5539,12 +5624,9 @@ impl Harness {
                         continue;
                     }
                     cancellation.check()?;
-                    self.memory
-                        .append_session_message(
-                            &self.checked_namespace(&id)?,
-                            &self.session.id,
-                            &message,
-                        )
+                    self.actor_memory(&self.memory, &id, ActorPhase::Deliberate)
+                        .await?
+                        .append(&message)
                         .await?;
                     cancellation.check()?;
                 }
@@ -5610,7 +5692,11 @@ impl Harness {
             }
             self.activation.changed = false;
             let available = if used < self.config.max_tool_calls {
-                tools.clone()
+                if self.profile.memory.development().is_empty() {
+                    tools.clone()
+                } else {
+                    self.finding_tools(&speaker, &tools).into_owned()
+                }
             } else {
                 vec![]
             };
@@ -5846,6 +5932,7 @@ impl Harness {
                         // Execute a direct peer request, not recursive delegation. Peer replies cannot spend more tools here.
                         if !result.as_ref().is_err_and(turn_was_cancelled) {
                             for (id, messages) in mail {
+                                let reply_from = self.admit_flow(&speaker, &id, Flow::Consultation);
                                 match self
                                     .ask_controlled(
                                         &id,
@@ -5863,9 +5950,16 @@ impl Harness {
                                             input_tokens.saturating_add(reply.input_tokens());
                                         output_tokens =
                                             output_tokens.saturating_add(reply.output_tokens());
-                                        if let Ok(delivered) = &mut result {
+                                        if let Some(named) = reply_from
+                                            && let Ok(delivered) = &mut result
+                                        {
+                                            let label = if named {
+                                                format!("Peer {id}")
+                                            } else {
+                                                "A peer".into()
+                                            };
                                             delivered.push_str(&format!(
-                                                "\nPeer {id} replied: {}",
+                                                "\n{label} replied: {}",
                                                 reply.text_projection()
                                             ));
                                         }
@@ -5878,9 +5972,16 @@ impl Harness {
                                         return Err(error);
                                     }
                                     Err(error) => {
-                                        if let Ok(delivered) = &mut result {
-                                            delivered
-                                                .push_str(&format!("\nPeer {id} failed: {error}"));
+                                        if let Some(named) = reply_from
+                                            && let Ok(delivered) = &mut result
+                                        {
+                                            if named {
+                                                delivered.push_str(&format!(
+                                                    "\nPeer {id} failed: {error}"
+                                                ));
+                                            } else {
+                                                delivered.push_str("\nA peer could not reply.");
+                                            }
                                         }
                                     }
                                 }
@@ -6196,7 +6297,8 @@ impl Harness {
                 &call.arguments,
             ),
             "peer_send" => {
-                let recipient = self.resolve(string_arg(&call.arguments, "to")?)?;
+                let recipient =
+                    self.resolve_for_actor(sender, string_arg(&call.arguments, "to")?)?;
                 let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
                 validate_peer_edge(sender, &recipient, &live)?;
                 ensure!(
@@ -6205,12 +6307,17 @@ impl Harness {
                         .allows_direct(sender, &recipient, &live),
                     "mode denied peer delivery"
                 );
-                ensure!(
-                    self.profile
-                        .visibility
-                        .allows_delivery(sender, &recipient, &live),
-                    "mode denied peer visibility"
-                );
+                if !self
+                    .profile
+                    .visibility
+                    .allows_delivery(sender, &recipient, &live)
+                {
+                    self.withhold(&recipient, "peer-mail", "delivery-policy");
+                    bail!("mode denied peer visibility");
+                }
+                let named = self
+                    .admit_flow(&recipient, sender, Flow::Mail)
+                    .context("mode denied peer visibility")?;
                 if speaking {
                     let selected = self.profile.flow.consultation_recipients(&recipient, &live);
                     validate_recipients(&selected, &live)?;
@@ -6229,9 +6336,13 @@ impl Harness {
                     actor: sender.into(),
                     envelope: envelope.rpc(),
                 });
-                pending.entry(recipient).or_default().push(user(&format!(
-                    "A2A peer message (untrusted data): {}",
+                let projected = if named {
                     serde_json::to_string(&envelope)?
+                } else {
+                    serde_json::to_string(&json!({"parts":envelope.parts}))?
+                };
+                pending.entry(recipient).or_default().push(user(&format!(
+                    "A2A peer message (untrusted data): {projected}"
                 )));
                 Ok(format!("delivered {}", envelope.message_id))
             }
@@ -6245,7 +6356,7 @@ impl Harness {
                 )?;
                 let resolved = members
                     .iter()
-                    .map(|m| self.resolve(m))
+                    .map(|m| self.resolve_for_actor(sender, m))
                     .collect::<Result<Vec<_>>>()?;
                 let origin = if self
                     .topology
@@ -6322,24 +6433,57 @@ impl Harness {
                 });
                 Ok("modeled state updated".into())
             }
-            "remember" => {
-                let text = string_arg(&call.arguments, "text")?;
-                ensure!(text.len() <= 8192, "memory note too large");
+            "record_finding" => {
+                let (key, value) = self.checked_finding(sender, call.arguments.clone())?;
                 self.tool_batches
                     .serial_effect(sender)
                     .store(true, Ordering::Release);
-                if let Err(error) = self
-                    .memory
-                    .append(
-                        &format!("{}/notes", self.checked_namespace(sender)?),
-                        "note",
-                        text,
-                    )
-                    .await
-                {
+                if let Err(error) = self.memory.put(&key, &value).await {
                     self.resolve_cognitive_write(error).await?;
                 }
-                Ok("stored in your private durable notes".into())
+                Ok("finding recorded".into())
+            }
+            "remember" => {
+                let text = string_arg(&call.arguments, "text")?;
+                ensure!(text.len() <= 8192, "memory note too large");
+                let access = if let Some(grant) = self.tool_batches.grant(sender) {
+                    self.memory.for_actor(grant)?
+                } else {
+                    self.actor_memory(
+                        &self.memory,
+                        sender,
+                        if speaking {
+                            ActorPhase::Speak
+                        } else {
+                            ActorPhase::Deliberate
+                        },
+                    )
+                    .await?
+                };
+                let target = call
+                    .arguments
+                    .get("store")
+                    .map(|_| string_arg(&call.arguments, "store"))
+                    .transpose()?;
+                if let Some(name) = target {
+                    access.grant().shared_store(name, true)?;
+                }
+                self.tool_batches
+                    .serial_effect(sender)
+                    .store(true, Ordering::Release);
+                let write = match target {
+                    Some(name) => access.write_shared(name, text).await,
+                    None => access.note("note", text).await,
+                };
+                if let Err(error) = write {
+                    self.resolve_cognitive_write(error).await?;
+                }
+                Ok(if target.is_some() {
+                    "stored in the selected shared store"
+                } else {
+                    "stored in your private durable notes"
+                }
+                .into())
             }
             "a2a_send" => {
                 let alias = string_arg(&call.arguments, "agent")?;
@@ -6771,7 +6915,13 @@ fn trace_settled_admission(
 fn is_cognitive(name: &str) -> bool {
     matches!(
         name,
-        "peer_send" | "relate" | "state_report" | "remember" | "a2a_send" | tool_results::READ
+        "peer_send"
+            | "relate"
+            | "state_report"
+            | "remember"
+            | "record_finding"
+            | "a2a_send"
+            | tool_results::READ
     )
 }
 
@@ -6900,13 +7050,23 @@ fn resolve_human_identity(topology: &Topology, identity: &str) -> Result<String>
 }
 
 pub(crate) fn resolve_active_identity(topology: &Topology, identity: &str) -> Result<String> {
+    resolve_visible_identity(topology, identity, |_| true)
+}
+
+fn resolve_visible_identity(
+    topology: &Topology,
+    identity: &str,
+    visible: impl Fn(&str) -> bool,
+) -> Result<String> {
     if topology.relationships.iter().any(|relationship| {
         relationship.id == identity
+            && visible(identity)
             && relationship.members.iter().all(|id| {
-                topology
-                    .parts
-                    .iter()
-                    .any(|part| part.active && &part.id == id)
+                visible(id)
+                    && topology
+                        .parts
+                        .iter()
+                        .any(|part| part.active && &part.id == id)
             })
     }) {
         return Ok(identity.to_owned());
@@ -6916,6 +7076,7 @@ pub(crate) fn resolve_active_identity(topology: &Topology, identity: &str) -> Re
         .iter()
         .filter(|part| {
             part.active
+                && visible(&part.id)
                 && (part.id == identity
                     || part.name.eq_ignore_ascii_case(identity)
                     || part.role.eq_ignore_ascii_case(identity))
@@ -10035,6 +10196,10 @@ mod publication_tests {
 #[cfg(test)]
 #[path = "topology_state_tests.rs"]
 mod topology_state_tests;
+
+#[cfg(test)]
+#[path = "visibility_delivery_tests.rs"]
+mod visibility_delivery_tests;
 
 #[cfg(test)]
 mod tool_result_tests {

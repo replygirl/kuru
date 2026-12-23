@@ -16,6 +16,19 @@ Sources and explanations of disputed claims stay out of the parts' prompts.
 
 <FrameworkPortrait />
 
+## Who can see what
+
+Each part has private history and notes. A relationship has its own memory.
+Kuru checks which sources a part may read before assembling a request or
+condensing older history. Shared stores, when declared, name their readers and
+writers separately. Removing access leaves the original records intact.
+
+A framework can limit which peers a part knows about, which messages reach it
+and whether the sender is named. You can still inspect the parts yourself.
+When a rule withholds something, Kuru identifies the part, source and rule
+beside the answer. The notice contains no withheld content and stays out of
+the conversation. The four reference frameworks keep their existing access.
+
 ## Who speaks
 
 An explicit target takes priority, followed by an active focus. Otherwise,

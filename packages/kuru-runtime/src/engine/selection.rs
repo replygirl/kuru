@@ -182,7 +182,14 @@ impl Harness {
         validate_contributions(&speaker, relation.as_ref(), drafts, &contributions)?;
         let shared = contributions
             .into_iter()
-            .map(|contribution| json!({"sender":contribution.sender,"text":contribution.text}))
+            .filter_map(|contribution| {
+                let named = self.admit_flow(&speaker, &contribution.sender, Flow::Contribution)?;
+                Some(if named {
+                    json!({"sender":contribution.sender,"text":contribution.text})
+                } else {
+                    json!({"text":contribution.text})
+                })
+            })
             .collect::<Vec<_>>();
         self.emit_event(Event::SpeakerSelection {
             actor: speaker.clone(),
