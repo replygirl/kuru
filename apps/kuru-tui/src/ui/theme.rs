@@ -1,5 +1,6 @@
 //! One resolved presentation palette per interactive invocation.
 
+use super::syntax::Token;
 use kuru_core::{UiConfig, UiThemeName};
 use ratatui::style::{Color, Style};
 
@@ -95,10 +96,24 @@ const ROLE_NAMES: [&str; 13] = [
     "scene_trace",
 ];
 
+const TOKEN_ROLES: [(Token, &str, Role); 10] = [
+    (Token::Plain, "text", Role::Text),
+    (Token::Comment, "comment", Role::Muted),
+    (Token::Keyword, "keyword", Role::Secondary),
+    (Token::String, "string", Role::Accent),
+    (Token::Number, "number", Role::Warning),
+    (Token::Type, "type", Role::Info),
+    (Token::Function, "function", Role::Info),
+    (Token::Variable, "variable", Role::Text),
+    (Token::Operator, "operator", Role::Error),
+    (Token::Punctuation, "punctuation", Role::Muted),
+];
+
 #[derive(Debug, Clone)]
 pub(super) struct Theme {
     depth: Depth,
     colors: [Option<Color>; ROLE_NAMES.len()],
+    tokens: [Option<Color>; TOKEN_ROLES.len()],
 }
 
 impl Theme {
@@ -119,21 +134,52 @@ impl Theme {
                 UiThemeName::Light => LIGHT_16.map(Some),
             },
         };
-        for (name, value) in &config.palette {
-            let Some(index) = ROLE_NAMES.iter().position(|role| role == name) else {
-                continue; // Config validation rejects this before presentation starts.
-            };
-            let Some(rgb) = parse_rgb(value) else {
-                continue;
-            };
-            colors[index] = match depth {
-                Depth::None => None,
-                Depth::Rgb => Some(Color::Rgb(rgb[0], rgb[1], rgb[2])),
-                Depth::Ansi256 => Some(Color::Indexed(nearest_256(rgb))),
-                Depth::Ansi16 => Some(nearest_16(rgb)),
+        let resolve = |rgb: [u8; 3]| match depth {
+            Depth::None => None,
+            Depth::Rgb => Some(Color::Rgb(rgb[0], rgb[1], rgb[2])),
+            Depth::Ansi256 => Some(Color::Indexed(nearest_256(rgb))),
+            Depth::Ansi16 => Some(nearest_16(rgb)),
+        };
+        let custom = |name: &str| {
+            config
+                .palette
+                .get(name)
+                .and_then(|value| parse_rgb(value))
+                .and_then(resolve)
+        };
+        for (index, name) in ROLE_NAMES.iter().enumerate() {
+            colors[index] = custom(name).or(colors[index]);
+        }
+        let mut tokens = [None; TOKEN_ROLES.len()];
+        let raised = colors[Role::Raised as usize];
+        for (token, name, inherited) in TOKEN_ROLES {
+            // An override and the code background can collapse to the same
+            // color after quantization. Keep the distinction local to code.
+            let preferred = custom(name).or(colors[inherited as usize]);
+            tokens[token as usize] = if preferred.is_some() && preferred == raised {
+                [
+                    colors[inherited as usize],
+                    colors[Role::Text as usize],
+                    resolve([255; 3]),
+                    resolve([0; 3]),
+                ]
+                .into_iter()
+                .find(|color| *color != raised)
+                .flatten()
+            } else {
+                preferred
             };
         }
-        Self { depth, colors }
+        Self {
+            depth,
+            colors,
+            tokens,
+        }
+    }
+
+    pub(super) fn code(&self, token: Token) -> Style {
+        let style = self.background(Style::default(), Role::Raised);
+        self.tokens[token as usize].map_or(style, |color| style.fg(color))
     }
 
     pub(super) fn depth(&self) -> Depth {
@@ -385,6 +431,63 @@ mod tests {
             none.background(Style::default(), Role::Raised),
             Style::default()
         );
+    }
+
+    #[test]
+    fn syntax_roles_inherit_and_can_change_individually_at_every_depth() {
+        for theme in [UiThemeName::Dark, UiThemeName::Light] {
+            let config = UiConfig {
+                theme,
+                ..UiConfig::default()
+            };
+            for depth in [Depth::Rgb, Depth::Ansi256, Depth::Ansi16] {
+                let base = Theme::new(&config, depth);
+                for (kind, name, inherited) in TOKEN_ROLES {
+                    let style = base.code(kind);
+                    assert_eq!(style.fg, base.color(inherited));
+                    assert_ne!(style.fg, style.bg, "{name} {theme:?} {depth:?}");
+                    if kind == Token::Plain {
+                        continue;
+                    }
+                    let mut changed = config.clone();
+                    changed.palette.insert(name.into(), "#FFFF00".into());
+                    let override_theme = Theme::new(&changed, depth);
+                    assert_ne!(
+                        override_theme.code(kind),
+                        style,
+                        "{name} {theme:?} {depth:?}"
+                    );
+                    for (other, _, _) in TOKEN_ROLES {
+                        if other != kind {
+                            assert_eq!(override_theme.code(other), base.code(other));
+                        }
+                    }
+                    assert_eq!(
+                        Theme::new(&changed, Depth::None).code(kind),
+                        Style::default()
+                    );
+                }
+
+                let mut changed = config.clone();
+                changed.palette.insert("accent".into(), "#FFFF00".into());
+                let inherited = Theme::new(&changed, depth);
+                assert_eq!(
+                    inherited.code(Token::String).fg,
+                    inherited.color(Role::Accent)
+                );
+
+                for collision in ["#ffffff", "#000000"] {
+                    for name in ["raised", "text", "accent", "string"] {
+                        changed.palette.insert(name.into(), collision.into());
+                    }
+                    let palette = Theme::new(&changed, depth);
+                    for (token, _, _) in TOKEN_ROLES {
+                        let style = palette.code(token);
+                        assert_ne!(style.fg, style.bg, "{token:?} {theme:?} {depth:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

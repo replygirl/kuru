@@ -14,6 +14,7 @@ pub(crate) enum CommandId {
     Clear,
     Compact,
     Config,
+    Copy,
     Cost,
     Dream,
     Effort,
@@ -79,6 +80,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/config",
         usage: "/config",
         summary: "Inspect captured effective configuration and provenance",
+    },
+    CommandSpec {
+        id: CommandId::Copy,
+        name: "/copy",
+        usage: "/copy",
+        summary: "Send the selected message or latest reply to the terminal clipboard",
     },
     CommandSpec {
         id: CommandId::Cost,
@@ -319,8 +326,10 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
-            Help | Config | Status | Parts | Cost | Quit if self.args.is_empty() => BusyAction::Now,
-            Help | Config | Status | Parts | Cost | Quit => {
+            Help | Config | Status | Parts | Cost | Copy | Quit if self.args.is_empty() => {
+                BusyAction::Now
+            }
+            Help | Config | Status | Parts | Cost | Copy | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
             Permissions | Sessions | SessionBoundaries => {
@@ -468,7 +477,7 @@ fn rank(name: &str, description: &str, prefix: &str, query: &str) -> Option<Rank
 
 pub(crate) fn help_text() -> String {
     let mut help = String::from(
-        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nType / to search names, then summary words. Case and hyphens are ignored.\n↑/↓ select · Tab/Shift+Tab fill or cycle · Esc dismiss · Enter run or fill a selected value.\nWhile busy, Enter or F9 queues. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
+        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nF11 select messages · Alt+Y copy · F12 release or retake mouse\nType / to search names, then summary words. Case and hyphens are ignored.\n↑/↓ select · Tab/Shift+Tab fill or cycle · Esc dismiss · Enter run or fill a selected value.\nWhile busy, Enter or F9 queues. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
     );
     for spec in BUILT_INS {
         help.push_str(spec.usage);

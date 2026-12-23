@@ -21,7 +21,37 @@ pub(super) struct PasteChips {
     chips: Vec<PasteChip>,
 }
 
+fn paste_label(original: &str) -> String {
+    let lines = original.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    format!("[paste · {} bytes · {lines} lines]", original.len())
+}
+
 impl PasteChips {
+    /// Undo the compact labels, snapping clicks inside one to its nearest
+    /// edge. Expanded pastes already have their literal byte positions.
+    pub(super) fn original_cursor(&self, input: &str, mut index: usize) -> usize {
+        for chip in self.chips.iter().filter(|chip| !chip.expanded) {
+            if index <= chip.start {
+                break;
+            }
+            let Some(text) = input.get(chip.start..chip.end) else {
+                continue;
+            };
+            let width = paste_label(text).len();
+            let offset = index - chip.start;
+            if offset < width {
+                index = if offset < width / 2 {
+                    chip.start
+                } else {
+                    chip.end
+                };
+                break;
+            }
+            index = index - width + text.len();
+        }
+        grapheme_at_or_after(input, index.min(input.len()))
+    }
+
     pub(super) fn snap_cursor(&self, input: &str, cursor: usize) -> usize {
         grapheme_at_or_after(input, cursor)
     }
@@ -175,11 +205,7 @@ impl PasteChips {
                 }
             } else {
                 let original = &input[chip.start..chip.end];
-                let lines = original.bytes().filter(|byte| *byte == b'\n').count() + 1;
-                visible.push_str(&format!(
-                    "[paste · {} bytes · {lines} lines]",
-                    original.len()
-                ));
+                visible.push_str(&paste_label(original));
                 if cursor > chip.start && cursor <= chip.end {
                     projected_cursor = visible.len();
                 }

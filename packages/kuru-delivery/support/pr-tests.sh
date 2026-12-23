@@ -31,19 +31,34 @@ if [[ -z $local_names ]]; then full_if_changed "$base" "$head" -- "$project"; fi
 consumers=$(bash "$impact" "$base" "$head" | awk -v p="$project" '$1 == p { print $2 }')
 names=$(printf '%s\n' "$local_names" "$consumers" | sed '/^$/d' | sort -u)
 if [[ -z $names ]]; then mise run "$task"; exit; fi
-filters=()
+# Windows mise tasks can pass through cmd.exe. Leave room for the
+# launcher and Cargo arguments. Validated names are ASCII, one byte each.
+limit=6144
 while IFS= read -r name; do
     [[ $name =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || exit 2
-    filters+=("$name")
+    if (( ${#name} > limit )); then exec mise run "$task"; fi
 done <<< "$names"
-if (( ${#filters[@]} > 128 )); then mise run "$task"; exit; fi
 
-# An ignored or platform-specific case may be absent on this host. Require
-# observed execution. pipefail propagates a test failure before any fallback.
-printf 'Testing %s with filters %s\n' "$project" "${filters[*]}"
+# An ignored or platform-specific case may be absent on this host. Check
+# execution across batches. pipefail stops on the first unsuccessful task.
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT
-mise run "$task" -- -- "${filters[@]}" 2>&1 | tee "$output"
+filters=()
+bytes=0
+run_batch() {
+    printf 'Testing %s with filters %s\n' "$project" "${filters[*]}"
+    mise run "$task" -- -- "${filters[@]}" 2>&1 | tee -a "$output"
+}
+while IFS= read -r name; do
+    if (( bytes + ${#name} > limit )); then
+        run_batch
+        filters=()
+        bytes=0
+    fi
+    filters+=("$name")
+    bytes=$((bytes + ${#name} + 1))
+done <<< "$names"
+run_batch
 if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$output"; then
     echo 'No runnable test matched. Running the full package.'
     mise run "$task"
