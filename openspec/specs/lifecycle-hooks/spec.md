@@ -7,9 +7,32 @@ Define bounded, ordered lifecycle hooks that observe or shape pending work under
 
 ### Requirement: Bounded typed lifecycle-hook protocol
 
-Kuru SHALL support ordered configured `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected` command hooks through one versioned, event-specific, single-request protocol. Each invocation MUST receive only bounded projected event data and stable opaque identifiers on stdin, and MUST return exactly one bounded response permitted for that event. Hook count, request bytes, stdout, stderr, duration, aggregate per-turn executions, and aggregate annotation bytes MUST have validated finite limits. Unknown fields or variants, invalid UTF-8, trailing values, output beyond the bound, and an event-incompatible result MUST fail closed without using partial output.
+Kuru SHALL support ordered configured `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected` command hooks through one versioned, event-specific, single-request protocol. Each invocation MUST receive only bounded projected event data and stable opaque identifiers on stdin, and MUST return exactly one bounded response permitted for that event. The default MUST detect silence and explicit time budgets MUST remain binding.
 
-An operation's aggregate time limit SHALL count active hook command wall time, including cleanup and reap; overlapping commands SHALL consume their shared active interval once, while provider inference and ordinary tool work SHALL consume none. Aggregate count, time, and annotation-byte exhaustion MUST prevent new pre-event dispatch or record a separate post-event failure without changing settled work. Effective limits MUST join the reviewed hook authority manifest.
+#### Scenario: Bounded protocol admission
+
+- **WHEN** Kuru admits and evaluates a hook
+- **THEN** hook count, request bytes, stdout, stderr, inactivity or configured duration, aggregate per-turn executions, and aggregate annotation bytes MUST have validated finite limits
+- **AND** unknown fields or variants, invalid UTF-8, trailing values, output beyond the bound, and an event-incompatible result MUST fail closed without using partial output
+- **AND** effective limits MUST join the reviewed hook authority manifest
+
+#### Scenario: Command progress and explicit limits
+
+- **WHEN** a command exchanges bounded bytes often enough to avoid five seconds of silence
+- **THEN** default admission permits it to continue across that interval with no implicit aggregate elapsed-time limit
+- **AND** an explicit `timeout_ms` or active `max_total_ms` MUST still stop it at the applicable deadline
+- **AND** activity beyond the output bounds MUST NOT prolong a command
+
+#### Scenario: Concurrent active budget
+
+- **WHEN** an operation's aggregate time limit is configured
+- **THEN** it SHALL count active hook command wall time, including cleanup and reap
+- **AND** overlapping commands SHALL consume their shared active interval once, while provider inference and ordinary tool work SHALL consume none
+
+#### Scenario: Exhausted budgets
+
+- **WHEN** an aggregate count, configured time, or annotation-byte budget runs out
+- **THEN** Kuru MUST prevent new pre-event dispatch or record a separate post-event failure without changing settled work
 
 #### Scenario: Malformed pre-hook output
 
@@ -127,17 +150,31 @@ Every hook process SHALL use Kuru's owned connector launch boundary, with:
 - bounded pipe draining
 - child and tree reaping on success, failure, timeout, cancellation, and caller loss
 
-Owned hook cleanup MUST signal before reap. It MUST complete, or be reported as unconfirmed, before:
-- the cancelled or completed turn or dream returns
-- tool-host shutdown returns, and therefore before the project writer lease can be released
+Lifecycle-hook execution and response handling MUST NOT recursively trigger another lifecycle hook.
 
-After the root process exits, reaping and draining stdout and stderr MUST share one post-exit cleanup bound and MUST stay within the remaining invocation deadline. A pipe still held after that bound MUST fail the hook closed without using partial output. Caller loss during the drain MUST stop it at the next poll, so the post-exit tail never exceeds the host's quiescence bound.
+#### Scenario: Honest native settlement
 
-Lifecycle-hook execution and response handling MUST NOT recursively trigger another lifecycle hook. When the internal hook-origin marker suppresses configured hooks, Kuru MUST report each suppressed configured hook as a typed `suppressed` outcome at its lifecycle boundary instead of silently skipping it.
+- **WHEN** owned hook cleanup starts
+- **THEN** Kuru MUST signal before reap and complete cleanup or report it as unconfirmed before the cancelled or completed turn or dream returns, and before tool-host shutdown returns and the project writer lease can be released
+- **AND** confirmed progress MUST keep the observer waiting, while stalled cleanup MUST leave the worker holding native ownership and the invocation lease until confirmation
 
-On Windows, hook launches MUST remove an inherited `PSModulePath` only when the command explicitly selects stock Windows PowerShell. They MUST NOT receive the ToolHost stock-shell module bootstrap.
+#### Scenario: Post-exit drain
 
-Documentation and diagnostics MUST describe hook commands as process authority and MUST NOT claim an OS sandbox.
+- **WHEN** the root exits
+- **THEN** Kuru MUST follow checked reaping and bounded stdout and stderr progress within any remaining invocation deadline
+- **AND** a pipe still held through inactivity MUST fail the hook closed without using partial output
+- **AND** caller loss during the drain MUST stop it at the next poll
+
+#### Scenario: Nested suppression
+
+- **WHEN** the internal hook-origin marker suppresses configured hooks
+- **THEN** Kuru MUST report each suppressed configured hook as a typed `suppressed` outcome at its lifecycle boundary instead of silently skipping it
+
+#### Scenario: Hook launch authority
+
+- **WHEN** Kuru offers hook execution
+- **THEN** documentation and diagnostics MUST describe hook commands as process authority and MUST NOT claim an OS sandbox.
+- **AND** on Windows, hook launches MUST remove an inherited `PSModulePath` only when the command explicitly selects stock Windows PowerShell. They MUST NOT receive the ToolHost stock-shell module bootstrap.
 
 #### Scenario: Cancellation during a pre hook
 
@@ -147,7 +184,7 @@ Documentation and diagnostics MUST describe hook commands as process authority a
 #### Scenario: Escaped descendant holds stdout
 
 - **WHEN** a hook's root process exits after starting a descendant that leaves the owned process group and keeps stdout open
-- **THEN** the hook fails closed within its deadline and the operation does not wait for the escaped descendant
+- **THEN** the hook fails closed on inactivity or its configured deadline and the operation does not wait for the escaped descendant
 
 #### Scenario: Hook starts Kuru internally
 
@@ -162,7 +199,7 @@ Documentation and diagnostics MUST describe hook commands as process authority a
 #### Scenario: Cancellation after root exit
 
 - **WHEN** a caller is cancelled after the hook root exits while an escaped descendant still holds its output open
-- **THEN** the hook worker stops draining and settles within its shared post-exit bound, quiescence reports no unconfirmed cleanup, and Kuru does not wait for the escaped descendant
+- **THEN** the hook worker stops draining and settles through the owned post-exit cleanup, quiescence reports no unconfirmed cleanup, and Kuru does not wait for the escaped descendant
 
 ### Requirement: Tool hooks match the immutable proposed tool
 

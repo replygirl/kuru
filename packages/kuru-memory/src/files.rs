@@ -499,6 +499,9 @@ impl Drop for ForcedStageCleanupFailure {
     }
 }
 
+/// Synchronous recovery after a held name refuses checked removal. A
+/// cancelled or unwinding owner shares this allowance across names. Expiry
+/// retains the stage and reports the first refusal, never proves absence.
 #[cfg(windows)]
 const CLEANUP_RETRY_LIMIT: Duration = Duration::from_secs(2);
 #[cfg(windows)]

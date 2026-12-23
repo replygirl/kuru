@@ -1,6 +1,54 @@
 //! Small process adapter; SQL supervision and its deadlines remain shared.
 use anyhow::{Context, Result};
 use std::{ffi::OsString, io, path::Path, process::ExitStatus, time::Duration};
+use tokio::{
+    sync::watch,
+    time::{Instant, error::Elapsed, timeout_at},
+};
+
+use crate::progress::OpenTicks;
+
+/// Only the work being observed can renew this phase. Coalesce its steps
+/// into one instant so a busy reader never queues an event per read.
+#[derive(Clone)]
+pub(crate) struct Activity {
+    last: watch::Sender<Instant>,
+    open: Option<OpenTicks>,
+}
+
+impl Activity {
+    pub(crate) fn new(open: Option<OpenTicks>) -> Self {
+        Self {
+            last: watch::Sender::new(Instant::now()),
+            open,
+        }
+    }
+
+    pub(crate) fn advance(&self) {
+        self.last.send_modify(|last| *last = Instant::now());
+        if let Some(open) = &self.open {
+            open.advance();
+        }
+    }
+
+    /// Start a new observation even when a log reader began long before
+    /// child exit. A poll without a new observation earns no extra time.
+    pub(crate) async fn observe<F: Future>(
+        &self,
+        silence: Duration,
+        work: F,
+    ) -> Result<F::Output, Elapsed> {
+        tokio::pin!(work);
+        let mut deadline = Instant::now() + silence;
+        loop {
+            let result = timeout_at(deadline, &mut work).await;
+            deadline = *self.last.borrow() + silence;
+            if result.is_ok() || deadline <= Instant::now() {
+                return result;
+            }
+        }
+    }
+}
 
 #[cfg(unix)]
 type Native = tokio::process::Child;
@@ -140,18 +188,46 @@ impl Child {
     }
 
     pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.wait_observed(None).await
+    }
+
+    pub(crate) async fn wait_observed(
+        &mut self,
+        activity: Option<&Activity>,
+    ) -> io::Result<ExitStatus> {
         #[cfg(unix)]
-        {
-            self.inner.wait().await
-        }
+        let status = self.inner.wait().await?;
         #[cfg(windows)]
-        loop {
+        let mut progress = self.inner.cleanup_progress();
+        #[cfg(windows)]
+        let status = loop {
             if let Some(status) = self.inner.try_wait()? {
-                return Ok(status);
+                break status;
+            }
+            let observed = self.inner.cleanup_progress();
+            if observed != progress {
+                progress = observed;
+                if let Some(activity) = activity {
+                    activity.advance();
+                }
             }
             // NativeChild only reports completion after the Job is empty.
             tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        if let Some(activity) = activity {
+            activity.advance();
         }
+        Ok(status)
+    }
+
+    async fn wait_for_cleanup(
+        &mut self,
+        silence: Duration,
+    ) -> Result<io::Result<ExitStatus>, Elapsed> {
+        let activity = Activity::new(None);
+        activity
+            .observe(silence, self.wait_observed(Some(&activity)))
+            .await
     }
 
     #[cfg(unix)]
@@ -211,19 +287,17 @@ impl Child {
             // A missing console must not strand a retained Job and store lease.
             // Forced shutdown still requires observed whole-tree completion.
             self.kill()?;
-            tokio::time::timeout(kill_grace, self.wait())
-                .await
-                .context(
-                    "owned Dolt tree did not become quiescent after failed console interruption",
-                )??;
+            self.wait_for_cleanup(kill_grace).await.context(
+                "owned Dolt tree did not become quiescent after failed console interruption",
+            )??;
             return Ok(StopOutcome::Forced);
         }
-        if let Ok(result) = tokio::time::timeout(grace, self.wait()).await {
+        if let Ok(result) = self.wait_for_cleanup(grace).await {
             result?;
             return Ok(StopOutcome::Graceful);
         }
         self.kill()?;
-        tokio::time::timeout(kill_grace, self.wait())
+        self.wait_for_cleanup(kill_grace)
             .await
             .context("owned Dolt tree did not become quiescent after forced shutdown")??;
         Ok(StopOutcome::Forced)

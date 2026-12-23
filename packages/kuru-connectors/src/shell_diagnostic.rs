@@ -112,8 +112,6 @@ pub(crate) enum ShellFailureCategory {
     /// Reported only by the Unix process-group shell.
     #[cfg(unix)]
     OwnershipLost,
-    /// Reported only by the Unix process-group shell.
-    #[cfg(unix)]
     CleanupUnconfirmed,
     OperationFailed,
 }
@@ -126,7 +124,6 @@ impl ShellFailureCategory {
             Self::CaptureFailed => "shell capture failed",
             #[cfg(unix)]
             Self::OwnershipLost => "shell ownership lost",
-            #[cfg(unix)]
             Self::CleanupUnconfirmed => "shell cleanup unconfirmed",
             Self::OperationFailed => "shell operation failed",
         }
@@ -191,7 +188,7 @@ impl ShellCapture {
 
     #[cfg(test)]
     pub(crate) async fn read(&mut self, reader: &mut (impl AsyncRead + Unpin)) -> Result<()> {
-        self.read_with_progress(reader, None, ShellStream::Stdout)
+        self.read_with_progress(reader, None, ShellStream::Stdout, None)
             .await
     }
 
@@ -200,13 +197,21 @@ impl ShellCapture {
         reader: &mut (impl AsyncRead + Unpin),
         progress: Option<&ShellProgress>,
         stream: ShellStream,
+        clock: Option<&crate::command_time::CommandTime>,
     ) -> Result<()> {
         let mut buffer = [0; 8192];
+        let mut remaining = MAX_BYTES;
         loop {
             let count = reader.read(&mut buffer).await?;
             if count == 0 {
                 self.eof = true;
+                if let Some(clock) = clock {
+                    clock.advance();
+                }
                 return self.finish();
+            }
+            if let Some(clock) = clock {
+                clock.read(&mut remaining, count);
             }
             self.projection
                 .as_mut()
@@ -314,7 +319,7 @@ mod tests {
         writer.write_all(b"SAFE sk-proj-abcdefgh").await?;
         {
             let read =
-                capture.read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr);
+                capture.read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr, None);
             tokio::pin!(read);
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 tokio::select! {
@@ -331,7 +336,7 @@ mod tests {
         writer.write_all(b"ijklmnop0123456789 end\n").await?;
         {
             let read =
-                capture.read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr);
+                capture.read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr, None);
             tokio::pin!(read);
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 tokio::select! {
@@ -349,7 +354,7 @@ mod tests {
         assert_eq!(capture.diagnostic(), "<pending EOF>");
         writer.shutdown().await?;
         capture
-            .read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr)
+            .read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr, None)
             .await?;
         assert!(capture.eof() && capture.text().contains("end"));
         assert!(!capture.text().contains("sk-proj-"));

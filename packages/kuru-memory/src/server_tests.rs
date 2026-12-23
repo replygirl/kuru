@@ -392,7 +392,11 @@ async fn framing_is_bounded_and_diagnostics_keep_only_a_tail() -> Result<()> {
     let mut data = vec![b'a'; LOG_LIMIT];
     data.extend(vec![b'b'; LOG_LIMIT]);
     let log = Arc::new(Mutex::new(Vec::new()));
-    drain(data.as_slice(), log.clone(), None).await;
+    assert!(
+        LogReader::start(std::io::Cursor::new(data), log.clone(), None)
+            .finish()
+            .await
+    );
     assert_eq!(*log.lock().await, vec![b'b'; LOG_LIMIT]);
     Ok(())
 }
@@ -903,7 +907,7 @@ struct ForeignDolt {
     port: u16,
     password: String,
     log: Arc<Mutex<Vec<u8>>>,
-    drains: Vec<tokio::task::JoinHandle<()>>,
+    drains: Vec<LogReader>,
 }
 
 impl ForeignDolt {
@@ -931,16 +935,16 @@ impl ForeignDolt {
         .await?;
         let log = Arc::new(Mutex::new(Vec::new()));
         let drains = vec![
-            tokio::spawn(drain(
+            LogReader::start(
                 child.stdout().context("foreign Dolt stdout missing")?,
                 log.clone(),
                 None,
-            )),
-            tokio::spawn(drain(
+            ),
+            LogReader::start(
                 child.stderr().context("foreign Dolt stderr missing")?,
                 log.clone(),
                 None,
-            )),
+            ),
         ];
         let mut foreign = Self {
             child,
@@ -1024,7 +1028,10 @@ impl ForeignDolt {
     async fn stop(mut self) -> Result<()> {
         self.child.stop(CLOSE_GRACE, KILL_GRACE).await?;
         for drain in self.drains {
-            timeout(Duration::from_secs(5), drain).await??;
+            ensure!(
+                timeout(Duration::from_secs(5), drain.finish()).await?,
+                "foreign Dolt log incomplete"
+            );
         }
         Ok(())
     }

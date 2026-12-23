@@ -1679,7 +1679,7 @@ async fn reserved_names_in(pool: &MemoryPool, prefix: &str) -> Result<Vec<String
 
 async fn close_routed_pool(pool: Option<MemoryPool>) -> Result<()> {
     if let Some(pool) = pool {
-        tokio::time::timeout(QUERY_TIMEOUT, pool.close())
+        pool.close_observed(QUERY_TIMEOUT)
             .await
             .context("migration fixture connection-pool close deadline exceeded")?;
     }
@@ -1687,7 +1687,7 @@ async fn close_routed_pool(pool: Option<MemoryPool>) -> Result<()> {
 }
 
 async fn close_branch_pool(pool: &MemoryPool) -> Result<()> {
-    tokio::time::timeout(QUERY_TIMEOUT, pool.close())
+    pool.close_observed(QUERY_TIMEOUT)
         .await
         .context("Dolt migration branch pool close deadline exceeded")
 }

@@ -110,15 +110,17 @@ Each event accepts up to 16 commands. A command and each of its up to 64 argumen
 
 | Setting                        | Default | Range                                          |
 | ------------------------------ | ------- | ---------------------------------------------- |
-| Per-command `timeout_ms`       | 5,000   | 1–120,000 ms                                   |
+| Per-command `timeout_ms`       | Omitted | 1–120,000 ms                                   |
 | Per-command `max_output_bytes` | 65,536  | 1–262,144 stdout bytes                         |
 | `hooks.max_invocations`        | 256     | 1–1,024 commands per operation                 |
-| `hooks.max_total_ms`           | 120,000 | 1–600,000 ms of active hook time per operation |
+| `hooks.max_total_ms`           | Omitted | 1–600,000 ms of active hook time per operation |
 | `hooks.max_annotation_bytes`   | 262,144 | 1–1,048,576 projected bytes per operation      |
 
 Each request is limited to 256 KiB and stderr to 64 KiB. Kuru redacts recognized credentials and escapes control characters in reasons and annotations. A reason may be up to 4 KiB before projection and 8 KiB after. A single annotation may be up to 16 KiB both before and after projection.
 
-Overlapping commands spend shared wall time once. Cleanup counts toward that time. Inference and ordinary tool execution do not. Kuru owns the hook process tree through completion and cancellation, and reports unconfirmed cleanup. A nested Kuru process inheriting `KURU_INTERNAL_LIFECYCLE_HOOK_ORIGIN=1` reports matching hooks as `suppressed` without launching them.
+By default a command can continue as long as it makes progress. Five seconds of silence fails the hook. Bounded request writes, bounded stdout or stderr reads, stream closure and native exit count as progress. An explicit `timeout_ms` sets a total limit instead, even when set to 5,000. An escaped writer that keeps a pipe open through five seconds of silence fails the hook. Kuru discards incomplete responses.
+
+Set `hooks.max_total_ms` to limit active hook time across the operation. Overlapping commands spend shared wall time once. Cleanup counts toward that time. Inference and ordinary tool execution do not. Kuru owns the hook process tree through completion and cancellation. It reports a stalled launch or cleanup and retains ownership until confirmation. A nested Kuru process inheriting `KURU_INTERNAL_LIFECYCLE_HOOK_ORIGIN=1` reports matching hooks as `suppressed` without launching them.
 
 Malformed output, the wrong decision for the event, a failed exit, a timeout or an exceeded limit fails the hook. A failed pre or speaker hook stops dispatch. A refused tool call still has a receipt. A post failure is reported separately and later post hooks continue. It cannot undo settled work. Hook observations report the event, configured position, correlation IDs and outcome. They omit command text, payloads and response bodies.
 
