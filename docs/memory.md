@@ -10,6 +10,7 @@ accepted work has settled.
 ```sh
 kuru memory inventory
 kuru memory import [--source-scope SCOPE]
+kuru memory import --all-projects
 kuru memory status
 kuru memory history
 kuru memory candidates --limit 16
@@ -47,6 +48,33 @@ consistent snapshot, and returns a bounded receipt with source and target
 scopes, counts, snapshot digest, and resulting revision. SQLite may rebuild its
 SHM sidecar while taking a snapshot; SHM bytes are not promised to remain
 identical. Imported content and receipts remain private project data.
+
+Run `kuru memory inventory` to see which legacy projects are present. To
+import them together, close older clients and run
+`kuru memory import --all-projects`. Each project keeps its original identity.
+Kuru applies user memory settings and managed policy. It skips workspace
+configuration, `--config`, and `-c` overrides. Select another data directory
+with `--data-dir` if needed. Use `--source-scope` separately for a moved project.
+
+The command returns JSON. An absent source returns `null`. If the inventory
+exceeds its limits, the whole command stops before the first import.
+Otherwise, `scopes` contains one result per project and `unresolved_rows`
+counts rows that could not be attributed.
+
+| Status | Meaning |
+| --- | --- |
+| `imported` | The validated receipt gives the row counts, revision and snapshot digest. |
+| `already_active` | The existing project was left alone. |
+| `suppressed` | A previous purge prevents re-import. |
+| `unresolved` | Kuru could not verify the destination safely. |
+| `refused` | The listed reason prevented this import. Other projects can proceed. |
+| `unconfirmed` | The operation may have taken effect. Check inventory and the project before retrying. |
+| `not_attempted` | An interrupt stopped new imports. |
+
+Ctrl+C lets the current import settle and sets `interrupted`. The command
+exits nonzero on interruption, unresolved rows, a refusal or uncertain work.
+Preserve the SQLite file and WAL, review the report, then run the command
+again to pick up eligible projects. Active projects are skipped.
 
 Status identifies the current project store, branch and revision. History lists
 committed memory updates in Dolt graph order, newest first; timestamps do not

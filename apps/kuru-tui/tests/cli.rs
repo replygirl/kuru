@@ -5259,14 +5259,9 @@ fn cli_imports_a_real_legacy_wal_without_changing_its_layout() {
     drop(connection);
 }
 
-#[test]
-fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
-    let env = Sandbox::new();
+fn legacy_wal(env: &Sandbox) -> rusqlite::Connection {
     kuru_platform::fs::Directory::ensure_private(&env.data).unwrap();
-    let source_scope = format!("project/{}", "f".repeat(64));
-    let target_scope = kuru_runtime::project_scope(&env.project).unwrap();
-    let legacy_path = env.data.join("memory.sqlite3");
-    let source = rusqlite::Connection::open(&legacy_path).unwrap();
+    let source = rusqlite::Connection::open(env.data.join("memory.sqlite3")).unwrap();
     source
         .execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -5277,6 +5272,16 @@ fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
              CREATE TABLE state (`key` TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
         )
         .unwrap();
+    source
+}
+
+#[test]
+fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
+    let env = Sandbox::new();
+    let source_scope = format!("project/{}", "f".repeat(64));
+    let target_scope = kuru_runtime::project_scope(&env.project).unwrap();
+    let legacy_path = env.data.join("memory.sqlite3");
+    let source = legacy_wal(&env);
     source
         .execute(
             "INSERT INTO messages (namespace, role, content) VALUES (?1, 'user', 'private legacy sentinel')",
@@ -5343,6 +5348,161 @@ fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
     assert_eq!(refusal["refusal"], "already_active");
     assert_eq!(legacy_snapshot_count(&env.data), 1);
     drop(source);
+}
+
+#[test]
+fn all_legacy_projects_requires_an_unambiguous_complete_inventory() {
+    let env = Sandbox::new();
+    let import = ["memory", "import", "--all-projects"];
+    let empty = env.success(&import);
+    assert_eq!(empty.trim(), "null");
+    assert!(!env.data.exists());
+    let source = legacy_wal(&env);
+    let scope = kuru_runtime::project_scope(&env.project).unwrap();
+    for key in [format!("{scope}/first"), "x".repeat(1025)] {
+        source
+            .execute("INSERT INTO state VALUES (?1, 'true')", [key])
+            .unwrap();
+    }
+    let conflict = env.run(&[
+        "memory",
+        "import",
+        "--all-projects",
+        "--source-scope",
+        &scope,
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let oversized = env.run(&import);
+    assert!(!oversized.status.success());
+    let refusal: Value = serde_json::from_slice(&oversized.stdout).unwrap();
+    assert_eq!(refusal, serde_json::json!({"refusal": "name_limit"}));
+    assert!(!env.data.join("memory").exists());
+}
+
+#[tokio::test]
+async fn all_legacy_projects_reports_each_scope_and_preserves_the_wal() {
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{MemoryStore, test_support::warmed_open_options};
+        let env = Sandbox::warmed().await;
+        let source = legacy_wal(&env);
+        let scopes =
+            ["a", "b", "c", "d", "e", "f"].map(|digit| format!("project/{}", digit.repeat(64)));
+        for (index, scope) in scopes.iter().enumerate() {
+            source
+                .execute(
+                    "INSERT INTO messages (namespace, role, content) VALUES (?1, 'user', ?2)",
+                    [
+                        format!("{scope}/transcript/old"),
+                        format!("private legacy {index}"),
+                    ],
+                )
+                .unwrap();
+            source
+                .execute(
+                    "INSERT INTO state VALUES (?1, ?2)",
+                    [format!("{scope}/entry"), index.to_string()],
+                )
+                .unwrap();
+        }
+        // Unattributed rows include an ambiguous extension of the first
+        // project. Its typed refusal must not stop the later projects.
+        for key in [format!("{}-extra", scopes[0]), "orphan".into()] {
+            source
+                .execute("INSERT INTO state VALUES (?1, 'true')", [key])
+                .unwrap();
+        }
+        let original = || {
+            ["memory.sqlite3", "memory.sqlite3-wal"]
+                .map(|file| std::fs::read(env.data.join(file)).unwrap())
+        };
+        let before = original();
+        let options = |i: usize| warmed_open_options(env.data.clone(), scopes[i].clone());
+        MemoryStore::purge(options(1).await.unwrap()).await.unwrap();
+        let prior = MemoryStore::import_legacy(options(2).await.unwrap(), None)
+            .await
+            .unwrap();
+        let invalid = env.data.join("memory").join("d".repeat(64));
+        kuru_platform::fs::Directory::ensure_private(&invalid).unwrap();
+        assert_eq!(legacy_snapshot_count(&env.data), 1);
+        std::fs::create_dir_all(env.project.join(".kuru")).unwrap();
+        std::fs::write(env.project.join(".kuru/config.toml"), "[invalid").unwrap();
+        std::fs::write(env.project.join("AGENTS.md"), [0xff]).unwrap();
+
+        let run = || {
+            let output = env.run(&["memory", "import", "--all-projects"]);
+            assert!(!output.status.success());
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("private legacy"));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("private legacy"));
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                panic!("{error}: {}", String::from_utf8_lossy(&output.stderr))
+            });
+            assert_eq!(report["interrupted"], false);
+            assert_eq!(report["unresolved_rows"], 2);
+            let projects = report["scopes"].as_array().unwrap();
+            assert_eq!(projects.len(), scopes.len());
+            for (row, scope) in projects.iter().zip(&scopes) {
+                assert_eq!(&row["scope"], scope);
+            }
+            assert_eq!(projects[0]["status"], "refused");
+            assert_eq!(projects[0]["reason"], "ambiguous_source_scope");
+            assert_eq!(projects[1]["status"], "suppressed");
+            assert_eq!(projects[2]["status"], "already_active");
+            assert_eq!(projects[3]["status"], "unresolved");
+            // Equal source images share a single content-addressed snapshot.
+            assert_eq!(legacy_snapshot_count(&env.data), 1);
+            assert_eq!(original(), before);
+            report
+        };
+        let first = run();
+        let replay = run();
+        for i in [4, 5] {
+            let row = &first["scopes"][i];
+            assert_eq!(row["status"], "imported");
+            let receipt = &row["receipt"];
+            assert_eq!(receipt["source_scope"], scopes[i]);
+            assert_eq!(receipt["target_scope"], scopes[i]);
+            assert_eq!(receipt["snapshot_sha256"], prior.snapshot_sha256);
+            assert_eq!(receipt["messages"], 1);
+            assert_eq!(receipt["state"], 1);
+            assert_eq!(replay["scopes"][i]["status"], "already_active");
+        }
+        for i in [2, 4, 5] {
+            let store = MemoryStore::open(options(i).await.unwrap()).await.unwrap();
+            let revision = store.revision().await.unwrap();
+            if i == 2 {
+                assert_eq!(revision, prior.revision);
+            } else {
+                assert_eq!(first["scopes"][i]["receipt"]["revision"], revision);
+            }
+            let messages = store
+                .history(&format!("{}/transcript/old", scopes[i]), 10)
+                .await
+                .unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(
+                messages[0].plain_text(),
+                Some(format!("private legacy {i}").as_str())
+            );
+            assert_eq!(
+                store.get(&format!("{}/entry", scopes[i])).await.unwrap(),
+                Some(serde_json::json!(i))
+            );
+            store.close().await.unwrap();
+        }
+        for i in [0, 1] {
+            assert!(!MemoryStore::exists(&env.data, &scopes[i]).unwrap());
+        }
+        assert_eq!(std::fs::read_dir(invalid).unwrap().count(), 0);
+        assert!(
+            !MemoryStore::exists(
+                &env.data,
+                &kuru_runtime::project_scope(&env.project).unwrap()
+            )
+            .unwrap()
+        );
+        assert_eq!(original(), before);
+    })
+    .await
 }
 
 fn legacy_snapshot_count(data: &Path) -> usize {
