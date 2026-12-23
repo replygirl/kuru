@@ -10,6 +10,7 @@ use crate::{
 };
 
 const DIAGNOSTIC_BYTES: usize = 8 * 1024;
+/// A missing next fragment stops optional diagnostic inspection.
 pub(crate) const DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
@@ -96,7 +97,7 @@ impl TransportKind {
 }
 
 #[derive(Debug)]
-struct TransportFailure {
+pub(super) struct TransportFailure {
     operation: Operation,
     kind: TransportKind,
 }
@@ -136,9 +137,13 @@ pub(super) struct Rejected {
     pub retryable: bool,
 }
 
-pub(super) async fn rejected(mut response: Response, operation: Operation) -> Rejected {
+pub(super) async fn rejected(
+    mut response: Response,
+    operation: Operation,
+    progress: impl FnMut() + Send,
+) -> Rejected {
     let status = response.status();
-    let body = diagnostic_body(&mut response).await;
+    let body = diagnostic_body(&mut response, operation, progress).await;
     let retryable = match status {
         StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => true,
         StatusCode::TOO_MANY_REQUESTS => {
@@ -154,21 +159,49 @@ pub(super) async fn rejected(mut response: Response, operation: Operation) -> Re
 
 pub(super) async fn json(response: Response, operation: Operation) -> Result<Value> {
     let mut response = successful(response, operation).await?;
+    bounded_json(
+        &mut response,
+        operation,
+        MAX_BYTES,
+        crate::IO_TIMEOUT,
+        || {},
+    )
+    .await
+}
+
+async fn bounded_json(
+    response: &mut Response,
+    operation: Operation,
+    limit: usize,
+    idle: Duration,
+    mut progress: impl FnMut() + Send,
+) -> Result<Value> {
     ensure!(
-        response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
+        response.content_length().unwrap_or(0) <= limit as u64,
         "{operation} response exceeds size limit"
     );
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
+    let mut deadline = tokio::time::Instant::now() + idle;
+    while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
         .await
+        .map_err(|_| TransportFailure {
+            operation,
+            kind: TransportKind::Timeout,
+        })?
         .map_err(|error| transport(operation, error))?
     {
+        if chunk.is_empty() {
+            continue;
+        }
         ensure!(
-            bytes.len() + chunk.len() <= MAX_BYTES,
+            chunk.len() <= limit - bytes.len(),
             "{operation} response exceeds size limit"
         );
         bytes.extend_from_slice(&chunk);
+        deadline = tokio::time::Instant::now() + idle;
+        progress();
+        #[cfg(test)]
+        super::subscription_tests::observed_fragment(bytes.len());
     }
     serde_json::from_slice(&bytes).map_err(|_| protocol(operation))
 }
@@ -280,7 +313,7 @@ fn status_message(operation: Operation, status: StatusCode, body: Option<&Value>
 
 async fn failed(mut response: Response, operation: Operation) -> Error {
     let status = response.status();
-    let body = diagnostic_body(&mut response).await;
+    let body = diagnostic_body(&mut response, operation, || {}).await;
     Error::msg(status_message(operation, status, body.as_ref()))
 }
 
@@ -295,7 +328,8 @@ fn is_responses_quota(body: Option<&Value>) -> bool {
         || matches!(
             code,
             Some(
-                "credit_balance_exhausted"
+                "insufficient_quota"
+                    | "credit_balance_exhausted"
                     | "organization_usage_limit_exceeded"
                     | "organization_spend_limit_exceeded"
                     | "project_spend_limit_exceeded"
@@ -303,32 +337,20 @@ fn is_responses_quota(body: Option<&Value>) -> bool {
         )
 }
 
-async fn diagnostic_body(response: &mut Response) -> Option<Value> {
-    if response.content_length().unwrap_or(0) <= DIAGNOSTIC_BYTES as u64 {
-        match tokio::time::timeout(DIAGNOSTIC_TIMEOUT, read_diagnostic(response)).await {
-            Ok(Ok(Some(bytes))) => serde_json::from_slice(&bytes).ok(),
-            Ok(Ok(None) | Err(_)) | Err(_) => None,
-        }
-    } else {
-        None
-    }
-}
-
-async fn read_diagnostic(
+async fn diagnostic_body(
     response: &mut Response,
-) -> std::result::Result<Option<Vec<u8>>, reqwest::Error> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes
-            .len()
-            .checked_add(chunk.len())
-            .is_none_or(|size| size > DIAGNOSTIC_BYTES)
-        {
-            return Ok(None);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(Some(bytes))
+    operation: Operation,
+    progress: impl FnMut() + Send,
+) -> Option<Value> {
+    bounded_json(
+        response,
+        operation,
+        DIAGNOSTIC_BYTES,
+        DIAGNOSTIC_TIMEOUT,
+        progress,
+    )
+    .await
+    .ok()
 }
 
 #[cfg(test)]

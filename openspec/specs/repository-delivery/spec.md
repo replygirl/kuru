@@ -381,3 +381,38 @@ Ordinary lint and tooling SHALL reject a listed direct blocking call in shipped 
 
 - **WHEN** one statement has a review reason and another has an empty or missing one
 - **THEN** the second statement fails independently and an enclosing scope cannot allow both
+
+### Requirement: Bootstrap completion and progress
+
+A compiler-free bootstrap SHALL bound release data and detect stalled downloads without a total download or decompression deadline. It MUST await the checked recovery helper's outcome before proceeding. A failed transfer, invalid frame or failed recovery MUST preserve the existing installation and its applicable recovery evidence.
+
+#### Scenario: Large progressing archive
+- **WHEN** a bounded release archive continues to arrive beyond the old total time limit
+- **THEN** the bootstrap finishes downloading and checks its manifest, checksum and archive before replacing any executable
+
+#### Scenario: Stalled release transfer
+- **WHEN** a release transfer stops making progress
+- **THEN** the bootstrap reports failure and does not install a partial result
+
+#### Scenario: Windows recovery still running
+- **WHEN** the trusted helper has not yet exited
+- **THEN** the installer does not announce a result or begin another publication
+
+### Requirement: Source update and notice progress
+
+A native source update SHALL observe output from either stream even after its diagnostic prefix fills, pipe completion and owned cleanup advancement. Idle limits MUST bound stalled work without imposing a total build duration. A release notice SHALL bound read inactivity and response bytes. No progress event establishes a successful exit, artifact identity or publication.
+
+#### Scenario: Long build
+
+- **WHEN** successive output arrives inside each idle interval while total elapsed time exceeds one interval
+- **THEN** the application waits for command completion and performs the same exit and artifact checks
+
+#### Scenario: Quiet build
+
+- **WHEN** a source build stops making progress before it exits
+- **THEN** the application reports the stall, preserves process ownership through cleanup and does not publish an update
+
+#### Scenario: Incremental notice
+
+- **WHEN** a bounded notice arrives across multiple idle intervals with activity in each
+- **THEN** the complete response is evaluated under the normal manifest rules

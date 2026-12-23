@@ -196,14 +196,13 @@ Kuru-owned diagnostic class. The application MUST render only fixed Kuru text
 and an HTTP status where present; it MUST NOT render provider message, parameter,
 header, unknown code/type, endpoint URL/query, or other remote diagnostic text.
 
-Provider failed-body inspection MUST be limited to 8 KiB and a two-second total
-reader deadline within the existing operation deadline. A malformed, oversized,
-stalled, or dribbling body MUST retain its fixed status-derived diagnostic. The
-application MUST sanitize every error-chain element exposed to callers under
-both Display and Debug formatting, including unexpected HTTP-success status
-strings, and MUST
-preserve the existing single rejected-401 rotation and no-replay-after-partial
-completion rules.
+#### Scenario: Protect a failed response
+- **WHEN** the connector inspects a failed response
+- **THEN** inspection MUST stop at 8 KiB or after two seconds with no arriving
+  body data. Malformed, oversized or stalled bodies keep a fixed status message.
+  Every error-chain element exposed by Display or Debug MUST be sanitized,
+  including unexpected HTTP-success status strings. The single rejected-401
+  rotation and no-replay-after-partial-completion rules remain in effect.
 
 #### Scenario: Known API model error is redacted
 - **WHEN** a Responses completion receives HTTP 400 with `error.code` equal to
@@ -230,22 +229,27 @@ completion rules.
   code, type, message, or secret and without replaying the completion
 
 #### Scenario: Dribbling failed body times out within the operation budget
-- **WHEN** a non-success provider response dribbles its diagnostic body beyond
-  the two-second diagnostic-reader deadline
-- **THEN** it returns the fixed status-derived diagnostic before the containing
-  catalog or completion deadline expires
+- **WHEN** a fragmented diagnostic does not supply another byte within the
+  two-second read silence window
+- **THEN** the connector stops reading and retains the fixed status diagnostic
+
+#### Scenario: Diagnostic body advances across a silence window
+- **WHEN** fragments of a valid bounded error arrive less than two seconds apart
+- **THEN** the connector reads the entire diagnostic and classifies it without
+  exposing remote text, even if its total transfer exceeds two seconds
 
 ### Requirement: Bounded provider retry and credential rotation
 
 Responses API-key and native ChatGPT subscription catalog and completion
-operations SHALL use one private absolute operation budget across provider
+operations SHALL use one private send and attempt budget across provider
 retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 
 #### Scenario: Recover from a provider error
 - **WHEN** the connector evaluates a failed attempt for retry or a change of credentials
-- **THEN** The catalog deadline MUST remain 60 seconds. A completion MUST allow
-  up to 600 seconds to start a response, including all retries and rotation.
-  That deadline ends when the connector accepts successful response headers.
+- **THEN** the connector MUST detect missing headers on each attempt and
+  silence between catalog reads. It MUST allow progressing reads to finish
+  across any number of silence windows within the existing byte limit.
+  Successful completion headers begin the existing stream silence checks.
 - **AND** An operation MUST execute at most four application HTTP
   sends in total, at most three provider endpoint sends, at most two retry
   delays, at most one logical credential rotation, and at most two refresh HTTP
@@ -277,11 +281,10 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 - **THEN** The implementation MUST inspect at most one bounded Retry-After value without
   rendering it. It MAY accept delta-seconds or an exact canonical IMF-fixdate and
   otherwise uses a bounded jittered fallback.
-- **AND** It MUST NOT shorten a valid server
-  minimum, sleep more than 30 seconds per retry or 60 seconds total, reset the
-  operation deadline, or send after the chosen delay cannot fit the remaining
-  budget. An all-digit delay that overflows the represented duration is an unfit
-  server minimum and MUST terminate without a fallback replay.
+- **AND** It MUST NOT shorten a valid server minimum or count the authorized
+  wait as provider silence. A delay outside the representable clock range
+  MUST terminate without a fallback replay. Cancellation MUST end a scheduled
+  wait before another attempt.
 - **AND** Exhaustion MUST
   return fixed redacted text and the application attempt count, without remote
   body, header, URL, token, or raw transport-chain values.
@@ -297,8 +300,8 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 - **WHEN** a refresh operation may replace the stored credential
 - **THEN** Refresh remains an owned rotating-credential operation under the existing
   credential lease. The caller MUST grant its RefreshAllowance with an absolute
-  `std::time::Instant` capped by the caller's then-remaining operation deadline
-  and the auth 60-second limit; a worker starting later MUST NOT re-anchor or
+  `std::time::Instant` capped by the auth dispatch limit when granted.
+  A worker starting later MUST NOT re-anchor or
   extend that authorization.
 - **AND** The owner MUST check caller closure and this
   deadline before its first and each subsequent OAuth POST.
@@ -379,10 +382,13 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 - **THEN** the owner does not replay it and reconciles an exact durable pending
   or newer-generation record, or reports unknown state, before lease release
 
+#### Scenario: Delay exceeds former sleep allowance
+- **WHEN** a retryable rejection supplies a representable minimum longer than
+  thirty seconds and the shared send budget allows another request
+- **THEN** cancellation remains available and a replay cannot precede that minimum
+
 #### Scenario: Delay cannot fit the operation deadline
-- **WHEN** a retryable rejected response has a valid Retry-After minimum that
-  exceeds the remaining operation budget, retry-delay cap, or representable
-  duration
+- **WHEN** the selected delay cannot be represented
 - **THEN** the operation returns a fixed exhaustion failure without sleeping or
   sending a replay
 
@@ -1050,3 +1056,21 @@ A part SHALL be able to read omitted, redacted output of an effectful tool using
 
 - **WHEN** another part requests a result or the caller switches or closes its session
 - **THEN** the result cannot be read from that other part, session or a later reopen
+
+### Requirement: Native authorization and transfer progress
+
+Native authentication SHALL distinguish waiting for valid authorization, the permission to dispatch a refresh, and lack of transport progress. Once a request is admitted, crossing an earlier deadline MUST NOT by itself lose a progressing bounded response or abandon an accepted rotation.
+
+#### Scenario: Accepted authorization
+- **WHEN** a valid browser callback arrives or an authorized device poll begins within its grant
+- **THEN** exchange and publication may finish after the waiting window, subject to cancellation and the existing identity and revision checks
+- **AND** malformed callbacks do not extend that window and no new poll starts after device expiry
+
+#### Scenario: Owned rotation
+- **WHEN** a refresh starts within its absolute permission and the issuer sends bounded data across the end of that permission
+- **THEN** the owner reads through completion or lost progress and reconciles under the lease
+- **AND** expiry never permits another refresh send and lost responses never authorize replay
+
+#### Scenario: Stalled issuer
+- **WHEN** an authentication endpoint stops sending headers or body data
+- **THEN** missing progress still ends the wait without exposing secrets or switching providers

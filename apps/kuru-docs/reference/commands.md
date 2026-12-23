@@ -167,6 +167,7 @@ the session and select the saved text.
 | `/dream`                                     | Run bounded consolidation                                                                                        |
 | `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
 | `/quit`                                      | End the session                                                                                                  |
+| `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                   |
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 
@@ -202,9 +203,9 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru login --no-browser`                                      | Print the browser sign-in URL for you to open                                                                               |
 | `kuru login --device`                                          | Use device authorization                                                                                                    |
 | `kuru auth`                                                    | Print redacted local authentication status as JSON                                                                          |
-| `kuru doctor [--json]`                                         | Inspect bounded local configuration, routes, trust, memory, and embedded-engine status                                      |
-| `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
-| `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
+| `kuru doctor [--online] [--json]`                              | Inspect local configuration, routes, trust, memory and embedded engine. Optionally check catalog access and updates         |
+| `kuru completions SHELL [--external-usage]`                    | Print a script for `bash`, `zsh`, `fish` or `powershell`. The optional flag uses a separately installed Usage executable.   |
+| `kuru man`                                                     | Print the installed command manual as roff.                                                                                 |
 | `kuru canary --model MODEL_ID`                                 | Optionally check the fixed ChatGPT route with one bounded no-tool request                                                   |
 | `kuru logout`                                                  | [Sign out locally and report ChatGPT grant revocation separately](/guide/authentication#sign-out)                           |
 | `kuru models`                                                  | Discover provider models and advertised efforts                                                                             |
@@ -220,6 +221,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru sessions export ID --format jsonl --output PATH`         | Export one public transcript as chronological JSONL; Markdown is also supported                                             |
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
+| `kuru memory import --all-projects`                            | [Import all eligible legacy projects](../concepts/memory.md#migration-and-backups) under their original identities          |
 | `kuru memory status`                                           | Inspect the project store, branch and revision                                                                              |
 | `kuru memory history`                                          | List committed memory updates; use `--limit` to select 1–1000 entries                                                       |
 | `kuru memory candidates`                                       | List retained dream candidate refs; use `--limit` and the opaque `--after` cursor                                           |
@@ -247,6 +249,36 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 
 Supply `--resume SESSION_ID` with `dream` or `undo-dream` when targeting a saved conversation.
 
+Use `kuru sessions` to find an ID. A fork also needs a settled node from the
+session's fork boundaries. Add `--label LABEL` for the new title and optionally
+`--child-id ID` for a new unique ID. Session export takes `--format markdown`
+(the default) or `--format jsonl`. Memory export takes `--format json` (the
+default) or `--format markdown` and includes private records. Both write to
+stdout unless you supply `--output PATH`.
+
+```sh
+kuru --provider demo run hello
+kuru sessions
+kuru sessions export SESSION --format jsonl
+kuru sessions fork SESSION NODE --label Review
+kuru memory history --limit 5
+kuru tools
+kuru tool file_list --args '{"path":"."}'
+```
+
+Replace `SESSION` and `NODE` with the IDs you chose. Pass tool arguments as
+one JSON object. Shell execution grants process authority. Use
+`kuru file list [--limit N]` to find file checkpoint IDs, `kuru file inspect ID`
+to check a receipt and `kuru file undo ID` to reverse a matching edit.
+`kuru file prune ID` removes the checkpoint. Adding `--discard-uncertain`
+discards unresolved evidence without undoing the effect.
+
+`kuru serve --bind 127.0.0.1:7437 --token-env KURU_A2A_TOKEN` shows the
+default loopback address and the **name** of the variable holding the bearer
+token. For a native update, pass `--version VERSION --release-base LOCATION`
+with a release URL or local directory. To build from a trusted source checkout,
+use `--source PATH` on its own. See [installation](/guide/installation).
+
 Authentication commands use Kuru's private store, without a Codex CLI or another
 application's tokens. `auth` does not create credentials or open project memory;
 it is not a live access check. `logout` leaves environment-supplied API keys
@@ -261,6 +293,12 @@ is not validated. A valid cold memory store can remain unverified because the
 doctor only queries an already-published owner through a bounded read-only
 connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
 codes.
+
+`kuru doctor --online` adds [two checks](/guide/troubleshooting#online-checks).
+It requests the selected provider's model catalog once when authorized and
+reads the latest release manifest independently. It never sends a prompt,
+rotates credentials, writes a notice cache or installs an update. The JSON
+report adds `provider_catalog` and `release` to `checks` under schema 1.
 
 Commands that encounter a newer project or usage schema stop with
 `newer_memory_schema`. Keep the store as it is and open it with a newer Kuru.
@@ -340,22 +378,24 @@ interrupted.
 
 ## Global options
 
-| Option                   | Effect                                                                     |
-| ------------------------ | -------------------------------------------------------------------------- |
-| `-C`, `--directory PATH` | Select the project directory                                               |
-| `--config PATH`          | Add a final configuration-file layer                                       |
-| `--data-dir PATH`        | Choose a separate private storage directory                                |
-| `--debug`                | Add bounded local operational detail for runtime-owning commands           |
-| `--provider NAME`        | Choose `codex`, `responses`, or `demo`                                     |
-| `--mode NAME`            | Choose a framework                                                         |
-| `--model ID`             | Choose a model                                                             |
-| `--effort LEVEL`         | Set reasoning effort                                                       |
-| `--resume ID`            | Resume a saved conversation                                                |
-| `--continue`             | Select the latest nonremoved saved conversation by durable catalog order   |
-| `--allow-write`          | Permit built-in file mutation tools                                        |
-| `--allow-shell`          | Permit shell processes with your account's authority                       |
-| `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting |
-| `--no-dream`             | Disable periodic and session-end dreaming for this invocation              |
+| Option                   | Effect                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `-C`, `--directory PATH` | Select the project directory                                                                     |
+| `--config PATH`          | Add a final configuration-file layer                                                             |
+| `-c KEY=VALUE`           | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
+| `--data-dir PATH`        | Choose a separate private storage directory                                                      |
+| `--debug`                | Add bounded local operational detail for runtime-owning commands                                 |
+| `--provider NAME`        | Choose `codex`, `responses`, or `demo`                                                           |
+| `--mode NAME`            | Choose `ifs`, `polyvagal`, `freudian` or `jungian`. Case is ignored.                             |
+| `--model ID`             | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
+| `--effort LEVEL`         | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
+| `--resume ID`            | Resume a saved conversation                                                                      |
+| `--continue`             | Select the latest nonremoved saved conversation by durable catalog order                         |
+| `--allow-write`          | Permit built-in file mutation tools                                                              |
+| `--allow-shell`          | Permit shell processes with your account's authority                                             |
+| `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting                       |
+| `--no-dream`             | Disable periodic and session-end dreaming for this invocation                                    |
+| `--metrics FORMAT`       | Write a final `text` or `json` operation report to standard error                                |
 
 Global options can be used alongside subcommands. Use `kuru COMMAND --help` for command-specific arguments.
 
@@ -436,3 +476,43 @@ authority, and retains its checked historical session and memory namespace.
 Dirty main and usage values are preserved through appended native snapshots
 before released migrations. The original image remains unchanged. See
 [restorable backups](../concepts/memory.md) for privacy and recovery limits.
+
+## Operation metrics
+
+Use `/metrics` for a table or `/metrics json` for the same snapshot as JSON.
+For a final report on standard error, use `--metrics text` or `--metrics json`
+with interactive chat, `run`, `dream` or `serve`. For example,
+`kuru run "hello" --json --metrics json` leaves the answer on standard output.
+Parse the line on standard error with `scope` set to `current_harness`. Other
+diagnostics can appear on separate lines. Kuru reports even on failure once
+the harness exists.
+A closed report destination leaves the command's result unchanged.
+
+The [version 1 JSON schema](/metrics.v1.schema.json) describes a `version`, a `scope` and a
+`metrics` array. Each row groups a `name` and `outcome`, with a `count` and
+`elapsed_ms` summed in whole milliseconds (`total_ms` in the table).
+Durations overlap across parallel
+calls and nested work, so the sum can exceed wall time. Missing pairs mean zero.
+Only settled work counts, across all sessions in this running harness. Starting
+Kuru again resets the counters, even when resuming a session.
+
+| Name               | What counts                                                                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turn`             | One newly admitted turn. Reusing a completed answer or rejecting input before admission adds none.                                                                                                                                                |
+| `tool_call`        | One call when its receipt settles, including refusals and interrupted batch members. Dream suggestions count when submitted for validation, even if the proposal is later rejected.                                                               |
+| `provider_request` | One logical completion, including deliberation, compaction and dream work. Context fitting after admission, retry delays and additional sends stay within that operation.                                                                         |
+| `provider_retry`   | Each additional HTTP send for a native completion, including after credential refresh, timed until response headers or transport failure. A scheduled retry cancelled during backoff adds none. Catalog and authentication requests are excluded. |
+| `dream`            | One manual, periodic or exit consolidation, including failed or cancelled attempts. A successful dream may have rejected proposals.                                                                                                               |
+
+Outcomes are `ok`, `error`, `cancelled` and `interrupted` (work dropped before
+a final result). For `provider_retry`, a successful HTTP status is `ok` even
+when the stream later fails. Other statuses and transport failures are `error`.
+An abandoned send is `interrupted`, including on cancellation. Tool calls can
+also be `denied`, `not_started` (zero elapsed time) or `unknown` when an effect
+cannot be proved.
+
+The counters stay in memory on this machine and survive diagnostic ring rotation.
+They contain no prompts, identifiers, tool arguments, paths, endpoints or error
+messages. Use the session usage ledger through `/cost` for tokens and estimated
+prices, the durable turn journal for safe retry, `--debug` for extra recent
+diagnostic detail and `kuru doctor` for installation health.

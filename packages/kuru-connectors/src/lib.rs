@@ -67,11 +67,13 @@ pub use permissions::{
     PermissionOutcome, PermissionService, PersistentGrant,
 };
 pub use providers::{
-    COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, ContextPrefixEstimate,
-    DemoProvider, Provider, ProviderEvent, ProviderFailureKind, ProviderReasoningSummary,
-    ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
-    discover_subscription_models, largest_fitting_context_prefix, measure_provider_context,
-    provider, provider_for_private_state, subscription_canary, subscription_canary_with_auth,
+    COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
+    ContextPrefixEstimate, DemoProvider, Provider, ProviderEvent, ProviderFailureKind,
+    ProviderReasoningSummary, ProviderRetryOutcome, ProviderSink, ResponsesProvider,
+    TextDeltaSource, collect_completion, discover_subscription_models,
+    largest_fitting_context_prefix, measure_provider_context, observe_responses_catalog,
+    observe_subscription_catalog, provider, provider_for_private_state, subscription_canary,
+    subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{
@@ -95,6 +97,7 @@ pub use tools::{
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Abort a missing initial response or stalled bounded protocol read.
 pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Longest silence a streamed completion may hold between wire chunks before
 /// the stream fails; any chunk, including a frame Kuru does not forward,

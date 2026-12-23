@@ -1,0 +1,236 @@
+//! Pure projections of the installed command and framework definitions.
+use std::ffi::OsStr;
+
+use clap::builder::{PossibleValue, StringValueParser, TypedValueParser};
+use kuru_core::{Framework, Mode};
+use usage::{Spec, SpecChoices, SpecCommand, spec::cmd::SpecExample};
+
+pub(super) const RUN_EXAMPLES: &str = "\
+Examples
+  kuru --provider demo run hello
+  echo hello | kuru --provider demo run --json";
+
+pub(super) const SESSION_EXAMPLES: &str = "\
+Examples
+  kuru sessions
+  kuru sessions export SESSION --format jsonl
+  kuru sessions fork SESSION NODE --label Review";
+
+pub(super) const TOOL_EXAMPLES: &str = "\
+Examples
+  kuru tools
+  kuru tool file_list --args '{\"path\":\".\"}'";
+
+// Keep parsing delegated to Mode, including whitespace and ASCII case.
+// Clap asks for the descriptions only when it needs to list possible values.
+#[derive(Clone)]
+pub(super) struct ModeParser;
+
+impl TypedValueParser for ModeParser {
+    type Value = Mode;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<Mode, clap::Error> {
+        StringValueParser::new()
+            .try_map(|s| s.parse::<Mode>())
+            .parse_ref(cmd, arg, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(Mode::ALL.into_iter().map(|mode| {
+            let framework = match mode {
+                Mode::Ifs => "Internal Family Systems",
+                Mode::Polyvagal => "Polyvagal",
+                Mode::Freudian => "Freudian",
+                Mode::Jungian => "Jungian",
+            };
+            let mut roles = Vec::new();
+            for part in Framework::builtin(mode).parts {
+                if !roles.contains(&part.role) {
+                    roles.push(part.role);
+                }
+            }
+            let names = roles.join(", ").replace('_', " ");
+            PossibleValue::new(mode.as_str()).help(format!("{framework} roles include {names}"))
+        })))
+    }
+}
+
+// The Usage manual renderer omits choice metadata and after-help. Adapt
+// only its input, leaving the shell protocol and the parser unchanged.
+pub(super) fn manual_spec(mut spec: Spec) -> Spec {
+    fn describe(help: &mut Option<String>, choices: Option<&SpecChoices>) {
+        let Some(choices) = choices else { return };
+        let text = help.get_or_insert_default();
+        if !text.ends_with('.') {
+            text.push('.');
+        }
+        text.push_str(" Choose from ");
+        text.push_str(&choices.choices.join(", "));
+        text.push('.');
+        for choice in &choices.details {
+            if let Some(detail) = &choice.help {
+                text.push_str(&format!(" {} — {detail}.", choice.value));
+            }
+        }
+    }
+
+    fn enrich(cmd: &mut SpecCommand) {
+        for arg in &mut cmd.args {
+            describe(&mut arg.help, arg.choices.as_ref());
+        }
+        for flag in &mut cmd.flags {
+            let choices = flag.arg.as_ref().and_then(|a| a.choices.as_ref());
+            describe(&mut flag.help, choices);
+        }
+        if let Some(after) = cmd.after_help_long.as_deref().or(cmd.after_help.as_deref()) {
+            cmd.examples
+                .push(SpecExample::new(after.trim_start_matches("Examples\n")));
+        }
+        for sub in cmd.subcommands.values_mut() {
+            // The root already documents global options.
+            sub.flags.retain(|flag| !flag.global);
+            enrich(sub);
+        }
+    }
+
+    // Clap generates a second copy of the tree under `help`. Keep the
+    // command itself but document each nested command only once.
+    if let Some(help) = spec.cmd.subcommands.get_mut("help") {
+        help.subcommands.clear();
+    }
+    enrich(&mut spec.cmd);
+    spec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Cli;
+    use clap::{Arg, Command, CommandFactory, Parser};
+    use std::collections::BTreeSet;
+
+    fn audit(cmd: &Command) -> Result<(), String> {
+        let name = cmd.get_name();
+        let useful = |help: Option<&clap::builder::StyledStr>| {
+            help.is_some_and(|h| h.to_string().split_whitespace().count() >= 2)
+        };
+        if !useful(cmd.get_about()) {
+            return Err(format!("missing description for {name}"));
+        }
+        for arg in cmd.get_arguments().filter(|a| !a.is_hide_set()) {
+            let id = arg.get_id().as_str();
+            if !useful(arg.get_help()) {
+                return Err(format!("missing description for {name} {id}"));
+            }
+            if matches!(
+                id,
+                "provider" | "mode" | "output_format" | "format" | "shell"
+            ) {
+                let values = arg.get_possible_values();
+                let names: BTreeSet<_> = values.iter().map(|v| v.get_name()).collect();
+                if names.is_empty() || names.len() != values.len() {
+                    return Err(format!("missing or duplicate choices for {name} {id}"));
+                }
+            }
+        }
+        for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+            audit(sub)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn command_tree_catches_undocumented_commands_arguments_and_choices() {
+        let mut cli = Cli::command();
+        cli.build();
+        audit(&cli).unwrap();
+        let demo = Command::new("fixture").about("Check metadata");
+        for mutation in [
+            demo.clone().subcommand(Command::new("forgotten")),
+            demo.clone().arg(Arg::new("unknown")),
+            demo.clone().arg(Arg::new("input").help("input")),
+            demo.arg(Arg::new("provider").help("Select an inference route")),
+        ] {
+            assert!(audit(&mutation).is_err());
+        }
+    }
+
+    fn matches_roles(mode: Mode, label: &str) -> bool {
+        let Some((_, list)) = label.split_once(" roles include ") else {
+            return false;
+        };
+        let roles: BTreeSet<_> = Framework::builtin(mode)
+            .parts
+            .into_iter()
+            .map(|part| part.role.replace('_', " "))
+            .collect();
+        list.split(", ").count() == roles.len() && list.split(", ").all(|role| roles.contains(role))
+    }
+
+    #[test]
+    fn mode_choices_have_exact_roles_and_retain_original_spelling_rules() {
+        let choices: Vec<_> = ModeParser.possible_values().unwrap().collect();
+        assert_eq!(choices.len(), Mode::ALL.len());
+        for (mode, choice) in Mode::ALL.into_iter().zip(choices) {
+            assert_eq!(choice.get_name(), mode.to_string());
+            let description = choice.get_help().unwrap().to_string();
+            assert!(matches_roles(mode, &description));
+            assert!(!matches_roles(mode, &format!("{description}, invented")));
+            let spelling = format!(" {} ", mode.as_str().to_uppercase());
+            let parsed = Cli::try_parse_from([
+                "kuru",
+                "--mode",
+                &spelling,
+                "--model",
+                "provider/future",
+                "--effort",
+                "future",
+            ])
+            .unwrap();
+            assert_eq!(parsed.mode, Some(mode));
+            assert_eq!(parsed.model.as_deref(), Some("provider/future"));
+            assert_eq!(parsed.effort.as_deref(), Some("future"));
+        }
+    }
+
+    #[test]
+    fn every_installed_example_parses() {
+        let cmd = Cli::command();
+        for name in ["run", "sessions", "memory", "tool"] {
+            let help = cmd
+                .find_subcommand(name)
+                .unwrap()
+                .get_after_long_help()
+                .unwrap()
+                .to_string();
+            let mut count = 0;
+            for example in help.lines().filter_map(|line| {
+                let (_, invocation) = line.split_once("kuru ")?;
+                Some(invocation.split("  ").next().unwrap())
+            }) {
+                // Examples use single quotes only around compact JSON.
+                let args =
+                    std::iter::once("kuru").chain(example.split_whitespace().map(
+                        |arg| match arg {
+                            "SEQUENCE" => "42",
+                            _ => arg.trim_matches('\''),
+                        },
+                    ));
+                if let Err(error) = Cli::try_parse_from(args) {
+                    assert_eq!(
+                        error.kind(),
+                        clap::error::ErrorKind::DisplayHelp,
+                        "{example}: {error}"
+                    );
+                }
+                count += 1;
+            }
+            assert!(count > 0, "{name} needs an example");
+        }
+    }
+}

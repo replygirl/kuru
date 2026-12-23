@@ -465,6 +465,83 @@ fn admitted_target(metadata: &tracing::Metadata<'_>) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn metrics_cover_the_same_work_in_both_formats_after_ring_rotation() {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir().unwrap();
+            let directory = Directory::ensure_private(&project.path().join("diagnostics")).unwrap();
+            let slot = directory.path().join("trace-0.jsonl");
+            let ring = Ring::open(directory).unwrap();
+            let memory = {
+                let _gate = crate::spawn_gate::spawning().await;
+                kuru_memory::MemoryStore::temporary().await.unwrap()
+            };
+            let mut harness = kuru_runtime::Harness::new(
+                kuru_core::Config {
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    dream_every: 0,
+                    dream_on_exit: false,
+                    ..Default::default()
+                },
+                project.path(),
+                memory.clone(),
+                Arc::new(kuru_connectors::DemoProvider),
+                None,
+            )
+            .await
+            .unwrap();
+            let metrics = harness.metrics();
+            let actor = harness.topology.parts[0].id.clone();
+            harness
+                .run_for("PRIVATE_PROMPT_MARKER", Some(&actor))
+                .await
+                .unwrap();
+            let before = metrics.snapshot();
+            assert!(
+                before
+                    .iter()
+                    .any(|row| row.name == "turn" && row.count == 1)
+            );
+            for index in 0..=FILE_COUNT {
+                ring.write(json!({"index": index, "detail": "x".repeat(FILE_BYTES as usize / 2)}));
+            }
+            ring.finish().unwrap();
+            let last: Value = serde_json::from_slice(&std::fs::read(slot).unwrap()).unwrap();
+            assert_eq!(last["index"], FILE_COUNT);
+            assert_eq!(metrics.snapshot(), before);
+            harness
+                .run_for("PRIVATE_PROMPT_MARKER", Some(&actor))
+                .await
+                .unwrap();
+            let text = crate::metrics::terminal(&metrics, "");
+            let json = crate::metrics::terminal(&metrics, "json");
+            for rendered in [&text, &json] {
+                assert!(!rendered.contains("PRIVATE_PROMPT_MARKER"));
+                assert!(!rendered.contains(project.path().to_str().unwrap()));
+            }
+            let report: Value = serde_json::from_str(&json).unwrap();
+            let rows = report["metrics"].as_array().unwrap();
+            assert!(
+                rows.iter()
+                    .any(|row| row["name"] == "turn" && row["count"] == 2)
+            );
+            let mut lines = text.lines().skip(2);
+            for row in rows {
+                let fields: Vec<_> = lines.next().unwrap().split_whitespace().collect();
+                assert_eq!(fields.len(), 4);
+                assert_eq!(row["name"], fields[0]);
+                assert_eq!(row["outcome"], fields[1]);
+                assert_eq!(row["count"], fields[2].parse::<u64>().unwrap());
+                assert_eq!(row["elapsed_ms"], fields[3].parse::<u64>().unwrap());
+            }
+            assert_eq!(lines.next(), None);
+            harness.shutdown(false).await.unwrap();
+            memory.close().await.unwrap();
+        })
+        .await
+    }
+
     #[test]
     fn stalled_writer_retains_at_most_one_ring_of_newest_records() {
         let mut pending = Pending::default();

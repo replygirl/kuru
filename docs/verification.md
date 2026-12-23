@@ -50,7 +50,7 @@ operation. Expiry never grants ownership or proves an accepted effect.
 | `archive.rs`, `notice.rs` | Connect/read silence 15/30 s for downloads and 3/5 s for notices. 24 h cache freshness, 5 min future skew. Slow notices completed. |
 | `packages/kuru-delivery/support/install.sh` and `install.ps1` | Unix curl uses 15 s connect and 60 s below 1 byte/s. Windows uses 15 s request/stream stalls. Native curl distinguished moving and stalled transfers. |
 | `command.rs`, `unix_source.rs`, terminal `cli.rs` | 1,800 s build output inactivity, 5 s stalled cleanup, 10 ms polling, 10 s diagnostic sampling. The 180 s Windows utility fallback is outside source builds. |
-| `update.rs`, `update_budget.rs` | Windows helper review remains open. Baseline startup 10 s, publication 120 s, cleanup 10 s. Publication still needs a progress check and native acknowledgement evidence. |
+| `update.rs`, `update_budget.rs`, `update_channel.rs` | Startup, control and cleanup waits are 10 s. A completed phase or measured image transfer renews 120 s of publication silence. The local exchange fixture required the final proof even with progress. Native replacement and acknowledgement remain Windows CI checks. |
 
 The archived change ledgers distinguish macOS fixtures and source review
 from native Linux and Windows execution, release acceptance and live accounts.

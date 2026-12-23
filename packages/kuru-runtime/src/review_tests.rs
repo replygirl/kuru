@@ -984,6 +984,7 @@ async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() 
         assert_interrupted_post_tool(&project, &events, "held-shell",
             "ERROR: tool outcome unknown after dispatch, check effects before retrying: turn cancelled");
         assert_unknown_receipt(&harness, &target, "held-shell").await;
+        assert!(harness.metrics().counts().contains(&("tool_call", "unknown", 1)));
         let settled_card = cards.snapshot().0.into_iter().find(|card| card.id == admitted_card.id).expect("cancelled card disappeared");
         assert_eq!(settled_card.state, crate::ToolCardState::Settled(crate::ToolOutcome::Unknown));
         assert!(settled_card.output.is_none() && settled_card.progress.is_none());

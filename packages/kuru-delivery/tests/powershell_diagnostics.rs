@@ -581,8 +581,14 @@ fn launch_bounds_take_their_recorded_derivations() {
     // Every use of the handoff budgets in the updater is either a wait in the
     // parent's handoff series or one of the uses named here, each present
     // exactly once, so a new wait, or a series that omits one, fails.
-    let updater = compact(&std::fs::read_to_string(package.join("src/update.rs")).unwrap());
+    let channel = std::fs::read_to_string(package.join("src/update_channel.rs")).unwrap();
+    let production = channel.split_once("#[cfg(test)]").unwrap().0;
+    let updater = compact(&format!(
+        "{}\n{production}",
+        std::fs::read_to_string(package.join("src/update.rs")).unwrap()
+    ));
     let other_uses = [
+        "usecrate::update_budget::STARTUP;",
         "usecrate::update_budget::{CLEANUP,PUBLICATION,STARTUP};",
         // The helper's own frame receive, connect, acknowledged close and
         // wait for the parent's exit.

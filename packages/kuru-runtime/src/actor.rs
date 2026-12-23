@@ -37,6 +37,7 @@ use crate::{
         CompactionNotices, CompactionSource, load_compaction_source, revalidate_compaction_source,
     },
     engine::{CancellationToken, turn_was_cancelled},
+    metrics::{Operation, OperationMetrics},
     progress::{ContextSnapshot, ProgressDescriptor, ProgressObserver, RequestContext},
 };
 
@@ -45,11 +46,9 @@ pub(crate) const MODEL_CALL: &str = "model call";
 /// Failure-message subject of a context compaction's model call.
 pub(crate) const COMPACTION_CALL: &str = "context compaction model call";
 
-/// Longest a model call may go without a provider event. It is the
-/// connector's stream silence budget, not a second number: on real wire
-/// silence both expire together, since the connector re-arms its read once a
-/// chunk's events are forwarded. This window restarts only on forwarded
-/// events, and it also bounds providers that have no stream idle bound.
+/// Longest a model call may go without progress. Before an accepted stream
+/// this excludes the connector's scheduled wait after an explicit rejection.
+/// During streaming only a forwarded event renews the actor's window.
 const NO_PROGRESS_WINDOW: Duration = STREAM_IDLE_TIMEOUT;
 
 /// None while a fallible observer owns the event. A provider waiting for
@@ -106,6 +105,20 @@ struct ProgressWindow<'a> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn retry(&mut self, outcome: kuru_connectors::ProviderRetryOutcome, elapsed: Duration) {
+        self.observer.retry(outcome, elapsed);
+    }
+
+    fn request_progress(&mut self, retry_wait: Duration) {
+        let now = tokio::time::Instant::now();
+        let resume = now
+            .checked_add(retry_wait)
+            .filter(|wake| wake.checked_add(NO_PROGRESS_WINDOW).is_some())
+            .unwrap_or(now);
+        self.last_progress.set(Some(resume));
+        self.observer.request_progress(retry_wait);
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -205,6 +218,7 @@ fn stall_reason(error: &anyhow::Error) -> Option<ActorLoss> {
 
 pub(crate) struct Work {
     pub memory: MemoryStore,
+    pub metrics: OperationMetrics,
     pub compaction_notices: CompactionNotices,
     pub events: broadcast::Sender<crate::Event>,
     /// Project scope of this work's durable state keys.
@@ -307,6 +321,7 @@ struct CompactionOutcome {
 
 struct AccountingObserver {
     ledger: UsageLedger,
+    metrics: OperationMetrics,
     invocation_id: String,
     sequence: u64,
     progress: Option<ProgressObserver>,
@@ -325,6 +340,11 @@ struct AccountingObserver {
 }
 
 impl ProviderSink for AccountingObserver {
+    fn retry(&mut self, outcome: kuru_connectors::ProviderRetryOutcome, elapsed: Duration) {
+        self.metrics
+            .record(Operation::ProviderRetry, outcome.into(), elapsed);
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -648,6 +668,7 @@ impl WorkerSource {
                         .mark(format!("{identity}: prompt inputs appended"));
                     let mut observer = AccountingObserver {
                         ledger: work.ledger.clone(),
+                        metrics: work.metrics.clone(),
                         invocation_id: work.invocation.invocation_id.clone(),
                         invocation: work.invocation.clone(),
                         sequence: 0,
@@ -664,7 +685,8 @@ impl WorkerSource {
                         reasoning_summaries_seen: false,
                         refusal_seen: false,
                     };
-                    let mut admitted = false;
+                    // Context fitting can retry the same logical request.
+                    let mut admitted = None;
                     let completion_result = loop {
                         let (request, sources) = ordinary_request(
                             &work,
@@ -704,12 +726,12 @@ impl WorkerSource {
                             }
                             return Err(error.into());
                         }
-                        if !admitted {
+                        if admitted.is_none() {
                             work.ledger
                                 .admit(work.invocation.clone())
                                 .await
                                 .map_err(AccountingFailure)?;
-                            admitted = true;
+                            admitted = Some(work.metrics.start(Operation::ProviderRequest));
                             #[cfg(test)]
                             work.step_timings
                                 .mark(format!("{identity}: usage ledger admitted the invocation"));
@@ -765,6 +787,9 @@ impl WorkerSource {
                         }
                         (Err(_), None) => InvocationOutcome::Failed,
                     };
+                    if let Some(request) = admitted {
+                        request.finish(outcome.into());
+                    }
                     work.ledger
                         .settle(&work.invocation.invocation_id, outcome)
                         .await
@@ -847,7 +872,7 @@ impl WorkerSource {
                             )?;
                             let required = work
                                 .cancellation
-                                .wait(provider.estimate_context(&next))
+                                .wait(measure_provider_context(provider.as_ref(), &next))
                                 .await?;
                             // Automatic compaction before the continuation can produce a
                             // new mandatory summary after all receipts have settled.
@@ -1470,6 +1495,7 @@ async fn run_context_compaction(
     )?;
     let mut observer = AccountingObserver {
         ledger: work.ledger.clone(),
+        metrics: work.metrics.clone(),
         invocation_id: invocation_id.clone(),
         invocation: invocation.clone(),
         sequence: 0,
@@ -1490,6 +1516,7 @@ async fn run_context_compaction(
         .admit(invocation)
         .await
         .map_err(AccountingFailure)?;
+    let measurement = work.metrics.start(Operation::ProviderRequest);
     let completion_result = work
         .cancellation
         .wait(bounded_completion(
@@ -1509,6 +1536,7 @@ async fn run_context_compaction(
         (Err(error), None) if turn_was_cancelled(error) => InvocationOutcome::Cancelled,
         (Err(_), None) => InvocationOutcome::Failed,
     };
+    measurement.finish(outcome.into());
     work.ledger
         .settle(&invocation_id, outcome)
         .await

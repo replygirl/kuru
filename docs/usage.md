@@ -55,6 +55,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-status` | Inspect the project's managed memory status |
 | `/memory-history` | Inspect committed memory revisions |
 | `/cost` | Inspect this session's reported usage and estimated API cost |
+| `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
 | `/dream` | Run bounded memory/topology consolidation |
 | `/undo-dream` | Restore the previous topology change |
@@ -454,6 +455,13 @@ bytes causes undo to conflict instead of overwriting it.
 
 ## Authentication and service commands
 
+`kuru doctor` checks local evidence. Add `--online` to request a model
+listing from the selected, authorized route and independently check the latest
+release manifest. Doctor sends no prompt, refreshes no credentials and does
+not install anything. Both modes accept `--json`. A new version alone leaves
+the exit code at zero. See the [condition index](../apps/kuru-docs/guide/troubleshooting.md#online-checks)
+for the meaning of `provider_catalog` and `release`.
+
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and
@@ -498,3 +506,23 @@ name, arguments or a hook's reason.
 For native provider requests, debug records pair the local input-token estimate
 and final body byte length with the provider's reported input and cached subset;
 they do not record the request body or imply that a matching prefix was cached.
+
+## Operation metrics
+
+Use `/metrics` for a table or `/metrics json` for a versioned snapshot.
+Interactive chat, `run`, `dream` and `serve` also accept `--metrics text` or
+`--metrics json` for a final report on standard error. For instance,
+`kuru run "hello" --json --metrics json` keeps the answer on standard output.
+Look for the report line with `"scope":"current_harness"` among any other
+standard-error messages.
+
+Kuru sums `count` and whole milliseconds (`elapsed_ms`) by `name` and `outcome`
+for new turns (`turn`), tool receipts (`tool_call`), logical completions
+(`provider_request`), additional native completion sends (`provider_retry`) and
+consolidations (`dream`). Overlapping durations can exceed wall time. Settled
+work across session switches counts, and an exact replay adds no work. These
+in-memory totals survive diagnostic rotation and reset on the next invocation.
+The usage ledger and `/cost` provide token and price information, the turn
+journal supports safe retry and `kuru doctor` checks installation health.
+See the [metric definitions](../apps/kuru-docs/reference/commands.md#operation-metrics)
+and [version 1 JSON schema](../apps/kuru-docs/public/metrics.v1.schema.json).

@@ -523,6 +523,92 @@ fn shell_support_generation_bypasses_invalid_workspace_authority_without_state()
 }
 
 #[test]
+fn installed_help_manual_and_shell_answers_agree_without_project_access() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("workspace");
+    let data = root.path().join("private-data");
+    let user_config = root.path().join("user-config");
+    std::fs::create_dir_all(project.join(".kuru")).unwrap();
+    std::fs::write(project.join(".kuru/config.toml"), b"[").unwrap();
+    let invoke = |args: &[&str], success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuru"));
+        #[cfg(windows)]
+        cmd.fixture_allow_independent_service();
+        let output = cmd
+            .current_dir(&project)
+            .env("KURU_DATA_DIR", &data)
+            .env("XDG_CONFIG_HOME", &user_config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{args:?}: {output:?}");
+        let text = String::from_utf8(if success {
+            output.stdout
+        } else {
+            output.stderr
+        })
+        .unwrap();
+        assert!(!text.to_lowercase().contains("__complete_word__"));
+        text
+    };
+    let manual = invoke(&["man"], true).replace("\\-", "-");
+    for expected in [
+        "Memory and chat do not expire automatically.",
+        "Original/shared legacy SQLite inputs",
+        "kuru sessions fork SESSION NODE --label Review",
+        "echo hello | kuru --provider demo run --json",
+        "kuru memory history --limit 5",
+        "kuru tool file_list --args",
+        "Internal Family Systems roles include self, manager, firefighter, exile",
+    ] {
+        assert!(manual.contains(expected), "manual missing {expected}");
+    }
+    for (command, option, values) in [
+        ("", "--provider", &["codex", "responses", "demo"][..]),
+        ("", "--mode", &["ifs", "polyvagal", "freudian", "jungian"]),
+        ("run", "--output-format", &["stream-json"]),
+        ("sessions export", "--format", &["jsonl", "markdown"]),
+        ("memory export", "--format", &["json", "markdown"]),
+        ("completions", "", &["bash", "zsh", "fish", "powershell"]),
+    ] {
+        let mut args: Vec<_> = command.split_whitespace().collect();
+        args.push("--help");
+        let help = invoke(&args, true);
+        args.pop();
+        if command == "sessions export" {
+            args.push("SESSION");
+        }
+        if !option.is_empty() {
+            args.push(option);
+        }
+        let line = format!("kuru {} ", args.join(" "));
+        args.push("unsupported-value");
+        let error = invoke(&args, false);
+        for value in values {
+            assert!(help.contains(value), "{args:?} help missing {value}");
+            assert!(error.contains(value), "{args:?} missing {value}: {error}");
+        }
+        let group = format!("Choose from {}.", values.join(", "));
+        assert_eq!(manual.matches(&group).count(), 1, "{group}");
+        for shell in ["bash", "zsh", "fish", "powershell"] {
+            let answers = invoke(
+                &["__complete_word__", "--shell", shell, "--line", &line],
+                true,
+            );
+            let mut found: Vec<_> = answers
+                .lines()
+                .filter_map(|line| line.split('\t').next())
+                .collect();
+            let mut expected = values.to_vec();
+            found.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(found, expected, "{shell} {line}: {answers:?}");
+        }
+    }
+    assert!(!data.exists() && !user_config.exists());
+}
+
+#[test]
 fn usage_completion_answer_and_external_option_stay_pure() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("foreign-project");
@@ -2430,6 +2516,150 @@ fn managed_locks_and_typed_overrides_apply_before_demo_dispatch() {
             .unwrap();
         assert!(!output.status.success(), "{args:?}");
     }
+}
+
+#[test]
+fn metrics_are_opt_in_schema_checked_and_independent_of_machine_output() {
+    let env = Sandbox::new();
+    let marker = "METRICS_PRIVATE_MARKER";
+    let output = env.run(&[
+        "--debug",
+        "run",
+        marker,
+        "--turn-id",
+        marker,
+        "--json",
+        "--metrics",
+        "json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let first: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let session = first["session"].as_str().unwrap();
+    assert!(first.get("metrics").is_none());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr)
+            .matches("\"debug_ring\"")
+            .count(),
+        1
+    );
+
+    let reports = |output: &Output| -> Vec<Value> {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|value| value.get("metrics").is_some())
+            .collect()
+    };
+    let [report]: [Value; 1] = reports(&output).try_into().unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../kuru-docs/public/metrics.v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&report), "{report}");
+    assert!(!report.to_string().contains(marker));
+    assert!(!report.to_string().contains(session));
+    let rows = report["metrics"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "turn");
+    assert_eq!(rows[0]["outcome"], "ok");
+    assert_eq!(rows[0]["count"], 1);
+    assert_eq!(rows[1]["name"], "provider_request");
+    assert_eq!(rows[1]["outcome"], "ok");
+    for (key, value) in [
+        ("name", Value::from(marker)),
+        ("outcome", Value::from("denied")),
+        ("prompt", Value::from(marker)),
+        ("count", Value::from(0)),
+        ("elapsed_ms", Value::from(-1)),
+    ] {
+        let mut invalid = report.clone();
+        invalid["metrics"][0][key] = value;
+        assert!(!validator.is_valid(&invalid));
+    }
+    let mut invalid = report.clone();
+    invalid["version"] = Value::from(2);
+    assert!(!validator.is_valid(&invalid));
+    let mut invalid = report.clone();
+    invalid["metrics"][0]["name"] = Value::from("provider_retry");
+    invalid["metrics"][0]["outcome"] = Value::from("cancelled");
+    assert!(!validator.is_valid(&invalid));
+
+    let args = [
+        "--resume",
+        session,
+        "run",
+        marker,
+        "--turn-id",
+        marker,
+        "--json",
+    ];
+    let replay = env.run(&args);
+    assert!(replay.status.success());
+    assert_eq!(replay.stdout, output.stdout);
+    assert!(reports(&replay).is_empty());
+    #[cfg(unix)]
+    {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = env
+            .command()
+            .args(args)
+            .args(["--metrics", "json"])
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert!(closed.status.success());
+        assert_eq!(closed.stdout, output.stdout);
+    }
+    let changed = env.run(&[
+        "--resume",
+        session,
+        "run",
+        "changed",
+        "--turn-id",
+        marker,
+        "--output-format",
+        "stream-json",
+        "--metrics",
+        "json",
+    ]);
+    assert_eq!(changed.status.code(), Some(2));
+    let records: Vec<Value> = std::str::from_utf8(&changed.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.iter().all(|record| record.get("metrics").is_none()));
+    let terminal = records.last().unwrap();
+    assert_eq!(terminal["kind"], "terminal");
+    assert_eq!(terminal["detail"]["status"], "rejected");
+    assert_eq!(terminal["detail"]["settlement"], "no-new-admission");
+    let [empty]: [Value; 1] = reports(&changed).try_into().unwrap();
+    assert!(validator.is_valid(&empty));
+    assert_eq!(empty["metrics"], serde_json::json!([]));
+
+    let dream = env.run(&["dream", "--metrics", "text"]);
+    assert!(
+        dream.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dream.stderr)
+    );
+    let _: Value = serde_json::from_slice(&dream.stdout).unwrap();
+    let text = String::from_utf8_lossy(&dream.stderr);
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("dream ") && line.contains("ok"))
+    );
+    assert!(text.contains("provider_request"));
+    assert!(!text.contains(marker));
+    let unsupported = env.run(&["doctor", "--metrics", "json"]);
+    assert!(!unsupported.status.success());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("--metrics is available"));
 }
 
 #[test]
@@ -5259,14 +5489,9 @@ fn cli_imports_a_real_legacy_wal_without_changing_its_layout() {
     drop(connection);
 }
 
-#[test]
-fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
-    let env = Sandbox::new();
+fn legacy_wal(env: &Sandbox) -> rusqlite::Connection {
     kuru_platform::fs::Directory::ensure_private(&env.data).unwrap();
-    let source_scope = format!("project/{}", "f".repeat(64));
-    let target_scope = kuru_runtime::project_scope(&env.project).unwrap();
-    let legacy_path = env.data.join("memory.sqlite3");
-    let source = rusqlite::Connection::open(&legacy_path).unwrap();
+    let source = rusqlite::Connection::open(env.data.join("memory.sqlite3")).unwrap();
     source
         .execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -5277,6 +5502,16 @@ fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
              CREATE TABLE state (`key` TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
         )
         .unwrap();
+    source
+}
+
+#[test]
+fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
+    let env = Sandbox::new();
+    let source_scope = format!("project/{}", "f".repeat(64));
+    let target_scope = kuru_runtime::project_scope(&env.project).unwrap();
+    let legacy_path = env.data.join("memory.sqlite3");
+    let source = legacy_wal(&env);
     source
         .execute(
             "INSERT INTO messages (namespace, role, content) VALUES (?1, 'user', 'private legacy sentinel')",
@@ -5343,6 +5578,161 @@ fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
     assert_eq!(refusal["refusal"], "already_active");
     assert_eq!(legacy_snapshot_count(&env.data), 1);
     drop(source);
+}
+
+#[test]
+fn all_legacy_projects_requires_an_unambiguous_complete_inventory() {
+    let env = Sandbox::new();
+    let import = ["memory", "import", "--all-projects"];
+    let empty = env.success(&import);
+    assert_eq!(empty.trim(), "null");
+    assert!(!env.data.exists());
+    let source = legacy_wal(&env);
+    let scope = kuru_runtime::project_scope(&env.project).unwrap();
+    for key in [format!("{scope}/first"), "x".repeat(1025)] {
+        source
+            .execute("INSERT INTO state VALUES (?1, 'true')", [key])
+            .unwrap();
+    }
+    let conflict = env.run(&[
+        "memory",
+        "import",
+        "--all-projects",
+        "--source-scope",
+        &scope,
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let oversized = env.run(&import);
+    assert!(!oversized.status.success());
+    let refusal: Value = serde_json::from_slice(&oversized.stdout).unwrap();
+    assert_eq!(refusal, serde_json::json!({"refusal": "name_limit"}));
+    assert!(!env.data.join("memory").exists());
+}
+
+#[tokio::test]
+async fn all_legacy_projects_reports_each_scope_and_preserves_the_wal() {
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{MemoryStore, test_support::warmed_open_options};
+        let env = Sandbox::warmed().await;
+        let source = legacy_wal(&env);
+        let scopes =
+            ["a", "b", "c", "d", "e", "f"].map(|digit| format!("project/{}", digit.repeat(64)));
+        for (index, scope) in scopes.iter().enumerate() {
+            source
+                .execute(
+                    "INSERT INTO messages (namespace, role, content) VALUES (?1, 'user', ?2)",
+                    [
+                        format!("{scope}/transcript/old"),
+                        format!("private legacy {index}"),
+                    ],
+                )
+                .unwrap();
+            source
+                .execute(
+                    "INSERT INTO state VALUES (?1, ?2)",
+                    [format!("{scope}/entry"), index.to_string()],
+                )
+                .unwrap();
+        }
+        // Unattributed rows include an ambiguous extension of the first
+        // project. Its typed refusal must not stop the later projects.
+        for key in [format!("{}-extra", scopes[0]), "orphan".into()] {
+            source
+                .execute("INSERT INTO state VALUES (?1, 'true')", [key])
+                .unwrap();
+        }
+        let original = || {
+            ["memory.sqlite3", "memory.sqlite3-wal"]
+                .map(|file| std::fs::read(env.data.join(file)).unwrap())
+        };
+        let before = original();
+        let options = |i: usize| warmed_open_options(env.data.clone(), scopes[i].clone());
+        MemoryStore::purge(options(1).await.unwrap()).await.unwrap();
+        let prior = MemoryStore::import_legacy(options(2).await.unwrap(), None)
+            .await
+            .unwrap();
+        let invalid = env.data.join("memory").join("d".repeat(64));
+        kuru_platform::fs::Directory::ensure_private(&invalid).unwrap();
+        assert_eq!(legacy_snapshot_count(&env.data), 1);
+        std::fs::create_dir_all(env.project.join(".kuru")).unwrap();
+        std::fs::write(env.project.join(".kuru/config.toml"), "[invalid").unwrap();
+        std::fs::write(env.project.join("AGENTS.md"), [0xff]).unwrap();
+
+        let run = || {
+            let output = env.run(&["memory", "import", "--all-projects"]);
+            assert!(!output.status.success());
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("private legacy"));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("private legacy"));
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                panic!("{error}: {}", String::from_utf8_lossy(&output.stderr))
+            });
+            assert_eq!(report["interrupted"], false);
+            assert_eq!(report["unresolved_rows"], 2);
+            let projects = report["scopes"].as_array().unwrap();
+            assert_eq!(projects.len(), scopes.len());
+            for (row, scope) in projects.iter().zip(&scopes) {
+                assert_eq!(&row["scope"], scope);
+            }
+            assert_eq!(projects[0]["status"], "refused");
+            assert_eq!(projects[0]["reason"], "ambiguous_source_scope");
+            assert_eq!(projects[1]["status"], "suppressed");
+            assert_eq!(projects[2]["status"], "already_active");
+            assert_eq!(projects[3]["status"], "unresolved");
+            // Equal source images share a single content-addressed snapshot.
+            assert_eq!(legacy_snapshot_count(&env.data), 1);
+            assert_eq!(original(), before);
+            report
+        };
+        let first = run();
+        let replay = run();
+        for i in [4, 5] {
+            let row = &first["scopes"][i];
+            assert_eq!(row["status"], "imported");
+            let receipt = &row["receipt"];
+            assert_eq!(receipt["source_scope"], scopes[i]);
+            assert_eq!(receipt["target_scope"], scopes[i]);
+            assert_eq!(receipt["snapshot_sha256"], prior.snapshot_sha256);
+            assert_eq!(receipt["messages"], 1);
+            assert_eq!(receipt["state"], 1);
+            assert_eq!(replay["scopes"][i]["status"], "already_active");
+        }
+        for i in [2, 4, 5] {
+            let store = MemoryStore::open(options(i).await.unwrap()).await.unwrap();
+            let revision = store.revision().await.unwrap();
+            if i == 2 {
+                assert_eq!(revision, prior.revision);
+            } else {
+                assert_eq!(first["scopes"][i]["receipt"]["revision"], revision);
+            }
+            let messages = store
+                .history(&format!("{}/transcript/old", scopes[i]), 10)
+                .await
+                .unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(
+                messages[0].plain_text(),
+                Some(format!("private legacy {i}").as_str())
+            );
+            assert_eq!(
+                store.get(&format!("{}/entry", scopes[i])).await.unwrap(),
+                Some(serde_json::json!(i))
+            );
+            store.close().await.unwrap();
+        }
+        for i in [0, 1] {
+            assert!(!MemoryStore::exists(&env.data, &scopes[i]).unwrap());
+        }
+        assert_eq!(std::fs::read_dir(invalid).unwrap().count(), 0);
+        assert!(
+            !MemoryStore::exists(
+                &env.data,
+                &kuru_runtime::project_scope(&env.project).unwrap()
+            )
+            .unwrap()
+        );
+        assert_eq!(original(), before);
+    })
+    .await
 }
 
 fn legacy_snapshot_count(data: &Path) -> usize {

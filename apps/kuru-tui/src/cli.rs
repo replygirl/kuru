@@ -59,6 +59,10 @@ use crate::{
 };
 
 pub use crate::headless::OutputFormat;
+pub use crate::metrics::MetricsFormat;
+
+mod help;
+mod legacy;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,24 +71,34 @@ pub use crate::headless::OutputFormat;
     about = "A conversation with a pool of persistent peers"
 )]
 pub struct Cli {
+    /// Use this directory as the project root for this invocation.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     pub directory: PathBuf,
+    /// Read an explicit TOML configuration file.
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
+    /// Override a dotted setting with a TOML value. Repeat for more settings.
     #[arg(short = 'c', global = true, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
     pub config_values: Vec<String>,
-    #[arg(long, global = true, env = "KURU_DATA_DIR")]
+    /// Store private state under this directory.
+    #[arg(long, global = true, env = "KURU_DATA_DIR", hide_env_values = true)]
     pub data_dir: Option<PathBuf>,
-    #[arg(long, global = true)]
+    /// Choose ChatGPT (codex), an API key (responses) or the offline demo.
+    #[arg(long, global = true, value_parser = Config::PROVIDERS)]
     pub provider: Option<String>,
-    #[arg(long, global = true)]
+    /// Choose a computational framework for the project.
+    #[arg(long, global = true, value_parser = help::ModeParser, ignore_case = true)]
     pub mode: Option<Mode>,
+    /// Use a provider model ID. List advertised IDs with `kuru models`.
     #[arg(long, global = true)]
     pub model: Option<String>,
+    /// Set a model-specific reasoning effort. See `kuru models`.
     #[arg(long, global = true)]
     pub effort: Option<String>,
+    /// Reopen an active session by ID from `kuru sessions`.
     #[arg(long, global = true)]
     pub resume: Option<String>,
+    /// Reopen the most recent active session in this project.
     #[arg(long = "continue", global = true, conflicts_with = "resume")]
     pub continue_session: bool,
     #[arg(
@@ -99,6 +113,7 @@ pub struct Cli {
         help = "Allow shell unless an explicit permission rule restricts it (process authority, not a sandbox)"
     )]
     pub allow_shell: bool,
+    /// Skip automatic dreaming for this invocation.
     #[arg(long, global = true)]
     pub no_dream: bool,
     #[arg(
@@ -107,6 +122,13 @@ pub struct Cli {
         help = "Record additional bounded local operational diagnostics"
     )]
     pub debug: bool,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        help = "Report settled operations on stderr at exit for chat, run, dream or serve"
+    )]
+    pub metrics: Option<MetricsFormat>,
     #[arg(
         long,
         global = true,
@@ -121,6 +143,7 @@ pub struct Cli {
 pub enum Command {
     /// Print shell completions derived from the current command tree.
     Completions {
+        /// Shell that will load the generated script.
         shell: CompletionShell,
         /// Use a separately installed Usage executable for completion answers.
         #[arg(long)]
@@ -129,10 +152,14 @@ pub enum Command {
     /// Print the current command manual in roff format.
     Man,
     /// Execute a prompt without the terminal UI.
+    #[command(after_long_help = help::RUN_EXAMPLES)]
     Run {
+        /// Prompt text. Omit to read UTF-8 from stdin, or supply both.
         prompt: Option<String>,
+        /// Print one final JSON document instead of plain text.
         #[arg(long)]
         json: bool,
+        /// Stream public events as newline-delimited JSON.
         #[arg(long, value_enum, conflicts_with = "json")]
         output_format: Option<OutputFormat>,
         /// Use an explicit durable ID for exact retry in this session.
@@ -141,6 +168,7 @@ pub enum Command {
     },
     /// Sign in to ChatGPT using native OpenAI authentication.
     Login {
+        /// Use a device code instead of a browser callback on this machine.
         #[arg(long)]
         device: bool,
         /// Print the browser URL without opening it automatically.
@@ -151,11 +179,14 @@ pub enum Command {
     Logout,
     /// Show authentication status without displaying tokens.
     Auth,
-    /// Inspect local configuration, trust, authentication, memory, and bundled engine status.
+    /// Inspect local configuration, trust, authentication, memory and engine status, optionally online.
     Doctor {
         /// Emit the fixed diagnostic report as JSON.
         #[arg(long)]
         json: bool,
+        /// Also check the selected model catalog and host update without refreshing credentials.
+        #[arg(long)]
+        online: bool,
     },
     /// Check the fixed ChatGPT subscription route without opening workspace tools or memory.
     Canary {
@@ -168,6 +199,7 @@ pub enum Command {
     /// Print merged effective configuration.
     Config,
     /// List or change durable sessions without invoking a provider.
+    #[command(after_long_help = help::SESSION_EXAMPLES)]
     Sessions {
         #[command(subcommand)]
         command: Option<SessionCommand>,
@@ -182,12 +214,17 @@ pub enum Command {
     Dream,
     /// Cancel the background exit dream identified in a closing notice.
     CancelDream {
+        /// Exact worker ID from the session's closing notice.
         id: uuid::Uuid,
     },
+    /// Reverse a dream with a new revision that preserves later conversations.
     UndoDream,
     /// Invoke a workspace/MCP tool directly.
+    #[command(after_long_help = help::TOOL_EXAMPLES)]
     Tool {
+        /// Tool name from `kuru tools`. Shell access grants process authority.
         name: String,
+        /// JSON object containing the tool's named inputs.
         #[arg(long, default_value = "{}")]
         args: String,
     },
@@ -205,17 +242,22 @@ pub enum Command {
     },
     /// Serve authenticated A2A 1.0 on loopback.
     Serve {
+        /// Listen on a loopback IP address and port.
         #[arg(long, default_value = "127.0.0.1:7437")]
         bind: std::net::SocketAddr,
+        /// Name of the environment variable holding the bearer token.
         #[arg(long, default_value = "KURU_A2A_TOKEN")]
         token_env: String,
     },
     /// Install a verified explicit release, or rebuild from a local checkout.
     Update {
+        /// Select a release version to install.
         #[arg(long)]
         version: Option<String>,
+        /// Read release assets from a URL or local directory.
         #[arg(long)]
         release_base: Option<String>,
+        /// Build and install the code in this local source checkout.
         #[arg(long)]
         source: Option<PathBuf>,
     },
@@ -284,7 +326,7 @@ fn shell_support_output(command: &Command) -> Result<Vec<u8>> {
                 usage_argv::script::script("kuru", shell.native_shell()).into_bytes()
             }
         }
-        Command::Man => usage::docs::manpage::ManpageRenderer::new(usage_spec())
+        Command::Man => usage::docs::manpage::ManpageRenderer::new(help::manual_spec(usage_spec()))
             .render()?
             .into_bytes(),
         _ => bail!("shell-support output requires a generation command"),
@@ -428,6 +470,7 @@ mod shell_support_tests {
 pub enum McpCommand {
     /// Sign in to one configured OAuth-enabled MCP server.
     Login {
+        /// Server alias from the configured MCP table.
         alias: String,
         /// Use the server's advertised device authorization flow.
         #[arg(long)]
@@ -437,23 +480,43 @@ pub enum McpCommand {
         no_browser: bool,
     },
     /// Inspect local sign-in state without displaying credentials.
-    Status { alias: String },
+    Status {
+        /// Server alias from the configured MCP table.
+        alias: String,
+    },
     /// Delete the local credential after a bounded remote revocation attempt.
-    Logout { alias: String },
+    Logout {
+        /// Server alias whose saved sign-in will be removed.
+        alias: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum SessionCommand {
     /// Rename one active or removed session.
-    Rename { session: String, label: String },
+    Rename {
+        /// Session ID from `kuru sessions`.
+        session: String,
+        /// New display label. Quote labels containing spaces.
+        label: String,
+    },
     /// Remove one session from ordinary listing and resume selection.
-    Remove { session: String },
+    Remove {
+        /// Session ID to hide. Its history stays available for restore.
+        session: String,
+    },
     /// Restore one reversibly removed session.
-    Restore { session: String },
+    Restore {
+        /// Removed session ID from `kuru sessions`.
+        session: String,
+    },
     /// Fork an immutable settled public prefix into a new session.
     Fork {
+        /// Source session ID from `kuru sessions`.
         session: String,
+        /// Settled node ID shown in the session's fork boundaries.
         node: String,
+        /// Set a new unique session ID instead of generating one.
         #[arg(long)]
         child_id: Option<String>,
         /// Name the new session. Defaults to a label identifying the source.
@@ -462,9 +525,12 @@ pub enum SessionCommand {
     },
     /// Export one session's public transcript without private memory.
     Export {
+        /// Session ID from `kuru sessions`.
         session: String,
+        /// Choose JSON Lines for structured records or Markdown for reading.
         #[arg(long, value_enum, default_value_t = SessionExportFormat::Markdown)]
         format: SessionExportFormat,
+        /// Write to a file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -494,16 +560,25 @@ pub enum TrustCommand {
 pub enum FileCommand {
     /// List bounded checkpoint metadata without file snapshot bodies.
     List {
+        /// Maximum number of checkpoints to show.
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
     /// Inspect one selected checkpoint without its private snapshots.
-    Inspect { id: String },
+    Inspect {
+        /// Checkpoint ID from `kuru file list`.
+        id: String,
+    },
     /// Undo one durably applied file effect if its checked post-state still matches.
-    Undo { id: String },
+    Undo {
+        /// Checkpoint ID to reverse from `kuru file list`.
+        id: String,
+    },
     /// Remove one inactive receipt; unresolved effects require explicit discard.
     Prune {
+        /// Checkpoint ID to discard from `kuru file list`.
         id: String,
+        /// Discard unresolved recovery evidence without undoing the effect.
         #[arg(long)]
         discard_uncertain: bool,
     },
@@ -535,12 +610,13 @@ pub fn canary_exit_code(error: &anyhow::Error) -> Option<i32> {
 pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::doctor::DoctorExit>()
-        .map(|exit| exit.0)
+        .map(|exit| i32::from(*exit))
 }
 
 /// Retention controls referenced by the first-run memory disclosure.
 const MEMORY_CONTROLS: &str = "\
 Memory and chat do not expire automatically.
+  kuru memory history --limit 5                    List the five latest revisions
 
   kuru memory notes ID                             Read one peer or relationship's notes
   kuru memory export --format json --output PATH   Export every record from one snapshot
@@ -551,20 +627,30 @@ Memory and chat do not expire automatically.
 pub enum MemoryCommand {
     /// List bounded project scopes in the legacy SQLite source without opening Dolt.
     Inventory,
-    /// Import one inventoried source scope into this canonical project.
+    /// Import this legacy project, a moved scope, or all projects under their original identities.
     Import {
-        /// Opaque source scope from `kuru memory inventory`; omit for exact-scope import.
+        /// Source scope from `kuru memory inventory`. Omit for an exact match.
         #[arg(long)]
         source_scope: Option<String>,
+        /// Import every eligible scope separately using user-level memory settings.
+        #[arg(long, conflicts_with = "source_scope")]
+        all_projects: bool,
     },
     /// Show the active project, engine version and revision.
     Status,
     /// Preserve one native dataset image, including history and retained refs.
-    Backup { target: PathBuf },
+    Backup {
+        /// New directory for the complete private backup.
+        target: PathBuf,
+    },
     /// Verify an immutable backup through an independent native restore.
-    Verify { backup: PathBuf },
+    Verify {
+        /// Backup directory created by `kuru memory backup`.
+        backup: PathBuf,
+    },
     /// Restore an immutable backup into this project's absent memory target.
     Restore {
+        /// Backup directory to validate and restore.
         backup: PathBuf,
         /// Explicitly accept a different canonical project root for the target.
         #[arg(long)]
@@ -572,42 +658,57 @@ pub enum MemoryCommand {
     },
     /// List recent committed memory revisions.
     History {
+        /// Maximum number of recent revisions to show.
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
     /// List bounded retained dream candidate refs.
     Candidates {
+        /// Maximum number of candidates in one page.
         #[arg(long, default_value_t = commands::CANDIDATE_PAGE_LIMIT)]
         limit: usize,
+        /// Continue after the cursor returned by the previous page.
         #[arg(long)]
         after: Option<String>,
     },
     /// Recheck one exact retained candidate ref.
-    CandidateStatus { branch: String },
+    CandidateStatus {
+        /// Exact branch ref from `kuru memory candidates`.
+        branch: String,
+    },
     /// Explicitly abandon one exact candidate ref after inspection.
     CandidateAbandon {
+        /// Exact branch ref inspected with `kuru memory candidate-status`.
         branch: String,
+        /// Base revision from that inspection.
         #[arg(long)]
         base: String,
+        /// Head revision from the same inspection.
         #[arg(long)]
         head: String,
     },
     /// Export every application record from one committed active-memory snapshot.
     Export {
+        /// Choose structured JSON or readable Markdown.
         #[arg(long, value_enum, default_value_t = ExportFormat::Json)]
         format: ExportFormat,
+        /// Write private records to a file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
     },
     /// Read one peer or relationship's durable notes without starting a conversation.
     Notes {
+        /// Peer or relationship ID from `/parts`, or an unambiguous name.
         identity: String,
+        /// Maximum number of notes to show, from 1 to 1000.
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
     /// Remove one selected current note while retaining prior Dolt revisions.
     Forget {
+        /// Peer or relationship ID used with `kuru memory notes`.
         identity: String,
+        /// Sequence number of the active note to forget.
         #[arg(long)]
         note: i64,
     },
@@ -939,6 +1040,14 @@ pub async fn execute(cli: Cli) -> Result<()> {
 }
 
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    ensure!(
+        cli.metrics.is_none()
+            || matches!(
+                cli.command,
+                None | Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+            ),
+        "--metrics is available for chat, run, dream and serve"
+    );
     if let Some(Command::CancelDream { id }) = &cli.command {
         return crate::exit_dream::cancel(*id).await;
     }
@@ -967,8 +1076,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(command @ (Command::Completions { .. } | Command::Man)) = &cli.command {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
     }
-    if let Some(Command::Doctor { json }) = &cli.command {
-        return crate::doctor::run_from_cli(&cli, *json).await;
+    if let Some(Command::Doctor { json, online }) = &cli.command {
+        let signal = online.then(|| {
+            invocation_signal
+                .take()
+                .unwrap_or_else(|| Box::pin(ctrl_c_cancellation()))
+        });
+        return crate::doctor::run_from_cli(&cli, *json, signal).await;
     }
     if let Some(Command::Update {
         version,
@@ -1005,24 +1119,24 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             command: MemoryCommand::Inventory,
         })
     ) {
-        let inventory = match MemoryStore::legacy_inventory(&data) {
-            Ok(inventory) => inventory,
-            Err(error) => {
-                if let Some(refusal) = error.downcast_ref::<kuru_memory::LegacyInventoryRefusal>() {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "refusal": refusal,
-                        }))?
-                    );
-                }
-                return Err(error.context(
-                    "legacy inventory could not be verified; preserve the source and inspect it",
-                ));
-            }
-        };
+        let inventory = legacy::inventory(data).await?;
         println!("{}", serde_json::to_string_pretty(&inventory)?);
         return Ok(());
+    }
+
+    // No individual workspace controls maintenance of the whole legacy source.
+    if matches!(
+        cli.command,
+        Some(Command::Memory {
+            command: MemoryCommand::Import {
+                all_projects: true,
+                ..
+            },
+        })
+    ) {
+        let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
+        let config = ConfigSnapshot::user_memory(user.as_deref(), &cwd, managed.as_deref())?;
+        return legacy::import_all(&exclusion, config, &mut invocation_signal).await;
     }
 
     // Login and logout are fixed ChatGPT account operations. In particular,
@@ -1277,7 +1391,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         Ok(directory)
     };
     if let Some(Command::Memory {
-        command: MemoryCommand::Import { source_scope },
+        command:
+            MemoryCommand::Import {
+                source_scope,
+                all_projects: false,
+            },
     }) = &cli.command
     {
         // blocking-review: Explicit import must open existing private state before taking migration authority.
@@ -1516,6 +1634,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // lease until the owned supervisor has reaped Dolt.
     let mut memory_to_close = existing_memory.clone();
     let mut run_delivery = None;
+    let mut metrics = None;
     let mut background = None;
     let result = async {
         let preferences = if let Some(memory) = &existing_memory {
@@ -1841,6 +1960,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             tools,
         )
         .await?;
+        metrics = cli.metrics.map(|format| (format, harness.metrics()));
         match cli.command {
             Some(Command::Run {
                 prompt,
@@ -2042,6 +2162,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     } else {
         settled
     };
+    if let Some((format, metrics)) = metrics {
+        // A slow diagnostic pipe must not occupy an async worker. Neither a
+        // closed pipe nor a failed writer can replace the settled result.
+        let _ =
+            tokio::task::spawn_blocking(move || format.report(&metrics, io::stderr().lock())).await;
+    }
     match background {
         Some(worker) => worker.finish(result).await,
         None => result,
@@ -2751,8 +2877,7 @@ fn update_helper_cache() -> Result<PathBuf> {
 
 #[cfg(windows)]
 async fn build_windows_source(source: &Path) -> Result<PathBuf> {
-    use kuru_delivery::command::{output, rooted};
-    use std::time::Duration;
+    use kuru_delivery::command::rooted;
     let source = tokio::fs::canonicalize(source)
         .await
         .context("source checkout does not exist")?;
@@ -2784,7 +2909,8 @@ async fn build_windows_source(source: &Path) -> Result<PathBuf> {
             // The mr-boxington build cache is a maintainer tool.
             .env("KURU_MBX", "0")
             .env_remove("CARGO_BUILD_TARGET");
-        let result = output(&mut command, Duration::from_secs(1800))
+        let result = command
+            .source_output()
             .await
             .context("run source build through mise")?;
         print!("{}", String::from_utf8_lossy(&result.stdout));

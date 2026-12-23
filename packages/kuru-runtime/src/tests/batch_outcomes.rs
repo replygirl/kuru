@@ -120,6 +120,15 @@ async fn stopping_one_read_preserves_siblings_and_ordered_continuation() {
         let (result, ()) = tokio::join!(turn, stop);
         assert_eq!(result.unwrap().text, "done");
         assert!(!cancellation.is_cancelled());
+        assert_eq!(
+            harness.metrics().counts(),
+            [
+                ("turn", "ok", 1),
+                ("tool_call", "ok", 1),
+                ("tool_call", "cancelled", 1),
+                ("provider_request", "ok", 3),
+            ]
+        );
         let cards = feed.snapshot().0;
         assert_eq!(cards[0].state, ToolCardState::Settled(ToolOutcome::Ok));
         assert_eq!(
@@ -284,6 +293,18 @@ async fn interrupted_batch_keeps_write_and_read_results_private_and_marks_the_re
             next_settlement(&mut events).await,
             ("later".into(), ToolOutcome::NotStarted)
         );
+        let metrics = harness.metrics();
+        assert_eq!(
+            metrics.counts(),
+            [
+                ("turn", "cancelled", 1),
+                ("tool_call", "ok", 2),
+                ("tool_call", "cancelled", 1),
+                ("tool_call", "not_started", 1),
+                ("provider_request", "ok", 2),
+            ]
+        );
+        assert_eq!(metrics.snapshot()[3].elapsed_ms, 0);
         assert_eq!(
             std::fs::read_to_string(path.join("saved")).unwrap(),
             "applied"
@@ -350,6 +371,17 @@ async fn interrupted_batch_keeps_write_and_read_results_private_and_marks_the_re
             .run_for("another session", Some(&target))
             .await
             .unwrap();
+        assert_eq!(
+            metrics.counts(),
+            [
+                ("turn", "ok", 2),
+                ("turn", "cancelled", 1),
+                ("tool_call", "ok", 2),
+                ("tool_call", "cancelled", 1),
+                ("tool_call", "not_started", 1),
+                ("provider_request", "ok", 6),
+            ]
+        );
         assert!(
             provider
                 .requests
@@ -420,6 +452,17 @@ async fn losing_a_confirmed_receipt_reply_does_not_duplicate_or_replay_it() -> R
             ensure!(memory.put("still-fenced", &json!(true)).await.is_err());
             std::fs::write(path.join("one"), "replayed read")?;
             harness.run_for("after the drop", Some(&target)).await?;
+            assert_eq!(
+                harness.metrics().counts(),
+                [
+                    ("turn", "ok", 1),
+                    ("turn", "interrupted", 1),
+                    ("tool_call", "ok", 1),
+                    ("tool_call", "cancelled", 1),
+                    ("tool_call", "not_started", 1),
+                    ("provider_request", "ok", 4),
+                ]
+            );
             let stored = receipts(&harness.memory_for(&target).await?);
             ensure!(
                 stored.len() == 3,

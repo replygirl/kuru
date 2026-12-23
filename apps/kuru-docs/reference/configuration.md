@@ -186,28 +186,26 @@ requests. The `responses` provider uses an API key; `api_base` and `api_key_env`
 apply only to that provider. Setting an API key does not change the selected
 provider, and ChatGPT credentials are never sent to the configurable API base.
 
-Model catalog requests have a 60-second deadline. Both provider routes allow
-up to 600 seconds to start a response, including retries and credential
-rotation. After successful response headers, a progressing stream has no
-total time limit. A stream fails after 300 seconds without a wire chunk. A
-turn or compaction model call also fails after 300 seconds without a provider
-event, excluding time Kuru spends handling events. Call, token and cost
-budgets still apply.
+Catalog requests allow 60 seconds to receive headers and 60 seconds between
+body chunks. Both provider routes allow up to 600 seconds for response
+headers on each completion attempt. A progressing stream or catalog read
+has no total time limit. A stream fails after 300 seconds without a wire
+chunk. Turn and compaction calls also stop after 300 seconds without provider
+progress, excluding a scheduled retry delay and time Kuru spends handling
+events. Call, token and cost budgets still apply.
 
 Provider diagnostics use fixed status and supported-code categories. Kuru does
 not show remote error messages, unknown codes, raw parser input, or configured
-endpoint queries. Failed provider bodies are read only up to 8 KiB and two
-seconds within the existing request budget; a failed or partial stream is not
-replayed.
+endpoint queries. Kuru reads at most 8 KiB from a rejected response and
+stops reading after two seconds without new bytes.
 
 Kuru may retry only an explicit HTTP 429, 500, or 503 rejection before accepting
 a response, with at most three provider sends, two delays, and four total
 application sends when a subscription credential rotation is included. Missing
 or invalid `Retry-After` values use equal jitter in the ranges 250–500
-milliseconds and then 500–1000 milliseconds; a valid delta-seconds or canonical
-HTTP date can raise a delay, but never beyond 30 seconds per delay, 60 seconds
-total, or the operation deadline. A valid value that cannot fit those bounds
-prevents a retry instead of being clamped. API
+milliseconds and then 500–1000 milliseconds. A valid delay in seconds or a
+canonical HTTP date can set a longer minimum. You can cancel that wait.
+If the clock cannot represent the minimum, Kuru stops retrying. API
 quota/billing failures, ambiguous transport results, and every failure after a
 response or stream is accepted remain terminal and are not replayed.
 
@@ -226,8 +224,10 @@ directory. Use the same `--data-dir` or `KURU_DATA_DIR` for login and chat. See 
 
 Use [`kuru doctor`](/guide/troubleshooting) for a bounded local view of
 configuration, workspace trust, separate authentication routes, project
-memory, and the embedded engine. It does not test provider connectivity or
-repair local state.
+memory, and the embedded engine. Add `--online` to list models with the
+selected route and check for updates. A repository-selected Responses
+endpoint or key variable needs applicable workspace approval first. A
+ChatGPT credential needing refresh stays unchanged. Neither mode repairs state.
 
 The former `codex_command` setting has been removed. Delete it from existing
 TOML, retain `provider = "codex"`, and run `kuru login` to establish Kuru's own
@@ -426,13 +426,13 @@ keeps `.kuru/config.local.toml` personal; a tracked local file is rejected.
 Managed constraints may lock `update.notice = false`; conflicting personal
 values are rejected under the normal managed-policy rules.
 
-Only interactive mode with terminal stderr checks for a newer stable host
-release. Kuru makes a bounded HTTPS GET to
+Automatic notices require interactive mode with terminal stderr.
+Kuru makes a bounded HTTPS GET to
 `https://github.com/replygirl/kuru/releases/latest/download/SHA256SUMS`, with the
 fixed `kuru-update-notice` user agent and no account, project, provider,
 authentication or telemetry data. HTTPS redirects and system proxy settings
 are honored; GitHub and the proxy can observe the connecting IP address.
-The request is bounded to five seconds and the manifest to 64 KiB.
+The request stops after five seconds without a read. The manifest is limited to 64 KiB.
 
 A private `<data-directory>/update/notice.json` stores only bounded version,
 time and fixed outcome facts. Both successful and failed checks are cached for
@@ -446,8 +446,12 @@ or Homebrew when they own the installation.
 
 Notices never install, download a candidate, invoke a provider or change memory.
 They are suppressed for headless `run`, pure inspection, fixed account commands,
-`update`, `serve` and internal modes, and when stderr is not a terminal. There is
-no update-check command.
+`update`, `serve` and internal modes, and when stderr is not a terminal.
+
+`kuru doctor --online` explicitly requests the same manifest regardless of
+the automatic notice preference and leaves the cache untouched. It also
+requests the selected provider's model catalog when credentials and
+applicable workspace approval are present. Plain `kuru doctor` stays offline.
 
 ## Terminal presentation
 

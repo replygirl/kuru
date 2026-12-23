@@ -586,17 +586,24 @@ async fn latest_is_resolved_once_then_downloads_the_selected_immutable_version()
         ]
     );
     let arguments = fs::read_to_string(fixture.path("curl-arguments")).unwrap();
-    for required in [
-        "<--proto>\n<=https>",
-        "<--proto-redir>\n<=https>",
-        "<--max-time>\n<60>",
-        "<--globoff>",
-        "<--fail>",
-    ] {
-        assert!(
-            arguments.contains(required),
-            "missing transport constraint: {required}"
-        );
+    assert!(
+        !arguments.contains("<--max-time>"),
+        "a progressing download must not expire"
+    );
+    let invocations = arguments.split("<-q>\n").skip(1).collect::<Vec<_>>();
+    assert_eq!(invocations.len(), 3);
+    for args in invocations {
+        for required in [
+            "<--proto>\n<=https>",
+            "<--proto-redir>\n<=https>",
+            "<--connect-timeout>\n<15>",
+            "<--speed-limit>\n<1>",
+            "<--speed-time>\n<60>",
+            "<--globoff>",
+            "<--fail>",
+        ] {
+            assert!(args.contains(required), "missing {required} in {args}");
+        }
     }
 }
 

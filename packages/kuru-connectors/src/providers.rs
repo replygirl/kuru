@@ -27,6 +27,8 @@ use crate::{
 };
 
 mod canary;
+mod catalog;
+pub use catalog::{CatalogObservation, observe_responses_catalog, observe_subscription_catalog};
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod sse;
@@ -40,8 +42,8 @@ pub use canary::{
 pub use canary::{subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint};
 
 const SUBSCRIPTION_BASE: &str = "https://chatgpt.com/backend-api/codex";
-/// Budget to start a completion, including retries and rotation. Successful
-/// response headers end this deadline. Streaming uses [`crate::STREAM_IDLE_TIMEOUT`].
+/// How long to wait without response headers on a completion attempt.
+/// Streaming uses [`crate::STREAM_IDLE_TIMEOUT`].
 pub const COMPLETION_TIMEOUT: Duration = Duration::from_secs(600);
 const START_TIMEOUT_MESSAGE: &str = "Responses request timed out before stream startup";
 // This describes the audited catalog wire contract, not Kuru's identity.
@@ -297,9 +299,24 @@ pub enum ProviderFailureKind {
     Error,
 }
 
+/// The HTTP send ends at headers. Stream settlement belongs to the logical
+/// completion. No send is reported for a backoff that never led to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRetryOutcome {
+    Ok,
+    Error,
+    Interrupted,
+}
+
 /// Async, fallible callback for provider observations. Implementations must
 /// retain bounded state; an error stops the provider request.
 pub trait ProviderSink: Send {
+    /// Local counters only. A retry does not count as stream progress.
+    fn retry(&mut self, _outcome: ProviderRetryOutcome, _elapsed: Duration) {}
+    /// A pre-stream step finished. An explicit retry wait is separate from
+    /// silence on the next attempt. Never conveys generated output.
+    fn request_progress(&mut self, _retry_wait: Duration) {}
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -342,6 +359,18 @@ struct CompletionCollector<'a> {
 }
 
 impl ProviderSink for CompletionCollector<'_> {
+    fn retry(&mut self, outcome: ProviderRetryOutcome, elapsed: Duration) {
+        if let Some(observer) = self.observer.as_mut() {
+            observer.retry(outcome, elapsed);
+        }
+    }
+
+    fn request_progress(&mut self, retry_wait: Duration) {
+        if let Some(observer) = self.observer.as_mut() {
+            observer.request_progress(retry_wait);
+        }
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -651,8 +680,19 @@ impl ResponsesProvider {
         builder: reqwest::RequestBuilder,
         operation: diagnostics::Operation,
         budget: &OperationBudget,
+        mut sink: Option<&mut dyn ProviderSink>,
     ) -> Result<reqwest::Response> {
         let started = Instant::now();
+        use diagnostics::Operation;
+        let (startup, message) = match operation {
+            Operation::ChatgptCompletion | Operation::ResponsesCompletion => {
+                (self.start_timeout, START_TIMEOUT_MESSAGE)
+            }
+            Operation::ChatgptCatalog | Operation::ResponsesCatalog => (
+                crate::IO_TIMEOUT,
+                "model catalog response headers timed out",
+            ),
+        };
         let environment = match &self.auth {
             Authentication::Environment(key_env) if !key_env.is_empty() => {
                 Some(environment_value(environment_key(key_env)?)?)
@@ -681,20 +721,37 @@ impl ResponsesProvider {
                 request = request.bearer_auth(key);
             }
             if let Some(current) = &credentials {
-                request = subscription_headers(
-                    request
-                        .header(
-                            reqwest::header::USER_AGENT,
-                            concat!("Kuru/", env!("CARGO_PKG_VERSION")),
-                        )
-                        .header("originator", "kuru"),
-                    current,
-                )?;
+                request = subscription_headers(request, current)?;
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|error| diagnostics::transport(operation, error))?;
+            // Credentials and any server-directed pacing are now complete.
+            // Start measuring silence again as this attempt goes on the wire.
+            if let Some(observer) = sink.as_mut() {
+                observer.request_progress(Duration::ZERO);
+            }
+            let response = {
+                let retry = sink
+                    .as_mut()
+                    .filter(|_| budget.provider_attempts() > 1)
+                    .map(|sink| RetrySend {
+                        sink: *sink,
+                        start: tokio::time::Instant::now(),
+                        outcome: ProviderRetryOutcome::Interrupted,
+                    });
+                let response = tokio::time::timeout(startup, request.send()).await;
+                if let Some(mut retry) = retry {
+                    retry.outcome = if matches!(&response, Ok(Ok(r)) if r.status().is_success()) {
+                        ProviderRetryOutcome::Ok
+                    } else {
+                        ProviderRetryOutcome::Error
+                    };
+                }
+                response
+                    .context(message)?
+                    .map_err(|error| diagnostics::transport(operation, error))?
+            };
+            if let Some(observer) = sink.as_mut() {
+                observer.request_progress(Duration::ZERO);
+            }
             if response.status().is_success() {
                 return Ok(response);
             }
@@ -716,7 +773,12 @@ impl ResponsesProvider {
             }
             let retry_after = retry::retry_after(response.headers());
             let status = response.status().as_u16();
-            let rejected = diagnostics::rejected(response, operation).await;
+            let rejected = diagnostics::rejected(response, operation, || {
+                if let Some(observer) = sink.as_mut() {
+                    observer.request_progress(Duration::ZERO);
+                }
+            })
+            .await;
             if !rejected.retryable {
                 tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry terminal");
                 return Err(rejected.error);
@@ -724,7 +786,10 @@ impl ResponsesProvider {
             match budget.retry_delay(retry_after.as_ref(), std::time::SystemTime::now()) {
                 RetryDecision::Delay(delay) => {
                     tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, delay_ms = delay.as_millis() as u64, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry scheduled");
-                    tokio::time::sleep(delay).await
+                    if let Some(observer) = sink.as_mut() {
+                        observer.request_progress(delay);
+                    }
+                    tokio::time::sleep(delay).await;
                 }
                 RetryDecision::Exhausted => {
                     tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry exhausted");
@@ -747,9 +812,21 @@ impl ResponsesProvider {
     }
 }
 
+struct RetrySend<'a> {
+    sink: &'a mut dyn ProviderSink,
+    start: tokio::time::Instant,
+    outcome: ProviderRetryOutcome,
+}
+
+impl Drop for RetrySend<'_> {
+    fn drop(&mut self) {
+        self.sink.retry(self.outcome, self.start.elapsed());
+    }
+}
+
 fn provider_client() -> Result<reqwest::Client> {
-    // A reqwest total timeout continues through body consumption. Each
-    // operation sets its own deadline at the catalog or stream boundary.
+    // Connection setup finishes when the transport connects. After that
+    // every attempt and body reader observes its own silence window.
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -803,6 +880,11 @@ fn subscription_headers(
         "ChatGPT credentials lack account identity"
     );
     Ok(builder
+        .header(
+            reqwest::header::USER_AGENT,
+            concat!("Kuru/", env!("CARGO_PKG_VERSION")),
+        )
+        .header("originator", "kuru")
         .bearer_auth(credentials.bearer())
         .header("ChatGPT-Account-ID", account))
 }
@@ -1203,42 +1285,16 @@ impl Provider for ResponsesProvider {
     }
 
     async fn models(&self) -> Result<Vec<ModelInfo>> {
-        let budget = OperationBudget::new(crate::IO_TIMEOUT);
-        tokio::time::timeout(crate::IO_TIMEOUT, async {
-            let operation = self.operation(true);
-            let mut url = reqwest::Url::parse(&format!("{}/models", self.base))
-                .map_err(|_| diagnostics::invalid_endpoint())?;
-            if self.is_subscription() {
-                url.query_pairs_mut()
-                    .append_pair("client_version", CATALOG_COMPATIBILITY);
-            }
-            let builder = self.client.get(url).timeout(crate::IO_TIMEOUT);
-            let value =
-                diagnostics::json(self.send(builder, operation, &budget).await?, operation).await?;
-            if self.is_subscription() {
-                return self.enrich_models(subscription_models(&value)?);
-            }
-            let data = value["data"]
-                .as_array()
-                .context("models response lacks data array")?;
-            data.iter()
-                .map(|model| {
-                    let id = model["id"].as_str().context("model lacks ID")?;
-                    // The public /models API does not advertise reasoning effort. Never
-                    // infer a static effort catalog or filter away future model names.
-                    Ok(ModelInfo {
-                        id: id.into(),
-                        name: id.into(),
-                        efforts: vec![],
-                        default_effort: None,
-                        metadata: advertised_model_metadata(model),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()
-                .and_then(|models| self.enrich_models(models))
-        })
-        .await
-        .context("model catalog exceeded 60-second total limit")?
+        let budget = OperationBudget::new();
+        let operation = self.operation(true);
+        let url = catalog::url(&self.base, operation)?;
+        let builder = self.client.get(url);
+        let value = diagnostics::json(
+            self.send(builder, operation, &budget, None).await?,
+            operation,
+        )
+        .await?;
+        self.enrich_models(catalog::decode(&value, operation)?)
     }
 
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {
@@ -1340,12 +1396,9 @@ impl ResponsesProvider {
         request: CompletionRequest,
         sink: &mut dyn ProviderSink,
     ) -> Result<SettledCompletion> {
-        let deadline = tokio::time::Instant::now() + self.start_timeout;
-        let budget = OperationBudget::new(self.start_timeout);
+        let budget = OperationBudget::new();
         let actor = self.actor(&request.actor).await?;
-        let mut pending = tokio::time::timeout_at(deadline, actor.lock())
-            .await
-            .context(START_TIMEOUT_MESSAGE)?;
+        let mut pending = actor.lock().await;
         let PreparedResponsesRequest {
             input,
             native_output_ranges,
@@ -1381,9 +1434,7 @@ impl ResponsesProvider {
             .body(payload);
         builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
         let operation = self.operation(false);
-        let response = tokio::time::timeout_at(deadline, self.send(builder, operation, &budget))
-            .await
-            .context(START_TIMEOUT_MESSAGE)??;
+        let response = self.send(builder, operation, &budget, Some(sink)).await?;
         let response = sse::response(
             response,
             crate::STREAM_IDLE_TIMEOUT,
@@ -1863,8 +1914,12 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Events(Vec<ProviderEvent>);
+    struct Events(Vec<ProviderEvent>, Arc<AtomicUsize>);
     impl ProviderSink for Events {
+        fn retry(&mut self, _: ProviderRetryOutcome, _: Duration) {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+
         fn emit<'a>(
             &'a mut self,
             event: ProviderEvent,
@@ -3197,89 +3252,8 @@ mod tests {
         server.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn dribbling_error_body_uses_one_total_diagnostic_deadline() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let (release, mut released) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4096];
-            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            socket
-                .write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
-                )
-                .await
-                .unwrap();
-            // A chunk lands more than once per `DIAGNOSTIC_TIMEOUT`, so a
-            // deadline restarted per chunk would never fire.
-            let cadence = diagnostics::DIAGNOSTIC_TIMEOUT / 3;
-            loop {
-                if socket.write_all(b"1\r\n{\r\n").await.is_err() {
-                    return;
-                }
-                tokio::select! {
-                    _ = &mut released => return,
-                    () = tokio::time::sleep(cadence) => {}
-                }
-            }
-        });
-        // The body dribbles until after `complete` returns, so returning at
-        // all proves one total diagnostic deadline fired
-        // (providers/diagnostics.rs:280). A per-chunk deadline fails at the
-        // provider's startup deadline instead.
-        let error = ResponsesProvider::new(&url, "")
-            .unwrap()
-            .complete(request())
-            .await
-            .unwrap_err();
-        // The server may already have stopped on the closed connection.
-        let _ = release.send(());
-        assert!(
-            format!("{error:#}").contains("service failed (HTTP 502)"),
-            "{error:#}"
-        );
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn startup_deadline_preempts_diagnostic_body_read() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4096];
-            assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            socket
-                .write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\n{\r\n",
-                )
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        });
-        let mut provider = ResponsesProvider::new(&url, "").unwrap();
-        provider.start_timeout = Duration::from_millis(150);
-        let started = std::time::Instant::now();
-        let error = provider.complete(request()).await.unwrap_err();
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "diagnostic reader extended the startup budget"
-        );
-        let diagnostic = format!("{error:#}");
-        assert!(
-            diagnostic.contains(START_TIMEOUT_MESSAGE)
-                || diagnostic.contains("service failed (HTTP 502)"),
-            "{diagnostic}"
-        );
-        server.abort();
-        let _ = server.await;
-    }
+    // Fragmented diagnostics and header-versus-body timing are exercised over
+    // loopback sockets with a controlled clock in subscription_tests.
 
     #[tokio::test]
     async fn provider_transport_errors_do_not_retain_endpoint_queries() {
@@ -3433,11 +3407,12 @@ mod tests {
             })
             .collect();
         let peer = HttpFixture::new(replies).await;
-        let error = ResponsesProvider::new(&peer.url, "")
-            .unwrap()
-            .complete(request())
+        let mut observer = Events::default();
+        let provider = ResponsesProvider::new(&peer.url, "").unwrap();
+        let error = collect_completion(&provider, request(), Some(&mut observer))
             .await
             .unwrap_err();
+        assert_eq!(observer.1.load(Ordering::SeqCst), 2);
         assert_eq!(
             error.to_string(),
             "Responses completion retry budget exhausted after 3 provider attempts"
@@ -3462,12 +3437,16 @@ mod tests {
             false,
         ));
         continuation.current_message_count = Some(1);
+        let mut observer = Events::default();
+        let retries = observer.1.clone();
         let task = {
             let provider = provider.clone();
             let continuation = continuation.clone();
-            tokio::spawn(async move { provider.complete(continuation).await })
+            tokio::spawn(async move {
+                collect_completion(provider.as_ref(), continuation, Some(&mut observer)).await
+            })
         };
-        // The second request (the 503 attempt) shares the startup budget.
+        // Wait until the peer observes the rejected attempt before cancelling.
         tokio::time::timeout(COMPLETION_TIMEOUT, async {
             loop {
                 if peer.requests.lock().await.len() == 2 {
@@ -3486,6 +3465,11 @@ mod tests {
         // `Retry-After`. This 1 s exceeds that, so the count below shows none.
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(peer.requests.lock().await.len(), 2);
+        assert_eq!(
+            retries.load(Ordering::SeqCst),
+            0,
+            "a cancelled backoff is not a send"
+        );
         provider.complete(continuation).await.unwrap();
         let sent = peer.requests.lock().await;
         assert_eq!(sent.len(), 3);
