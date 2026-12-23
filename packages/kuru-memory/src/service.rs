@@ -22,6 +22,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use crate::open_timeline;
 use crate::progress::{MemoryOpenStage, ProgressReporter};
+use crate::project::Project;
 
 pub(crate) mod activity;
 mod frame;
@@ -500,6 +501,15 @@ impl AttachmentIdentity {
 }
 
 impl AttachmentFactory {
+    pub(crate) fn ensure_project(&self, project: &Project) -> Result<()> {
+        ensure!(
+            self.authority.project_scope == project.scope()
+                && self.authority.project_path == project_path_bytes(project.memory_path()),
+            "driver project differs from the checked memory owner"
+        );
+        Ok(())
+    }
+
     /// Keep one logical driver's identity across an independently checked
     /// successor endpoint. This adopts no old generation as new authority.
     pub(crate) fn for_checked_successor_of(&self, previous: &Self) -> Result<Self> {
@@ -1002,7 +1012,7 @@ pub(crate) async fn attach_or_start_observed(
     executable: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<ServiceAttachment> {
-    ensure_project_scope(project, &options.project_scope)?;
+    ensure_project_scope(project, &options.project_scope).await?;
     options.config.validate()?;
     ensure!(
         executable.is_absolute(),
@@ -1285,7 +1295,7 @@ pub(crate) async fn attach_existing_observed(
     project: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<Option<ServiceAttachment>> {
-    ensure_project_scope(project, &options.project_scope)?;
+    ensure_project_scope(project, &options.project_scope).await?;
     options.config.validate()?;
     let window = Duration::from_secs(options.config.startup_timeout_secs);
     let mut deadline = tokio::time::Instant::now() + window;
@@ -1368,7 +1378,7 @@ pub(crate) async fn attach_published(
     options: &crate::store::OpenOptions,
     project: &Path,
 ) -> Result<Option<ServiceAttachment>> {
-    ensure_project_scope(project, &options.project_scope)?;
+    ensure_project_scope(project, &options.project_scope).await?;
     options.config.validate()?;
     try_attach(&options.data_dir, &options.project_scope, project).await
 }
@@ -1389,8 +1399,9 @@ async fn try_attach_observed(
     let Some(record) = EndpointRecord::read(data, scope)? else {
         return Ok(Err(AttachMiss::NoEndpoint));
     };
+    let resolved = ensure_project_scope(project, scope).await?;
     ensure!(
-        record.authority.project_path == project_path_bytes(project),
+        record.authority.project_path == project_path_bytes(resolved.memory_path()),
         "memory service endpoint belongs to another project path"
     );
     let mut stream = match connect_local(data, scope, &record.address, HANDSHAKE_TIMEOUT).await {
@@ -1418,6 +1429,7 @@ async fn try_attach_observed(
         Err(error) if is_peer_closed(&error) => return Ok(Err(AttachMiss::PeerClosed)),
         Err(error) => return Err(error),
     }
+    resolved.revalidate_async().await?;
     Ok(Ok(ServiceAttachment {
         stream: Some(stream),
         held: None,
@@ -1486,21 +1498,27 @@ fn is_no_free_instance(_error: &io::Error) -> bool {
     false
 }
 
-fn ensure_project_scope(project: &Path, scope: &str) -> Result<()> {
-    let expected = canonical_project_scope(project)?;
+pub(crate) async fn ensure_project_scope(project: &Path, scope: &str) -> Result<Project> {
+    let project = project.to_owned();
+    let resolved = tokio::task::spawn_blocking(move || canonical_project(&project)).await??;
     ensure!(
-        scope == expected,
+        scope == resolved.scope(),
         "memory service project scope does not match its canonical path"
     );
-    Ok(())
+    Ok(resolved)
 }
 
-pub(crate) fn canonical_project_scope(project: &Path) -> Result<String> {
+pub(crate) fn canonical_project(project: &Path) -> Result<Project> {
     ensure!(
         project.is_absolute() && std::fs::canonicalize(project)? == project && project.is_dir(),
         "memory service project path must be a canonical directory"
     );
-    Ok(crate::project::scope(project))
+    Project::resolve(project)
+}
+
+#[cfg(test)]
+pub(crate) fn canonical_project_scope(project: &Path) -> Result<String> {
+    Ok(canonical_project(project)?.scope())
 }
 
 /// [`attach_or_start_observed`] with nobody observing.
@@ -1584,7 +1602,8 @@ async fn spawn_service(
 ) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(executable);
     command.args(service_arguments(options, project, starter_token));
-    command.current_dir(project);
+    let resolved = ensure_project_scope(project, &options.project_scope).await?;
+    command.current_dir(resolved.owner_directory());
     // Test-support measurement only: name the originating test in the trace.
     #[cfg(any(test, feature = "test-support"))]
     for (name, value) in crate::test_support::lifecycle_trace::forwarded() {
@@ -1630,7 +1649,9 @@ async fn spawn_service(
     starter_token: Option<uuid::Uuid>,
 ) -> Result<kuru_platform::windows::process::NativeChild> {
     use kuru_platform::windows::process::{Console, Lifetime, NativeSpawnSpec, Stdio};
-    let mut command = NativeSpawnSpec::new(executable.to_owned(), project.to_owned());
+    let resolved = ensure_project_scope(project, &options.project_scope).await?;
+    let mut command =
+        NativeSpawnSpec::new(executable.to_owned(), resolved.owner_directory().to_owned());
     command.args = service_arguments(options, project, starter_token);
     if starter_token.is_some() {
         command.args.push(WATCH_STARTER.into());
@@ -1851,7 +1872,7 @@ pub(crate) async fn spawn_logged_owner_fixture(
     executable: &Path,
     diagnostic: File,
 ) -> Result<FixtureLoggedOwner> {
-    ensure_project_scope(project, &options.project_scope)?;
+    ensure_project_scope(project, &options.project_scope).await?;
     ensure!(
         executable.is_absolute(),
         "fixture executable must be absolute"
@@ -2082,7 +2103,7 @@ impl ServiceOwner {
             !options.read_only,
             "memory service owner must open writable storage"
         );
-        ensure_project_scope(project_path, &options.project_scope)?;
+        let resolved = ensure_project_scope(project_path, &options.project_scope).await?;
         let lock = ServiceLock::try_acquire(
             &options.data_dir,
             &options.project_scope,
@@ -2125,6 +2146,7 @@ impl ServiceOwner {
                 EndpointRecord::for_store(project_path, &options.project_scope, &store, address)
                     .await?;
             connection_secret = Some(record.authority.connection_secret.clone());
+            resolved.revalidate_async().await?;
             record.publish(&options.data_dir, &lock)?;
             open_timeline::stamp(open_timeline::Event::EndpointPublished);
             // Before serving and before this open returns.
@@ -3232,13 +3254,13 @@ impl EndpointRecord {
         store: &crate::store::MemoryStore,
         address: String,
     ) -> Result<Self> {
-        ensure_project_scope(project_path, scope)?;
+        let project = ensure_project_scope(project_path, scope).await?;
         let generation = uuid::Uuid::new_v4().to_string();
         let secret = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         Ok(Self {
             authority: EndpointAuthority {
                 version: ProtocolVersion::CURRENT,
-                project_path: project_path_bytes(project_path),
+                project_path: project_path_bytes(project.memory_path()),
                 project_scope: scope.to_owned(),
                 history_scope: store.restored_history_scope().map(str::to_owned),
                 store_instance: store.service_instance().to_owned(),
@@ -3724,6 +3746,39 @@ mod tests {
     use tokio::io::{AsyncWriteExt, duplex};
 
     mod exchange;
+
+    #[test]
+    fn queued_attachment_rechecks_the_worktree_after_the_worker_is_available() -> Result<()> {
+        let root = crate::test_support::tempdir()?;
+        let data = crate::test_support::tempdir()?;
+        let project = crate::test_support::linked_checkout(&root.path().canonicalize()?)?;
+        let options = crate::store::OpenOptions::new(data.path().to_owned(), project.scope());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()?;
+        let (release, held) = std::sync::mpsc::channel();
+        let worker = runtime.spawn_blocking(move || held.recv_timeout(Duration::from_secs(30)));
+        runtime.block_on(crate::test_support::closing(async {
+            let mut probe = std::pin::pin!(attach_published(&options, project.workspace()));
+            let initial = futures::poll!(probe.as_mut());
+            std::fs::write(
+                project.workspace().join(".git"),
+                "gitdir: ../.git/worktrees/other\n",
+            )?;
+            release.send(())?;
+            worker.await??;
+            ensure!(initial.is_pending(), "service checked Git records inline");
+            let Err(error) = probe.await else {
+                bail!("attachment accepted a changed Git mapping")
+            };
+            ensure!(
+                error.to_string().contains("project scope does not match"),
+                "{error:#}"
+            );
+            Ok(())
+        }))
+    }
 
     const FIXTURE_DIAGNOSTIC_TAIL_BYTES: u64 = 4 * 1024;
 

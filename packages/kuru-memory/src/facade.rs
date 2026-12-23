@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::service::rpc::{CandidateTransitionKind, LedgerOperation, ViewOperation};
 mod actor;
 mod driver;
+mod separate;
 use crate::{
     ExportProvenance, HistoryWindow, MemoryOpenProgress, MemoryOpenStage, MemoryStatus,
     OpenOptions, Revision, StorageRecord, StoredNote,
@@ -2589,15 +2590,16 @@ impl MemoryStore {
         }
     }
 
-    fn checked_session_origin(
+    async fn checked_session_origin(
         &self,
         project: &crate::project::Project,
     ) -> Result<Box<crate::project::WorkspaceOrigin>> {
-        project.revalidate()?;
+        project.revalidate_async().await?;
         self.ensure_project_scope(&project.scope())?;
         Ok(Box::new(project.origin()))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_session(
         &self,
         session_id: &str,
@@ -2616,7 +2618,7 @@ impl MemoryStore {
         mode: Mode,
         label: &str,
     ) -> Result<store::SessionLifecycleOutcome> {
-        let origin = self.checked_session_origin(project)?;
+        let origin = self.checked_session_origin(project).await?;
         self.create_session_with_origin(session_id, mode, label, Some(origin))
             .await
     }
@@ -2735,6 +2737,7 @@ impl MemoryStore {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn fork_session(
         &self,
         source_session_id: &str,
@@ -2764,7 +2767,7 @@ impl MemoryStore {
         child_session_id: &str,
         label: &str,
     ) -> Result<store::SessionLifecycleOutcome> {
-        let origin = self.checked_session_origin(project)?;
+        let origin = self.checked_session_origin(project).await?;
         self.fork_session_with_origin(
             source_session_id,
             expected_source_generation,
@@ -3581,6 +3584,10 @@ impl MemoryStore {
                     project == remote.session.project,
                     "backup project differs from the authenticated owner"
                 );
+                let resolved =
+                    service::ensure_project_scope(project, &remote.session.options.project_scope)
+                        .await?;
+                remote.session.factory.ensure_project(&resolved)?;
                 ensure!(
                     !cancellation.is_cancelled(),
                     "backup cancelled before dispatch"
@@ -3590,6 +3597,7 @@ impl MemoryStore {
                 let dedicated = Arc::new(AsyncMutex::new(remote.session.factory.connect().await?));
                 remote.session.register(&dedicated)?;
                 let mut attachment = dedicated.lock().await;
+                resolved.revalidate_async().await?;
                 let reply = {
                     let operation = attachment.call(ServiceCall::Backup {
                         target: target.to_owned(),
@@ -5031,23 +5039,6 @@ mod tests {
         root.release(outcome)
     }
 
-    fn linked_fork_destination(project: &Path) -> Result<crate::project::Project> {
-        use std::fs;
-        let checkout = project.join("topic");
-        let record = project.join(".git/worktrees/topic");
-        fs::create_dir_all(&record)?;
-        fs::create_dir(project.join(".git/objects"))?;
-        fs::create_dir(&checkout)?;
-        fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n")?;
-        fs::write(project.join(".git/config"), "[core]\nbare = false\n")?;
-        fs::write(checkout.join(".git"), "gitdir: ../.git/worktrees/topic\n")?;
-        fs::write(record.join("gitdir"), "../../../topic/.git\n")?;
-        fs::write(record.join("commondir"), "../..\n")?;
-        let destination = crate::project::Project::resolve(&checkout)?;
-        ensure!(destination.is_linked() && destination.memory_path() == project);
-        Ok(destination)
-    }
-
     #[tokio::test]
     async fn managed_fork_lost_reply_recovers_one_atomic_child_and_candidate_stays_isolated()
     -> Result<()> {
@@ -5061,7 +5052,7 @@ mod tests {
         let project = root.path().join("project");
         std::fs::create_dir(&project)?;
         let project = project.canonicalize()?;
-        let destination = Arc::new(linked_fork_destination(&project)?);
+        let destination = Arc::new(crate::test_support::linked_checkout(&project)?);
         let source = crate::project::Project::resolve(&project)?;
         let scope = source.scope();
         let options =

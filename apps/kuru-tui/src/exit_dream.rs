@@ -8,9 +8,9 @@ use crate::cli::{finish, project_startup_lease};
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::{ToolHost, provider_for_private_state};
 use kuru_core::{Config, PermissionSelector};
-use kuru_memory::{MemoryStore, OpenOptions, SessionCatalogRecord};
+use kuru_memory::{MemoryStore, OpenOptions, SessionCatalogRecord, project::Project};
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
-use kuru_runtime::{CancellationToken, Harness, project_scope, turn_was_cancelled};
+use kuru_runtime::{CancellationToken, Harness, turn_was_cancelled};
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, io::IsTerminal, path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -168,9 +168,13 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
             let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
             exclusion.verify_directory(&state)?;
             crate::trust::check_state_path(state.path(), &root, Some(&exclusion))?;
-            let lease = project_startup_lease(state.path(), root.path())?;
-            let mut options =
-                OpenOptions::new(state.path().to_owned(), project_scope(root.path())?);
+            let project = Project::resolve(root.path())?;
+            ensure!(
+                project.workspace_root().identity() == root.identity(),
+                "exit dream workspace changed"
+            );
+            let lease = project_startup_lease(state.path(), &project)?;
+            let mut options = OpenOptions::new(state.path().to_owned(), project.scope());
             options.config = request.plan.config.memory.clone();
             Ok((request, root, Arc::new(state), exclusion, lease, options))
         })

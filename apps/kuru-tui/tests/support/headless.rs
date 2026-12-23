@@ -237,6 +237,9 @@ fn check_output(args: &[&str], input: &[u8], exit: i32, output: &Output) -> Resu
             stderr
                 .lines()
                 .all(|line| kuru::memory_activity::SENTENCES.contains(&line)
+                    || (args.contains(&"--resume")
+                        && line.starts_with("Resuming in ")
+                        && line.ends_with(". Tools use this directory."))
                     || line.starts_with("Memory is ready at ")),
             "{args:?} unexpected stderr: {stderr}"
         );
@@ -357,6 +360,102 @@ fn stream_detail(output: &Output, status: &str) -> Result<Value> {
         ensure!(detail.get("answer").is_none());
     }
     Ok(detail.clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_worktree_resume_checks_target_authority_and_uses_its_route_and_files() -> Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        let mut fixture = Fixture::new(Reply::Answer).await?;
+        let main = fixture.sandbox.project.canonicalize()?;
+        // Siblings give the checkouts disjoint automatic configuration and
+        // instruction sources. The target is the only one with a usable route.
+        let topic = main.parent().context("project parent")?.join("target");
+        drop(kuru_memory::test_support::linked_checkout(&main)?);
+        fs::rename(main.join("topic"), &topic)?;
+        fs::write(
+            topic.join(".git"),
+            "gitdir: ../project/.git/worktrees/topic\n",
+        )?;
+        fs::write(
+            main.join(".git/worktrees/topic/gitdir"),
+            "../../../../target/.git\n",
+        )?;
+        fs::create_dir(main.join(".kuru"))?;
+        fs::create_dir(topic.join(".kuru"))?;
+        fs::write(main.join("AGENTS.md"), "SOURCE_ONLY_INSTRUCTIONS")?;
+        fs::write(topic.join("AGENTS.md"), "TARGET_ONLY_INSTRUCTIONS")?;
+        fs::write(
+            main.join(".kuru/config.toml"),
+            "api_key_env='KURU_HEADLESS_MISSING_FIXTURE_KEY'\n",
+        )?;
+        fs::copy(&fixture.config, topic.join(".kuru/config.toml"))?;
+        fs::write(&fixture.config, "")?;
+        fixture.sandbox.project = topic.clone();
+        let seed = fixture
+            .invoke(
+                &[
+                    "--trust-workspace-once",
+                    "--no-dream",
+                    "--allow-write",
+                    "run",
+                    "topic seed",
+                    "--json",
+                ],
+                b"",
+                0,
+            )
+            .await?;
+        let seed: Value = serde_json::from_slice(&seed.stdout)?;
+        let id = seed["session"].as_str().context("missing session ID")?;
+        fs::remove_file(topic.join("effect.txt"))?;
+        fixture.provider.requests.lock().unwrap().clear();
+        let before = fixture.provider.contacts();
+        let resume = [
+            "--trust-workspace-once",
+            "--no-dream",
+            "--allow-write",
+            "--resume",
+            id,
+            "run",
+            "another turn",
+            "--json",
+        ];
+        fixture.sandbox.project = main.clone();
+        let refused = fixture.invoke(&resume, b"", 3).await?;
+        let stderr = std::str::from_utf8(&refused.stderr)?;
+        ensure!(
+            stderr.contains("workspace authority is not approved")
+                && stderr.contains("starting directory"),
+            "{stderr}"
+        );
+        ensure!(fixture.provider.contacts() == before);
+        ensure!(!main.join("effect.txt").exists() && !topic.join("effect.txt").exists());
+        fixture.sandbox.project = topic.clone();
+        fixture
+            .invoke(
+                &["--no-dream", "--allow-write", "trust", "approve", "--yes"],
+                b"",
+                0,
+            )
+            .await?;
+        fixture.sandbox.project = main.clone();
+        let selected = fixture.invoke(&resume, b"", 0).await?;
+        let stderr = std::str::from_utf8(&selected.stderr)?;
+        ensure!(
+            stderr.contains(&format!("Resuming in {topic:?}. Tools use this directory.")),
+            "{stderr}"
+        );
+        ensure!(Format::Json.completed_session(&selected, false)?.as_deref() == Some(id));
+        let sent = serde_json::to_string(&*fixture.provider.requests.lock().unwrap())?;
+        ensure!(
+            sent.contains("TARGET_ONLY_INSTRUCTIONS") && !sent.contains("SOURCE_ONLY_INSTRUCTIONS")
+        );
+        ensure!(fs::read_to_string(topic.join("effect.txt"))? == fixture.provider.reply.body());
+        ensure!(!main.join("effect.txt").exists());
+        Ok(())
+    })
+    .await
 }
 
 impl Fixture {

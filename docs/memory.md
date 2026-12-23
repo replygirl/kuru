@@ -282,6 +282,27 @@ project sessions with the matching executable and let the previous owner
 exit, then reopen the project. This check takes place before a session claim.
 It requires no edits to project data, service records or locks.
 
+For a linked Git worktree, the memory service checks the worktree's Git file
+and the repository's matching return record. It uses the main checkout's
+corresponding directory as the project, or the bare repository when there is
+no main checkout. A branch-only subdirectory has a project identity even
+when that path is absent from the main checkout. The service leaves the
+missing directory untouched. Git itself need not be installed.
+
+The owner's endpoint, the native session locks and the backup's project
+identity all refer to that same project. Each session driver separately
+checks its own workspace. Changing a worktree link cannot transfer a session
+claim or a file permission to another directory.
+
+Project memory commands identify the selected directory on standard error.
+If the Git records disagree, Kuru warns you before using the opened
+directory's independent memory. Removing a checkout leaves the shared
+history intact. Running `kuru memory purge --yes` inside a linked worktree
+removes the whole shared project's memory, including its other checkouts'
+sessions. [Session selection](usage.md) keeps every session's tools local.
+See [earlier worktree stores](#earlier-worktree-stores) for memory saved
+before sharing.
+
 Writable runtime commands attach to the private project memory service with
 independent session driver claims. Attachments do not own the service process
 and an inspection handle cannot stop it. A client can leave without affecting
@@ -385,6 +406,40 @@ service. Build-time preparation is described in
 Fresh `--help`, `--version`, `config` and `update` do not provision a memory engine.
 Reading saved project preferences requires an existing store. See
 [configuration](configuration.md) for data-directory and startup options.
+
+## Earlier worktree stores
+
+If a verified linked checkout already has memory at its own directory,
+Kuru announces it once when you start a session there. New conversations
+use shared project memory. The earlier store keeps its original data and
+history. Kuru never merges the two.
+
+Run these commands inside that checkout. For another worktree, replace
+`.` with an absolute directory or a path below `-C`. Parent components
+(`..`) are refused. The selector names a workspace, so you do not need
+the private database path.
+
+```sh
+kuru memory --separate-store . status
+kuru memory --separate-store . history
+kuru sessions --separate-store .
+kuru sessions --separate-store . export SESSION_ID --output conversation.md
+kuru memory --separate-store . export --output earlier.json
+kuru memory --separate-store . backup /private/backups/earlier
+kuru memory verify /private/backups/earlier
+```
+
+Inspection reads the existing supported schema without upgrading it.
+The session list includes removed entries and their lifecycle state.
+To use the old history as a project again, [restore the verified
+backup](#backup-and-recovery) into an absent target with `--remap-project`.
+Choose a fresh directory if the shared project already has memory.
+
+To remove only the earlier store and its managed history, run
+`kuru memory --separate-store . purge --yes`. Check the named directory
+carefully. Omitting `--separate-store .` selects the whole shared project.
+Keep the checkout available until you finish these operations. A missing
+or unverified Git link cannot select a separate store.
 
 ## Existing SQLite data
 

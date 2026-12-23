@@ -29,6 +29,53 @@ pub(crate) fn status_line(directory: &str) -> String {
 }
 
 impl MemoryNotice {
+    /// Discovery reads only checked installation metadata. A damaged earlier
+    /// store must not keep a session out of its shared project.
+    pub(crate) async fn separate(
+        store: &MemoryStore,
+        project: &kuru_memory::project::Project,
+        data: &std::path::Path,
+    ) -> Result<Option<Self>> {
+        if !project.is_linked() {
+            return Ok(None);
+        }
+        let directory = display_directory(project.workspace());
+        let retained = project.clone();
+        let data = data.to_owned();
+        let prior = tokio::task::spawn_blocking(move || {
+            MemoryStore::separate_store_instance(&data, &retained)
+        })
+        .await?;
+        let instance = match prior {
+            Ok(Some(instance)) => instance,
+            Ok(None) => return Ok(None),
+            Err(_) => {
+                project.revalidate_async().await?;
+                eprintln!(
+                    "Could not check earlier separate memory for {directory}. It remains untouched."
+                );
+                return Ok(None);
+            }
+        };
+        let key = format!("{}/notice/separate-store/{instance}", project.scope());
+        if store.get(&key).await?.is_some() {
+            return Ok(None);
+        }
+        let text = format!(
+            "Earlier memory for {directory} remains separate. In that directory, run `kuru memory --separate-store . status` to inspect it."
+        );
+        Ok(Some(Self {
+            store: store.clone(),
+            key,
+            text,
+            directory,
+        }))
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
     pub(crate) async fn pending(store: MemoryStore) -> Result<Option<Self>> {
         let status = store.status().await?;
         let key = format!("{}{}", status.project, STATE_SUFFIX);

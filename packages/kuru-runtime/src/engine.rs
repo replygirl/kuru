@@ -41,7 +41,7 @@ use kuru_memory::{
     PublicTranscriptEntry, PublicTurnSettlement, Revision, SelectedAbandonResolution,
     SessionCatalogRecord, SessionDriver, SessionDriverTarget, SessionLifecycleOutcome,
     SessionLifecycleState, SessionModeCheckpoint, SessionTurnCheckpoint, StateExpectation,
-    StateStale, StoredNote, public_turn_node_id,
+    StateStale, StoredNote, project::Project, public_turn_node_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -53,7 +53,9 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 mod turn_inputs;
+mod workspace;
 pub use turn_inputs::{InputOutcome, InputTicket, TurnInbox};
+pub use workspace::{SessionWorkspace, WorkspaceStatus};
 mod user_shell;
 pub use user_shell::UserShellEvidence;
 
@@ -156,6 +158,7 @@ pub struct SessionSummary {
     pub catalog: SessionCatalogRecord,
     pub live_driver: Option<LiveSessionDriver>,
     pub live_presence_known: bool,
+    pub workspace: SessionWorkspace,
 }
 
 impl SessionSummary {
@@ -878,8 +881,9 @@ impl Harness {
         cwd: &Path,
         resume: Option<&str>,
     ) -> Result<HarnessAdmission> {
-        let cwd = tokio::fs::canonicalize(cwd).await?;
-        let history_scope = memory.history_scope(&project_scope(&cwd)?)?.to_owned();
+        let project = Project::from_cwd(cwd).await?;
+        let cwd = project.workspace().to_owned();
+        let history_scope = memory.history_scope(&project.scope())?.to_owned();
         let (memory, driver) = memory.bind_project_driver(&cwd).await?;
         let selection = async {
             let target = match resume {
@@ -1064,9 +1068,8 @@ impl Harness {
             tools.root() == cwd,
             "injected tool host root does not match the canonical workspace"
         );
-        let scope = project_scope(&cwd)?;
         ensure!(
-            admission.cwd == cwd,
+            admission.cwd == cwd && admission.driver.project().workspace() == cwd,
             "session admission belongs to a different workspace"
         );
         let HarnessAdmission {
@@ -1075,6 +1078,8 @@ impl Harness {
             target,
             ..
         } = admission;
+        driver.project().revalidate_async().await?;
+        let scope = driver.project().scope();
         memory.ensure_project_scope(&scope)?;
         let scope = memory.history_scope(&scope)?.to_owned();
         let is_new = matches!(target, SessionDriverTarget::Absent(_));
@@ -1159,7 +1164,7 @@ impl Harness {
         let ledger = memory.usage_ledger()?;
         if is_new {
             memory
-                .create_session(&session.id, session.mode, &session.label)
+                .create_session_at(driver.project(), &session.id, session.mode, &session.label)
                 .await?;
             ledger.mark_new_session(&session.id).await?;
         }
@@ -1246,6 +1251,12 @@ impl Harness {
     /// Invocation-scoped operation totals, including work across session switches.
     pub fn metrics(&self) -> OperationMetrics {
         self.metrics.clone()
+    }
+
+    /// Keep totals when a checked workspace transfer requires a new
+    /// harness within the same command invocation.
+    pub fn continue_metrics(&mut self, metrics: &OperationMetrics) {
+        self.metrics = metrics.clone();
     }
 
     pub fn tool_card_feed(&self) -> ToolCardFeed {
@@ -1586,6 +1597,10 @@ impl Harness {
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
+    /// Use the admitted driver's exact root to check a session destination.
+    pub fn workspace_project(&self) -> &Project {
+        self.driver.project()
+    }
     pub async fn history(&self) -> Result<Vec<Message>> {
         self.memory
             .history(&self.checked_transcript_key()?, 500)
@@ -1607,43 +1622,54 @@ impl Harness {
         read_notes_with_profile(&self.memory, &self.cwd, &self.profile, identity, limit).await
     }
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>> {
-        session_summaries(
-            &self.memory,
-            &self.scope,
-            Some(SessionLifecycleState::Active),
-        )
-        .await
+        session_summaries(&self.memory, &self.cwd, Some(SessionLifecycleState::Active)).await
     }
     pub async fn all_sessions(&self) -> Result<Vec<SessionSummary>> {
-        session_summaries(&self.memory, &self.scope, None).await
+        session_summaries(&self.memory, &self.cwd, None).await
     }
     pub async fn list_sessions(memory: &MemoryStore, cwd: &Path) -> Result<Vec<SessionSummary>> {
-        let canonical_scope = project_scope(cwd)?;
-        session_summaries(
-            memory,
-            memory.history_scope(&canonical_scope)?,
-            Some(SessionLifecycleState::Active),
-        )
-        .await
+        session_summaries(memory, cwd, Some(SessionLifecycleState::Active)).await
     }
     pub async fn continuation_session(memory: &MemoryStore, cwd: &Path) -> Result<String> {
-        memory.ensure_project_scope(&project_scope(cwd)?)?;
-        let page = memory
-            .session_catalog_page(Some(SessionLifecycleState::Active), None, None, 1)
-            .await?;
-        Ok(page
-            .records
-            .into_iter()
-            .next()
-            .context("this project has no active session to continue")?
-            .session_id)
+        let project = Project::from_cwd(cwd).await?;
+        memory.ensure_project_scope(&project.scope())?;
+        memory.with_state_read_cut(async |cut| {
+            let mut cursor = None;
+            loop {
+                let page = cut.session_catalog_page(
+                    Some(SessionLifecycleState::Active), cursor.as_ref(), 64,
+                ).await?;
+                for row in page.records {
+                    if memory.session_in_workspace(&project, &row)? {
+                        return Ok(row.session_id);
+                    }
+                }
+                cursor = page.next;
+                ensure!(
+                    cursor.is_some(),
+                    "this project has no active session to continue in this directory. Use `kuru sessions` to see the project's other sessions."
+                );
+            }
+        }).await
     }
     pub async fn resumable_session(
         memory: &MemoryStore,
         cwd: &Path,
         session_id: &str,
     ) -> Result<String> {
-        memory.ensure_project_scope(&project_scope(cwd)?)?;
+        Ok(Self::resumable_catalog(memory, cwd, session_id)
+            .await?
+            .session_id)
+    }
+
+    /// Capture the active row before changing workspaces. Only a matching
+    /// driver admission can activate the session after target review.
+    pub async fn resumable_catalog(
+        memory: &MemoryStore,
+        cwd: &Path,
+        session_id: &str,
+    ) -> Result<SessionCatalogRecord> {
+        memory.ensure_project_scope(&Project::from_cwd(cwd).await?.scope())?;
         let record = memory
             .session_catalog_record(session_id)
             .await?
@@ -1652,17 +1678,30 @@ impl Harness {
             record.lifecycle_state == SessionLifecycleState::Active,
             "session is removed; restore it before resuming"
         );
-        Ok(record.session_id)
+        Ok(record)
     }
     /// Select one active durable session in this single-driver runtime.
     /// Session-only tool authority is intentionally reset at the process-local
     /// boundary while persistent grants remain available through the checked
     /// permission store.
     pub async fn resume_session(&mut self, session_id: &str) -> Result<()> {
+        ensure!(
+            self.resume_or_redirect(session_id).await?.is_none(),
+            "this session requires its own workspace. You can export it or fork it into this directory."
+        );
+        Ok(())
+    }
+
+    /// Resume a local session, or return the exact catalog row that requires
+    /// fresh workspace authority while retaining the current session driver.
+    pub async fn resume_or_redirect(
+        &mut self,
+        session_id: &str,
+    ) -> Result<Option<SessionCatalogRecord>> {
         if self.driver.is_lost() || self.reopening_driver.is_some() {
             self.reopen_session_after_owner_loss().await?;
             if session_id == self.session.id {
-                return Ok(());
+                return Ok(None);
             }
         }
         self.recover_aborted_turn().await?;
@@ -1676,6 +1715,13 @@ impl Harness {
             catalog.lifecycle_state == SessionLifecycleState::Active,
             "session is removed; restore it before resuming"
         );
+        self.driver.project().revalidate_async().await?;
+        if !self
+            .memory
+            .session_in_workspace(self.driver.project(), &catalog)?
+        {
+            return Ok(Some(catalog));
+        }
         let session = match self
             .memory
             .get(&format!("{}/session/{session_id}", self.scope))
@@ -1732,7 +1778,7 @@ impl Harness {
             .select(SessionDriverTarget::Catalog(Box::new(catalog)))
             .await
         {
-            Ok(_) => self.publish_session_selection(),
+            Ok(_) => self.publish_session_selection().map(|()| None),
             Err(error) => {
                 if self.driver.ensure_ready().is_ok() {
                     self.pending_selection = None;
@@ -1785,7 +1831,12 @@ impl Harness {
             focus: None,
         };
         self.memory
-            .create_session(&session.id, session.mode, &session.label)
+            .create_session_at(
+                self.driver.project(),
+                &session.id,
+                session.mode,
+                &session.label,
+            )
             .await?;
         self.memory
             .usage_ledger()?
@@ -1868,7 +1919,8 @@ impl Harness {
             label
         };
         self.memory
-            .fork_session(
+            .fork_session_at(
+                self.driver.project(),
                 source_session_id,
                 source.lifecycle_generation,
                 source_node_id,
@@ -1886,7 +1938,7 @@ impl Harness {
         &self.memory
     }
     pub async fn load_preferences(memory: &MemoryStore, cwd: &Path) -> Result<ProjectPreferences> {
-        let canonical_scope = project_scope(cwd)?;
+        let canonical_scope = Project::from_cwd(cwd).await?.scope();
         read_preferences(memory, memory.history_scope(&canonical_scope)?).await
     }
     pub async fn memory_status(&self) -> Result<MemoryStatus> {
@@ -6240,12 +6292,12 @@ async fn session_catalog(
 
 async fn session_summaries(
     memory: &MemoryStore,
-    scope: &str,
+    cwd: &Path,
     lifecycle_state: Option<SessionLifecycleState>,
 ) -> Result<Vec<SessionSummary>> {
     session_summaries_inner(
         memory,
-        scope,
+        cwd,
         lifecycle_state,
         #[cfg(test)]
         None,
@@ -6255,12 +6307,13 @@ async fn session_summaries(
 
 async fn session_summaries_inner(
     memory: &MemoryStore,
-    scope: &str,
+    cwd: &Path,
     lifecycle_state: Option<SessionLifecycleState>,
     #[cfg(test)] mut pause: Option<PublicationPause>,
 ) -> Result<Vec<SessionSummary>> {
-    // Harness construction and list_sessions already checked canonical
-    // attachment identity before selecting this persisted namespace.
+    let project = Project::from_cwd(cwd).await?;
+    let canonical_scope = project.scope();
+    let scope = memory.history_scope(&canonical_scope)?;
     memory
         .with_state_read_cut(async |cut| {
             let catalog = session_catalog(cut, lifecycle_state).await?;
@@ -6274,7 +6327,8 @@ async fn session_summaries_inner(
             }
             let live = memory.live_session_drivers().await?;
             let mut summaries = Vec::with_capacity(catalog.len());
-            for mut record in catalog {
+            let catalog = workspace::describe(memory.clone(), project, catalog).await?;
+            for (mut record, workspace) in catalog {
                 let session = match cut
                     .get_versioned(&format!("{scope}/session/{}", record.session_id))
                     .await?
@@ -6293,6 +6347,7 @@ async fn session_summaries_inner(
                     .find(|driver| driver.proof.session_id == record.session_id)
                     .cloned();
                 summaries.push(SessionSummary {
+                    workspace,
                     id: session.id,
                     turns: session.turns,
                     last_completed_speaker: session.last_completed_speaker,
@@ -6368,16 +6423,7 @@ async fn session_from_cut(
 }
 
 pub fn project_scope(cwd: &Path) -> Result<String> {
-    let cwd = cwd.canonicalize()?;
-    ensure!(cwd.is_dir(), "project path must be a directory");
-    Ok(format!("project/{}", path_hash(&cwd)))
-}
-pub(crate) fn path_hash(path: &Path) -> String {
-    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
-    digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>()
+    Ok(Project::resolve(&cwd.canonicalize()?)?.scope())
 }
 
 pub(crate) fn checked_identity_namespace(
@@ -6671,7 +6717,7 @@ async fn resolve_notes_namespace_with_profile(
         memory.status().await?.branch == "main",
         "notes inspection requires the live memory branch"
     );
-    let canonical_scope = project_scope(cwd)?;
+    let canonical_scope = Project::from_cwd(cwd).await?.scope();
     let scope = memory.history_scope(&canonical_scope)?;
     let keys = checked_state_keys(scope, profile)?;
     let topology = if let Some(value) = memory.get(&keys.membership).await? {
@@ -8516,6 +8562,62 @@ mod publication_tests {
     }
 
     #[tokio::test]
+    async fn continuation_skips_other_workspaces_and_refused_resume_preserves_the_driver()
+    -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let directory = tempfile::tempdir()?;
+            let main = directory.path().canonicalize()?;
+            let linked = kuru_memory::test_support::linked_checkout(&main)?;
+            let memory = MemoryStore::temporary().await?;
+            // A pre-worktree catalog record always belongs to the project directory.
+            memory
+                .create_session("earlier", Mode::Ifs, "old session")
+                .await?;
+            assert!(
+                Harness::continuation_session(&memory, linked.workspace())
+                    .await
+                    .is_err()
+            );
+            let mut harness = Harness::new(
+                Config {
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    ..Config::default()
+                },
+                linked.workspace(),
+                memory.clone(),
+                Arc::new(CountingProvider::default()),
+                None,
+            )
+            .await?;
+            let active = harness.new_session().await?;
+            let before = harness.driver.proof()?;
+            let root = Project::resolve(&main)?;
+            memory
+                .create_session_at(&root, "newest", Mode::Ifs, "main checkout")
+                .await?;
+            assert_eq!(
+                Harness::continuation_session(&memory, &main).await?,
+                "newest"
+            );
+            assert_eq!(
+                Harness::continuation_session(&memory, linked.workspace()).await?,
+                active
+            );
+            for session in ["earlier", "newest"] {
+                let error = harness.resume_session(session).await.unwrap_err();
+                assert!(error.to_string().contains("own workspace"));
+                assert_eq!(harness.driver.proof()?, before);
+                assert_eq!(harness.session.id, active);
+                assert_eq!(harness.cwd(), linked.workspace());
+            }
+            harness.shutdown(false).await?;
+            memory.close().await
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn session_listing_preserves_originals_and_resumes_every_mode() -> Result<()> {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir()?;
@@ -8568,7 +8670,7 @@ mod publication_tests {
     async fn session_listing_retains_the_captured_label_during_rename() {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir().unwrap();
-            let scope = project_scope(project.path()).unwrap();
+            let cwd = project.path().to_owned();
             let memory = MemoryStore::temporary().await.unwrap();
             memory
                 .create_session("listing-race", Mode::Ifs, "captured")
@@ -8581,7 +8683,7 @@ mod publication_tests {
                 async move {
                     session_summaries_inner(
                         &memory,
-                        &scope,
+                        &cwd,
                         Some(SessionLifecycleState::Active),
                         Some(PublicationPause {
                             reached: reached_tx,
@@ -8622,7 +8724,7 @@ mod publication_tests {
     async fn session_listing_excludes_a_session_created_after_its_catalog_page() {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir().unwrap();
-            let scope = project_scope(project.path()).unwrap();
+            let cwd = project.path().to_owned();
             let memory = MemoryStore::temporary().await.unwrap();
             memory
                 .create_session("first-listing", Mode::Ifs, "first")
@@ -8635,7 +8737,7 @@ mod publication_tests {
                 async move {
                     session_summaries_inner(
                         &memory,
-                        &scope,
+                        &cwd,
                         Some(SessionLifecycleState::Active),
                         Some(PublicationPause {
                             reached: reached_tx,

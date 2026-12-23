@@ -8,7 +8,7 @@ type Identity = [u8; 24];
 
 /// A catalog label and constraints for a new native lookup. An origin is
 /// historical data, never a retained filesystem capability or a grant.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceOrigin {
     started_in: NativePath,
@@ -16,7 +16,7 @@ pub struct WorkspaceOrigin {
     link: Option<LinkedOrigin>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LinkedOrigin {
     name: NativePath,
@@ -28,6 +28,41 @@ struct LinkedOrigin {
 }
 
 impl Project {
+    /// Earlier catalogs had one project directory. An explicit backup
+    /// remap can relocate that root, but cannot replace a missing worktree.
+    pub(crate) fn accepts(
+        &self,
+        origin: Option<&WorkspaceOrigin>,
+        remapped_from: Option<&str>,
+    ) -> bool {
+        match origin {
+            None => !self.is_linked(),
+            Some(origin) => {
+                origin.matches(self)
+                    || (!self.is_linked() && origin.is_remapped_root(remapped_from))
+            }
+        }
+    }
+
+    pub(crate) fn session_workspace(
+        &self,
+        origin: Option<&WorkspaceOrigin>,
+        remapped_from: Option<&str>,
+    ) -> Result<Self> {
+        if let Some(origin) = origin
+            && !origin.is_remapped_root(remapped_from)
+        {
+            return self.locate(origin);
+        }
+        self.revalidate()?;
+        let root = Self::resolve(self.memory_path())?;
+        ensure!(
+            !root.is_linked() && root.memory_path() == self.memory_path(),
+            "the original project directory is unavailable"
+        );
+        Ok(root)
+    }
+
     pub fn origin(&self) -> WorkspaceOrigin {
         WorkspaceOrigin {
             started_in: NativePath::new(self.workspace()),
@@ -93,6 +128,14 @@ impl Project {
 }
 
 impl WorkspaceOrigin {
+    fn is_remapped_root(&self, remapped_from: Option<&str>) -> bool {
+        self.link.is_none()
+            && remapped_from.is_some_and(|source| {
+                self.started_in()
+                    .is_ok_and(|path| super::scope(&path) == source)
+            })
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         self.started_in.validate()?;
         if let Some(link) = &self.link {
@@ -105,6 +148,18 @@ impl WorkspaceOrigin {
     /// Display only. The checkout may have moved or been deleted.
     pub fn started_in(&self) -> Result<PathBuf> {
         self.started_in.path()
+    }
+
+    /// Display only. Identify the linked checkout even when sessions started
+    /// inside identically named subdirectories on several branches.
+    pub fn checkout_label(&self, workspace: &Path) -> String {
+        let depth = self.link.as_ref().map_or(0, |link| link.depth);
+        let checkout = workspace.ancestors().nth(depth).unwrap_or(workspace);
+        checkout
+            .file_name()
+            .unwrap_or(checkout.as_os_str())
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// Compare against a checked workspace in the same project.
@@ -129,7 +184,7 @@ impl WorkspaceOrigin {
 
 // Preserve native names without a lossy conversion. An imported catalog can
 // contain another platform's encoding and must remain decodable.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum NativePath {
     Text(String),
@@ -191,5 +246,44 @@ impl NativePath {
             }
             _ => anyhow::bail!("the saved workspace name belongs to another platform"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Project;
+    use anyhow::Result;
+
+    #[test]
+    fn only_a_matching_explicit_remap_can_relocate_an_unlinked_origin() -> Result<()> {
+        let old = tempfile::tempdir()?;
+        let new = tempfile::tempdir()?;
+        let original = Project::resolve(&old.path().canonicalize()?)?;
+        let linked = crate::test_support::linked_checkout(original.workspace())?;
+        let remapped = Project::resolve(&new.path().canonicalize()?)?;
+        let saved = original.origin();
+        let scope = original.scope();
+        assert!(!remapped.accepts(Some(&saved), None));
+        assert!(!remapped.accepts(Some(&saved), Some("foreign")));
+        assert!(remapped.accepts(Some(&saved), Some(&scope)));
+        assert_eq!(
+            remapped
+                .session_workspace(Some(&saved), Some(&scope))?
+                .workspace(),
+            remapped.workspace()
+        );
+        assert!(!remapped.accepts(Some(&linked.origin()), Some(&scope)));
+        assert!(
+            remapped
+                .session_workspace(Some(&linked.origin()), Some(&scope))
+                .is_err()
+        );
+        assert!(original.accepts(None, None));
+        assert!(!linked.accepts(None, None));
+        assert_eq!(
+            linked.session_workspace(None, None)?.workspace(),
+            original.workspace()
+        );
+        Ok(())
     }
 }

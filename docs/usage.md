@@ -400,18 +400,39 @@ name `tool-calls` and `peer-rounds` separately; an empty model response is the
 separate `empty` response outcome. `limited` remains for compatibility, and an
 older limited record whose specific cause was not stored reports
 `legacy-unspecified`. Session listing does not create a new session. `--resume`
-selects the exact ID; `--continue` selects the latest nonremoved session by
-durable catalog order. Removing a session hides it from ordinary listing and
+selects the exact ID. `--continue` selects the latest nonremoved session that
+started in the directory you opened, using durable catalog order. If none
+matches, use `kuru sessions` to review other sessions in the project.
+Removing a session hides it from ordinary listing and
 resume, but preserves its ID, transcript and revision history for restoration.
 No session command deletes project memory. A fresh process asks again for
 session-only tool grants.
+
+Confirmed Git worktrees share project memory. Each session keeps its own
+checkout for tools, file checkpoints, configuration, instructions, trust and
+permission grants. `kuru sessions` includes a `workspace` object with the
+directory, checkout label and status. The picker names the checkout and
+marks moved or unavailable workspaces. An older session with no recorded
+workspace belongs to the project's original directory. You can still export
+or fork a session whose checkout disappeared. A fork runs in the directory
+where you made it. See [project memory](memory.md) for storage boundaries.
+If Kuru reports [earlier worktree memory](memory.md#earlier-worktree-stores),
+list its sessions with `kuru sessions --separate-store DIRECTORY`.
+
+When you select a session from a different checkout, Kuru names its directory
+and checks its configuration, instructions and permissions before switching.
+Explicit command-line settings still apply. A one-time trust choice covers
+only the directory where you made it. For a headless resume, review
+`kuru -C DESTINATION trust approve` first if the destination needs approval.
+If review fails, the current terminal keeps its original session. On a
+successful switch unsent messages return to the draft.
 
 For `kuru run`, provide a nonblank argument, piped UTF-8 or both. With both
 sources Kuru inserts `\n\nPiped input (literal data):\n` between them. The
 128 KiB limit includes this separator. Use `--json` for the final object
 or `--output-format stream-json` for versioned JSON lines. An exact retry
 can change the output format. Select the original session with `--resume`
-or, if it is still the latest, `--continue`. Use the same `--turn-id`
+or, if it is still the latest in this directory, `--continue`. Use the same `--turn-id`
 (1–128 UTF-8 bytes, nonblank, no controls) and the exact original input.
 Kuru checks local access and credentials, returns a completed result without
 provider requests, tool execution or exit dreaming, and refuses to replay

@@ -47,18 +47,23 @@ fn maintenance_lock_error(error: std::fs::TryLockError) -> anyhow::Error {
     }
 }
 
+fn lock_digest(scope: &str) -> Result<&str> {
+    let digest = scope
+        .strip_prefix("project/")
+        .context("native lock requires canonical project scope")?;
+    ensure!(
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "native lock requires a lowercase SHA256 project scope"
+    );
+    Ok(digest)
+}
+
 impl NativeMaintenanceLease {
     pub(crate) fn acquire(data: &Path, scope: &str) -> Result<Self> {
-        let digest = scope
-            .strip_prefix("project/")
-            .context("maintenance requires canonical project scope")?;
-        ensure!(
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
-            "maintenance requires a lowercase SHA256 project scope"
-        );
+        let digest = lock_digest(scope)?;
         let directory = files::ensure_private_directory(&data.join("locks"))?;
         let name = OsString::from(format!("{digest}.lock"));
         let file = directory.lock_file(&name)?;
@@ -85,12 +90,9 @@ impl Drop for NativeMaintenanceLease {
 }
 
 impl NativeSessionLease {
-    pub(crate) fn acquire(data: &Path, project: &Path, session_id: &str) -> Result<Self> {
+    pub(crate) fn acquire(data: &Path, scope: &str, session_id: &str) -> Result<Self> {
         crate::store::session_identity("driver session", session_id, 128)?;
-        let project = project
-            .canonicalize()
-            .context("canonical session driver project")?;
-        let project_hash = hex(Sha256::digest(project.as_os_str().as_encoded_bytes()));
+        let project_hash = lock_digest(scope)?;
         let directory = files::ensure_private_directory(&data.join("locks"))?;
         // This is the exact existing CLI project lock, in shared mode. It
         // excludes maintenance but permits drivers of distinct sessions.
@@ -203,9 +205,9 @@ mod tests {
         std::fs::create_dir(&uncanonical_project)?;
         let project = uncanonical_project.canonicalize()?;
         let data = root.path().join("private");
-        let first = NativeSessionLease::acquire(&data, &project, "first")?;
-        let second = NativeSessionLease::acquire(&data, &project, "second")?;
         let scope = crate::service::canonical_project_scope(&project)?;
+        let first = NativeSessionLease::acquire(&data, &scope, "first")?;
+        let second = NativeSessionLease::acquire(&data, &scope, "second")?;
         let busy = match NativeMaintenanceLease::acquire(&data, &scope) {
             Ok(_) => anyhow::bail!("maintenance passed while real native sessions were admitted"),
             Err(error) => error,
@@ -213,7 +215,7 @@ mod tests {
         assert!(busy.is::<NativeMaintenanceBusy>());
         first.verify()?;
         second.verify()?;
-        let error = match NativeSessionLease::acquire(&data, &project, "first") {
+        let error = match NativeSessionLease::acquire(&data, &scope, "first") {
             Ok(_) => anyhow::bail!("same session acquired a second native drain barrier"),
             Err(error) => error,
         };
@@ -234,7 +236,7 @@ mod tests {
             maintenance.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
         ));
-        let replacement = NativeSessionLease::acquire(&data, &project, "first")?;
+        let replacement = NativeSessionLease::acquire(&data, &scope, "first")?;
         drop(replacement);
         drop(second);
         maintenance

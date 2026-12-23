@@ -278,6 +278,54 @@ impl Sandbox {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_worktrees_list_live_sessions_and_use_distinct_shell_roots() -> Result<()> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let _serial = SERIAL.lock().await;
+    let mut sandbox = Sandbox::warmed().await?;
+    let outcome = (|| {
+        let main = sandbox.project.canonicalize()?;
+        let linked = kuru_memory::test_support::linked_checkout(&main)?;
+        let launch = |sandbox: &Sandbox, label: &str| {
+            sandbox.start(label, "app", &["--allow-shell"], true, "demo", &[])
+        };
+        let mut first = launch(&sandbox, "worktree-main")?;
+        first.frame_text(&["↵ send"], sandbox.startup)?;
+        sandbox.project = linked.workspace().to_owned();
+        let mut second = launch(&sandbox, "worktree-topic")?;
+        second.frame_text(&["↵ send"], sandbox.startup)?;
+        for (terminal, name) in [(&mut first, "main"), (&mut second, "topic")] {
+            let command = format!("!Set-Content checkout-marker {name}");
+            terminal.send(command.as_bytes())?;
+            terminal.composer(&command)?;
+            terminal.committed_key(KeyCode::F(9), KeyModifiers::NONE)?;
+            terminal.frame_text(&["User shell command", "exit 0", "↵ send"], READY)?;
+        }
+        ensure!(std::fs::read_to_string(main.join("checkout-marker"))?.trim() == "main");
+        ensure!(
+            std::fs::read_to_string(sandbox.project.join("checkout-marker"))?.trim() == "topic"
+        );
+        second.send(b"/sessions\r")?;
+        second.text(
+            &[
+                "Sessions",
+                "live · project with spaces",
+                "live · topic",
+                "Esc back",
+            ],
+            READY,
+        )?;
+        second.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
+        second.frame_text(&["↵ send"], READY)?;
+        for terminal in [&mut second, &mut first] {
+            terminal.send(b"/quit\r")?;
+            ensure!(terminal.finish(EXIT)?["status"] == 0);
+        }
+        Ok(())
+    })();
+    sandbox.release(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_shell_requires_f9_and_collects_the_owned_job() -> Result<()> {
     use crossterm::event::{KeyCode, KeyModifiers};
     let _serial = SERIAL.lock().await;

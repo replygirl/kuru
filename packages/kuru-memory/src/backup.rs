@@ -204,7 +204,7 @@ pub(crate) async fn prepare(
     target: &Path,
     cancellation: &BackupCancellation,
 ) -> Result<PreparedBackup> {
-    let source = store.backup_source(project)?;
+    let source = store.backup_source(project).await?;
     prepare_from_owner(store, source, target, cancellation).await
 }
 
@@ -399,12 +399,11 @@ pub(crate) async fn restore(
         !options.read_only && options.expected_instance.is_none(),
         "restore requires an absent writable target, not existing-client recovery"
     );
-    ensure!(
-        crate::service::canonical_project_scope(project)? == options.project_scope,
-        "restore target does not match the canonical project"
-    );
+    let resolved = crate::service::ensure_project_scope(project, &options.project_scope)
+        .await
+        .context("restore target does not match the canonical project")?;
     let checked = CheckedBackup::read(path)?;
-    let project_path = crate::service::project_path_bytes(project);
+    let project_path = crate::service::project_path_bytes(resolved.memory_path());
     ensure!(
         remap || project_path == checked.manifest.source_project_path,
         "restoring to another canonical project requires --remap-project"
@@ -420,6 +419,7 @@ pub(crate) async fn restore(
         "restore cancelled before maintenance admission"
     );
     let maintenance = crate::service::acquire_maintenance_permit(&options).await?;
+    resolved.revalidate_async().await?;
     // The one permit owns native maintenance, owner/startup coordination and
     // all stage work. No nested project-exclusive permit is acquired.
     let runtime = image_runtime(&options).await?;
@@ -499,6 +499,7 @@ pub(crate) async fn restore(
             crate::server::close_budget(),
         )
         .await?;
+        resolved.revalidate_async().await?;
         stage.activate(seal, &target, cancellation)?;
         Ok(result)
     }
@@ -1393,6 +1394,8 @@ mod tests {
             crate::files::private_dir(&restored_project)?;
             let project = project.canonicalize()?;
             let restored_project = restored_project.canonicalize()?;
+            let checkout = test_support::linked_checkout(&project)?;
+            let restore_checkout = test_support::linked_checkout(&restored_project)?;
             let scope = service::canonical_project_scope(&project)?;
             let options = test_support::warmed_open_options(root.path().join("state"), scope.clone()).await?;
             let deadline = test_support::FixtureDeadline::start(Duration::from_secs(150), "managed concurrent backup fixture");
@@ -1404,7 +1407,7 @@ mod tests {
                 let (cut_finished, release_cut) = inspection.server_for_teardown().pause_next_backup_completed_cut()?;
                 served.serve(owner)?;
                 let executable = std::env::current_exe()?;
-                let memory = MemoryStore::open_managed_observed(options.clone(), project.clone(), executable).1.await?;
+                let memory = MemoryStore::open_managed_observed(options.clone(), checkout.workspace().to_owned(), executable).1.await?;
                 memory.create_session("writer", Mode::Ifs, "backup writer").await?;
                 let (writer, driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("writer").await?.context("writer catalog missing")?))).await?;
@@ -1451,12 +1454,13 @@ mod tests {
                 };
                 let capturing = async {
                     let (head, usage_head) = start_backup.await.context("writer did not become ready")?;
-                    let result = memory.backup(&project, &target, &cancellation).await?;
+                    let result = memory.backup(checkout.workspace(), &target, &cancellation).await?;
                     published.send(()).map_err(|_| anyhow::anyhow!("writer left before backup publication"))?;
                     Ok::<_, anyhow::Error>((result, head, usage_head))
                 };
                 let ((), (result, head, usage_head)) = tokio::try_join!(writing, capturing)?;
                 let checked = CheckedBackup::read(&target)?;
+                ensure!(checked.manifest.source_project_path == service::project_path_bytes(&project));
                 for (branch, expected) in [("main", head), ("kuru_usage_v1", usage_head)] {
                     ensure!(checked.manifest.refs.iter().any(|reference| reference.kind == BackupRefKind::Branch && reference.name == branch && reference.head == expected), "native cut changed the captured {branch} head");
                 }
@@ -1473,7 +1477,7 @@ mod tests {
                 // fill gaps in the captured history or same-dataset usage ref.
                 let mut target_options = options.clone();
                 target_options.project_scope = service::canonical_project_scope(&restored_project)?;
-                MemoryStore::restore_backup(target_options.clone(), &restored_project, &target, true, &cancellation).await?;
+                MemoryStore::restore_backup(target_options.clone(), restore_checkout.workspace(), &target, true, &cancellation).await?;
                 let offline = crate::store::MemoryStore::open(target_options).await?;
                 test_support::closing::register(offline.server_for_teardown());
                 restored = Some(offline.clone());
@@ -1854,7 +1858,7 @@ mod tests {
                 let mut target_options = options.clone();
                 target_options.project_scope = target_scope.clone();
                 ensure!(restore(target_options.clone(), &target_project, &backup, false, &cancel).await.is_err(), "remap was accepted without explicit selection");
-                let active = Arc::new(crate::session_driver::NativeSessionLease::acquire(&target_options.data_dir, &target_project, "held-restore-driver")?);
+                let active = Arc::new(crate::session_driver::NativeSessionLease::acquire(&target_options.data_dir, &target_options.project_scope, "held-restore-driver")?);
                 let retained_work = active.clone();
                 let mut active = Some(active);
                 for draining in [false, true] {
