@@ -2557,8 +2557,6 @@ async fn session_lifecycle_cli_is_provider_free_and_matches_resume_continue_and_
                 &source_node,
                 "--child-id",
                 child,
-                "--label",
-                "durable fork",
             ])
             .stdout,
         )
@@ -2587,13 +2585,18 @@ async fn session_lifecycle_cli_is_provider_free_and_matches_resume_continue_and_
                 .iter()
                 .all(|row| row["id"] != source)
         );
-        assert!(
-            active
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| row["id"] == child)
+        let listed = active
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == child)
+            .unwrap();
+        assert_eq!(
+            listed["label"],
+            format!("Fork of durable source · {source}")
         );
+        assert_eq!(listed["turns"], 1);
+        assert!(listed["last_completed_speaker"].is_string());
 
         let refused = env.run(&["--resume", &source, "run", "must not dispatch"]);
         assert!(!refused.status.success());
@@ -3991,6 +3994,117 @@ async fn native_memory_backup_restores_offline_and_resumes_a_remapped_session() 
         }
         .await;
         env.root.release(outcome)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn newer_memory_exits_with_versions_and_preserves_every_branch() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{
+            MemorySchema as Schema,
+            test_support::{NewerStore, warmed_open_options},
+        };
+
+        for (schema, name) in [
+            (Schema::Project, "project memory"),
+            (Schema::Usage, "usage ledger"),
+        ] {
+            let env = Sandbox::warmed().await;
+            let scope = kuru_runtime::project_scope(&env.project)?;
+            let options = warmed_open_options(env.data.clone(), scope).await?;
+            let future = NewerStore::commit(options, schema).await?;
+            for args in [&["memory", "status"][..], &["run", "do not start"][..]] {
+                let output = env.run(args);
+                let message = String::from_utf8(output.stderr)?;
+                assert!(!output.status.success(), "{args:?} opened newer {name}");
+                for expected in [
+                    "newer_memory_schema".to_owned(),
+                    format!("{name} schema version {}", future.supported + 1),
+                    format!("supports up to {}", future.supported),
+                    "Nothing changed".into(),
+                    "newer Kuru".into(),
+                ] {
+                    assert!(
+                        message.contains(&expected),
+                        "{args:?} missing {expected:?} in {message:?}"
+                    );
+                }
+            }
+            future.verify_unchanged().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn newer_service_refuses_the_cli_and_reports_version_evidence_to_doctor() -> anyhow::Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{
+            service::{ServiceOwner, accept_handshake},
+            test_support::warmed_open_options,
+        };
+        let env = Sandbox::warmed().await;
+        let project = env.project.canonicalize()?;
+        let scope = kuru_runtime::project_scope(&project)?;
+        let options = warmed_open_options(env.data.clone(), scope).await?;
+        let mut owner = ServiceOwner::open(options, &project).await?;
+        let outcome = async {
+            owner.advertise_newer_schema_for_test()?;
+            let version = owner.authority().schema_version;
+            for args in [
+                &["run", "not dispatched"][..],
+                &["doctor", "--json"][..],
+                &["doctor"][..],
+            ] {
+                let mut command = env.command();
+                command.args(args);
+                let client = tokio::task::spawn_blocking(move || command.output());
+                let mut peer = owner
+                    .accept(kuru_memory::test_budgets::OPERATION_TIMEOUT)
+                    .await?;
+                anyhow::ensure!(
+                    accept_handshake(&mut peer, owner.authority())
+                        .await?
+                        .is_ok()
+                );
+                drop(peer);
+                let output = client.await??;
+                anyhow::ensure!(!output.status.success());
+                if args == ["doctor", "--json"] {
+                    let report: Value = serde_json::from_slice(&output.stdout)?;
+                    let check = report["checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["id"] == "memory")
+                        .unwrap();
+                    assert_eq!(check["condition"], "newer_memory_schema");
+                    assert_eq!(check["action"], "upgrade_kuru");
+                    assert_eq!(check["versions"]["found"], version);
+                    assert_eq!(check["versions"]["supported"], version - 1);
+                } else {
+                    let text = String::from_utf8(if args[0] == "doctor" {
+                        output.stdout
+                    } else {
+                        output.stderr
+                    })?;
+                    anyhow::ensure!(
+                        text.contains("newer_memory_schema")
+                            && text.contains(&format!("schema version {version}"))
+                            && text.contains(&format!("supports up to {}", version - 1)),
+                        "{args:?}: {text}"
+                    );
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let closed = owner.close().await;
+        outcome?;
+        closed
     })
     .await
 }
