@@ -2682,6 +2682,41 @@ fn dock(screen: &str) -> String {
 }
 
 #[test]
+fn real_pty_metrics_show_settled_totals_and_keep_the_composer_available() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let mut terminal = Terminal::spawn(sandbox.command("demo"), 24, 80)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    terminal.command("/metrics", None)?;
+    terminal.wait_composer_frame(&["No settled work yet", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("hello", None)?;
+    terminal.wait_composer_frame(&["[demo]", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("/metrics", None)?;
+    terminal.wait_composer_frame(
+        &["total_ms", "turn ok", "provider_request ok", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.resize(18, 40)?;
+    terminal.command("/metrics", None)?;
+    terminal.wait_composer_frame(&["turn", "provider_request", "↵ send"], READY_TIMEOUT)?;
+    terminal.resize(35, 120)?;
+    terminal.command("/metrics json", None)?;
+    terminal.wait_composer_frame(
+        &[r#""scope": "current_harness""#, r#""count": 1,"#, "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.command("after report", None)?;
+    terminal.wait_composer_frame(&["after report", "[demo]", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("/metrics json", None)?;
+    terminal.wait_composer_frame(
+        &[r#""name": "turn""#, r#""count": 2,"#, "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
+}
+
+#[test]
 fn real_pty_cost_inspection_survives_120_80_and_40_columns() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let mut terminal = Terminal::spawn(sandbox.command("demo"), 35, 120)?;

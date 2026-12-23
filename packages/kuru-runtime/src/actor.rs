@@ -37,6 +37,7 @@ use crate::{
         CompactionNotices, CompactionSource, load_compaction_source, revalidate_compaction_source,
     },
     engine::{CancellationToken, turn_was_cancelled},
+    metrics::{Operation, OperationMetrics},
     progress::{ContextSnapshot, ProgressDescriptor, ProgressObserver, RequestContext},
 };
 
@@ -106,6 +107,10 @@ struct ProgressWindow<'a> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn retry(&mut self, outcome: kuru_connectors::ProviderRetryOutcome, elapsed: Duration) {
+        self.observer.retry(outcome, elapsed);
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -205,6 +210,7 @@ fn stall_reason(error: &anyhow::Error) -> Option<ActorLoss> {
 
 pub(crate) struct Work {
     pub memory: MemoryStore,
+    pub metrics: OperationMetrics,
     pub compaction_notices: CompactionNotices,
     pub events: broadcast::Sender<crate::Event>,
     /// Project scope of this work's durable state keys.
@@ -307,6 +313,7 @@ struct CompactionOutcome {
 
 struct AccountingObserver {
     ledger: UsageLedger,
+    metrics: OperationMetrics,
     invocation_id: String,
     sequence: u64,
     progress: Option<ProgressObserver>,
@@ -325,6 +332,11 @@ struct AccountingObserver {
 }
 
 impl ProviderSink for AccountingObserver {
+    fn retry(&mut self, outcome: kuru_connectors::ProviderRetryOutcome, elapsed: Duration) {
+        self.metrics
+            .record(Operation::ProviderRetry, outcome.into(), elapsed);
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -648,6 +660,7 @@ impl WorkerSource {
                         .mark(format!("{identity}: prompt inputs appended"));
                     let mut observer = AccountingObserver {
                         ledger: work.ledger.clone(),
+                        metrics: work.metrics.clone(),
                         invocation_id: work.invocation.invocation_id.clone(),
                         invocation: work.invocation.clone(),
                         sequence: 0,
@@ -664,7 +677,8 @@ impl WorkerSource {
                         reasoning_summaries_seen: false,
                         refusal_seen: false,
                     };
-                    let mut admitted = false;
+                    // Context fitting can retry the same logical request.
+                    let mut admitted = None;
                     let completion_result = loop {
                         let (request, sources) = ordinary_request(
                             &work,
@@ -704,12 +718,12 @@ impl WorkerSource {
                             }
                             return Err(error.into());
                         }
-                        if !admitted {
+                        if admitted.is_none() {
                             work.ledger
                                 .admit(work.invocation.clone())
                                 .await
                                 .map_err(AccountingFailure)?;
-                            admitted = true;
+                            admitted = Some(work.metrics.start(Operation::ProviderRequest));
                             #[cfg(test)]
                             work.step_timings
                                 .mark(format!("{identity}: usage ledger admitted the invocation"));
@@ -765,6 +779,9 @@ impl WorkerSource {
                         }
                         (Err(_), None) => InvocationOutcome::Failed,
                     };
+                    if let Some(request) = admitted {
+                        request.finish(outcome.into());
+                    }
                     work.ledger
                         .settle(&work.invocation.invocation_id, outcome)
                         .await
@@ -1470,6 +1487,7 @@ async fn run_context_compaction(
     )?;
     let mut observer = AccountingObserver {
         ledger: work.ledger.clone(),
+        metrics: work.metrics.clone(),
         invocation_id: invocation_id.clone(),
         invocation: invocation.clone(),
         sequence: 0,
@@ -1490,6 +1508,7 @@ async fn run_context_compaction(
         .admit(invocation)
         .await
         .map_err(AccountingFailure)?;
+    let measurement = work.metrics.start(Operation::ProviderRequest);
     let completion_result = work
         .cancellation
         .wait(bounded_completion(
@@ -1509,6 +1528,7 @@ async fn run_context_compaction(
         (Err(error), None) if turn_was_cancelled(error) => InvocationOutcome::Cancelled,
         (Err(_), None) => InvocationOutcome::Failed,
     };
+    measurement.finish(outcome.into());
     work.ledger
         .settle(&invocation_id, outcome)
         .await

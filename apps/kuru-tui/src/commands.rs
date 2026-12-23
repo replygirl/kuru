@@ -32,6 +32,7 @@ pub(crate) enum CommandId {
     MemoryHistory,
     MemoryStatus,
     Mcp,
+    Metrics,
     Mode,
     Model,
     New,
@@ -190,6 +191,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Inspect managed memory status",
     },
     CommandSpec {
+        id: CommandId::Metrics,
+        name: "/metrics",
+        usage: "/metrics [json]",
+        summary: "Show operation totals for this invocation",
+    },
+    CommandSpec {
         id: CommandId::Mode,
         name: "/mode",
         usage: "/mode ifs|polyvagal|freudian|jungian",
@@ -326,6 +333,8 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
+            Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
+            Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Help | Config | Status | Parts | Cost | Copy | Quit if self.args.is_empty() => {
                 BusyAction::Now
             }

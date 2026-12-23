@@ -2519,6 +2519,150 @@ fn managed_locks_and_typed_overrides_apply_before_demo_dispatch() {
 }
 
 #[test]
+fn metrics_are_opt_in_schema_checked_and_independent_of_machine_output() {
+    let env = Sandbox::new();
+    let marker = "METRICS_PRIVATE_MARKER";
+    let output = env.run(&[
+        "--debug",
+        "run",
+        marker,
+        "--turn-id",
+        marker,
+        "--json",
+        "--metrics",
+        "json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let first: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let session = first["session"].as_str().unwrap();
+    assert!(first.get("metrics").is_none());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr)
+            .matches("\"debug_ring\"")
+            .count(),
+        1
+    );
+
+    let reports = |output: &Output| -> Vec<Value> {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|value| value.get("metrics").is_some())
+            .collect()
+    };
+    let [report]: [Value; 1] = reports(&output).try_into().unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../kuru-docs/public/metrics.v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&report), "{report}");
+    assert!(!report.to_string().contains(marker));
+    assert!(!report.to_string().contains(session));
+    let rows = report["metrics"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "turn");
+    assert_eq!(rows[0]["outcome"], "ok");
+    assert_eq!(rows[0]["count"], 1);
+    assert_eq!(rows[1]["name"], "provider_request");
+    assert_eq!(rows[1]["outcome"], "ok");
+    for (key, value) in [
+        ("name", Value::from(marker)),
+        ("outcome", Value::from("denied")),
+        ("prompt", Value::from(marker)),
+        ("count", Value::from(0)),
+        ("elapsed_ms", Value::from(-1)),
+    ] {
+        let mut invalid = report.clone();
+        invalid["metrics"][0][key] = value;
+        assert!(!validator.is_valid(&invalid));
+    }
+    let mut invalid = report.clone();
+    invalid["version"] = Value::from(2);
+    assert!(!validator.is_valid(&invalid));
+    let mut invalid = report.clone();
+    invalid["metrics"][0]["name"] = Value::from("provider_retry");
+    invalid["metrics"][0]["outcome"] = Value::from("cancelled");
+    assert!(!validator.is_valid(&invalid));
+
+    let args = [
+        "--resume",
+        session,
+        "run",
+        marker,
+        "--turn-id",
+        marker,
+        "--json",
+    ];
+    let replay = env.run(&args);
+    assert!(replay.status.success());
+    assert_eq!(replay.stdout, output.stdout);
+    assert!(reports(&replay).is_empty());
+    #[cfg(unix)]
+    {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = env
+            .command()
+            .args(args)
+            .args(["--metrics", "json"])
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert!(closed.status.success());
+        assert_eq!(closed.stdout, output.stdout);
+    }
+    let changed = env.run(&[
+        "--resume",
+        session,
+        "run",
+        "changed",
+        "--turn-id",
+        marker,
+        "--output-format",
+        "stream-json",
+        "--metrics",
+        "json",
+    ]);
+    assert_eq!(changed.status.code(), Some(2));
+    let records: Vec<Value> = std::str::from_utf8(&changed.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.iter().all(|record| record.get("metrics").is_none()));
+    let terminal = records.last().unwrap();
+    assert_eq!(terminal["kind"], "terminal");
+    assert_eq!(terminal["detail"]["status"], "rejected");
+    assert_eq!(terminal["detail"]["settlement"], "no-new-admission");
+    let [empty]: [Value; 1] = reports(&changed).try_into().unwrap();
+    assert!(validator.is_valid(&empty));
+    assert_eq!(empty["metrics"], serde_json::json!([]));
+
+    let dream = env.run(&["dream", "--metrics", "text"]);
+    assert!(
+        dream.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dream.stderr)
+    );
+    let _: Value = serde_json::from_slice(&dream.stdout).unwrap();
+    let text = String::from_utf8_lossy(&dream.stderr);
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("dream ") && line.contains("ok"))
+    );
+    assert!(text.contains("provider_request"));
+    assert!(!text.contains(marker));
+    let unsupported = env.run(&["doctor", "--metrics", "json"]);
+    assert!(!unsupported.status.success());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("--metrics is available"));
+}
+
+#[test]
 fn cli_turn_id_reuses_only_the_exact_request_in_its_session() {
     let env = Sandbox::new();
     assert!(env.success(&["run", "--help"]).contains("--turn-id"));

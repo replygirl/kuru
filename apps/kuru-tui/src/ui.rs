@@ -3231,6 +3231,7 @@ where
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
     let tool_read_control = harness.tool_read_control();
+    let metrics = harness.metrics();
     let diff_reader = harness.file_checkpoint_diff_reader();
     let mut scanner = mentions::Scanner::new(harness.mention_source());
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
@@ -3733,6 +3734,10 @@ where
                     view.show_scene = false;
                 } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
                     view.clear_visible_conversation();
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Metrics) {
+                    view.transcript.push(("metrics".into(), crate::metrics::terminal(&metrics, request.args)));
+                    view.show_scene = false;
+                    view.scroll = 0;
                 } else if command_id == Some(CommandId::Status) && no_args {
                     view.transcript.push(("status".into(), view.current_session_status()));
                     view.show_scene = false;
@@ -4072,6 +4077,7 @@ async fn dispatch_controlled_inner(
             serde_json::to_string_pretty(&harness.memory_revisions(20).await?)?
         }
         Some(CommandId::Cost) => format_session_usage(&harness.session_usage().await?),
+        Some(CommandId::Metrics) => crate::metrics::terminal(&harness.metrics(), args),
         Some(CommandId::Mcp) => match commands::parse_mcp(args)? {
             commands::McpRequest::Status { alias } => {
                 serde_json::to_string_pretty(&harness.mcp_oauth_status(alias).await?)?
