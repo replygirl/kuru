@@ -13,7 +13,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 
 | Control | Action |
 | --- | --- |
-| Enter | Send while idle or queue while busy |
+| Enter (↵) | Accept a command selection, send while idle or queue while busy |
 | F9 during work | Queue the draft for a later turn |
 | Alt+J / Alt+K | Select the next / previous waiting entry |
 | Alt+D / Alt+E | Discard the selected entry / return it for editing |
@@ -22,16 +22,17 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
 | 1 / 2 / 3 / 4 (or Alt+1–4) | Answer a tool prompt: once / session / always / deny |
 | Type / paste in a picker | Filter the available choices |
-| Escape | Close a picker or cancel active work |
+| Escape | Close suggestions or a picker, then cancel active work |
 | Ctrl+C | Cancel active work; quit while idle |
 | Page Up / Page Down | Scroll the transcript |
-| Tab / Shift+Tab | Cycle matching slash-command names before their arguments |
+| Up / Down in suggestions | Move the highlight without editing |
+| Tab / Shift+Tab | Fill or cycle commands and local argument values |
 | `/help` | Show commands |
 | `/clear` | Clear this terminal's visible conversation while retaining stored history and session identity |
 | `/new` | Start a new public session using the current project memory |
 | `/resume`, `/sessions` | Open the session picker. ↵ resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
 | `/resume SESSION_ID` | Resume one exact active session |
-| `/export [PATH]` | Export the current public session as Markdown |
+| `/export PATH` | Export the current public session as Markdown |
 | `/status` | Show local session, project, memory directory, selections, turns, and known usage without a provider call |
 | `/tools` | Inspect filtered tools and disabled/live/stale/degraded MCP aliases without a provider call |
 | `/mcp login [--device\|--no-browser] ALIAS` | Sign in to one OAuth-enabled MCP alias |
@@ -97,9 +98,24 @@ own permission checks. Cancellation, failure, switching sessions or opening
 a picker restores queued messages above your draft and lists withdrawn
 commands. Quitting drops waiting entries and reports how many were unsent.
 
-Tab completion changes only the command name before the first argument; editing
-the draft starts a new completion cycle. `/clear` drops rendered conversation rows
-from this terminal, not durable turns, usage, or the current session. A resumed
+Start a draft with `/` to see commands, usage and descriptions. Matching ignores
+case and hyphens. An exact name comes first, followed by prefixes, later words
+in names and then words in descriptions. During work, each row says whether the
+command runs now, queues or is refused. Opening and browsing the list is local.
+
+Use Up and Down to choose. Tab fills only the name, keeping existing arguments.
+Tab and Shift+Tab cycle until you edit. Enter runs the highlighted command once
+or waits for a required argument. A description match needs an explicit selection.
+For commands that quit, remove or reverse saved work, type the full name or move
+the highlight to it. Otherwise Enter only fills the name.
+
+After a space, the composer hints at the remaining arguments. For a known model,
+effort, mode or part, press Tab or move to a value and press Enter to fill just
+that argument. Press Enter again to submit. With no selection, Enter submits
+what you typed. Escape dismisses suggestions and keeps your text. A second
+Escape cancels active work.
+
+`/clear` drops rendered conversation rows in this terminal. A resumed
 session still has its stored history. `/status` reports the current local view,
 including a `Memory:` line with the project's escaped memory directory; it does
 not ask the provider for an update.

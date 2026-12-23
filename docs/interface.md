@@ -61,6 +61,12 @@ status and composition. The editor expands for wrapped or multiline drafts, then
 scrolls while preserving the caret. Model, effort and framework controls wrap into
 two or three rows as needed. Very small terminals retain the editable draft.
 
+The toolbar uses ↵ for Enter. Type `/` to open a scrolling list above the
+composer. The leading › marks the selected command even without colour. Up and
+Down move the selection, Tab fills it and Escape closes the list. When you
+type an argument, look along the dotted line for the remaining usage. See
+[terminal controls](usage.md) for how Enter handles incomplete commands.
+
 On Windows, the terminal backend does not deliver atomic paste events. Pasted
 or Alt-code combining text may lose accents; native committed-key acceptance
 is separate from paste acceptance.

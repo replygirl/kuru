@@ -17,7 +17,7 @@ kuru -C /path/to/project --provider demo
 
 ## Meet the pool
 
-The welcome portrait shows the selected framework. Type a prompt and press <kbd>Enter</kbd>. Kuru runs a bounded turn through its peers and returns a response under the selected speaking identity.
+The welcome portrait shows the selected framework. Type a prompt and press <kbd>Enter</kbd> (↵ in the toolbar). Kuru runs a bounded turn through its peers and returns a response under the selected speaking identity.
 
 Try `/parts` to inspect the active peers and relationships. The starting IFS pool includes Self, two managers, two firefighters, and two exiles. Each role offers a different tendency; Self has no supervisory authority over the others.
 
@@ -54,6 +54,12 @@ Below them, a standing row keeps the last prepared request's context estimate an
 Type in a picker to filter, use the arrow keys to move, and press <kbd>Enter</kbd> to select. <kbd>Escape</kbd> closes it. Your unsent draft stays in place. Choices persist for this project, including after quitting and relaunching.
 
 Use <kbd>Alt</kbd>+<kbd>Enter</kbd> for a newline. <kbd>Page Up</kbd>, <kbd>Page Down</kbd> and the mouse wheel read the public transcript, fetching older pages as needed. <kbd>Ctrl</kbd>+<kbd>F</kbd> finds literal, case-sensitive text beyond the viewport; <kbd>Enter</kbd> visits the next match and <kbd>Escape</kbd> restores your previous reading position without changing the draft. During work, <kbd>Escape</kbd> or <kbd>Ctrl</kbd>+<kbd>C</kbd> cancels the operation. While idle, <kbd>Ctrl</kbd>+<kbd>C</kbd> quits.
+
+Type `/mod` to see matching commands and their arguments. Use the arrow keys to
+highlight `/mode`, then press <kbd>Tab</kbd> to fill it. Add a space to see the
+available modes. Choosing a value fills just that word. Press <kbd>Enter</kbd>
+to submit, or <kbd>Escape</kbd> to close suggestions and keep editing. While
+work is running, the first Escape closes the list and a second cancels the work.
 
 While Kuru works, press <kbd>F9</kbd> or <kbd>Enter</kbd> to queue a
 follow-up. The row above the controls shows the waiting messages in order.
