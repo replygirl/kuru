@@ -123,8 +123,7 @@ impl CapturingProvider {
     async fn wait_for_request(&self) {
         let notified = self.started.notified();
         if self.requests.lock().unwrap().is_empty() {
-            // The provider request is a step of the submitted turn, inside the
-            // runtime's whole-turn budget.
+            // The provider request is a step of the scripted turn.
             tokio::time::timeout(TURN_BUDGET, notified)
                 .await
                 .expect("provider did not receive the TUI turn");
@@ -637,7 +636,7 @@ impl BlockingProvider {
         if self.started.load(Ordering::SeqCst) > 0 {
             return Ok(());
         }
-        // The provider starts inside the submitted turn, within its budget.
+        // Bound the fixture's wait for its provider to start.
         tokio::time::timeout(TURN_BUDGET, notified)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "provider did not start"))?;
@@ -1192,8 +1191,7 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
         }));
 
         drop(input_tx);
-        // Input closure cancels the turn, which settles within the runtime's
-        // post-cancel allowance; the store is Local (`MemoryStore::open`), whose
+        // Input closure cancels the turn. The local store's
         // shutdown reconciles make no statement, so no reply deadline is added.
         let error = tokio::time::timeout(TURN_SETTLEMENT, loop_task)
             .await

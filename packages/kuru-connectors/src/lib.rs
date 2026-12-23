@@ -107,11 +107,11 @@ pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// vendor's own Responses client documents a 300000 ms default SSE idle timeout
 /// (Codex configuration reference, `model_providers.<id>.stream_idle_timeout_ms`,
 /// read 2026-10-03). Kuru adopts that client default as its product silence
-/// budget; it is not a server guarantee. The total remains [`COMPLETION_TIMEOUT`].
+/// budget. [`COMPLETION_TIMEOUT`] applies only before streaming starts.
 pub const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// A provider stopped making progress. Keeps silence distinguishable from a
-/// model rejection, caller cancellation and the separate total call budget.
+/// model rejection, caller cancellation and the separate startup budget.
 #[derive(Debug)]
 pub struct ProviderSilence(pub String);
 

@@ -1,26 +1,28 @@
 //! Deliberately small A2A 1.0 JSON-RPC binding: direct messages, no task streaming.
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
 use crate::{CancellationToken, Harness};
 
 pub async fn serve(listener: tokio::net::TcpListener, app: Router) -> Result<()> {
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+    let shutdown = CancellationToken::new();
+    axum::serve(listener, app.layer(Extension(shutdown.clone())))
+        .with_graceful_shutdown(async move {
             if let Err(error) = shutdown_signal().await {
                 eprintln!("signal handler failed: {error}");
             }
+            shutdown.cancel();
         })
         .await?;
     Ok(())
@@ -101,18 +103,20 @@ fn agent_card(name: &str, description: &str, url: &str) -> Value {
 
 async fn send(
     State(service): State<Service>,
+    shutdown: Option<Extension<CancellationToken>>,
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> Response {
-    dispatch(service, headers, request, None).await
+    dispatch(service, headers, request, None, shutdown).await
 }
 async fn send_part(
     State(service): State<Service>,
     Path(identity): Path<String>,
+    shutdown: Option<Extension<CancellationToken>>,
     headers: HeaderMap,
     Json(request): Json<Value>,
 ) -> Response {
-    dispatch(service, headers, request, Some(identity)).await
+    dispatch(service, headers, request, Some(identity), shutdown).await
 }
 
 async fn dispatch(
@@ -120,6 +124,7 @@ async fn dispatch(
     headers: HeaderMap,
     request: Value,
     identity: Option<String>,
+    shutdown: Option<Extension<CancellationToken>>,
 ) -> Response {
     if headers.get("authorization").and_then(|h| h.to_str().ok())
         != Some(&format!("Bearer {}", service.token))
@@ -179,26 +184,36 @@ async fn dispatch(
         return error(id, -32602, "contextId too long");
     }
     let message_id = message["messageId"].as_str().unwrap().to_owned();
-    let cancellation = CancellationToken::new();
-    let run = async {
-        let mut harness = service.harness.lock().await;
-        harness
-            .run_controlled(&prompt, identity.as_deref(), &message_id, &cancellation)
-            .await
+    let shutdown = shutdown.map(|Extension(token)| token).unwrap_or_default();
+    // Keep the queue position in the handler. A caller that goes away while
+    // waiting for admission cannot leave work behind.
+    let mut harness = tokio::select! {
+        biased;
+        () = shutdown.cancelled() => return error(id, -32603, "agent service is stopping"),
+        harness = service.harness.lock_owned() => harness,
     };
-    tokio::pin!(run);
-    match tokio::time::timeout(Duration::from_secs(600), &mut run).await {
-        Ok(Ok(output)) => answer(id, &context, output),
-        Ok(Err(error_value)) => error(id, -32603, &format!("{error_value:#}")),
-        Err(_) => {
-            cancellation.cancel();
-            // This is a settlement allowance for accepted memory work and the
-            // completion race. It is not evidence that a native child cleaned.
-            match tokio::time::timeout(Duration::from_secs(35), &mut run).await {
-                Ok(Ok(output)) => answer(id, &context, output),
-                Ok(Err(_)) | Err(_) => error(id, -32603, "agent request timed out"),
+    // Once admitted the turn owns the guard through settlement. Dropping the
+    // HTTP handler closes its reply channel and cancels just this turn.
+    let (mut reply, received) = oneshot::channel();
+    tokio::spawn(async move {
+        let cancellation = CancellationToken::new();
+        let run = harness.run_controlled(&prompt, identity.as_deref(), &message_id, &cancellation);
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            () = reply.closed() => cancellation.cancel(),
+            () = shutdown.cancelled() => cancellation.cancel(),
+            result = &mut run => {
+                let _ = reply.send(result);
+                return;
             }
         }
+        let _ = reply.send(run.await);
+    });
+    match received.await {
+        Ok(Ok(output)) => answer(id, &context, output),
+        Ok(Err(error_value)) => error(id, -32603, &format!("{error_value:#}")),
+        Err(_) => error(id, -32603, "agent turn worker failed"),
     }
 }
 

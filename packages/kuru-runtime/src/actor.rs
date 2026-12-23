@@ -8,9 +8,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::{
-    COMPLETION_TIMEOUT, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence,
-    ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion,
-    largest_fitting_context_prefix, measure_provider_context,
+    Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence, ProviderSink,
+    STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion, largest_fitting_context_prefix,
+    measure_provider_context,
 };
 use kuru_core::{
     Completion, CompletionRequest, ContentBlock, ContextBudget, ContextCompactionPolicy,
@@ -118,12 +118,9 @@ impl ProviderSink for ProgressWindow<'_> {
     }
 }
 
-/// Collect one completion while its provider keeps making progress: the call
-/// fails after [`NO_PROGRESS_WINDOW`] without a provider event, and in any
-/// case once the connector's total [`COMPLETION_TIMEOUT`] has elapsed. A
-/// provider that bypasses the connector's HTTP client is held to the same
-/// total here. `call` names the model call in either failure; a provider
-/// failure is returned unchanged.
+/// Keep collecting while the provider makes progress. A silent provider
+/// fails after [`NO_PROGRESS_WINDOW`] even if it has no HTTP idle check.
+/// Time spent forwarding events to the observer is excluded.
 pub(crate) async fn bounded_completion(
     provider: &dyn Provider,
     request: CompletionRequest,
@@ -135,24 +132,14 @@ pub(crate) async fn bounded_completion(
         observer,
         last_progress: &last_progress,
     };
-    let progressing = async {
-        tokio::select! {
-            biased;
-            result = collect_completion(provider, request, Some(&mut window)) => result,
-            () = last_progress.silence() => Err(ProviderSilence(format!(
-                "{call}: no provider progress for {} s",
-                NO_PROGRESS_WINDOW.as_secs()
-            )).into()),
-        }
-    };
-    tokio::time::timeout(COMPLETION_TIMEOUT, progressing)
-        .await
-        .unwrap_or_else(|_| {
-            Err(anyhow!(
-                "{call} exceeded the {} s completion budget",
-                COMPLETION_TIMEOUT.as_secs()
-            ))
-        })
+    tokio::select! {
+        biased;
+        result = collect_completion(provider, request, Some(&mut window)) => result,
+        () = last_progress.silence() => Err(ProviderSilence(format!(
+            "{call}: no provider progress for {} s",
+            NO_PROGRESS_WINDOW.as_secs()
+        )).into()),
+    }
 }
 
 #[derive(Debug)]
