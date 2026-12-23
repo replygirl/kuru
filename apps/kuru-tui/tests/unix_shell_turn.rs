@@ -177,6 +177,15 @@ struct ProviderState {
     gate: Option<Arc<Gate>>,
 }
 
+// Peers may also be offered the shell. Only the selected speaker issues
+// the scripted calls, including the single large batch for ring rotation.
+fn speaking(request: &Value) -> bool {
+    request["instructions"].as_str().is_some_and(|text| {
+        text.lines()
+            .any(|line| line.starts_with("Phase: speak and act"))
+    })
+}
+
 async fn complete(State(state): State<Arc<ProviderState>>, Json(request): Json<Value>) -> Response {
     let attempt = state.completion_attempts.fetch_add(1, Ordering::SeqCst);
     state.requests.lock().await.push(request.clone());
@@ -205,7 +214,8 @@ async fn complete(State(state): State<Arc<ProviderState>>, Json(request): Json<V
     });
     let output = if is_continuation {
         json!([{"type":"message","content":[{"type":"output_text","text":FINAL_TEXT}]}])
-    } else if state.rotation_tool_calls > 0
+    } else if speaking(&request)
+        && state.rotation_tool_calls > 0
         && state
             .rotation_issued
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
@@ -216,12 +226,12 @@ async fn complete(State(state): State<Arc<ProviderState>>, Json(request): Json<V
                 .map(|index| json!({
                     "type":"function_call",
                     "call_id":format!("ring-rotation-{index}"),
-                    "name":"fixture_unknown_tool",
+                    "name":"a2a_send",
                     "arguments":"{}",
                 }))
                 .collect::<Vec<_>>()
         )
-    } else if shell_is_available {
+    } else if speaking(&request) && shell_is_available && state.rotation_tool_calls == 0 {
         json!([{
             "type":"function_call",
             "call_id":"shell-turn",
@@ -520,6 +530,7 @@ async fn kuru_run_uses_the_owned_shell_and_preserves_the_responses_continuation(
         let requests = server.state.requests.lock().await.clone();
         let shell_requests = requests
             .iter()
+            .filter(|request| speaking(request))
             .filter(|request| {
                 request["tools"]
                     .as_array()
@@ -740,14 +751,16 @@ async fn debug_cli_rotates_the_fixed_private_diagnostic_ring() -> Result<()> {
             );
         }
         let logs = diagnostics(&run)?;
-        // Admission settles each unoffered fixture call before dispatch; those
-        // settlements are the newest tool records left in the rotated ring.
+
+        // The fixture has no external agents. The runtime must settle
+        // a2a_send at admission. An invented workspace tool would instead
+        // exercise the ToolHost's own unknown-tool error.
         ensure!(
             logs.contains("\"operation\":\"admission\"") && logs.contains("\"status\":\"error\""),
             "rotated diagnostics lost the settled tool-admission error records"
         );
         ensure!(
-            !logs.contains("fixture_unknown_tool"),
+            !logs.contains("a2a_send"),
             "settled tool admission recorded the model-chosen tool name"
         );
         ensure!(
