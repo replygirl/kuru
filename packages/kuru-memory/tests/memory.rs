@@ -128,9 +128,12 @@ async fn clear_state_upserts_and_validation_preserve_unrelated_data() {
 #[tokio::test]
 async fn selected_note_deletion_keeps_other_rows_and_prior_revision() {
     let store = MemoryStore::temporary().await.unwrap();
-    let notes = "project/example/ifs/identity/part/one/notes";
-    let other_notes = "project/example/ifs/identity/part/two/notes";
-    let transcript = "project/example/ifs/identity/part/one";
+    let profile = kuru_core::ModeProfile::builtin(kuru_core::Mode::Ifs);
+    let first = profile.locations("project/example", "one").unwrap();
+    let second = profile.locations("project/example", "two").unwrap();
+    let notes = first.notes.as_str();
+    let other_notes = second.notes.as_str();
+    let transcript = first.history.as_str();
     store.append(notes, "note", "remember this").await.unwrap();
     store.append(notes, "dream", "dream insight").await.unwrap();
     store
