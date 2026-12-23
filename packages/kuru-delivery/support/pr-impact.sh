@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # With a package, return its affected tests. Without one, trace library
 # changes through workspace callers and return pairs of package and test.
+# With --cargo, return full-suite owners of dependency additions. Empty
+# output tells the caller to use all owners of a shared Cargo change.
 set -euo pipefail
 export LC_ALL=C
 base=${1:?expected base}
@@ -20,7 +22,7 @@ diff_files() {
     git diff --no-ext-diff --no-textconv --no-color --no-renames -W -U4 \
         "$base" "$head" -- "$1" > "$2"
 }
-if [[ -n $project ]]; then
+if [[ -n $project && $project != --cargo ]]; then
     diff_files "$project/*.rs" "$scratch/diff"
     if [[ ! -s $scratch/diff ]]; then exit 0; fi
     source_files "$project" "$scratch/source"
@@ -31,9 +33,20 @@ fi
 # Only a library source edit can reach a consumer. Group inputs by
 # validated manifest paths from the proposed tree, keeping arbitrary
 # tracked file names out of the parser and workflow outputs.
-status=0
-git diff --quiet --no-ext-diff "$base" "$head" -- 'packages/*/src/*.rs' || status=$?
-if ((status != 1)); then exit "$status"; fi
+if [[ $project == --cargo ]]; then
+    # A missing file or an unrecognized change keeps the broad fallback.
+    git ls-tree --name-only "$head" -- Cargo.lock Cargo.toml > "$scratch/roots"
+    if [[ $(wc -l < "$scratch/roots") -ne 2 ]]; then exit; fi
+    git diff --no-ext-diff --no-textconv --no-color --no-renames --no-prefix -U0 \
+        "$base" "$head" -- Cargo.lock Cargo.toml > "$scratch/diff"
+    git diff --name-only --no-ext-diff --no-renames "$base" "$head" -- '*/Cargo.toml' > "$scratch/changed"
+    git show "$head:Cargo.lock" > "$scratch/Cargo.lock"
+    git show "$head:Cargo.toml" > "$scratch/Cargo.toml"
+else
+    status=0
+    git diff --quiet --no-ext-diff "$base" "$head" -- 'packages/*/src/*.rs' || status=$?
+    if ((status != 1)); then exit "$status"; fi
+fi
 git ls-tree --name-only -r "$head" -- apps packages > "$scratch/tree"
 inputs=()
 while IFS= read -r manifest; do
@@ -42,6 +55,7 @@ while IFS= read -r manifest; do
     dir=$scratch/$owner
     mkdir -p "$dir"
     git show "$head:$manifest" > "$dir/manifest"
+    if [[ $project == --cargo ]]; then inputs+=("$dir/manifest"); continue; fi
     source_files "$owner" "$dir/source"
     inputs+=("$dir/manifest" "$dir/source")
     if [[ $owner == packages/* ]]; then
@@ -49,6 +63,9 @@ while IFS= read -r manifest; do
         inputs+=("$dir/diff")
     fi
 done < "$scratch/tree"
-if ((${#inputs[@]})); then
+if [[ $project == --cargo ]]; then
+    awk -f "$(dirname "$0")/pr-cargo.awk" "$scratch/diff" "$scratch/changed" \
+        "${inputs[@]}" "$scratch/Cargo.toml" "$scratch/Cargo.lock"
+elif ((${#inputs[@]})); then
     awk -v workspace=1 -f "$parser" "${inputs[@]}"
 fi

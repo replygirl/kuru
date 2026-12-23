@@ -94,8 +94,21 @@ use the full package. The filter list is split into batches of at most
 6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
 on Windows. A single name over that limit, no matches, or no passing test
 across the batches on that host triggers a full package run. A failed task
-stops the job immediately. Shared Cargo inputs and the Rust toolchain select
-all packages. Ubuntu secret-store tests run in an isolated D-Bus session.
+stops the job immediately.
+
+The selector follows changes to member manifests and additions to Cargo's
+version 4 lockfile back to the packages that use them. It runs complete
+suites for those packages and their consumers. This includes changes to
+default features that leave the lockfile untouched. Multiple
+versions of a dependency count together. Rust edits elsewhere in the same PR
+keep their ordinary filters. Inspect these owners with
+`bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD --cargo`.
+An empty result for a shared Cargo change means run all packages. This
+covers removals, version changes, workspace settings outside simple additions
+to `[workspace.dependencies]` and unrecognized inputs. Changes to `.cargo`
+or the Rust toolchain also select all packages.
+
+Ubuntu secret-store tests run in an isolated D-Bus session.
 The separate PR title check and path-filtered engine reproducibility job
 still run.
 

@@ -18,7 +18,7 @@ full_if_changed() {
     if (( status == 1 )); then exec mise run "$task"; fi
 }
 if [[ $project == packages/kuru-delivery ]]; then exec mise run "$task"; fi
-full_if_changed "$base" "$head" -- Cargo.toml Cargo.lock .cargo rust-toolchain.toml \
+full_if_changed "$base" "$head" -- .cargo rust-toolchain.toml \
     "$project" ":(exclude)$project/*.rs"
 full_if_changed "$base" "$head" -- "$project/build.rs" "$project/tests/fixtures"
 full_if_changed --diff-filter=D "$base" "$head" -- "$project"
@@ -26,6 +26,13 @@ full_if_changed --diff-filter=D "$base" "$head" -- "$project"
 # Keep the owner's own matches even when another package defines a
 # same-named function. A consumer hit cannot cancel an owner's full fallback.
 impact=$(dirname "$0")/pr-impact.sh
+status=0
+git diff --quiet --no-ext-diff "$base" "$head" -- Cargo.toml Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml' || status=$?
+if ((status > 1)); then exit "$status"; fi
+if ((status == 1)); then
+    owners=$(bash "$impact" "$base" "$head" --cargo)
+    if [[ -z $owners ]] || grep -Fxq "$project" <<< "$owners"; then exec mise run "$task"; fi
+fi
 local_names=$(bash "$impact" "$base" "$head" "$project")
 if [[ -z $local_names ]]; then full_if_changed "$base" "$head" -- "$project"; fi
 consumers=$(bash "$impact" "$base" "$head" | awk -v p="$project" '$1 == p { print $2 }')
