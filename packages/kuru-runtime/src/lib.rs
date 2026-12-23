@@ -21,9 +21,11 @@ pub use dream::review::{
 };
 pub use dream::{DreamProposal, DreamReport, undo_dream};
 pub use engine::{
-    CancellationToken, ControlledTurnOutput, EditNoteResult, ForgetNoteResult,
+    ActivityPage, CancellationToken, ControlledTurnOutput, EditNoteResult, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
-    INTERRUPTION_TEXT, InputOutcome, InputTicket, NoteEditHistory, NotesView, ResponseOutcome,
+    INTERRUPTION_TEXT, InputOutcome, InputTicket, NoteEditHistory, NotesView, OlderActivity,
+    PartReview, PoolReview, RelationshipActivity, RelationshipContent, RelationshipPage,
+    RelationshipProposer, RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome,
     Session, SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
     UserShellEvidence, WorkspaceStatus, edit_note, forget_note, project_scope, read_note_edits,
     read_notes, turn_was_cancelled,

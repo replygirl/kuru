@@ -177,6 +177,33 @@ sequence. Start a fresh page to see current memory. A restored project keeps
 the IDs in its backup and requires a fresh cursor. The same rules apply on
 the service owner, attached clients and read-only inspection handles.
 
+### Inspecting parts and relationships
+
+`Harness::pool_review` reads the selected mode's membership, session focus
+and last modeled report for each identity. Worker availability reflects
+this runtime. Archived parts and relationships with inactive members remain
+inspectable. Missing reports stay empty.
+
+`relationship_activity` starts a bounded read of one relationship's
+formation and subsequent activations. Continue with `OlderActivity::read`
+on the returned page. The continuation owns its immutable read attachment.
+The last page reports whether formation was never recorded. Every new event
+commits with membership, explicit focus or the settled turn that applied a
+mode rule. It carries a session, any admitted turn and the proposer. A user
+selection outside a turn has no turn ID. Session restore and a focus
+countdown do not imply new activations. Storage uses reverse clock order
+with a unique tie breaker. No historical date is inferred.
+
+`relationship_page` uses the message rules above to page one relationship's
+history or notes across sessions. It identifies private inputs, replies,
+tool records and withheld content without their bodies. A completed
+relationship answer records a digest in the same transaction. Plain
+assistant text can be shown when it matches a public answer in that
+project, mode, relationship and session. Equal wording in a draft cannot
+prove which occurrence was spoken. Older text without proof stays private.
+Ordinary note and dream summary text is shown separately. The runtime
+filters visible text for secrets. Inspection never sends a model request.
+
 ### Pending dream candidates
 
 Every new dream records its session, the candidate's creation identity and
