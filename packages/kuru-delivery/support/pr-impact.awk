@@ -1,7 +1,7 @@
 # Walk from edited Rust declarations to tests, qualifying symbols by
 # package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
-    name = ""; annotated = 0; changed_attr = 0
+    name = ""; annotated = 0; changed_attr = 0; data = 0
 }
 function mark(symbol) {
     if (!(symbol in affected)) {
@@ -9,7 +9,7 @@ function mark(symbol) {
         queue[++tail] = symbol
     }
 }
-function scan(line, edited,    id, token, rest) {
+function scan(line, edited,    id, token, rest, receiver) {
     if (line ~ /^ *#\[(tokio::)?test(\(|\])/) {
         reset_scope()
         annotated = 1
@@ -22,8 +22,12 @@ function scan(line, edited,    id, token, rest) {
         sub(/^.*fn +/, "", id)
         sub(/[^A-Za-z0-9_].*/, "", id)
         name = owner SUBSEP id
+        data = 0
         if (!diff) {
             declarations[name]++
+            # A rustfmt top-level function cannot have a receiver. Nested
+            # functions stay conservative since the signature can wrap.
+            if (indent == 0) standalone[name] = 1
             if (line ~ /^ *pub +/) exported[name] = 1
         }
         if (annotated) {
@@ -36,23 +40,37 @@ function scan(line, edited,    id, token, rest) {
         sub(/^ *(pub(\([^)]*\))? +)?[a-z]+ +/, "", id)
         sub(/[^A-Za-z0-9_].*/, "", id)
         if (line ~ /^ *pub +/) exported[owner, id] = 1
-        if (edited) mark(owner SUBSEP id)
+        # With -W the header can be unchanged context above a changed
+        # field, variant or initializer. Keep that scope through its end.
+        if (diff) {
+            name = owner SUBSEP id
+            indent = match(line, /[^ ]/) - 1
+            data = 1
+        }
     }
     if (name && edited) mark(name)
     if (name && !diff) {
+        # Tests can read their own Rust tree as data. They need both
+        # inputs, since package-relative fixture reads are also common.
+        if (!workspace && name in tests) {
+            if (index(line, "env!(\"CARGO_MANIFEST_DIR\")")) has_root[name] = 1
+            if (line ~ /"(src|tests)(\/[^"]*[.]rs)?"/) reads_tree[name] = 1
+        }
         # Match calls, type names and constants. Local variable names alone
         # (e.g. a binding named "open") are not evidence of a call.
         rest = line
         while (match(rest, /[A-Za-z_][A-Za-z0-9_]* *(\(|::<)|[A-Z][A-Za-z0-9_]*/)) {
+            receiver = RSTART > 1 && substr(rest, RSTART - 1, 1) == "."
             token = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
             token = owner SUBSEP token
-            if (token != name && !seen[token, name]++)
-                callers[token] = callers[token] " " name
+            if (token != name && !seen[token, name, receiver]++)
+                callers[token] = callers[token] " " (receiver ? "." : "") name
         }
     }
     if (name && ((line ~ /^ *}/ && match(line, /}/) - 1 == indent) ||
+                 (data && line ~ /(;|[{].*[}]) *(\/\/.*)?$/) ||
                  (line ~ /fn .*{.*} *$/))) reset_scope()
 }
 FNR == 1 {
@@ -99,18 +117,31 @@ END {
         split(symbol, pair, SUBSEP)
         if (symbol in tests) {
             if (workspace) print pair[1], pair[2]
-            else print pair[2]
+            else {
+                print pair[2]
+                filtered = 1
+            }
             continue
         }
         if (declarations[symbol] > 1) continue
         count = split(callers[symbol], refs, " ")
-        for (j = 1; j <= count; ++j) mark(refs[j])
+        for (j = 1; j <= count; ++j) {
+            if (sub(/^[.]/, "", refs[j]) && standalone[symbol]) continue
+            mark(refs[j])
+        }
         if (workspace && exported[symbol]) {
             count = split(users[pair[1]], crates, " ")
             for (j = 1; j <= count; ++j) {
                 imported = crates[j] SUBSEP pair[2]
                 if (imported in callers) mark(imported)
             }
+        }
+    }
+    # Never replace a full-owner fallback with only source inspections.
+    if (filtered) for (symbol in reads_tree) {
+        if (has_root[symbol] && !(symbol in affected)) {
+            split(symbol, pair, SUBSEP)
+            print pair[2]
         }
     }
 }

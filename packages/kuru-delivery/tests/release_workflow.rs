@@ -2596,6 +2596,12 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains("test \"$(git rev-parse --verify HEAD^2)\" = \"$HEAD_SHA\""));
     assert!(pr.contains("pr-checks.sh HEAD^1 HEAD"));
     assert!(pr.contains("os: ${{ fromJSON(needs.plan.outputs.hosts) }}"));
+    assert!(pr.contains("batch: ${{ fromJSON(needs.plan.outputs.batches) }}"));
+    assert!(pr.contains("TESTS: ${{ matrix.batch.tests }}"));
+    assert!(pr.contains(
+        "Run selected static checks\n        if: runner.os == 'Linux' && matrix.batch.id == 1"
+    ));
+    assert!(!pr.contains("needs.plan.outputs.tests"));
     assert!(pr.contains("runs-on: ${{ matrix.os }}"));
     assert!(pr.contains("pr-tests.sh HEAD^1 HEAD \"$task\""));
     let required = workflow_job(&pr, "ci-gate", "\u{0}");
