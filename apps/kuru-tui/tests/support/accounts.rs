@@ -620,6 +620,9 @@ async fn busy_status_and_same_account_relogin_keep_one_terminal_and_changed_queu
             )?;
             issuer.provider.hold_turn.store(true, SeqCst);
             terminal.send(b"first turn\r")?;
+            // Drain the submitted turn before waiting on the held HTTP
+            // request. The PTY output queue can fill while painting input.
+            frame(&mut terminal, &["esc cancel", "first turn"], "")?;
             tokio::time::timeout(READY, issuer.provider.entered.notified())
                 .await
                 .context("turn did not reach loopback provider")?;

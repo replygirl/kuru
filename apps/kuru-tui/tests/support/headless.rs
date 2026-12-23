@@ -606,6 +606,43 @@ async fn headless_denial_is_nonfatal_and_failed_dispatch_refuses_replay() -> Res
     .await
 }
 
+fn check_write_report(output: &Output, status: &str) -> Result<()> {
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .context("expected a single JSON settlement report")?;
+    let actor = report["tools"][0]["actor"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .context("missing settled actor")?;
+    ensure!(
+        report
+            == json!({
+                "status": status,
+                "settlement": "unresolved",
+                "tools": [{
+                    "actor": actor,
+                    "call_id": "headless-effect",
+                    "name": "file_write",
+                    "outcome": "ok",
+                }]
+            }),
+        "expected only the public receipt of the completed write on {status}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_json_failure_reports_only_the_settled_write() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = Fixture::new(Reply::Fail).await?;
+        let args = ["--no-dream", "--allow-write", "run", "--json"];
+        let output = fixture.invoke(&args, b"fail after write", 1).await?;
+        check_write_report(&output, "failed")?;
+        fixture.mark_effect()?;
+        Ok(())
+    })
+    .await
+}
+
 #[cfg(windows)]
 #[path = "turn_budget.rs"]
 mod turn_budget;
@@ -768,7 +805,11 @@ async fn headless_windows_interruption_and_broken_stdout_settle_before_exit() ->
             let input = b"dispatch once";
             let output = fixture.piped_output(&args, input, delivery).await?;
             check_output(&args, input, exit, &output)?;
-            ensure!(output.stdout.is_empty());
+            match delivery {
+                Delivery::Interrupt => check_write_report(&output, "cancelled")?,
+                Delivery::Closed => ensure!(output.stdout.is_empty()),
+                Delivery::Normal => unreachable!(),
+            }
             let contacts = fixture.mark_effect()?;
             let retry = [
                 "--continue",

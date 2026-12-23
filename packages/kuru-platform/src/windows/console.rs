@@ -634,6 +634,25 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
     Ok(())
 }
 
+/// The isolated test editor must receive interrupts even when the runner
+/// that created the pseudoconsole ignores Ctrl+C. Check the mode handed to
+/// us by Kuru before changing any process-local signal policy.
+#[cfg(feature = "test-support")]
+pub fn prepare_test_editor_interrupt() -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{ENABLE_PROCESSED_INPUT, SetConsoleCtrlHandler};
+    if mode(&stream(StandardStream::Input)?)? & ENABLE_PROCESSED_INPUT == 0 {
+        return Err(io::Error::other(
+            "editor did not receive processed console input",
+        ));
+    }
+    // SAFETY: a null handler and FALSE restore this disposable child's
+    // normal Ctrl+C processing. No callback or externally owned data.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Apply an unusual valid baseline in an isolated console fixture, so tests
 /// distinguish exact restoration from crossterm's hard-coded default bits.
 #[cfg(feature = "test-support")]
@@ -648,11 +667,15 @@ pub fn configure_test_baseline() -> io::Result<ConsoleModes> {
 fn configure_baseline(input: &OwnedHandle, output: &OwnedHandle) -> io::Result<ConsoleModes> {
     use windows_sys::Win32::System::Console::{
         ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_INSERT_MODE, ENABLE_LINE_INPUT,
-        ENABLE_PROCESSED_OUTPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+        ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_QUICK_EDIT_MODE,
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING,
     };
-    let input_mode =
-        (mode(input)? | ENABLE_EXTENDED_FLAGS | ENABLE_LINE_INPUT | ENABLE_INSERT_MODE)
-            & !(ENABLE_ECHO_INPUT | ENABLE_QUICK_EDIT_MODE);
+    let input_mode = (mode(input)?
+        | ENABLE_EXTENDED_FLAGS
+        | ENABLE_LINE_INPUT
+        | ENABLE_INSERT_MODE
+        | ENABLE_PROCESSED_INPUT)
+        & !(ENABLE_ECHO_INPUT | ENABLE_QUICK_EDIT_MODE);
     let output_mode =
         (mode(output)? | ENABLE_PROCESSED_OUTPUT) & !ENABLE_VIRTUAL_TERMINAL_PROCESSING;
     set(input, input_mode)?;
