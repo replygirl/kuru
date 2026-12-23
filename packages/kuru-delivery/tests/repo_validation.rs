@@ -2232,6 +2232,57 @@ fn touched() { check(3); }
         )]
     );
 
+    // A fake process can observe the request without calling the function
+    // that sends it. Only the exact method in the wire assertion is a link.
+    let wire = r#"fn send_frame() {
+    send("items/read", json!({"limit":1}));
+    send("initialize", json!({}));
+}
+#[test]
+fn local_peer() { check(json!({"method":"items/read"})); }
+#[test]
+fn plain_string() { print("items/read"); }
+#[test]
+fn edited() { check(3); }
+"#;
+    let peer = r#"#[test]
+fn old_request() { check(json!({"method": "items/read"})); }
+#[test]
+fn new_request() { check(json!({"method":"items/get"})); }
+#[test]
+fn handshake() { check(json!({"method":"initialize"})); }
+#[test]
+fn same_prefix() { check(json!({"method":"items/reader"})); }
+#[test]
+fn same_value() { check(json!({"name": "items/get"})); }
+"#;
+    repo.write(source, wire);
+    repo.write(consumer, peer);
+    let before = tree().await;
+    let renamed = wire.replace("items/read\", json!", "items/get\", json!");
+    repo.write(source, &renamed);
+    let after = tree().await;
+    assert_eq!(select(&before, &after, "ok", 0).await, [full]);
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- new_request old_request")]
+    );
+    let payload = renamed
+        .replace("json!({})", "json!({\"fields\":[]})")
+        .replace("check(3)", "check(4)");
+    repo.write(source, &payload);
+    let changed = tree().await;
+    assert_eq!(
+        select(&before, &changed, "ok", 0).await,
+        [format!("{full} -- -- edited local_peer")]
+    );
+    assert_eq!(
+        select_for(&before, &changed, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- handshake new_request old_request"
+        )]
+    );
+
     // Some tests inspect the source tree as data. A fixture path alone
     // does not make a test an inspection of the Rust sources.
     let inspect = r#"#[test]
