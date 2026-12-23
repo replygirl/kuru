@@ -444,6 +444,7 @@ impl Terminal {
             (KeyCode::Up, KeyModifiers::NONE) => (38, 0, 0),
             (KeyCode::Down, KeyModifiers::NONE) => (40, 0, 0),
             (KeyCode::Left, KeyModifiers::NONE) => (37, 0, 0),
+            (KeyCode::Right, KeyModifiers::NONE) => (39, 0, 0),
             (KeyCode::Left, KeyModifiers::CONTROL) => (37, 0, 8),
             (KeyCode::Right, mods) if mods == KeyModifiers::CONTROL | KeyModifiers::SHIFT => {
                 (39, 0, 24)
