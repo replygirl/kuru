@@ -291,6 +291,15 @@ shell, MCP, skill activation, cognition and unknown tools remain serial. A
 permission, target, workspace or instruction change detected before a read
 returns a refusal/replan result rather than exposing data under stale authority.
 
+Each proposed call has one bounded receipt in the calling part's private
+session history. A failed or denied call retains its error, and a completed
+write retains its checkpoint ID even when the turn is interrupted. A stopped
+read returns a cancellation in its original place in a continuing batch.
+Turn interruption stops further admission and drains active work. Settled
+events distinguish `cancelled`, `not_started` and `unknown`. For example, an
+interrupted shell or MCP request may have changed external state before
+cleanup. Kuru never automatically repeats an uncertain effect.
+
 If a built-in shell cannot complete its normal capture or cleanup path, Kuru
 returns one fixed operational category and a 4 KiB credential-projected stderr
 excerpt. A pipe that has not reached EOF is reported as `stderr: <pending EOF>`;
