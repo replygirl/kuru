@@ -3732,6 +3732,10 @@ where
                 } else if command_id == Some(CommandId::Help) && no_args {
                     view.transcript.push(("help".into(), view.command_registry.help_text()));
                     view.show_scene = false;
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Metrics) {
+                    view.transcript.push(("metrics".into(), crate::metrics::terminal(&metrics, request.args)));
+                    view.show_scene = false;
+                    view.scroll = 0;
                 } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
                     view.clear_visible_conversation();
                 } else if let Some(request) = registered.filter(|request| request.id == CommandId::Metrics) {
@@ -5054,11 +5058,20 @@ mod tests {
         let mut view = fixture();
         view.begin_operation();
         let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
-        for command in ["/help", "/status", "/parts", "/cost", "/config", "/quit"] {
+        for command in [
+            "/help",
+            "/status",
+            "/parts",
+            "/cost",
+            "/metrics",
+            "/metrics json",
+            "/config",
+            "/quit",
+        ] {
             view.insert(command);
             assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some(command));
         }
-        for command in ["/new", "/sessions", "/model", "/unknown"] {
+        for command in ["/new", "/sessions", "/model", "/unknown", "/metrics other"] {
             view.insert(command);
             view.notice = None;
             assert_eq!(view.key(key(KeyCode::Enter)), None);
