@@ -1,12 +1,13 @@
 //! Bounded current-Harness tool presentation, separate from durable events.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
 use kuru_connectors::{
-    ShellProgress, ToolInvocationContext, project_json, project_text, truncate_tool_output,
+    ParallelReadCancellation, ShellProgress, ToolInvocationContext, project_json, project_text,
+    truncate_tool_output,
 };
 use kuru_core::ToolCall;
 use serde::Serialize;
@@ -76,6 +77,45 @@ pub enum ToolCardUpdate {
 pub(crate) struct ToolCardBinding {
     pub id: String,
     pub progress: Option<ShellProgress>,
+}
+
+/// Foreground control is separate from the read-only presentation feed. A
+/// provider may reuse its call ID, so only the exact active card ID is valid.
+#[derive(Clone, Default)]
+pub struct ToolReadControl(Arc<Mutex<BTreeMap<String, ParallelReadCancellation>>>);
+
+impl ToolReadControl {
+    /// Request cancellation of one live read. A concurrent completion still
+    /// wins if the worker has already produced its result.
+    pub fn cancel(&self, card_id: &str) -> bool {
+        let Some(signal) = self.remove(card_id) else {
+            return false;
+        };
+        signal.cancel();
+        true
+    }
+
+    fn remove(&self, id: &str) -> Option<ParallelReadCancellation> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id)
+    }
+
+    pub(crate) fn register(&self, id: &str, signal: ParallelReadCancellation) -> ActiveRead {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.into(), signal);
+        ActiveRead(self.clone(), id.into())
+    }
+}
+
+/// Dropping the caller or finishing the worker both disarm the exact control,
+/// including while post-tool hooks are still running.
+pub(crate) struct ActiveRead(ToolReadControl, String);
+
+impl Drop for ActiveRead {
+    fn drop(&mut self) {
+        self.0.remove(&self.1);
+    }
 }
 
 struct CardWindow {
@@ -493,7 +533,10 @@ mod tests {
             )
             .unwrap();
         assert_ne!(first.id, second.id);
+        let control = ToolReadControl::default();
+        let running = control.register(&first.id, ParallelReadCancellation::default());
         cards.settle(Some(&second), ToolOutcome::Denied, None);
+        drop(running);
         cards.settle(Some(&first), ToolOutcome::Ok, Some("checked output".into()));
         let (snapshot, omitted) = cards.feed().snapshot();
         assert_eq!(omitted, 0);
@@ -524,6 +567,15 @@ mod tests {
             )
             .unwrap();
         assert_ne!(first.id, other_turn.id);
+        let signal = ParallelReadCancellation::default();
+        let _running = control.register(&other_turn.id, signal.clone());
+        assert!(!control.cancel(&first.id));
+        assert!(
+            !signal.is_cancelled(),
+            "stale selection stopped a later call"
+        );
+        assert!(control.cancel(&other_turn.id));
+        assert!(signal.is_cancelled());
     }
 
     #[test]

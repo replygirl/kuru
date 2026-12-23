@@ -304,8 +304,10 @@ research_peer = "https://example.com/a2a"
 MCP servers have exactly one transport: `command` or `url`. Stdio entries may have `args` and `env`; HTTP entries may not. HTTP `header_env` maps validated header names to environment-variable names, never literal values, and excludes protocol-owned headers. Resolved values are limited to 16 KiB each and 64 KiB across one server. Servers default enabled. A disabled alias performs no header resolution, spawn, connection, cache read, or route construction. `allow_tools` and `deny_tools` use bounded `*`/`?` patterns against original server names; deny wins and a nonempty allow list is selective. At most 64 MCP servers and 64 external agent endpoints are accepted. Endpoint URLs reject embedded credentials and fragments.
 
 An enabled OAuth table requires an HTTPS HTTP transport. Choose one configured
-`client_id`, one HTTPS `client_metadata_url`, or an authorization server that
-advertises dynamic registration. `scopes` is a restrictive ceiling; resource
+`client_id`, one HTTPS `client_metadata_url` with a non-root document path, or an authorization server that
+advertises dynamic registration. See [metadata clients](./mcp#client-metadata) for document and issuer requirements.
+Kuru reserves `Last-Event-ID` for [resuming HTTP responses](./mcp#http-recovery).
+`scopes` is a restrictive ceiling. Resource
 challenges remain authoritative. OAuth cannot share an alias with
 `Authorization` or `Proxy-Authorization` in `header_env`. Other validated
 headers remain resource-only. Credentials are stored in Kuru's native secret
@@ -342,6 +344,8 @@ startup_timeout_secs = 30
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
+
+The project memory service shuts down as soon as all clients have disconnected and accepted work has finished. Existing configurations may keep `memory.service_idle_timeout_secs` (integer 0–300, default 30). Kuru validates the key for compatibility and ignores its value.
 
 Kuru includes its pinned full-Dolt engine and licenses. First memory use extracts them locally into `tools/dolt` inside the data directory, or the configured `cache_dir`; an empty cache works offline. Existing caches are verified, and corrupt entries fail without automatic repair. The engine cache also holds the store template new projects are created from; data directories that share a `cache_dir` share it, and with `dolt_binary` set new projects are built without it (see [memory](../concepts/memory)).
 

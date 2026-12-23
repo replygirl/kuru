@@ -33,6 +33,15 @@ pub struct AuthStatus {
     pub api_key_available: bool,
 }
 
+/// What the issuer confirmed, independently of the local sign-out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatGptRevocation {
+    NoGrant,
+    Acknowledged,
+    Refused,
+    Unknown,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthRoute {
     #[cfg(test)]
@@ -200,15 +209,71 @@ impl AuthManager {
 
     /// Remove the Kuru grant, keeping a non-secret revision tombstone and lease.
     pub async fn logout(&self) -> Result<()> {
+        self.logout_with_cancel(std::future::pending())
+            .await
+            .map(drop)
+    }
+
+    /// Interrupting the remote wait still signs out locally. The caller must
+    /// await this operation before shutting down its runtime.
+    pub async fn logout_with_cancel(
+        &self,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<ChatGptRevocation> {
+        // Dropping the caller also closes the channel. Keep ownership of the
+        // lease and local publication together in the settlement task.
+        let (interrupt, interrupted) = tokio::sync::oneshot::channel();
+        let manager = self.clone();
+        let mut worker = tokio::spawn(async move { manager.logout_owned(interrupted).await });
+        tokio::select! {
+            result = &mut worker => result,
+            () = cancel => {
+                let _ = interrupt.send(());
+                worker.await
+            }
+        }
+        .context("ChatGPT sign-out task stopped")?
+    }
+
+    async fn logout_owned(
+        &self,
+        interrupted: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<ChatGptRevocation> {
+        let tombstone = store::Record::new(None)?;
         let lease = self
             .inner
             .store
             .lease(true, self.inner.http_timeout)
-            .await?;
-        if let Some(lease) = lease {
-            lease.write(&store::Record::new(None)?)?;
+            .await?
+            .context("create private authentication lease")?;
+        let remote = match lease.read().map(|record| record.and_then(|r| r.session)) {
+            Ok(Some(session)) => {
+                let result = tokio::select! {
+                    _ = interrupted => ChatGptRevocation::Unknown,
+                    result = http::revoke(self, &session.refresh_token) => result,
+                };
+                // An interrupted rotation may already have replaced this token.
+                if session.refresh_pending {
+                    ChatGptRevocation::Unknown
+                } else {
+                    result
+                }
+            }
+            Ok(None) => ChatGptRevocation::NoGrant,
+            // Keep logout usable for a malformed record, without sending it.
+            Err(_) => ChatGptRevocation::Unknown,
+        };
+        // Even an empty store needs a fresh revision to fence pending login.
+        if let Err(error) = lease.write(&tombstone)
+            && lease.read().ok().flatten().as_ref() != Some(&tombstone)
+        {
+            return Err(error).with_context(|| {
+                format!(
+                    "local ChatGPT sign-out could not be confirmed (remote revocation: {remote:?})"
+                )
+            });
         }
-        Ok(())
+        Ok(remote)
     }
 
     #[cfg(test)]

@@ -16,6 +16,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip     | Remove exactly the pasted text                                                   |
 | <kbd>F6</kbd>                                    | Select the next tool card observed in this session                               |
 | <kbd>F7</kbd>                                    | Expand or collapse the selected tool card                                        |
+| <kbd>F8</kbd>                                    | Stop the selected running parallel read and let the rest of the turn continue    |
 | <kbd>F2</kbd>                                    | Choose a model                                                                   |
 | <kbd>F3</kbd>                                    | Choose reasoning effort                                                          |
 | <kbd>F4</kbd>                                    | Choose a framework                                                               |
@@ -62,38 +63,38 @@ stack and displays a sanitized session suffix. Other terminals keep their title.
 
 ## Slash commands
 
-| Command                                      | Action                                                                                   |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `/help`                                      | Show terminal help                                                                       |
-| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                        |
-| `/new`                                       | Start another session using current shared project memory                                |
-| `/sessions`                                  | Open the session picker for resume, rename, remove, restore and fork                     |
-| `/resume SESSION_ID`                         | Resume one exact active session                                                          |
-| `/export [PATH]`                             | Export this public session as Markdown                                                   |
-| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally  |
-| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally |
-| `/compact [ID]`                              | Compact retained context for one or all active identities                                |
-| `/parts`                                     | Inspect active parts and relationships                                                   |
-| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                      |
-| `/model MODEL_ID`                            | Select a model and its advertised default effort                                         |
-| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                        |
-| `/focus NAME_OR_ID`                          | Select a speaking identity                                                               |
-| `/focus auto`                                | Return to contextual speaker selection                                                   |
-| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                         |
-| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                      |
-| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                     |
-| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                   |
-| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                 |
-| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                         |
-| `/retry`                                     | Safely retry the last durably retained local submission                                  |
-| `/cost`                                      | Show this session's reported usage and estimated API cost                                |
-| `/permissions`                               | Inspect session and saved tool grants                                                    |
-| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                 |
-| `/memory-status`                             | Inspect the project's memory store and current revision                                  |
-| `/memory-history`                            | List committed memory revisions                                                          |
-| `/dream`                                     | Run bounded consolidation                                                                |
-| `/undo-dream`                                | Restore the previous accepted topology change                                            |
-| `/quit`                                      | End the session                                                                          |
+| Command                                      | Action                                                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `/help`                                      | Show terminal help                                                                                               |
+| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                                                |
+| `/new`                                       | Start another session using current shared project memory                                                        |
+| `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
+| `/resume SESSION_ID`                         | Resume one exact active session                                                                                  |
+| `/export [PATH]`                             | Export this public session as Markdown                                                                           |
+| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
+| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
+| `/compact [ID]`                              | Compact retained context for one or all active identities                                                        |
+| `/parts`                                     | Inspect active parts and relationships                                                                           |
+| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                              |
+| `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                 |
+| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                |
+| `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                       |
+| `/focus auto`                                | Return to contextual speaker selection                                                                           |
+| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                 |
+| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                              |
+| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                                             |
+| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                           |
+| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                         |
+| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                 |
+| `/retry`                                     | Safely retry the last durably retained local submission                                                          |
+| `/cost`                                      | Show this session's reported usage and estimated API cost                                                        |
+| `/permissions`                               | Inspect session and saved tool grants                                                                            |
+| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                         |
+| `/memory-status`                             | Inspect the project's memory store and current revision                                                          |
+| `/memory-history`                            | List committed memory revisions                                                                                  |
+| `/dream`                                     | Run bounded consolidation                                                                                        |
+| `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
+| `/quit`                                      | End the session                                                                                                  |
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 
@@ -121,7 +122,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
 | `kuru canary --model MODEL_ID`                                 | Optionally check the fixed ChatGPT route with one bounded no-tool request                                                   |
-| `kuru logout`                                                  | Clear Kuru's stored ChatGPT credentials                                                                                     |
+| `kuru logout`                                                  | [Sign out locally and report ChatGPT grant revocation separately](/guide/authentication#sign-out)                           |
 | `kuru models`                                                  | Discover provider models and advertised efforts                                                                             |
 | `kuru config`                                                  | Print captured base configuration with secret values redacted and saved preferences omitted                                 |
 | `kuru trust status`                                            | Inspect exact-workspace authority and complete-manifest approval without creating state                                     |
@@ -131,7 +132,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru sessions rename ID LABEL`                                | Change one session's label                                                                                                  |
 | `kuru sessions remove ID`                                      | Reversibly remove a session from ordinary listing and resume                                                                |
 | `kuru sessions restore ID`                                     | Restore one removed session with its identity and transcript                                                                |
-| `kuru sessions fork ID SETTLED_NODE_ID`                        | Fork the public prefix through one settled boundary, sharing current project memory                                         |
+| `kuru sessions fork ID SETTLED_NODE_ID [--label NAME]`         | Fork the public prefix and share current project memory. Without a name, the label identifies the source                    |
 | `kuru sessions export ID --format jsonl --output PATH`         | Export one public transcript as chronological JSONL; Markdown is also supported                                             |
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
@@ -203,7 +204,15 @@ printf 'literal source text' | kuru run 'Summarize this source' --json
 printf 'Explain this text' | kuru run --output-format stream-json
 ```
 
-`--json` keeps the final `TurnOutput` object. `--output-format stream-json` is
+On success, `--json` returns the final `TurnOutput` object. Its events include
+each tool's settled outcome. If a batch fails or is interrupted before an
+answer is committed, Kuru attempts to write a report with `status`,
+`settlement` and a `tools` array. Entries contain `actor`, `call_id`, `name`
+and `outcome` only. Outcomes are `ok`, `error`, `denied`, `cancelled`,
+`not_started` or `unknown`. Check the exit code before reading the answer.
+An unknown effect needs inspection before another attempt.
+
+`--output-format stream-json` is
 mutually exclusive with it and writes JSONL envelopes with `version: 1`,
 increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 
@@ -217,8 +226,8 @@ increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 
 Records are bounded to 256 KiB; stream answer text is bounded to 32 KiB and
 reports truncation. Private summaries, peer messages, tool bodies and raw errors
-are excluded. These stream caps do not truncate final `--json`, which keeps the
-existing complete TurnOutput object and existing turn/provider limits. A signal
+are excluded. These stream caps do not truncate successful `--json` output,
+which keeps the complete TurnOutput object and existing turn/provider limits. A signal
 during the configured exit dream cancels that same shutdown and awaits cleanup;
 it does not cancel an already completed turn. Debug information, hook reports, confirmed compaction notices and
 errors remain on stderr. Progress gaps do not report an exact number of lost

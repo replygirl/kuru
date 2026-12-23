@@ -1,4 +1,4 @@
-//! Completed standalone invocations share checked storage without sharing drivers.
+//! Overlapping commands share storage. The final detach retires it before restart.
 
 use anyhow::{Context as _, Result, ensure};
 use kuru_delivery::command::{Command, bounded_output};
@@ -98,9 +98,37 @@ fn engine_identity(data: &Path, scope: &str) -> Result<(String, u16)> {
     Ok((instance, port))
 }
 
+async fn expect_retired(options: &kuru_memory::OpenOptions) -> Result<()> {
+    // The owner lock orders discovery retirement and the Dolt reap. The
+    // fixture deadline is only a backstop for a stuck shutdown.
+    tokio::time::timeout(
+        kuru_memory::test_support::fixture_deadline(0, 0),
+        kuru_memory::test_support::await_owner_release(options),
+    )
+    .await
+    .context("last detach did not release the service owner")??;
+    ensure!(
+        EndpointRecord::read(&options.data_dir, &options.project_scope)?.is_none(),
+        "released owner retained discovery"
+    );
+    let digest = options
+        .project_scope
+        .strip_prefix("project/")
+        .context("project scope")?;
+    let engine = options
+        .data_dir
+        .join("memory")
+        .join(digest)
+        .join("endpoint.json");
+    ensure!(
+        !engine.try_exists()?,
+        "owner released before engine endpoint retirement"
+    );
+    Ok(())
+}
+
 #[tokio::test]
-async fn completed_standalone_calls_reuse_service_and_engine_then_retire_and_restart() -> Result<()>
-{
+async fn last_detach_retires_service_and_engine_and_preserves_sessions() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let cache = kuru_memory::test_support::warmed_cache_dir().await?;
         let root = kuru_memory::test_support::tempdir()?;
@@ -109,12 +137,15 @@ async fn completed_standalone_calls_reuse_service_and_engine_then_retire_and_res
         memory::configuration_with(root.path(), &cache)?;
         let config_path = root.path().join("config/kuru/config.toml");
         let mut config: toml::Table = toml::from_str(&std::fs::read_to_string(&config_path)?)?;
-        // Exercise the actual product default, not a test-build or ambient policy.
+        // The longest legacy idle setting must load and leave no timer behind.
         config
             .get_mut("memory")
             .and_then(toml::Value::as_table_mut)
             .context("fixture memory table")?
-            .remove("service_idle_timeout_secs");
+            .insert(
+                "service_idle_timeout_secs".into(),
+                toml::Value::Integer(300),
+            );
         std::fs::write(&config_path, toml::to_string(&config)?)?;
         let project = root.path().join("project");
         std::fs::create_dir(&project)?;
@@ -131,19 +162,10 @@ async fn completed_standalone_calls_reuse_service_and_engine_then_retire_and_res
         let mut options = kuru_memory::OpenOptions::new(data.clone(), scope.clone());
         options.config.cache_dir = Some(cache);
         options.config.offline = true;
-        let idle = Duration::from_secs(options.config.service_idle_timeout_secs);
-        ensure!(
-            idle == Duration::from_secs(30),
-            "standalone fixture did not select default retention"
-        );
+        options.config.service_idle_timeout_secs = 300;
         let cleanup = memory::ServiceCleanup::new(root, &data);
         let outcome: Result<()> = async {
-            let mut expected = None;
-            let mut sessions = Vec::new();
-            let mut last_detach = tokio::time::Instant::now();
-            for prompt in ["retained first", "retained second", "retained third"] {
-                // This subprocess has completed and been reaped before inspection
-                // and before the next separate invocation starts.
+            let run = async |prompt: &str| -> Result<String> {
                 let answer = invoke(&project, &data, &cleanup, &["run", prompt, "--json"]).await?;
                 ensure!(
                     answer["text"]
@@ -151,95 +173,40 @@ async fn completed_standalone_calls_reuse_service_and_engine_then_retire_and_res
                         .is_some_and(|text| text.contains("demo")),
                     "standalone response did not settle"
                 );
-                let session = answer["session"]
+                Ok(answer["session"]
                     .as_str()
                     .context("settled session")?
-                    .to_owned();
-                ensure!(
-                    !sessions.contains(&session),
-                    "separate invocation reused a driver session"
-                );
-                sessions.push(session);
-                let record = EndpointRecord::read(&data, &scope)?
-                    .context("completed command did not retain service discovery")?;
-                let mut attachment =
-                    attach_or_start(&options, &project, Path::new(env!("CARGO_BIN_EXE_kuru")))
-                        .await?;
-                ensure!(
-                    attachment.generation() == record.authority.service_generation,
-                    "inspection started a successor instead of attaching to retained service"
-                );
-                ensure!(
-                    matches!(
-                        attachment.call(ServiceCall::Revision).await?,
-                        ServiceValue::Revision(_)
-                    ),
-                    "retained service did not authenticate and answer"
-                );
-                let engine = engine_identity(&data, &scope)?;
-                ensure!(
-                    engine.0 == record.authority.store_instance,
-                    "retained engine differs from authenticated store"
-                );
-                let identity = (attachment.generation().to_owned(), engine);
-                if let Some(expected) = &expected {
-                    ensure!(
-                        &identity == expected,
-                        "completed standalone calls restarted service or engine"
-                    );
-                } else {
-                    expected = Some(identity);
-                }
-                last_detach = tokio::time::Instant::now();
-                attachment.close();
-                // No inspection or driver attachment remains across the gap.
-            }
-            tokio::time::timeout(
-                idle + Duration::from_secs(60),
-                kuru_memory::test_support::await_owner_release(&options),
-            )
-            .await
-            .context("retained service did not release its owner after idle expiry")??;
+                    .to_owned())
+            };
+            let mut observer =
+                attach_or_start(&options, &project, Path::new(env!("CARGO_BIN_EXE_kuru"))).await?;
+            let engine = engine_identity(&data, &scope)?;
+            let first = run("with another client").await?;
+            let record = EndpointRecord::read(&data, &scope)?.context("live owner disappeared")?;
             ensure!(
-                last_detach.elapsed() >= idle,
-                "service retired before its configured idle interval"
+                observer.generation() == record.authority.service_generation
+                    && engine.0 == record.authority.store_instance
+                    && engine_identity(&data, &scope)? == engine,
+                "a client exit replaced the active service or engine"
             );
             ensure!(
-                EndpointRecord::read(&data, &scope)?.is_none(),
-                "released owner retained discovery"
+                matches!(
+                    observer.call(ServiceCall::Revision).await?,
+                    ServiceValue::Revision(_)
+                ),
+                "the remaining client could not use the checked service"
             );
-            let engine_directory = data
-                .join("memory")
-                .join(scope.strip_prefix("project/").unwrap());
-            ensure!(
-                !engine_directory.join("endpoint.json").try_exists()?,
-                "owner released before engine endpoint retirement"
-            );
-            let restarted = invoke(
-                &project,
-                &data,
-                &cleanup,
-                &["run", "after retirement", "--json"],
-            )
-            .await?;
-            ensure!(
-                restarted["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("demo")),
-                "successor did not complete"
-            );
-            let successor =
-                EndpointRecord::read(&data, &scope)?.context("successor endpoint missing")?;
-            let expected = expected.context("initial service identity")?;
-            ensure!(
-                successor.authority.service_generation != expected.0,
-                "expired generation was reused"
-            );
-            eprintln!("retained standalone storage: 3 completed calls; service={}; engine_instance={} engine_port={}; idle_release={:?}; successor={}",
-                expected.0, expected.1.0, expected.1.1, last_detach.elapsed(), successor.authority.service_generation);
+            observer.close();
+            expect_retired(&options).await?;
+
+            // The second command starts its own service and leaves no
+            // inspection attachment to keep the owner alive across the gap.
+            let second = run("standalone after retirement").await?;
+            expect_retired(&options).await?;
+            ensure!(first != second, "separate commands shared a driver session");
             let catalog = invoke(&project, &data, &cleanup, &["sessions"]).await?;
             let catalog = catalog.as_array().context("public session catalog")?;
-            for session in sessions {
+            for session in [first, second] {
                 ensure!(
                     catalog.iter().any(|row| row["session_id"] == session),
                     "retirement lost a completed session"
