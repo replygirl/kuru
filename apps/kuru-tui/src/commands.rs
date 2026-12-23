@@ -240,8 +240,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Resume,
         name: "/resume",
-        usage: "/resume SESSION",
-        summary: "Select one active durable session",
+        usage: "/resume [SESSION]",
+        summary: "Browse, resume or fork sessions, or resume an exact ID",
     },
     CommandSpec {
         id: CommandId::Retry,
@@ -438,7 +438,6 @@ impl Suggestion {
                 | Memory
                 | MemoryCandidateStatus
                 | Notes
-                | Resume
                 | SessionBoundaries,
             ) => 1,
             _ => 0,

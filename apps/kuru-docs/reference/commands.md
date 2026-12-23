@@ -134,39 +134,39 @@ the session and select the saved text.
 
 ## Slash commands
 
-| Command                                      | Action                                                                                   |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `/help`                                      | Show terminal help                                                                       |
-| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                        |
-| `/new`                                       | Start another session using current shared project memory                                |
-| `/sessions`                                  | Open the session picker for resume, rename, remove, restore and fork                     |
-| `/resume SESSION_ID`                         | Resume one exact active session                                                          |
-| `/export PATH`                               | Export this public session as Markdown                                                   |
-| `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard       |
-| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally  |
-| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally |
-| `/compact [ID]`                              | Compact retained context for one or all active identities                                |
-| `/parts`                                     | Inspect active parts and relationships                                                   |
-| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                      |
-| `/model MODEL_ID`                            | Select a model and its advertised default effort                                         |
-| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                        |
-| `/focus NAME_OR_ID`                          | Select a speaking identity                                                               |
-| `/focus auto`                                | Return to contextual speaker selection                                                   |
-| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                         |
-| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                      |
-| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                     |
-| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                   |
-| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                 |
-| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                         |
-| `/retry`                                     | Safely retry the last durably retained local submission                                  |
-| `/cost`                                      | Show this session's reported usage and estimated API cost                                |
-| `/permissions`                               | Inspect session and saved tool grants                                                    |
-| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                 |
-| `/memory-status`                             | Inspect the project's memory store and current revision                                  |
-| `/memory-history`                            | List committed memory revisions                                                          |
-| `/dream`                                     | Run bounded consolidation                                                                |
-| `/undo-dream`                                | Restore the previous accepted topology change                                            |
-| `/quit`                                      | End the session                                                                          |
+| Command                                      | Action                                                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `/help`                                      | Show terminal help                                                                                               |
+| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                                                |
+| `/new`                                       | Start another session using current shared project memory                                                        |
+| `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
+| `/resume SESSION_ID`                         | Resume one exact active session                                                                                  |
+| `/export PATH`                               | Export this public session as Markdown                                                                           |
+| `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard                               |
+| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
+| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
+| `/compact [ID]`                              | Compact retained context for one or all active identities                                                        |
+| `/parts`                                     | Inspect active parts and relationships                                                                           |
+| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                              |
+| `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                 |
+| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                |
+| `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                       |
+| `/focus auto`                                | Return to contextual speaker selection                                                                           |
+| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                 |
+| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                              |
+| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                                             |
+| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                           |
+| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                         |
+| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                 |
+| `/retry`                                     | Safely retry the last durably retained local submission                                                          |
+| `/cost`                                      | Show this session's reported usage and estimated API cost                                                        |
+| `/permissions`                               | Inspect session and saved tool grants                                                                            |
+| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                         |
+| `/memory-status`                             | Inspect the project's memory store and current revision                                                          |
+| `/memory-history`                            | List committed memory revisions                                                                                  |
+| `/dream`                                     | Run bounded consolidation                                                                                        |
+| `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
+| `/quit`                                      | End the session                                                                                                  |
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 
@@ -216,7 +216,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru sessions rename ID LABEL`                                | Change one session's label                                                                                                  |
 | `kuru sessions remove ID`                                      | Reversibly remove a session from ordinary listing and resume                                                                |
 | `kuru sessions restore ID`                                     | Restore one removed session with its identity and transcript                                                                |
-| `kuru sessions fork ID SETTLED_NODE_ID`                        | Fork the public prefix through one settled boundary, sharing current project memory                                         |
+| `kuru sessions fork ID SETTLED_NODE_ID [--label NAME]`         | Fork the public prefix and share current project memory. Without a name, the label identifies the source                    |
 | `kuru sessions export ID --format jsonl --output PATH`         | Export one public transcript as chronological JSONL; Markdown is also supported                                             |
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
@@ -260,6 +260,12 @@ is not validated. A valid cold memory store can remain unverified because the
 doctor only queries an already-published owner through a bounded read-only
 connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
 codes.
+
+Commands that encounter a newer project or usage schema stop with
+`newer_memory_schema`. Keep the store as it is and open it with a newer Kuru.
+For a running memory service with a newer project schema, `kuru doctor --json`
+reports that condition on the memory check, the action `upgrade_kuru` and
+`versions` with `schema`, `found` and `supported`. Doctor exits with code 3.
 
 ## Headless input and output
 
