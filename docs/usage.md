@@ -20,6 +20,13 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Alt+J / Alt+K | Select the next / previous waiting entry |
 | Alt+D / Alt+E | Discard the selected entry / return it for editing |
 | Alt+Enter | Insert a newline |
+| Ctrl or Alt with Left / Right | Move by word. Alt+B and Alt+F also work |
+| Ctrl or Alt with Backspace / Delete | Erase one word backward / forward |
+| Shift with movement | Select draft text across wrapped rows and lines |
+| Alt+Y / Ctrl+X with selected text | Copy / cut to the terminal clipboard |
+| Ctrl+Z / Ctrl+Y | Undo / redo grouped draft edits |
+| Up at the first row while idle | Browse submitted prompts, with this session first |
+| Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
 | F2 / F3 / F4 | Select model / effort / framework |
 | F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
 | 1 / 2 / 3 / 4 (or Alt+1–4) | Answer a tool prompt: once / session / always / deny |
@@ -145,6 +152,26 @@ Malformed or oversized entries are omitted with a bounded notice. See
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
+
+## Edit and recall prompts
+
+Typing, pasting or deleting replaces the highlighted selection. A compact paste
+expands before an edit, cut or copy changes or sends its hidden contents.
+Repeat the action after review. Without a selection, Ctrl+X removes the paste
+at the caret. A clipboard request can carry up to 64 KiB. The terminal might
+ignore it. Undo restores a cut. Ctrl+C still cancels or quits.
+
+Ctrl+R searches for literal, case-sensitive text. Up and Down cycle matches.
+Enter accepts a draft for editing. Escape restores the previous draft.
+The footer reports the session ID prefix and says when the window is limited.
+Kuru reads up to 32 recent submissions from the current session first, then
+other active sessions in the same project, up to 128 prompts and 512 KiB total.
+
+A dispatched prompt is private project memory, including its pasted text or
+the original custom command. Pending queue entries, local controls, retries,
+scripted turns and replies stay out of recall. Removing a session hides it
+from subsequent searches until restored. Treat full [memory exports and
+backups](memory.md) as private. Purging project memory removes stored prompts.
 
 ## Mention a project path
 

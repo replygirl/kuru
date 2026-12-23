@@ -55,6 +55,8 @@ use crate::{
 
 mod ansi16;
 mod composer;
+mod edit;
+mod history;
 mod mentions;
 mod palette;
 use palette::CommandCompletion;
@@ -102,20 +104,7 @@ pub struct InstructionPrompt {
 
 type SavedDraft = (String, usize, composer::PasteChips);
 
-#[derive(Debug, Clone)]
-enum Recall {
-    Browse {
-        saved: SavedDraft,
-        choices: Vec<String>,
-        selected: usize,
-    },
-    Search {
-        saved: SavedDraft,
-        query: String,
-        choices: Vec<String>,
-        selected: usize,
-    },
-}
+use history::Recall;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Picker {
@@ -316,11 +305,11 @@ pub struct View {
     command_completion: Option<CommandCompletion>,
     mentions: Option<mentions::Picker>,
     command_registry: Arc<commands::Registry>,
-    saved_input: Option<SavedDraft>,
+    saved_input: Option<(SavedDraft, edit::Edits)>,
     queue: queue::Queue,
     naming_fork: Option<String>,
     paste_chips: composer::PasteChips,
-    history: composer::SubmittedHistory,
+    edits: edit::Edits,
     recall: Option<Recall>,
     pub mode: String,
     pub model: String,
@@ -394,17 +383,10 @@ pub struct View {
 }
 
 impl View {
-    fn cancel_recall(&mut self) {
-        let saved = match self.recall.take() {
-            Some(Recall::Browse { saved, .. } | Recall::Search { saved, .. }) => saved,
-            None => return,
-        };
-        (self.input, self.cursor, self.paste_chips) = saved;
-    }
-
     fn select_session(&mut self, session: String) {
         if self.session != session {
             self.cancel_recall();
+            self.edits = edit::Edits::default();
             self.session = session;
             self.tool_cards.clear();
             self.selected_tool_card = None;
@@ -414,208 +396,6 @@ impl View {
             self.transcript_navigation.reset();
             self.transcript_search = None;
             self.active_source_view = None;
-        }
-    }
-
-    fn record_submitted_prompt(&mut self, session: &str, prompt: &str) {
-        self.recall = None;
-        if self.history.record(session, prompt) {
-            self.notify("Oldest in-memory prompt history discarded at its limit");
-        }
-    }
-
-    fn browse_history(&mut self) {
-        let choices = self.history.matches(&self.session, "");
-        if let Some(first) = choices.first() {
-            self.recall = Some(Recall::Browse {
-                saved: (self.input.clone(), self.cursor, self.paste_chips.clone()),
-                choices: choices.clone(),
-                selected: 0,
-            });
-            self.paste_chips.clear();
-            self.input = first.clone();
-            self.cursor = self.input.len();
-        }
-    }
-
-    fn search_history(&mut self, saved: SavedDraft) {
-        let choices = self.history.matches(&self.session, "");
-        self.input = choices.first().cloned().unwrap_or_else(|| saved.0.clone());
-        self.cursor = self.input.len();
-        self.paste_chips.clear();
-        self.recall = Some(Recall::Search {
-            saved,
-            query: String::new(),
-            choices,
-            selected: 0,
-        });
-    }
-
-    fn update_search(&mut self, saved: SavedDraft, query: String) {
-        let choices = self.history.matches(&self.session, &query);
-        self.input = choices.first().cloned().unwrap_or_else(|| saved.0.clone());
-        self.cursor = self.input.len();
-        self.recall = Some(Recall::Search {
-            saved,
-            query,
-            choices,
-            selected: 0,
-        });
-    }
-
-    fn handle_recall_key(&mut self, key: KeyEvent) -> bool {
-        let Some(recall) = self.recall.take() else {
-            if matches!(key.code, KeyCode::Up | KeyCode::Down)
-                && let Some(target) =
-                    composer::vertical_target(&self.input, self.cursor, key.code == KeyCode::Up)
-            {
-                self.cursor = self.paste_chips.snap_cursor(&self.input, target);
-                return true;
-            }
-            if !self.busy && key.code == KeyCode::Up {
-                self.browse_history();
-                return self.recall.is_some();
-            }
-            if !self.busy
-                && key.code == KeyCode::Char('r')
-                && key.modifiers.contains(KeyModifiers::CONTROL)
-            {
-                self.search_history((self.input.clone(), self.cursor, self.paste_chips.clone()));
-                return true;
-            }
-            return false;
-        };
-
-        match recall {
-            Recall::Browse {
-                saved,
-                choices,
-                selected,
-            } => match key.code {
-                KeyCode::Esc => {
-                    (self.input, self.cursor, self.paste_chips) = saved;
-                    true
-                }
-                KeyCode::Up => {
-                    let selected = (selected + 1).min(choices.len() - 1);
-                    self.input = choices[selected].clone();
-                    self.cursor = self.input.len();
-                    self.recall = Some(Recall::Browse {
-                        saved,
-                        choices,
-                        selected,
-                    });
-                    true
-                }
-                KeyCode::Down => {
-                    if selected == 0 {
-                        (self.input, self.cursor, self.paste_chips) = saved;
-                    } else {
-                        let selected = selected - 1;
-                        self.input = choices[selected].clone();
-                        self.cursor = self.input.len();
-                        self.recall = Some(Recall::Browse {
-                            saved,
-                            choices,
-                            selected,
-                        });
-                    }
-                    true
-                }
-                KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.search_history(saved);
-                    true
-                }
-                KeyCode::F(_) | KeyCode::PageUp | KeyCode::PageDown => {
-                    self.recall = Some(Recall::Browse {
-                        saved,
-                        choices,
-                        selected,
-                    });
-                    false
-                }
-                _ => false,
-            },
-            Recall::Search {
-                saved,
-                mut query,
-                choices,
-                selected,
-            } => match key.code {
-                KeyCode::Esc => {
-                    (self.input, self.cursor, self.paste_chips) = saved;
-                    true
-                }
-                KeyCode::Enter => {
-                    if choices.is_empty() {
-                        (self.input, self.cursor, self.paste_chips) = saved;
-                    }
-                    true
-                }
-                KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    let selected = if choices.is_empty() {
-                        0
-                    } else {
-                        (selected + 1) % choices.len()
-                    };
-                    if let Some(choice) = choices.get(selected) {
-                        self.input = choice.clone();
-                        self.cursor = self.input.len();
-                    }
-                    self.recall = Some(Recall::Search {
-                        saved,
-                        query,
-                        choices,
-                        selected,
-                    });
-                    true
-                }
-                KeyCode::Backspace => {
-                    query.pop();
-                    self.update_search(saved, query);
-                    true
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if query.len() + c.len_utf8() <= 256 {
-                        query.push(c);
-                    }
-                    self.update_search(saved, query);
-                    true
-                }
-                _ => {
-                    self.recall = Some(Recall::Search {
-                        saved,
-                        query,
-                        choices,
-                        selected,
-                    });
-                    false
-                }
-            },
-        }
-    }
-
-    fn recall_hint(&self) -> Option<String> {
-        match &self.recall {
-            Some(Recall::Browse {
-                choices, selected, ..
-            }) => Some(format!(
-                "history {}/{} · ↑ older ↓ newer esc draft",
-                selected + 1,
-                choices.len()
-            )),
-            Some(Recall::Search {
-                query,
-                choices,
-                selected,
-                ..
-            }) => Some(format!(
-                "reverse search ‘{}’ · {}/{} · ↵ use esc draft",
-                query.chars().take(24).collect::<String>(),
-                usize::from(!choices.is_empty()) + selected,
-                choices.len()
-            )),
-            None => None,
         }
     }
 
@@ -648,7 +428,7 @@ impl View {
             queue: queue::Queue::default(),
             naming_fork: None,
             paste_chips: composer::PasteChips::default(),
-            history: composer::SubmittedHistory::default(),
+            edits: edit::Edits::default(),
             recall: None,
             mode: runtime.mode,
             model: runtime.model,
@@ -774,13 +554,30 @@ impl View {
         changed
     }
 
+    fn begin_naming(&mut self, prompt: String) {
+        self.saved_input = Some((
+            (
+                std::mem::replace(&mut self.input, prompt),
+                self.cursor,
+                std::mem::take(&mut self.paste_chips),
+            ),
+            std::mem::take(&mut self.edits),
+        ));
+        self.cursor = self.input.len();
+        self.command_completion = None;
+        self.mentions = None;
+        self.picker = None;
+        self.query.clear();
+    }
+
     fn begin_operation(&mut self) {
         // The rename command is now owned by dispatch. Restore its underlying
         // draft before any busy edits or queue actions can take place.
-        if let Some((input, cursor, chips)) = self.saved_input.take() {
+        if let Some(((input, cursor, chips), edits)) = self.saved_input.take() {
             self.input = input;
             self.cursor = cursor;
             self.paste_chips = chips;
+            self.edits = edits;
         }
         self.busy = true;
         self.preview = None;
@@ -1336,6 +1133,8 @@ impl View {
                 // typing is still available, but submission and queue edits
                 // must wait until the pending review has an answer.
                 KeyCode::Enter | KeyCode::F(9) => return None,
+                KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => return None,
+                KeyCode::Char('y') if key.modifiers == KeyModifiers::ALT => return None,
                 KeyCode::Char('j' | 'k' | 'd' | 'e') if key.modifiers == KeyModifiers::ALT => {
                     return None;
                 }
@@ -1423,13 +1222,7 @@ impl View {
                                 boundary.session_id, boundary.node_id
                             ));
                             self.boundary_cut = None;
-                            self.saved_input = Some((
-                                std::mem::take(&mut self.input),
-                                self.cursor,
-                                std::mem::take(&mut self.paste_chips),
-                            ));
-                            self.cursor = 0;
-                            self.query.clear();
+                            self.begin_naming(String::new());
                             self.status = "Name the fork".into();
                             return None;
                         }
@@ -1502,15 +1295,7 @@ impl View {
                         .sessions
                         .iter()
                         .find(|session| session_picker_label(session) == selected)?;
-                    self.saved_input = Some((
-                        std::mem::take(&mut self.input),
-                        self.cursor,
-                        std::mem::take(&mut self.paste_chips),
-                    ));
-                    self.input = format!("/session-rename {} ", session.id);
-                    self.cursor = self.input.len();
-                    self.picker = None;
-                    self.query.clear();
+                    self.begin_naming(format!("/session-rename {} ", session.id));
                     self.status = "Enter the new session label · Esc cancels".into();
                     return None;
                 }
@@ -1530,11 +1315,12 @@ impl View {
         }
         if key.code == KeyCode::Esc
             && !self.busy
-            && let Some((input, cursor, chips)) = self.saved_input.take()
+            && let Some(((input, cursor, chips), edits)) = self.saved_input.take()
         {
             self.input = input;
             self.cursor = cursor;
             self.paste_chips = chips;
+            self.edits = edits;
             self.status = if self.naming_fork.take().is_some() {
                 "Fork cancelled".into()
             } else {
@@ -1568,6 +1354,14 @@ impl View {
             return None;
         }
         if self.permission_prompt.is_none()
+            && self.transcript_search.is_none()
+            && self.selection_action(key)
+        {
+            return None;
+        }
+        if self.permission_prompt.is_none()
+            && self.mentions.is_none()
+            && self.palette().is_none()
             && self.recall.is_none()
             && self.saved_input.is_none()
             && self.transcript_search.is_none()
@@ -1705,11 +1499,23 @@ impl View {
                 self.queue_control(c);
             }
             KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if self.paste_chips.toggle_at(&self.input, self.cursor) {
+                if let Some(span) = self.draft_selection()
+                    && let Some(chip) = self.paste_chips.get_at(&self.input, self.cursor)
+                    && chip.expanded
+                    && (span.start > chip.start || span.end < chip.end)
+                {
+                    self.notify("Partial selection · keeping the paste visible");
+                } else if self.paste_chips.toggle_at(&self.input, self.cursor) {
                     let expanded = self
                         .paste_chips
                         .get_at(&self.input, self.cursor)
                         .is_some_and(|chip| chip.expanded);
+                    if !expanded {
+                        // Compact spans have no interior caret position.
+                        self.cursor =
+                            self.paste_chips
+                                .motion_target(&self.input, self.cursor, self.cursor);
+                    }
                     self.notify(if expanded {
                         "Paste expanded · literal text visible"
                     } else {
@@ -1717,57 +1523,10 @@ impl View {
                     });
                 }
             }
-            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some(chip) = self.paste_chips.remove_at(&self.input, self.cursor) {
-                    self.input.replace_range(chip.start..chip.end, "");
-                    self.paste_chips.apply_edit(chip.start, chip.end, 0);
-                    self.cursor = composer::grapheme_at_or_after(&self.input, chip.start);
-                    self.notify("Selected paste removed · surrounding draft retained");
-                }
-            }
+            _ if self.edit_key(key) => {}
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 let mut utf8 = [0; 4];
                 self.insert(c.encode_utf8(&mut utf8));
-            }
-            KeyCode::Backspace if self.cursor > 0 => {
-                let previous = composer::previous_grapheme(&self.input, self.cursor);
-                let _ = self.edit_range(previous, self.cursor, "");
-            }
-            KeyCode::Delete if self.cursor < self.input.len() => {
-                let next = composer::next_grapheme(&self.input, self.cursor);
-                let _ = self.edit_range(self.cursor, next, "");
-            }
-            KeyCode::Left => {
-                self.cursor = self
-                    .paste_chips
-                    .collapsed_ending_at(self.cursor)
-                    .map_or_else(
-                        || composer::previous_grapheme(&self.input, self.cursor),
-                        |chip| composer::grapheme_at_or_after(&self.input, chip.start),
-                    );
-            }
-            KeyCode::Right if self.cursor < self.input.len() => {
-                self.cursor = self
-                    .paste_chips
-                    .collapsed_starting_at(self.cursor)
-                    .map_or_else(
-                        || composer::next_grapheme(&self.input, self.cursor),
-                        |chip| composer::grapheme_at_or_after(&self.input, chip.end),
-                    );
-            }
-            KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => self.cursor = 0,
-            KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.cursor = self.input.len();
-            }
-            KeyCode::Home | KeyCode::Char('a')
-                if key.code == KeyCode::Home || key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                self.cursor = composer::line_start(&self.input, self.cursor);
-            }
-            KeyCode::End | KeyCode::Char('e')
-                if key.code == KeyCode::End || key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                self.cursor = composer::line_end(&self.input, self.cursor);
             }
             _ => {}
         }
@@ -1797,18 +1556,25 @@ impl View {
             }
             self.selected = 0;
         } else {
-            if matches!(self.recall, Some(Recall::Search { .. })) {
+            if self.recall.as_ref().is_some_and(Recall::searching) {
                 self.notify("Leave prompt search before pasting");
                 return;
             }
-            if !self.queue.fits(self.input.len().saturating_add(text.len())) {
+            if text.is_empty() {
+                return;
+            }
+            self.accept_recall();
+            self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
+            let range = self.replacement();
+            if !self
+                .queue
+                .fits((self.input.len() - range.len()).saturating_add(text.len()))
+            {
                 self.notify("Paste exceeds the 128 KiB draft limit including queued text · nothing inserted");
                 return;
             }
-            self.recall = None;
-            self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
-            let start = self.cursor;
-            if self.edit_range(start, start, text) {
+            let start = range.start;
+            if self.edit_range(start, range.end, text) {
                 self.refresh_palette();
                 let large =
                     text.len() >= 512 || text.bytes().filter(|byte| *byte == b'\n').count() >= 3;
@@ -1817,25 +1583,6 @@ impl View {
                 }
             }
         }
-    }
-
-    fn insert(&mut self, text: &str) {
-        if self.queue.fits(self.input.len().saturating_add(text.len())) {
-            let _ = self.edit_range(self.cursor, self.cursor, text);
-        } else {
-            self.notify("Draft and queue are at the 128 KiB limit");
-        }
-    }
-
-    fn edit_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
-        if self.paste_chips.expand_before_edit(start, end) {
-            self.notify("Paste expanded · repeat edit to change its literal text");
-            return false;
-        }
-        self.paste_chips.apply_edit(start, end, replacement.len());
-        self.input.replace_range(start..end, replacement);
-        self.cursor = composer::grapheme_at_or_after(&self.input, start + replacement.len());
-        true
     }
 }
 
@@ -2276,6 +2023,7 @@ fn live_relationships(harness: &Harness) -> Vec<Relationship> {
 /// A newline has an empty display string at the previous line's end.
 struct EditorCell<'a> {
     index: usize,
+    next: usize,
     x: usize,
     end: usize,
     y: usize,
@@ -2284,66 +2032,140 @@ struct EditorCell<'a> {
 
 fn editor_cells(input: &str, width: usize) -> impl Iterator<Item = EditorCell<'_>> {
     let (mut x, mut y) = (0, 0);
-    input.grapheme_indices(true).map(move |(index, grapheme)| {
-        let display = match grapheme {
-            "\n" | "\r\n" => "",
-            "\t" => "    ",
-            value if value.chars().any(char::is_control) => "�",
-            value => value,
-        };
-        let cells = display.width().min(width);
-        if x + cells > width {
-            y += 1;
-            x = 0;
-        }
-        let cell = EditorCell {
-            index,
-            x,
-            end: x + cells,
-            y,
-            display,
-        };
-        if display.is_empty() {
-            y += 1;
-            x = 0;
-        } else {
-            x += cells;
-        }
-        cell
-    })
+    // The empty sentinel represents a caret at the end, including the
+    // empty row after a trailing newline or an exactly full final row.
+    input
+        .grapheme_indices(true)
+        .chain(std::iter::once((input.len(), "")))
+        .map(move |(index, grapheme)| {
+            let display = match grapheme {
+                "\n" | "\r\n" => "",
+                "\t" => "    ",
+                value if value.chars().any(char::is_control) => "�",
+                value => value,
+            };
+            let cells = display.width().min(width);
+            if x + cells > width || grapheme.is_empty() && x == width {
+                y += 1;
+                x = 0;
+            }
+            let cell = EditorCell {
+                index,
+                next: index + grapheme.len(),
+                x,
+                end: x + cells,
+                y,
+                display,
+            };
+            if display.is_empty() {
+                y += 1;
+                x = 0;
+            } else {
+                x += cells;
+            }
+            cell
+        })
 }
 
-fn editor_layout(input: &str, cursor: usize, width: usize) -> (Vec<Line<'static>>, usize, usize) {
-    let mut lines = vec![String::new()];
-    let mut x = 0;
-    let mut position = (0, 0);
-    for cell in editor_cells(input, width) {
-        if cell.y == lines.len() {
-            lines.push(String::new());
+fn editor_byte_at(input: &str, width: usize, x: usize, y: usize) -> Option<usize> {
+    let mut last = None;
+    for cell in editor_cells(input, width).skip_while(|cell| cell.y < y) {
+        if cell.y != y {
+            break;
+        }
+        last = Some(cell.index);
+        if cell.display.is_empty() || cell.end > x {
+            break;
+        }
+    }
+    last
+}
+
+/// Measure just the first five rows for the dock. Long drafts only need a
+/// full walk to the caret when actually painted, not when sizing the panels.
+fn editor_height(view: &View, width: u16) -> u16 {
+    let (text, _) = view.paste_chips.project(&view.input, view.cursor);
+    editor_cells(&text, usize::from(width.saturating_sub(6)).max(1))
+        .find(|cell| cell.y >= 4 || cell.index == text.len())
+        .map_or(2, |cell| (cell.y + 1).clamp(2, 5) as u16)
+}
+
+fn editor_layout(
+    view: &View,
+    width: usize,
+    height: usize,
+) -> (Vec<Line<'static>>, usize, usize, usize) {
+    use ratatui::{
+        style::{Modifier, Style},
+        text::Span,
+    };
+    use std::collections::VecDeque;
+    #[derive(Default)]
+    struct Row {
+        text: String,
+        mark: Option<std::ops::Range<usize>>,
+    }
+
+    let (input, cursor) = view.paste_chips.project(&view.input, view.cursor);
+    let marker = view.projected_mark(cursor);
+    let mut rows = VecDeque::from([Row::default()]);
+    let mut scroll = 0;
+    let mut position = None;
+    let mut first_match = None;
+    // Reuse departed rows until the caret or first search hit is in the
+    // viewport. Even a draft of 100,000 newlines needs just the visible rows.
+    for cell in editor_cells(&input, width) {
+        if cell.y >= scroll + rows.len() {
+            if rows.len() < height {
+                rows.push_back(Row::default());
+            } else if position.is_some() || first_match.is_some_and(|(_, y)| y == scroll) {
+                break;
+            } else {
+                let mut departed = rows.pop_front().unwrap();
+                departed.text.clear();
+                departed.mark = None;
+                rows.push_back(departed);
+                scroll += 1;
+            }
         }
         if cell.index == cursor {
-            position = (cell.x, cell.y);
+            position = Some((cell.x, cell.y));
         }
-        if cell.display.is_empty() {
-            lines.push(String::new());
-            x = 0;
-        } else {
-            lines.last_mut().unwrap().push_str(cell.display);
-            x = cell.end;
+        let marked = marker
+            .as_ref()
+            .is_some_and(|range| range.start < cell.next && cell.index < range.end);
+        let row = rows.back_mut().unwrap();
+        let start = row.text.len();
+        row.text.push_str(cell.display);
+        if marked {
+            if view.recall.is_some() {
+                first_match.get_or_insert((cell.x, cell.y));
+            }
+            // A selected newline has no glyph to reverse.
+            if cell.display.is_empty() && cell.x < width {
+                row.text.push(' ');
+            }
+            row.mark.get_or_insert(start..start).end = row.text.len();
         }
     }
-    if cursor == input.len() {
-        if x == width {
-            lines.push(String::new());
-            x = 0;
-        }
-        position = (x, lines.len() - 1);
-    }
-    (
-        lines.into_iter().map(Line::from).collect(),
-        position.0,
-        position.1,
-    )
+    let (x, y) = position.or(first_match).unwrap_or((0, scroll));
+    let lines = rows
+        .into_iter()
+        .map(|mut row| {
+            if let Some(range) = row.mark {
+                let tail = row.text.split_off(range.end);
+                let marked = row.text.split_off(range.start);
+                Line::from(vec![
+                    Span::raw(row.text),
+                    Span::styled(marked, Style::default().add_modifier(Modifier::REVERSED)),
+                    Span::raw(tail),
+                ])
+            } else {
+                Line::from(row.text)
+            }
+        })
+        .collect();
+    (lines, x, y, scroll)
 }
 
 /// Own terminal initialization and exact console restoration across errors.
@@ -2660,6 +2482,7 @@ enum PublicReadKind {
 }
 
 enum LoopWake {
+    History(std::result::Result<history::Loaded, tokio::task::JoinError>),
     Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
     Instruction(Option<InstructionReviewRequest>),
@@ -3236,6 +3059,7 @@ where
     let mut scanner = mentions::Scanner::new(harness.mention_source());
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
     let mut diff_tag: Option<tool_cards::DiffResult> = None;
+    let mut history_read: Option<JoinHandle<history::Loaded>> = None;
     let mut public_read: Option<JoinHandle<PublicRead>> = None;
     let mut public_read_tag: Option<(String, String, u64)> = None;
     let mut tool_updates = tool_feed.subscribe();
@@ -3269,6 +3093,19 @@ where
                 &view.session, &public_source.view, view.transcript_navigation.epoch).await;
             if dirty {
                 scanner.update(&view);
+                if let Some(id) = view.history_request() {
+                    if history_read.is_none() {
+                        let harness = harness.clone();
+                        let session = view.session.clone();
+                        history_read = Some(tokio::spawn(async move {
+                            let memory = harness.lock().await.memory().clone();
+                            (id, memory.composer_history(&session).await)
+                        }));
+                    }
+                } else if let Some(read) = history_read.take() {
+                    read.abort();
+                    let _ = read.await;
+                }
                 view.refresh_tool_cards(tool_feed.snapshot_for_session(&view.session));
                 view.completion_metadata.retain(|id, _| view.transcript.items.iter().any(|item| &item.id == id));
                 while diff_job.is_none()
@@ -3357,6 +3194,7 @@ where
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
                 page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
                 diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
+                history = async { history_read.as_mut().expect("guarded prompt read").await }, if history_read.is_some() => LoopWake::History(history),
                 names = scanner.next() => LoopWake::Mention(names),
                 wake = next_wake_with_progress(
                     &scheduler,
@@ -3444,6 +3282,18 @@ where
                     dirty = true;
                     continue;
                 }
+                LoopWake::History(result) => {
+                    history_read = None;
+                    match result {
+                        Ok((id, page)) => view.accept_history(id, page),
+                        Err(_) => {
+                            view.cancel_recall();
+                            view.notify("Project prompt history unavailable · try again");
+                        }
+                    }
+                    dirty = true;
+                    continue;
+                }
                 LoopWake::PublicRead(result) => {
                     public_read = None;
                     public_read_tag = None;
@@ -3470,6 +3320,7 @@ where
                     if quit_pending { continue; }
                     let released = view.mouse_released;
                     let (redraw, command) = view.terminal_event(event);
+                    view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
                     if released != view.mouse_released && let Some(session) = terminal_signals.session {
                         session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
                     }
@@ -3802,8 +3653,6 @@ where
                         continue;
                     }
                     if !command.starts_with('/') || custom_prompt.is_some() {
-                        let submitted_session = view.session.clone();
-                        view.record_submitted_prompt(&submitted_session, &command);
                         view.transcript.push(("user".into(), command.clone()));
                         view.show_scene = false;
                         view.scroll = 0;
@@ -3871,6 +3720,10 @@ where
         if let Some(token) = &cancellation {
             token.cancel();
         }
+        read.abort();
+        let _ = read.await;
+    }
+    if let Some(read) = history_read {
         read.abort();
         let _ = read.await;
     }
@@ -4377,6 +4230,15 @@ async fn dispatch_controlled_inner(
             anyhow::bail!("this command requires the interactive view")
         }
         None => {
+            // Only an actual composer dispatch carries a turn identity here.
+            // Waiting entries, /retry and headless calls do not write history.
+            if turn_id.is_some() {
+                harness
+                    .memory()
+                    .append_composer_prompt(&harness.session.id, command)
+                    .await
+                    .context("save the submitted project prompt")?;
+            }
             let prompt = custom_prompt.as_deref().unwrap_or(command);
             let generated;
             let turn_id = if let Some(turn_id) = turn_id {
@@ -4421,6 +4283,7 @@ async fn dispatch_controlled_inner(
 }
 #[cfg(test)]
 mod tests {
+    mod editing;
     mod message_selection;
     use super::*;
     use kuru_core::{
@@ -5061,6 +4924,7 @@ mod tests {
         for command in [
             "/help",
             "/status",
+            "/copy",
             "/parts",
             "/cost",
             "/metrics",
@@ -5547,7 +5411,9 @@ mod tests {
             view.key(key(KeyCode::Enter)),
             Some("/session-fork other second".into())
         );
-        assert_eq!(view.saved_input.as_ref().unwrap().0, "my draft");
+        view.begin_operation();
+        assert_eq!(view.input, "my draft");
+        assert_eq!(view.cursor, view.input.len());
     }
 
     #[test]
@@ -5676,6 +5542,10 @@ mod tests {
         assert!(view.palette().is_none());
         view.key(key(KeyCode::Esc));
         assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/model"));
+        view.paste("/cop");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/copy");
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/copy"));
         view.paste("/undo-d");
         assert_eq!(view.key(key(KeyCode::Enter)), None);
         assert_eq!(view.input, "/undo-dream");
@@ -5691,8 +5561,8 @@ mod tests {
         assert_eq!(view.input, "/export ");
         assert_eq!(view.palette().unwrap().hint, "PATH");
         assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/export "));
-        view.record_submitted_prompt("plain-session", "/sta");
         view.key(key(KeyCode::Up));
+        supply_history(&mut view, "/sta");
         assert_eq!(view.input, "/sta");
         assert!(view.palette().is_none());
         view.key(key(KeyCode::Char('t')));
@@ -8066,26 +7936,46 @@ mod tests {
         assert_ne!(view.parts, original_parts);
     }
 
+    fn supply_history(view: &mut View, text: &str) {
+        view.accept_history(
+            view.history_request().unwrap(),
+            Ok(kuru_memory::ComposerHistory {
+                prompts: vec![kuru_memory::ComposerPrompt {
+                    session_id: view.session.clone(),
+                    text: text.into(),
+                }],
+                limited: false,
+            }),
+        );
+    }
+
     #[test]
-    fn submitted_history_is_ephemeral_session_owned_and_cancel_restores_draft() {
+    fn submitted_history_respects_pending_input_session_switch_and_cancellation() {
         let mut view = fixture();
         view.input = "unsent draft".into();
         view.cursor = 4;
-        // Recording at dispatch is independent of later model completion.
-        view.record_submitted_prompt("plain-session", "needle prompt");
-        view.search_history((view.input.clone(), view.cursor, view.paste_chips.clone()));
-        view.key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        view.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        view.key(key(KeyCode::Char('n')));
+        let request = view.history_request().unwrap();
+        supply_history(&mut view, "needle prompt");
         assert_eq!(view.input, "needle prompt");
         view.key(key(KeyCode::Esc));
         assert_eq!(view.input, "unsent draft");
         assert_eq!(view.cursor, 4);
 
-        view.browse_history();
+        view.key(key(KeyCode::Up));
+        view.accept_history(request, Ok(Default::default()));
+        assert!(view.history_request().is_some());
+        supply_history(&mut view, "needle prompt");
         assert_eq!(view.input, "needle prompt");
         view.select_session("other-session".into());
         assert_eq!(view.input, "unsent draft");
         view.key(key(KeyCode::Up));
+        let stale = view.history_request().unwrap();
+        view.select_session("third-session".into());
+        view.accept_history(stale, Err(anyhow::anyhow!("private diagnostic")));
         assert_eq!(view.input, "unsent draft");
+        assert!(view.recall.is_none());
     }
 
     #[test]
@@ -8101,7 +7991,7 @@ mod tests {
             "👩‍💻"
         );
         for width in [80, 120] {
-            let (lines, x, y) = editor_layout(&view.input, view.cursor, width);
+            let (lines, x, y, _) = editor_layout(&view, width, 5);
             assert!(y < lines.len());
             assert!(x < width);
         }

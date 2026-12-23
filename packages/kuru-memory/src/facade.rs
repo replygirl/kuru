@@ -2415,6 +2415,49 @@ impl MemoryStore {
         }
     }
 
+    /// Save the entered text before a custom command is expanded. This uses
+    /// the ordinary session claim, receipt and checked restored project scope.
+    pub async fn append_composer_prompt(&self, session_id: &str, text: &str) -> Result<()> {
+        ensure!(
+            self.selected_view_name() == "main",
+            "composer prompts require live memory"
+        );
+        store::session_identity("session identity", session_id, 128)?;
+        store::composer::validate_prompt(text)?;
+        let scope = match &self.backend {
+            Backend::Local(store) => store.history_scope(),
+            Backend::Remote(remote) => remote
+                .session
+                .factory
+                .restored_history_scope()
+                .unwrap_or(&remote.session.options.project_scope),
+        };
+        self.append_session_message(
+            &store::composer::namespace(scope),
+            session_id,
+            &Message::text(store::composer::ROLE, text),
+        )
+        .await
+    }
+
+    /// One bounded snapshot, newest first within the selected session and
+    /// then across the other active sessions in the same project.
+    pub async fn composer_history(&self, session_id: &str) -> Result<crate::ComposerHistory> {
+        store::session_identity("session identity", session_id, 128)?;
+        match &self.backend {
+            Backend::Local(store) => store.composer_history(session_id).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::ComposerHistory {
+                    session_id: session_id.to_owned(),
+                })
+                .await?
+            {
+                ServiceValue::ComposerHistory(history) => Ok(history),
+                _ => bail!("memory service returned the wrong composer history response"),
+            },
+        }
+    }
+
     pub async fn session_history_window(
         &self,
         namespace: &str,

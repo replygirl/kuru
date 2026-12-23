@@ -21,7 +21,11 @@ fn row(terminal: &Terminal, text: &str) -> Result<u16> {
         .with_context(|| format!("missing {text:?} in completed frame\n{}", screen.contents()))
 }
 
-fn wait(terminal: &mut Terminal, label: &str, ready: impl Fn(&Terminal) -> bool) -> Result<()> {
+pub(super) fn wait(
+    terminal: &mut Terminal,
+    label: &str,
+    ready: impl Fn(&Terminal) -> bool,
+) -> Result<()> {
     #[cfg(unix)]
     return terminal.wait(label, READY_TIMEOUT, |terminal| {
         let (y, x) = terminal.frame().cursor_position();

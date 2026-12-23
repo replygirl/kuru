@@ -245,6 +245,17 @@ async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -
         last.send(Some("LAST_DONE")).unwrap();
         frame(&mut terminal, &["LAST_DONE", "↵ send"])?;
         ensure!(!terminal.screen().contains("DISCARD_THIS"));
+        #[cfg(unix)]
+        {
+            terminal.send(b"\x1b[A")?;
+            frame(&mut terminal, &["history 1/3", "last queued"])?;
+            terminal.send(b"\x1b[A")?;
+            frame(&mut terminal, &["history 2/3", "first queued"])?;
+            terminal.send(b"\x1b[A")?;
+            frame(&mut terminal, &["history 3/3", "opening thought"])?;
+            terminal.send(b"\x1b")?;
+            frame(&mut terminal, &["↵ send"])?;
+        }
         quit(&mut terminal)?;
         ensure!(requests.is_empty());
         Ok(())
@@ -378,6 +389,10 @@ async fn queue_returns_unsent_drafts_and_withdraws_commands_on_cancel_and_failur
             let restored = next(&mut terminal, &mut requests, "one\ntwo\nlive", "fixture")?;
             restored.send(Some("RETURN_DONE")).unwrap();
             frame(&mut terminal, &["RETURN_DONE", "↵ send"])?;
+            terminal.send(b"\x1b[A")?;
+            frame(&mut terminal, &["history 1/2", "one", "two", "live"])?;
+            terminal.send(b"\x1b")?;
+            frame(&mut terminal, &["↵ send"])?;
             quit(&mut terminal)?;
             ensure!(requests.is_empty());
         }

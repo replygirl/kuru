@@ -38,6 +38,8 @@ use tokio::sync::watch;
 
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
+#[path = "support/editing.rs"]
+mod editing;
 #[path = "support/exit_dream.rs"]
 mod exit_dream;
 #[path = "support/headless.rs"]
@@ -936,6 +938,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             .context("membership absent")?;
         let parts = membership["parts"].as_array().context("membership parts absent")?;
         let mut seen = BTreeSet::new();
+        let mut submitting_sessions = BTreeMap::new();
         for id in &ids {
             let transcript = profile.memory.transcript_namespace(&scope, id);
             let history = inspector.history(&transcript, 64).await?;
@@ -959,6 +962,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             } else {
                 "FIRST_PRIVATE_SENTINEL"
             };
+            submitting_sessions.insert(id.clone(), if owns_first { "FIRST" } else { "SECOND" });
             seen.insert(own);
             let mut private_seen = false;
             for part in membership["parts"]
@@ -1137,7 +1141,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         .context("abrupt exit left an orphan driver presence")??;
         inspector.close().await?;
         kuru_memory::test_support::await_managed_quiescence(&options).await?;
-        Ok(())
+        editing::verify_restart(&sandbox, &options, &submitting_sessions).await
     })
     .await
 }
@@ -2209,6 +2213,10 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
                     .total_rows
                     >= 97
             );
+            ensure!(
+                memory.composer_history(&session).await?.prompts.is_empty(),
+                "headless input or a seeded public turn entered composer history"
+            );
             Ok(())
         }
         .await;
@@ -2316,34 +2324,9 @@ async fn real_pty_composer_recall_and_paste_chips_keep_literal_prompts_at_120_an
 {
     kuru_memory::test_support::closing(async {
         let sandbox = Sandbox::warmed().await?;
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route(
-                "/v1/models",
-                get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
-            )
-            .route("/v1/responses", post(composer_complete))
-            .with_state(ComposerProvider {
-                requests: requests.clone(),
-            });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let config = sandbox.root.path().join("composer-provider.toml");
-        std::fs::write(
-            &config,
-            format!(
-                "api_base='http://{}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n",
-                listener.local_addr()?
-            ),
-        )?;
-        let _server = Server(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        }));
-        let mut command = sandbox.command("responses");
-        command
-            .args(["--model", "fixture", "--config"])
-            .arg(&config)
-            .env("KURU_FIXTURE_KEY", "fixture")
-            .env("KURU_REDUCED_MOTION", "1");
+        let provider = editing::Provider::start(&sandbox).await?;
+        let requests = provider.requests.clone();
+        let command = provider.command(&sandbox);
         let mut terminal = Terminal::spawn(command, 35, 120)?;
         terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.send(b"history seed\r")?;
@@ -3661,6 +3644,13 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
             "custom prompt and literal arguments were absent from the provider request"
         );
         drop(seen);
+        terminal.send(b"\x1b[A")?;
+        terminal.wait_composer_frame(
+            &["history 1/1", "/review literal $HOME $(echo no-execution)"],
+            READY_TIMEOUT,
+        )?;
+        terminal.send(b"\x1b")?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let sessions = sandbox.sessions()?;
         ensure!(
             sessions.len() == 1 && sessions[0].turns == 1,

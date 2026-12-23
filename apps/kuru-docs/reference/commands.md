@@ -4,54 +4,106 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 
 ## Terminal keys
 
-| Key                                               | Action                                                                           |
-| ------------------------------------------------- | -------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd> (↵)                              | Send while idle, queue while busy or accept a selection                          |
-| <kbd>F9</kbd> during work                         | Queue the draft                                                                  |
-| <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>        | Select the next / previous queued entry                                          |
-| <kbd>Alt</kbd>+<kbd>D</kbd>                       | Discard the selected entry                                                       |
-| <kbd>Alt</kbd>+<kbd>E</kbd>                       | Return the selected entry to the composer for editing                            |
-| <kbd>Alt</kbd>+<kbd>Enter</kbd>                   | Insert a newline                                                                 |
-| <kbd>Left</kbd> / <kbd>Right</kbd>                | Move one displayed character (grapheme)                                          |
-| <kbd>Up</kbd> / <kbd>Down</kbd>                   | Move vertically; at the first/last line, browse this session's submitted prompts |
-| <kbd>Ctrl</kbd>+<kbd>R</kbd>                      | Search this session's in-memory submitted prompts; repeat to cycle matches       |
-| <kbd>Escape</kbd> during prompt search            | Restore the unsent draft                                                         |
-| <kbd>Ctrl</kbd>+<kbd>G</kbd> on a paste chip      | Expand or compact its display                                                    |
-| <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip      | Remove exactly the pasted text                                                   |
-| <kbd>F6</kbd>                                     | Bring the next tool card into view                                               |
-| <kbd>Shift</kbd>+<kbd>F6</kbd>                    | Bring the previous tool card into view                                           |
-| <kbd>F7</kbd>                                     | Expand or collapse the selected tool card                                        |
-| <kbd>Shift</kbd>+<kbd>F7</kbd>                    | Reveal retained output or read the next checked diff page                        |
-| <kbd>F8</kbd>                                     | Stop the selected running parallel read and let the rest of the turn continue    |
-| <kbd>F2</kbd>                                     | Choose a model                                                                   |
-| <kbd>F3</kbd>                                     | Choose reasoning effort                                                          |
-| <kbd>F4</kbd>                                     | Choose a framework                                                               |
-| Type or paste in a picker                         | Filter its choices                                                               |
-| <kbd>Escape</kbd>                                 | Close suggestions or a picker, then cancel active work                           |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd>                      | Cancel work; quit while idle                                                     |
-| <kbd>Page Up</kbd> / <kbd>Page Down</kbd>         | Read older/newer public transcript pages; return to the tail at the newest edge  |
-| Mouse wheel                                       | Scroll the public transcript (enabled by default)                                |
-| Click                                             | Select a message, toggle a tool header or place the caret                        |
-| <kbd>F11</kbd>                                    | Enter or leave message selection                                                 |
-| <kbd>Up</kbd> / <kbd>Down</kbd> in selection      | Select an older or newer public message                                          |
-| <kbd>Enter</kbd> / <kbd>Escape</kbd> in selection | Send the selected text to the terminal clipboard or clear the selection          |
-| <kbd>Alt</kbd>+<kbd>Y</kbd>                       | Send the selection or latest settled reply to the terminal clipboard             |
-| <kbd>F12</kbd>                                    | Release the mouse for native selection or retake it                              |
-| <kbd>Ctrl</kbd>+<kbd>F</kbd>                      | Find literal, case-sensitive text in the saved public transcript                 |
-| <kbd>Enter</kbd> / <kbd>Escape</kbd> in find      | Visit the next match / restore the previous reading position                     |
-| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>  | Fill and cycle command names or local argument values                            |
+| Key                                                                          | Action                                                                          |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| <kbd>Enter</kbd> (↵)                                                         | Send while idle, queue while busy or accept a selection                         |
+| <kbd>F9</kbd> during work                                                    | Queue the draft                                                                 |
+| <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>                                   | Select the next / previous queued entry                                         |
+| <kbd>Alt</kbd>+<kbd>D</kbd>                                                  | Discard the selected entry                                                      |
+| <kbd>Alt</kbd>+<kbd>E</kbd>                                                  | Return the selected entry to the composer for editing                           |
+| <kbd>Alt</kbd>+<kbd>Enter</kbd>                                              | Insert a newline                                                                |
+| <kbd>Left</kbd> / <kbd>Right</kbd>                                           | Move one displayed character (grapheme)                                         |
+| <kbd>Ctrl</kbd> or <kbd>Alt</kbd> + <kbd>Left</kbd> / <kbd>Right</kbd>       | Move one word backward or forward                                               |
+| <kbd>Alt</kbd>+<kbd>B</kbd> / <kbd>F</kbd>                                   | Move one word backward or forward                                               |
+| <kbd>Ctrl</kbd> or <kbd>Alt</kbd> + <kbd>Backspace</kbd> / <kbd>Delete</kbd> | Delete the previous / next word                                                 |
+| <kbd>Ctrl</kbd>+<kbd>W</kbd> / <kbd>Alt</kbd>+<kbd>D</kbd>                   | Erase the previous word / erase the next when the queue is empty                |
+| <kbd>Home</kbd> / <kbd>End</kbd>                                             | Go to the line boundary. Add <kbd>Ctrl</kbd> for the whole draft                |
+| <kbd>Shift</kbd> with a movement key                                         | Extend the draft selection across characters, words or rows                     |
+| <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>                  | Undo / redo a draft edit                                                        |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> with selected text                              | Cut that text to the terminal clipboard                                         |
+| <kbd>Up</kbd> / <kbd>Down</kbd>                                              | Move by displayed row. Press Up at the top while idle to browse project prompts |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd>                                                 | Search submitted project prompts. Repeat to cycle matches                       |
+| <kbd>Escape</kbd> during prompt search                                       | Restore the unsent draft                                                        |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> on a paste chip                                 | Expand or compact its display                                                   |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip without a selection             | Remove exactly the pasted text                                                  |
+| <kbd>F6</kbd>                                                                | Bring the next tool card into view                                              |
+| <kbd>Shift</kbd>+<kbd>F6</kbd>                                               | Bring the previous tool card into view                                          |
+| <kbd>F7</kbd>                                                                | Expand or collapse the selected tool card                                       |
+| <kbd>F8</kbd>                                                                | Stop the selected running parallel read and let the rest of the turn continue   |
+| <kbd>Shift</kbd>+<kbd>F7</kbd>                                               | Reveal retained output or read the next checked diff page                       |
+| <kbd>F2</kbd>                                                                | Choose a model                                                                  |
+| <kbd>F3</kbd>                                                                | Choose reasoning effort                                                         |
+| <kbd>F4</kbd>                                                                | Choose a framework                                                              |
+| Type or paste in a picker                                                    | Filter its choices                                                              |
+| <kbd>Escape</kbd>                                                            | Close suggestions or a picker, then cancel active work                          |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd>                                                 | Cancel work; quit while idle                                                    |
+| <kbd>Page Up</kbd> / <kbd>Page Down</kbd>                                    | Read older/newer public transcript pages; return to the tail at the newest edge |
+| Mouse wheel                                                                  | Scroll the public transcript (enabled by default)                               |
+| Click                                                                        | Select a message, toggle a tool header or place the caret                       |
+| <kbd>F11</kbd>                                                               | Enter or leave message selection                                                |
+| <kbd>Up</kbd> / <kbd>Down</kbd> in message selection                         | Select an older or newer public message                                         |
+| <kbd>Enter</kbd> / <kbd>Escape</kbd> in message selection                    | Send the selected text to the terminal clipboard or clear the selection         |
+| <kbd>Alt</kbd>+<kbd>Y</kbd>                                                  | Send the selection or latest settled reply to the terminal clipboard            |
+| <kbd>F12</kbd>                                                               | Release the mouse for native selection or retake it                             |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd>                                                 | Find literal, case-sensitive text in the saved public transcript                |
+| <kbd>Enter</kbd> / <kbd>Escape</kbd> in find                                 | Visit the next match / restore the previous reading position                    |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>                             | Fill and cycle command names or local argument values                           |
 
-Prompt history is bounded and held only in memory for the current run. It is
-separate from durable conversation history and is grouped by session. Pasted
-text larger than 512 bytes or containing at least three line breaks appears as
-a compact chip; expand it to inspect the text or remove the exact pasted span.
+## Edit a draft
+
+Hold <kbd>Shift</kbd> while moving the caret. The selected text appears in
+reverse video, including with color disabled. Type or paste to replace it,
+press <kbd>Delete</kbd> or <kbd>Backspace</kbd> to erase it, or press
+<kbd>Escape</kbd> to clear the selection. <kbd>Alt</kbd>+<kbd>Y</kbd> copies
+it. A cut removes the selection after Kuru sends the
+[clipboard request](#select-and-copy). Delivery is unconfirmed. You can undo
+a cut. <kbd>Ctrl</kbd>+<kbd>C</kbd> still cancels or quits.
+
+Undo groups typing and erasing by word. A paste, chip removal, completion or
+recalled draft is one step. Kuru keeps up to 64 steps and 1 MiB of text in
+each direction. Submitting, switching sessions or bringing waiting input back
+to the composer resets these steps. Some terminals intercept modified keys.
+Try <kbd>Alt</kbd>+<kbd>B</kbd> and <kbd>Alt</kbd>+<kbd>F</kbd> if modified
+arrows are unavailable. A terminal that sends <kbd>Ctrl</kbd>+<kbd>H</kbd>
+deletes the previous word.
+
+A bracketed paste of at least 512 bytes or three line breaks appears as a
+compact chip. Selecting across it includes its literal text. An edit, copy or
+cut that touches hidden text first expands it for review. Repeat the action
+to continue. With no selection, <kbd>Ctrl</kbd>+<kbd>X</kbd> at a chip removes
+that paste directly.
 The draft and queued text share 128 KiB, including the line breaks needed
 when messages return to the composer. An oversized paste is
 rejected in full, leaving the draft unchanged.
 
 Paste chips and whole-block rejection require bracketed-paste events, currently
 received on Unix. Windows receives console keystrokes and cannot identify an
-atomic paste block; review multiline input before sending it.
+atomic paste block. Review multiline input before sending it.
+
+## Recall project prompts
+
+Press <kbd>Ctrl</kbd>+<kbd>R</kbd> while idle and type a case-sensitive
+substring. The composer highlights the first occurrence in each matching
+prompt. The footer shows the match number and a short session ID, or
+`No match`. <kbd>Up</kbd> and <kbd>Down</kbd> move in either direction.
+<kbd>Enter</kbd> accepts the match for editing. Press it again to submit.
+<kbd>Escape</kbd> restores the draft, caret and paste chips.
+
+Each search or browse starts with up to 32 recent prompts from the current
+session, then adds recent prompts from other active sessions in this project.
+The window holds up to 128 whole prompts and 512 KiB of text. `limited` means
+older entries were left out. Reopen search to pick up new submissions or
+changes to the active sessions.
+
+Kuru saves exactly what you submit for a turn, including pasted text and
+custom commands before expansion. A queued prompt joins history only when
+its turn starts. Unsent drafts, built-in commands, retries, scripted turns,
+replies and peer messages stay out. The record survives restart even if the
+turn later fails or you cancel it. Removing a session hides its prompts from
+new searches. Restoring it makes them eligible again. A full project memory
+export or backup can include this private history. Project memory purge
+removes it from the store. Keep [exports and backups](../concepts/memory)
+private.
 
 ## Mention a path
 
@@ -76,7 +128,7 @@ Taking back a message puts it ahead of existing text. A command needs an
 empty composer. Submit an edit again to place it last. Queue controls
 pause while an instruction or permission prompt awaits an answer.
 
-- `/help`, `/status`, `/config`, `/parts`, `/cost` and `/quit` run immediately.
+- `/help`, `/status`, `/config`, `/copy`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
 - Session commands and pickers are refused while busy. The draft stays editable.
 - Other commands and custom prompts wait alongside messages. A queued
@@ -114,8 +166,9 @@ stack and displays a sanitized session suffix. Other terminals keep their title.
 Click a public message to mark it with a bar in the left margin. Press
 <kbd>Alt</kbd>+<kbd>Y</kbd> or enter `/copy` to send its original text, including
 Markdown, indentation and line breaks. With no selection, both actions send
-the latest settled public reply. Drafts, tool details, private messages and
-notices stay out of the clipboard.
+the latest settled public reply. To copy draft text, select it in the
+composer first and press <kbd>Alt</kbd>+<kbd>Y</kbd>. The public message
+controls exclude tool details, private messages and notices.
 
 To use the keyboard, press <kbd>F11</kbd>, move with <kbd>Up</kbd> or
 <kbd>Down</kbd> across messages and saved pages, then press <kbd>Enter</kbd>
@@ -128,7 +181,7 @@ and multiplexers block or limit these requests. Press <kbd>F12</kbd> to release
 the mouse and use your terminal’s own text selection. The footer shows when
 the mouse is released. Press <kbd>F12</kbd> again to restore Kuru’s controls.
 
-Messages over 64 KiB are refused in full. Use `/export PATH` to save the
+Messages and draft selections over 64 KiB are refused in full. Use `/export PATH` to save the
 public session. If a submitted prompt was rewritten before storage, reload
 the session and select the saved text.
 

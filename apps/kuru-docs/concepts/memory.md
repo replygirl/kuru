@@ -163,7 +163,9 @@ provider-free and refuses fresh stores, legacy import, and overwriting an output
 path; it is not a history-rewrite, purge, or secure-erasure operation.
 
 The export is full-project data for its invoking owner and can contain
-producer-private state, including settled provider reasoning summaries. Keep its
+[composer submissions](../reference/commands#recall-project-prompts), including
+literal pasted text and custom commands, as well as producer-private state
+such as settled provider reasoning summaries. Keep its
 output private. Transcript, peer context, fork presentation, and session export
 do not project that state. During an active selected-speaker turn, the existing
 TUI may show a bounded transient text-only reasoning preview; it carries no

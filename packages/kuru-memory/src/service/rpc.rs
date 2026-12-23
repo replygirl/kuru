@@ -455,6 +455,9 @@ pub enum ViewOperation {
         after_exclusive: i64,
         limit: usize,
     },
+    ComposerHistory {
+        session_id: String,
+    },
     SessionCatalogPage {
         lifecycle_state: Option<crate::SessionLifecycleState>,
         cursor: Option<crate::SessionCatalogCursor>,
@@ -575,6 +578,7 @@ impl ViewOperation {
             Self::HistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindowAfter { .. } => C::READ,
+            Self::ComposerHistory { .. } => C::READ,
             Self::SessionCatalogPage { .. } => C::READ,
             Self::SessionCatalogRecord { .. } => C::READ,
             Self::CreateSession { .. } => C::write(Receipt::Unit("view.create_session")),
@@ -712,6 +716,7 @@ pub enum ServiceValue {
     Messages(Vec<Message>),
     HistoryWindow(HistoryWindow),
     SessionHistoryWindowAfter(crate::SessionHistoryWindowAfter),
+    ComposerHistory(crate::ComposerHistory),
     SessionCatalogPage(crate::SessionCatalogPage),
     SessionCatalogRecord(Option<crate::SessionCatalogRecord>),
     SessionLifecycleOutcome(crate::SessionLifecycleOutcome),
@@ -3307,6 +3312,9 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
                 .session_history_window_after(&namespace, &session_id, after_exclusive, limit)
                 .await?,
         ),
+        ViewOperation::ComposerHistory { session_id } => {
+            ServiceValue::ComposerHistory(store.composer_history(&session_id).await?)
+        }
         ViewOperation::SessionCatalogPage {
             lifecycle_state,
             cursor,

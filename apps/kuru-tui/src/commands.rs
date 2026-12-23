@@ -421,7 +421,8 @@ impl Suggestion {
         matches!(
             self.id,
             Some(
-                Quit | UndoDream
+                Copy | Quit
+                    | UndoDream
                     | FileUndo
                     | FilePrune
                     | MemoryCandidateAbandon
