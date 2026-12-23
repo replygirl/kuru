@@ -1,0 +1,7 @@
+# Verification
+
+## 1. Native package headroom [critical]
+
+- [x] 1.1 @integration (agent) compare instrumented executable sizes, compiler cost and test times on aarch64 macOS -> Instrumented aarch64 macOS inputs on the same application tree measured 112,769,032 bytes at baseline, 102,130,152 at dependency level 1, 98,860,040 with dependency size optimization and 95,924,792 when also optimizing the app. Selected dependency size optimization alone. At one job the two cold dependency trials took 19m41s (1) and 15m42s (size including app), with different host load. Reusing the size-optimized dependencies for the ordinary app took 26.07s. Debug assertions and overflow checks retain their settings.
+- [x] 1.2 @e2e (agent) exercise the actual instrumented package and both offline conversations -> All eight instrumented embedded_runtime cases passed on aarch64 macOS in 74.43s with the selected profile. The 55,915,053 byte archive installed and self-updated with offline persisted conversations and child profiling. The unchanged limiter accepted the measured input.
+- [~] 1.3 @runtime (agent) run the existing Ubuntu PR planner and native instrumented installer acceptance in GitHub Actions -> defer: Hosted Ubuntu is available after pushing the PR. On macOS the actual staged Cargo diff selected shared builds and the complete TUI test batch on all three native platforms. Format, locked metadata and tooling checks passed. Check hosted outcomes before merge.
