@@ -53,6 +53,8 @@ mod external_editor;
 mod headless;
 #[path = "support/highlight.rs"]
 mod highlight;
+#[path = "support/inspection.rs"]
+mod inspection;
 #[path = "support/markdown.rs"]
 mod markdown;
 #[path = "support/mcp_oauth_https.rs"]

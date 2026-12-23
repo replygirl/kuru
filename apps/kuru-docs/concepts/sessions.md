@@ -167,6 +167,14 @@ intentionally retains some completed-result data also represented in the
 assistant transcript. This durable semantic history is separate from the bounded
 operational diagnostics ring.
 
+## Inspect parts during a session
+
+Use `/parts` or Ctrl+P to inspect the current pool. Tab opens
+`/relationships`. Select one with ↑ or ↓ and press **a** to see who proposed
+it and which session each activation came from. The session shown beside
+a record can differ from your current session. Press Esc to return to the
+same draft. These views stay out of the public transcript and export.
+
 ## Dreaming
 
 Dreaming consolidates memory and considers changes to membership. Parts propose changes using their own context; the runtime validates the proposals.

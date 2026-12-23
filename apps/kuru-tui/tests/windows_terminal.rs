@@ -22,6 +22,8 @@ mod accounts;
 mod batch_wave;
 #[path = "support/highlight.rs"]
 mod highlight;
+#[path = "support/inspection.rs"]
+mod inspection;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/mouse.rs"]
