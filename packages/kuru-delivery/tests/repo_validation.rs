@@ -1707,4 +1707,31 @@ fn edited_case() { check(5); }
         select_for(&before, &after, task, "ok", 0).await,
         [format!("run {task} -- -- render")]
     );
+
+    // Some tests inspect the source tree as data. A fixture path alone
+    // does not make a test an inspection of the Rust sources.
+    let inspect = r#"#[test]
+fn source_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    check_tree(root.join("src"));
+}
+#[test]
+fn reads_a_fixture() {
+    read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
+}
+#[test]
+fn changed_again() { check(1); }
+fn dormant() { check(2); }
+"#;
+    repo.write(source, inspect);
+    let before = tree().await;
+    repo.write(source, &inspect.replace("check(1)", "check(7)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- changed_again source_contract")]
+    );
+    repo.write(source, &inspect.replace("check(2)", "check(3)"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [full]);
 }

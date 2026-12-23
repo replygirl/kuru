@@ -70,7 +70,11 @@ through helpers, and references to changed type and constant declarations.
 An edit to a field, variant or initializer counts even if the declaration
 header is unchanged. When the owner defines a unique top-level function,
 a receiver call like `items.contains(x)` does not count as a call to that
-free function.
+free function. When filtering a changed package, the selector also retains
+tests that reference both the package root and a Rust source tree. This
+covers checks that read source files as data, including fixture cleanup
+checks. These extra matches cannot replace the full-package fallback when
+there are no ordinary matches.
 A second pass follows public names across the workspace dependencies declared
 in the proposed Cargo manifests. A change inside a library can therefore
 select an unchanged test through a chain of callers in other packages.

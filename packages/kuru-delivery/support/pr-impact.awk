@@ -50,6 +50,12 @@ function scan(line, edited,    id, token, rest, receiver) {
     }
     if (name && edited) mark(name)
     if (name && !diff) {
+        # Tests can read their own Rust tree as data. They need both
+        # inputs, since package-relative fixture reads are also common.
+        if (!workspace && name in tests) {
+            if (index(line, "env!(\"CARGO_MANIFEST_DIR\")")) has_root[name] = 1
+            if (line ~ /"(src|tests)(\/[^"]*[.]rs)?"/) reads_tree[name] = 1
+        }
         # Match calls, type names and constants. Local variable names alone
         # (e.g. a binding named "open") are not evidence of a call.
         rest = line
@@ -111,7 +117,10 @@ END {
         split(symbol, pair, SUBSEP)
         if (symbol in tests) {
             if (workspace) print pair[1], pair[2]
-            else print pair[2]
+            else {
+                print pair[2]
+                filtered = 1
+            }
             continue
         }
         if (declarations[symbol] > 1) continue
@@ -126,6 +135,13 @@ END {
                 imported = crates[j] SUBSEP pair[2]
                 if (imported in callers) mark(imported)
             }
+        }
+    }
+    # Never replace a full-owner fallback with only source inspections.
+    if (filtered) for (symbol in reads_tree) {
+        if (has_root[symbol] && !(symbol in affected)) {
+            split(symbol, pair, SUBSEP)
+            print pair[2]
         }
     }
 }
