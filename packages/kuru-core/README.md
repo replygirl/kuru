@@ -24,6 +24,14 @@ sender are separate decisions. Human inspection and the storage-level read-only
 account retain broader access. The grant conveys no tool or shell permission.
 See [architecture](../../docs/architecture.md) for the enforcement boundaries.
 
+`DeclaredMemory.layout` resolves both locations through `ModeProfile::locations`.
+The default is `reference`. A `suffix` has one safe `name`, while `grouped`
+requires distinct `history` and `notes` components. The project, mode and
+identity slots are fixed. Optional `note_revision` names the `parts` allowed
+to revise their own visible notes and the `after_turns` threshold, defaulting
+to zero. Leaving this field out disables revisions. `notify_on_correction`
+defaults to false.
+
 ## Who can speak
 
 Use the stable roster ID or the exact declared role in a voice reference.

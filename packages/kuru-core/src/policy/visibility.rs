@@ -6,9 +6,7 @@ use std::collections::BTreeSet;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{
-    ActorPhase, ContextSource, ModeProfile, validate_context_sources, validate_identity_namespace,
-};
+use super::{ActorPhase, ContextSource, Mode, ModeProfile, validate_context_sources};
 
 /// Shared data always lives outside private identity namespaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +59,7 @@ pub struct VisibilityRules {
     pub withhold: Vec<VisibilityRule>,
 }
 
-pub(super) fn identifier(value: &str) -> bool {
+pub fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && value
@@ -131,6 +129,13 @@ pub(super) fn validate_rules(
 
 impl ModeProfile {
     pub(super) fn validate_visibility(&self, actors: &BTreeSet<&str>) -> Result<()> {
+        if let Some(policy) = self.memory.note_revision() {
+            ensure!(
+                !policy.parts.is_empty()
+                    && policy.parts.iter().all(|id| actors.contains(id.as_str())),
+                "note revision requires named parts of this mode"
+            );
+        }
         let names = store_names(self.memory.declared_stores(), actors)?;
         validate_rules(self.visibility.rules(), &names, actors)
     }
@@ -200,6 +205,9 @@ pub struct Request<'a> {
 /// No deserialization, mutable access, or independent namespace setter.
 #[derive(Debug)]
 pub struct NamespaceGrant {
+    mode: Mode,
+    notes_namespace: String,
+    revision: bool,
     scope: String,
     session: String,
     view: String,
@@ -245,12 +253,14 @@ impl ModeProfile {
             !scope.is_empty() && !session.is_empty() && !view.is_empty(),
             "incomplete actor memory scope"
         );
-        if !self.visibility.rules().is_empty() || !self.memory.declared_stores().is_empty() {
+        if !self.visibility.rules().is_empty()
+            || !self.memory.declared_stores().is_empty()
+            || self.memory.note_revision().is_some()
+        {
             let seeds = self.roles.seeds();
             self.validate_visibility(&seeds.iter().map(|part| part.id.as_str()).collect())?;
         }
-        let namespace = self.memory.identity_namespace(scope, self.mode, actor);
-        validate_identity_namespace(scope, self.mode, actor, &namespace)?;
+        let locations = self.locations(scope, actor)?;
         let mut sources = self.visibility.context_sources_at(actor, phase, stages);
         validate_context_sources(actor, &sources)?;
         let knowledge = self.knowledge(actor, completed_turns);
@@ -341,13 +351,20 @@ impl ModeProfile {
             }
         }
         Ok(NamespaceGrant {
+            mode: self.mode,
+            notes_namespace: locations.notes,
+            revision: matches!(phase, ActorPhase::Deliberate | ActorPhase::Speak)
+                && view == "main"
+                && self.memory.note_revision().is_some_and(|policy| {
+                    completed_turns >= policy.after_turns && policy.parts.contains(actor)
+                }),
             scope: scope.into(),
             session: session.into(),
             view: view.into(),
             actor: actor.into(),
             phase,
             completed_turns,
-            namespace,
+            namespace: locations.history,
             sources,
             cross_session,
             can_compact,
@@ -380,8 +397,14 @@ impl NamespaceGrant {
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
-    pub fn notes_namespace(&self) -> String {
-        format!("{}/notes", self.namespace)
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+    pub fn notes_namespace(&self) -> &str {
+        &self.notes_namespace
+    }
+    pub fn can_revise_notes(&self) -> bool {
+        self.revision && self.notes()
     }
     pub fn can_compact(&self) -> bool {
         self.can_compact

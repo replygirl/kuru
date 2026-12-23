@@ -527,8 +527,10 @@ impl kuru_core::VisibilityPolicy for OtherVisibility {
 
 struct OtherMemory;
 impl MemoryPolicy for OtherMemory {
-    fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
-        format!("{scope}/{mode}/identity/{identity}/other")
+    fn layout(&self) -> kuru_core::MemoryLayout {
+        kuru_core::MemoryLayout::Suffix {
+            name: "other".into(),
+        }
     }
     fn transcript_namespace(&self, scope: &str, session: &str) -> String {
         format!("{scope}/transcript/{session}")

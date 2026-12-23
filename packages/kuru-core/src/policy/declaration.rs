@@ -309,6 +309,7 @@ impl Reader<'_> {
             consolidation,
             development,
             proposal_limit: Some(proposals),
+            ..DeclaredMemory::default()
         }
     }
 

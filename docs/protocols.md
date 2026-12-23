@@ -367,8 +367,9 @@ Exceeding the 2 MiB MCP record or A2A response limit fails the call. A direct
 
 The runtime gives every built-in, cognitive, peer, skill and MCP result or
 error up to 8,192 UTF-8 bytes in its JSON-escaped output string, excluding the
-outer quotes. Direct consultation replies stay inside `peer_send`. Before
-dispatching a batch, Kuru estimates the mandatory continuation using empty
+outer quotes. On a direct consultation the mode can withhold a reply or its
+author. The allowed reply stays inside `peer_send` and shares its byte limit.
+Before dispatching a batch, Kuru estimates the mandatory continuation using empty
 results for every proposed ID. It subtracts the mandatory input and output
 reserve from the model window. When the actor can compact its history, Kuru
 also reserves the configured compaction output allowance for growth of the
@@ -396,6 +397,9 @@ Recovery never dispatches the source tool or restores pre-redaction bytes.
 Kuru keeps at most 256 captures and 32 MiB of projected payload in memory.
 Oldest-first eviction, session selection and shutdown can make a reference
 unavailable. Lookup also checks the exact private actor namespace and session.
+For a peer reply, each page requires the current mode to permit the reply
+and any attribution in the original capture. Withheld pages return the same
+unavailable result as expired references.
 The current continuation alone receives a recovered page's text. Private
 history and post hooks receive metadata for that read and the ordinary bounded
 receipt for other calls. The complete hook request must fit 256 KiB. Later

@@ -53,11 +53,12 @@ pub use policy::facing::{
     Designation, FacingDynamic, FallbackCause, SelectionEvidence, SpeakerEligibility, Voice,
 };
 pub use policy::{
-    ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory, FacingDecision,
-    FacingInput, FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy,
-    RelationshipOrigin, RolesPolicy, StateKeys, VisibilityPolicy, validate_consolidation_plan,
-    validate_context_sources, validate_contributions, validate_facing, validate_identity_namespace,
-    validate_peer_edge, validate_recipients, validate_relationship_members,
+    ActorLocations, ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory,
+    FacingDecision, FacingInput, FacingPolicy, FlowPolicy, MemoryLayout, MemoryPolicy, ModeProfile,
+    NoteRevision, PeeringPolicy, RelationshipOrigin, RolesPolicy, StateKeys, VisibilityPolicy,
+    validate_consolidation_plan, validate_context_sources, validate_contributions, validate_facing,
+    validate_identity_namespace, validate_peer_edge, validate_recipients,
+    validate_relationship_members,
 };
 pub use policy::{development, edges, visibility};
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};

@@ -114,7 +114,7 @@ the rule. Direct `kuru tool` output stops after producer capture and redaction.
 | `shell`              | 2 MiB each for stdout and stderr, independently. Operational failures include at most 4 KiB of completed stderr |
 | `web_fetch`          | 2 MiB response, 64 KiB of redacted content from both ends                                                       |
 | MCP and external A2A | 2 MiB per protocol record or response. Oversize records fail                                                    |
-| Local peers          | 32 KiB per sent message. A direct consultation reply shares the calling tool's result                           |
+| Local peers          | 32 KiB per sent message. The mode can hide a reply or its author before the reply shares the tool's limit       |
 
 When a part proposes several calls together, Kuru first reserves space for
 required input, call IDs and the model's output. If that part can compact
@@ -145,6 +145,8 @@ file text. Bytes lost at producer capture cannot be recovered.
 Recovery uses temporary memory in the open session, up to 256 captures and
 32 MiB in total. The oldest captures expire first. Switching sessions or
 closing Kuru clears them. The ID grants no access to another part or session.
+If the mode now hides a peer's reply or its recorded author, that reply's
+pages are unavailable while the rule applies.
 Each read counts as a tool call. The part sees the page in its current
 request. The post-tool hook and private history receive only its cursor and
 size metadata. For ordinary calls they receive the bounded result. The whole
