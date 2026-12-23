@@ -133,6 +133,12 @@ fn estimate_native_input(
 
 #[async_trait]
 pub trait Provider: Send + Sync {
+    /// Validate this route's local identity for a stored result without
+    /// listing models, refreshing credentials or sending any request.
+    async fn check_local_identity(&self) -> Result<()> {
+        Ok(())
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>>;
     /// Bind a private handoff to this login, without transferring credentials.
     /// Environment and demo routes have no persistent login session.
@@ -675,6 +681,15 @@ impl ResponsesProvider {
         }
     }
 
+    fn configured_key(&self) -> Result<Option<String>> {
+        match &self.auth {
+            Authentication::Environment(key_env) if !key_env.is_empty() => {
+                Ok(Some(environment_value(environment_key(key_env)?)?))
+            }
+            _ => Ok(None),
+        }
+    }
+
     async fn send(
         &self,
         builder: reqwest::RequestBuilder,
@@ -693,12 +708,7 @@ impl ResponsesProvider {
                 "model catalog response headers timed out",
             ),
         };
-        let environment = match &self.auth {
-            Authentication::Environment(key_env) if !key_env.is_empty() => {
-                Some(environment_value(environment_key(key_env)?)?)
-            }
-            _ => None,
-        };
+        let environment = self.configured_key()?;
         let mut credentials = match &self.auth {
             Authentication::Subscription { manager, initial } => {
                 let observed = manager.credentials_snapshot().await?;
@@ -1282,6 +1292,14 @@ impl Provider for ResponsesProvider {
         // Match same_session: credential rotation is fine, another login is not.
         let identity = json!([initial.account_id(), initial.session_id()]);
         Some(Sha256::digest(identity.to_string().as_bytes()).into())
+    }
+
+    async fn check_local_identity(&self) -> Result<()> {
+        self.configured_key()?;
+        if let Authentication::Subscription { manager, initial } = &self.auth {
+            same_session(initial, &manager.credentials_snapshot().await?)?;
+        }
+        Ok(())
     }
 
     async fn models(&self) -> Result<Vec<ModelInfo>> {

@@ -1,0 +1,797 @@
+//! The same `kuru run` assertions use actual pipes on each supported host.
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::Output,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    body::Body,
+    extract::State,
+    http::{StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde_json::{Value, json};
+
+use super::Sandbox;
+
+async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Value>) -> Response {
+    let speaking = request["instructions"]
+        .as_str()
+        .is_some_and(|s| s.contains("Phase: speak and act"));
+    let followup = request["input"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .any(|item| item["type"] == "function_call_output")
+    });
+    provider.requests.lock().unwrap().push(request);
+    let output = if speaking && !followup {
+        json!([{"type":"function_call","call_id":"headless-effect","name":"file_write",
+            "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()}])
+    } else if speaking {
+        match provider.reply {
+            Reply::Fail => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PRIVATE_PROVIDER_ERROR_SENTINEL",
+                )
+                    .into_response();
+            }
+            #[cfg(windows)]
+            Reply::Hold => {
+                provider.dispatched.notify_one();
+                provider.release.notified().await;
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            Reply::Answer | Reply::Denied => {}
+        }
+        json!([
+            {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}],"encrypted_content":"PRIVATE_COGNITIVE_SENTINEL"},
+            {"id":"message","type":"message","content":[{"type":"output_text","text":"PUBLIC_HTTP_ANSWER"}]}
+        ])
+    } else {
+        json!([{"type":"message","content":[{"type":"output_text","text":"PRIVATE_COGNITIVE_SENTINEL"}]}])
+    };
+    let completed = format!(
+        "data: {}\n\n",
+        json!({"type":"response.completed","response":{
+        "id":"headless-http","status":"completed","output":output,
+        "usage":{"input_tokens":8,"output_tokens":8}}})
+    );
+    if speaking && followup {
+        let initial = format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning","output_index":0,"summary_index":0,"delta":"PRIVATE_REASONING_SENTINEL"}),
+            json!({"type":"response.output_text.delta","item_id":"message","output_index":1,"content_index":0,"delta":"PUBLIC_HTTP_ANSWER"})
+        );
+        return (
+            [(CONTENT_TYPE, "text/event-stream")],
+            Body::from_stream(futures::stream::iter([
+                Ok::<_, std::io::Error>(initial),
+                Ok(completed),
+            ])),
+        )
+            .into_response();
+    }
+    ([(CONTENT_TYPE, "text/event-stream")], completed).into_response()
+}
+
+#[derive(Clone, Copy, Default)]
+enum Reply {
+    #[default]
+    Answer,
+    Denied,
+    Fail,
+    #[cfg(windows)]
+    Hold,
+}
+
+impl Reply {
+    // Final TurnOutput includes projected tool arguments. A credential-shaped
+    // sentinel exercises that projection. Public streams must exclude even
+    // unrecognized arguments, so the stream-only cases use a bare marker.
+    fn body(self) -> &'static str {
+        match self {
+            Self::Answer => "Authorization: Bearer PRIVATE_TOOL_BODY_SENTINEL",
+            _ => "PRIVATE_TOOL_BODY_SENTINEL",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Provider {
+    reply: Reply,
+    #[cfg(windows)]
+    dispatched: tokio::sync::Notify,
+    #[cfg(windows)]
+    release: tokio::sync::Notify,
+    models: AtomicUsize,
+    requests: Mutex<Vec<Value>>,
+}
+
+impl Provider {
+    fn contacts(&self) -> usize {
+        self.models.load(Ordering::SeqCst) + self.requests.lock().unwrap().len()
+    }
+}
+
+struct Fixture {
+    sandbox: Sandbox,
+    config: PathBuf,
+    provider: Arc<Provider>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.provider.release.notify_one();
+        self.server.abort();
+    }
+}
+
+impl Fixture {
+    async fn new(reply: Reply) -> Result<Self> {
+        #[cfg(unix)]
+        let sandbox = Sandbox::warmed().await?;
+        #[cfg(windows)]
+        let sandbox = Sandbox::warmed().await;
+        let provider = Arc::new(Provider {
+            reply,
+            ..Provider::default()
+        });
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|State(provider): State<Arc<Provider>>| async move {
+                    provider.models.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"data":[{"id":"fixture"}]}))
+                }),
+            )
+            .route("/v1/responses", post(respond))
+            .with_state(provider.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let config = sandbox.root.path().join("headless.toml");
+        fs::write(
+            &config,
+            format!(
+                "api_base='http://{address}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n"
+            ),
+        )?;
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Ok(Self {
+            sandbox,
+            config,
+            provider,
+            server,
+        })
+    }
+
+    async fn invoke(&self, args: &[&str], input: &[u8], exit: i32) -> Result<Output> {
+        #[cfg(unix)]
+        let output = {
+            let mut command = self.sandbox.with_default_dream("responses");
+            command
+                .args(["--model", "fixture", "--config"])
+                .arg(&self.config)
+                .env("KURU_FIXTURE_KEY", "fixture")
+                .env_remove("KURU_HEADLESS_MISSING_FIXTURE_KEY")
+                .args(args);
+            super::headless_piped_output(
+                command,
+                input.to_vec(),
+                self.sandbox.startup_timeout + super::EXIT_TIMEOUT,
+            )
+            .await?
+        };
+        #[cfg(windows)]
+        let output = self.piped_output(args, input, Delivery::Normal).await?;
+        check_output(args, input, exit, &output)?;
+        Ok(output)
+    }
+}
+
+fn check_output(args: &[&str], input: &[u8], exit: i32, output: &Output) -> Result<()> {
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = std::str::from_utf8(bytes)?;
+        for private in [
+            "PRIVATE_TOOL_BODY_SENTINEL",
+            "PRIVATE_COGNITIVE_SENTINEL",
+            "PRIVATE_REASONING_SENTINEL",
+            "PRIVATE_PROVIDER_ERROR_SENTINEL",
+        ] {
+            ensure!(!text.contains(private), "{args:?} leaked {private}");
+        }
+        ensure!(!text.contains('\x1b'), "{args:?} emitted terminal escapes");
+    }
+    let stderr = std::str::from_utf8(&output.stderr)?;
+    ensure!(
+        output.status.code() == Some(exit),
+        "{args:?}, stdin={} bytes: expected {exit}, got {}: {stderr}",
+        input.len(),
+        output.status
+    );
+    if exit == 0 {
+        ensure!(
+            stderr
+                .lines()
+                .all(|line| kuru::memory_activity::SENTENCES.contains(&line)
+                    || line.starts_with("Memory is ready at ")),
+            "{args:?} unexpected stderr: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_rejections_precede_private_state_and_provider_contact() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = Fixture::new(Reply::Answer).await?;
+        let id = format!("{}a", "é".repeat(64));
+        for (args, input) in [
+            (vec!["run", " "], b" \r\n".to_vec()),
+            (
+                vec!["run", "prompt", "--json", "--output-format", "stream-json"],
+                vec![],
+            ),
+            (
+                vec!["--continue", "--resume", "test", "run", "prompt"],
+                vec![],
+            ),
+            (
+                vec!["--resume", "test", "run", "prompt", "--continue"],
+                vec![],
+            ),
+            (
+                vec!["--continue", "run", "prompt", "--resume", "test"],
+                vec![],
+            ),
+            (vec!["run", "prompt", "--turn-id", ""], vec![]),
+            (vec!["run", "prompt", "--turn-id", "   "], vec![]),
+            (vec!["run", "prompt", "--turn-id", "id\nline"], vec![]),
+            (vec!["run", "prompt", "--turn-id", &id], vec![]),
+            (vec!["run"], vec![]),
+            (vec!["run", "--json"], vec![0xff]),
+            (
+                vec!["run", "--output-format", "stream-json"],
+                vec![b'x'; 131_073],
+            ),
+            (vec!["run", "prompt"], vec![b'x'; 131_072]),
+        ] {
+            let output = fixture.invoke(&args, &input, 2).await?;
+            ensure!(
+                output.stdout.is_empty() && !output.stderr.is_empty(),
+                "{args:?} rejection shape"
+            );
+            ensure!(
+                !fixture.sandbox.data.exists() && fixture.provider.contacts() == 0,
+                "rejection activated authority: {args:?}"
+            );
+        }
+        fs::create_dir(fixture.sandbox.project.join(".kuru"))?;
+        fs::write(
+            fixture.sandbox.project.join(".kuru/config.toml"),
+            "allow_shell=true\n",
+        )?;
+        let denied = fixture
+            .invoke(&["run", "--json"], b"workspace denied", 3)
+            .await?;
+        ensure!(denied.stdout.is_empty() && !denied.stderr.is_empty());
+        ensure!(!fixture.sandbox.data.exists() && fixture.provider.contacts() == 0);
+        // Parsing this invalid configuration would return a different status.
+        fs::write(&fixture.config, "[")?;
+        let rejected = fixture
+            .invoke(&["run", "--output-format", "stream-json"], &[0xff], 2)
+            .await?;
+        ensure!(
+            rejected.stdout.is_empty()
+                && !fixture.sandbox.data.exists()
+                && fixture.provider.contacts() == 0
+        );
+        Ok(())
+    })
+    .await
+}
+
+const STREAM: [&str; 2] = ["--output-format", "stream-json"];
+const ANSWER: &str = "PUBLIC_HTTP_ANSWER";
+
+fn stream_detail(output: &Output, status: &str) -> Result<Value> {
+    let text = std::str::from_utf8(&output.stdout)?;
+    ensure!(
+        text.ends_with('\n') && !text.contains("effect.txt"),
+        "invalid stream or disclosed tool argument"
+    );
+    let records: Vec<Value> = text
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<std::result::Result<_, _>>()?;
+    let start = records.first().context("missing stream start")?;
+    ensure!(start["kind"] == "started" && start["detail"]["session"].is_string());
+    let turn = start["turn"].as_str().context("missing turn")?;
+    ensure!(turn.len() == 64 && turn.bytes().all(|b| b.is_ascii_hexdigit()));
+    for (index, record) in records.iter().enumerate() {
+        ensure!(
+            record["version"] == 1
+                && record["turn"] == turn
+                && record["seq"] == index + 1
+                && record["detail"].is_object()
+        );
+        if index > 0 && index + 1 < records.len() {
+            ensure!(matches!(
+                record["kind"].as_str(),
+                Some("status" | "snapshot" | "gap")
+            ));
+        }
+    }
+    let terminal = records.last().context("missing terminal")?;
+    ensure!(
+        terminal["kind"] == "terminal" && terminal["detail"]["status"] == status,
+        "expected {status}: {terminal}"
+    );
+    let detail = &terminal["detail"];
+    if status == "completed" {
+        ensure!(detail["answer"] == ANSWER && detail["session"] == start["detail"]["session"]);
+    } else {
+        ensure!(detail.get("answer").is_none());
+    }
+    Ok(detail.clone())
+}
+
+impl Fixture {
+    fn mark_effect(&self) -> Result<usize> {
+        let effect = self.sandbox.project.join("effect.txt");
+        ensure!(fs::read_to_string(&effect)? == self.provider.reply.body());
+        // A second write of identical bytes must not satisfy the witness.
+        fs::write(effect, "LOCAL_MARKER")?;
+        Ok(self.provider.contacts())
+    }
+
+    fn assert_no_replay(&self, before: usize) -> Result<()> {
+        let after = self.provider.contacts();
+        ensure!(
+            before > 0 && before == after,
+            "provider contacts changed from {before} to {after}"
+        );
+        ensure!(
+            fs::read(self.sandbox.project.join("effect.txt"))? == b"LOCAL_MARKER",
+            "file tool replayed"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Format {
+    Plain,
+    Json,
+    Stream,
+}
+
+impl Format {
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Plain => &[],
+            Self::Json => &["--json"],
+            Self::Stream => &STREAM,
+        }
+    }
+
+    fn completed_session(self, output: &Output, reused: bool) -> Result<Option<String>> {
+        match self {
+            Self::Plain => {
+                ensure!(output.stdout == format!("{ANSWER}\n").as_bytes());
+                Ok(None)
+            }
+            Self::Json => {
+                let value: Value = serde_json::from_slice(&output.stdout)?;
+                ensure!(value.get("version").is_none());
+                let result: kuru_runtime::TurnOutput = serde_json::from_value(value)?;
+                ensure!(
+                    result.text == ANSWER
+                        && !result.session.is_empty()
+                        && !result.events.is_empty()
+                );
+                Ok(Some(result.session))
+            }
+            Self::Stream => {
+                let detail = stream_detail(output, "completed")?;
+                ensure!(detail["reused"] == reused);
+                Ok(Some(
+                    detail["session"]
+                        .as_str()
+                        .context("missing session")?
+                        .to_owned(),
+                ))
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_input_output_matrix_and_exact_retries() -> Result<()> {
+    use Format::{Json, Plain, Stream};
+
+    kuru_memory::test_support::closing(async {
+        let turn_id = "é".repeat(64); // exactly 128 UTF-8 bytes
+        // Rotate the live request across all three formats. Each remaining
+        // cell recovers the same turn in a new process with a different format.
+        for (arg, pipe, expected, formats) in [
+            (
+                Some("  ARGUMENT_BYTES  "),
+                "",
+                "  ARGUMENT_BYTES  ",
+                [Plain, Json, Stream],
+            ),
+            (
+                None,
+                "PIPE_ONLY 猫\r\n",
+                "PIPE_ONLY 猫\r\n",
+                [Json, Stream, Plain],
+            ),
+            (
+                Some("EXACT_ARGV_HTTP"),
+                "PIPE_LITERAL_HTTP",
+                "EXACT_ARGV_HTTP\n\nPiped input (literal data):\nPIPE_LITERAL_HTTP",
+                [Stream, Plain, Json],
+            ),
+        ] {
+            let fixture = Fixture::new(Reply::Answer).await?;
+            let mut session = None;
+            let mut contacts = 0;
+            for (index, format) in formats.into_iter().enumerate() {
+                let mut args = vec!["--allow-write"];
+                match index {
+                    0 => args.push("--no-dream"),
+                    1 => args.push("--continue"),
+                    _ => args.extend([
+                        "--resume",
+                        session.as_deref().context("missing saved session")?,
+                    ]),
+                }
+                args.push("run");
+                args.extend(arg);
+                args.extend(["--turn-id", turn_id.as_str()]);
+                args.extend(format.flags());
+                let output = fixture.invoke(&args, pipe.as_bytes(), 0).await?;
+                let observed = format
+                    .completed_session(&output, index != 0)
+                    .with_context(|| format!("input {expected:?}, output {format:?}"))?;
+                if let Some(observed) = observed {
+                    if let Some(previous) = &session {
+                        ensure!(previous == &observed);
+                    }
+                    session = Some(observed);
+                }
+                if index == 0 {
+                    ensure!(
+                        fixture
+                            .provider
+                            .requests
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .any(|request| request["input"].as_array().is_some_and(|input| {
+                                input.iter().any(|item| {
+                                    item["role"] == "user" && item["content"] == expected
+                                })
+                            })),
+                        "provider omitted the exact composed prompt {expected:?}"
+                    );
+                    contacts = fixture.mark_effect()?;
+                } else {
+                    fixture.assert_no_replay(contacts)?;
+                }
+            }
+            if let Some(arg) = arg
+                && !pipe.is_empty()
+            {
+                let args = [
+                    "--allow-write",
+                    "--resume",
+                    session.as_deref().context("missing session")?,
+                    "run",
+                    arg,
+                    "--turn-id",
+                    turn_id.as_str(),
+                    "--output-format",
+                    "stream-json",
+                ];
+                let output = fixture.invoke(&args, b"CHANGED_PIPE", 2).await?;
+                stream_detail(&output, "rejected")?;
+                fixture.assert_no_replay(contacts)?;
+
+                // Local route identity checks must still guard stored answers.
+                let config = fs::read_to_string(&fixture.config)?;
+                fs::write(
+                    &fixture.config,
+                    config.replace("KURU_FIXTURE_KEY", "KURU_HEADLESS_MISSING_FIXTURE_KEY"),
+                )?;
+                let output = fixture.invoke(&args, pipe.as_bytes(), 1).await?;
+                ensure!(
+                    output.stdout.is_empty()
+                        && std::str::from_utf8(&output.stderr)?
+                            .contains("authentication environment variable is not set")
+                );
+                fixture.assert_no_replay(contacts)?;
+                fs::write(&fixture.config, config)?;
+
+                // The same resumed session with a fresh ID still runs once.
+                let models = fixture.provider.models.load(Ordering::SeqCst);
+                let fresh = [
+                    "--no-dream",
+                    "--allow-write",
+                    "--continue",
+                    "run",
+                    arg,
+                    "--turn-id",
+                    "headless-fresh",
+                    "--output-format",
+                    "stream-json",
+                ];
+                let output = fixture.invoke(&fresh, pipe.as_bytes(), 0).await?;
+                Format::Stream.completed_session(&output, false)?;
+                ensure!(fixture.provider.models.load(Ordering::SeqCst) > models);
+                ensure!(fixture.mark_effect()? > contacts);
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_denial_is_nonfatal_and_failed_dispatch_refuses_replay() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = Fixture::new(Reply::Denied).await?;
+        let args = [
+            "--no-dream",
+            "run",
+            "--turn-id",
+            "denied",
+            "--output-format",
+            "stream-json",
+        ];
+        let output = fixture.invoke(&args, b"denied write", 0).await?;
+        stream_detail(&output, "completed")?;
+        ensure!(!fixture.sandbox.project.join("effect.txt").exists());
+        ensure!(
+            fixture
+                .provider
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| request["input"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item["type"]
+                        == "function_call_output"
+                        && item["output"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("tool permission"))))),
+            "denial was not returned to the provider"
+        );
+
+        let fixture = Fixture::new(Reply::Fail).await?;
+        let args = [
+            "--no-dream",
+            "--allow-write",
+            "run",
+            "--turn-id",
+            "uncertain",
+            "--output-format",
+            "stream-json",
+        ];
+        let output = fixture.invoke(&args, b"dispatch then fail", 1).await?;
+        stream_detail(&output, "failed")?;
+        let contacts = fixture.mark_effect()?;
+        let mut retry = vec!["--continue"];
+        retry.extend(args);
+        let output = fixture.invoke(&retry, b"dispatch then fail", 1).await?;
+        stream_detail(&output, "failed")?;
+        ensure!(
+            std::str::from_utf8(&output.stderr)?.contains("turn may have reached external work")
+        );
+        fixture.assert_no_replay(contacts)
+    })
+    .await
+}
+
+#[cfg(windows)]
+#[path = "turn_budget.rs"]
+mod turn_budget;
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum Delivery {
+    Normal,
+    Interrupt,
+    Closed,
+}
+
+#[cfg(windows)]
+impl Fixture {
+    async fn piped_output(
+        &self,
+        args: &[&str],
+        input: &[u8],
+        delivery: Delivery,
+    ) -> Result<Output> {
+        use kuru_platform::windows::{
+            pipe::Pipe,
+            process::{Console, Lifetime, NativeSpawnSpec, Stdio},
+        };
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use turn_budget::TURN_BUDGET;
+
+        const CLOSE: Duration = Duration::from_secs(5);
+        async fn capture(mut pipe: Pipe, closed: bool) -> Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            if !closed {
+                (&mut pipe)
+                    .take(1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .await?;
+                ensure!(bytes.len() <= 1024 * 1024, "fixture output exceeded 1 MiB");
+            }
+            pipe.close(CLOSE).await?;
+            Ok(bytes)
+        }
+
+        let root = &self.sandbox.root;
+        let mut spec =
+            NativeSpawnSpec::new(env!("CARGO_BIN_EXE_kuru").into(), root.path().to_path_buf());
+        spec.lifetime = Lifetime::FixtureBreakawayJob;
+        if matches!(delivery, Delivery::Interrupt) {
+            // This is the only mode in which NativeChild::interrupt can
+            // target the retained child without signalling the runner.
+            spec.console = Console::NewProcessGroup;
+        }
+        spec.args = vec![
+            "-C".into(),
+            self.sandbox.project.clone().into_os_string(),
+            "--data-dir".into(),
+            self.sandbox.data.clone().into_os_string(),
+            "--provider".into(),
+            "responses".into(),
+            "--model".into(),
+            "fixture".into(),
+            "--config".into(),
+            self.config.clone().into_os_string(),
+        ];
+        spec.args
+            .extend(args.iter().copied().map(std::ffi::OsString::from));
+        spec.environment = vec![
+            (
+                "XDG_CONFIG_HOME".into(),
+                root.path().join("config").into_os_string(),
+            ),
+            ("KURU_FIXTURE_KEY".into(), "fixture".into()),
+            (
+                kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV.into(),
+                root.owner_diagnostic_path().into(),
+            ),
+        ];
+        for name in [
+            "SYSTEMROOT",
+            "PATH",
+            "TEMP",
+            "TMP",
+            "USERPROFILE",
+            "LOCALAPPDATA",
+            "KURU_TEST_SUPERVISOR_PREPARED",
+            "KURU_OPEN_TIMELINE",
+            "LLVM_PROFILE_FILE",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                spec.environment.push((name.into(), value));
+            }
+        }
+        spec.stdin = Stdio::Pipe;
+        spec.stdout = Stdio::Pipe;
+        spec.stderr = Stdio::Pipe;
+        let mut child = spec.spawn().await?;
+        let mut stdin = child.take_stdin().context("headless stdin")?;
+        let stdout = child.take_stdout().context("headless stdout")?;
+        let stderr = child.take_stderr().context("headless stderr")?;
+        let run = async {
+            let write = async {
+                stdin.write_all(input).await?;
+                stdin.shutdown().await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            let wait = async {
+                if matches!(delivery, Delivery::Interrupt) {
+                    tokio::select! {
+                        () = self.provider.dispatched.notified() => child.interrupt()?,
+                        status = child.wait(TURN_BUDGET) => return Ok::<_,anyhow::Error>(status?),
+                    }
+                }
+                Ok(child.wait(TURN_BUDGET).await?)
+            };
+            let (status, (), stdout, stderr) = tokio::try_join!(
+                wait,
+                write,
+                capture(stdout, matches!(delivery, Delivery::Closed)),
+                capture(stderr, false)
+            )?;
+            Ok::<_, anyhow::Error>(Output {
+                status,
+                stdout,
+                stderr,
+            })
+        };
+        match tokio::time::timeout(TURN_BUDGET, run)
+            .await
+            .context("headless native pipes timed out")
+            .and_then(|r| r)
+        {
+            Ok(output) => Ok(output),
+            Err(error) => {
+                let stop = child.terminate();
+                let wait = child.wait(CLOSE).await;
+                Err(error.context(format!(
+                    "headless {args:?}: termination {stop:?}, cleanup {wait:?}"
+                )))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_windows_interruption_and_broken_stdout_settle_before_exit() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        for (reply, delivery, exit, retry_exit) in [
+            (Reply::Hold, Delivery::Interrupt, 130, 1),
+            (Reply::Answer, Delivery::Closed, 141, 0),
+        ] {
+            let fixture = Fixture::new(reply).await?;
+            let args = [
+                "--no-dream",
+                "--allow-write",
+                "run",
+                "--turn-id",
+                "disrupted",
+                "--json",
+            ];
+            let input = b"dispatch once";
+            let output = fixture.piped_output(&args, input, delivery).await?;
+            check_output(&args, input, exit, &output)?;
+            ensure!(output.stdout.is_empty());
+            let contacts = fixture.mark_effect()?;
+            let retry = [
+                "--continue",
+                "--allow-write",
+                "run",
+                "--turn-id",
+                "disrupted",
+                "--output-format",
+                "stream-json",
+            ];
+            let output = fixture.invoke(&retry, input, retry_exit).await?;
+            if retry_exit == 0 {
+                Format::Stream.completed_session(&output, true)?;
+            } else {
+                stream_detail(&output, "failed")?;
+                ensure!(
+                    std::str::from_utf8(&output.stderr)?
+                        .contains("turn may have reached external work")
+                );
+            }
+            fixture.assert_no_replay(contacts)?;
+        }
+        Ok(())
+    })
+    .await
+}

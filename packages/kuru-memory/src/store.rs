@@ -6406,9 +6406,15 @@ fn encode_state(values: &[(String, Value)]) -> Result<Vec<(String, String)>> {
     Ok(encoded)
 }
 
+/// Check the exact identifier accepted by public-turn storage.
+/// No trimming, truncation or Unicode normalization changes its identity.
+pub fn validate_public_turn_id(turn_id: &str) -> Result<()> {
+    session_identity("public turn identity", turn_id, 128)
+}
+
 pub fn public_turn_node_id(origin_session_id: &str, turn_id: &str) -> Result<String> {
     session_identity("origin session identity", origin_session_id, 128)?;
-    session_identity("public turn identity", turn_id, 128)?;
+    validate_public_turn_id(turn_id)?;
     let mut digest = Sha256::new();
     hash_context_field(&mut digest, b"kuru.public-turn.node.v1");
     hash_context_field(&mut digest, origin_session_id.as_bytes());
@@ -6422,7 +6428,7 @@ pub fn public_turn_node_id(origin_session_id: &str, turn_id: &str) -> Result<Str
 
 pub fn public_turn_continuation_node_id(origin_session_id: &str, turn_id: &str) -> Result<String> {
     session_identity("origin session identity", origin_session_id, 128)?;
-    session_identity("public turn identity", turn_id, 128)?;
+    validate_public_turn_id(turn_id)?;
     let mut digest = Sha256::new();
     hash_context_field(&mut digest, b"kuru.public-turn.continuation-node.v1");
     hash_context_field(&mut digest, origin_session_id.as_bytes());
@@ -6439,7 +6445,7 @@ pub fn public_turn_legacy_continuation_node_id(
     turn_id: &str,
 ) -> Result<String> {
     session_identity("origin session identity", origin_session_id, 128)?;
-    session_identity("public turn identity", turn_id, 128)?;
+    validate_public_turn_id(turn_id)?;
     let mut digest = Sha256::new();
     hash_context_field(&mut digest, b"kuru.public-turn.legacy-continuation-node.v1");
     hash_context_field(&mut digest, origin_session_id.as_bytes());
@@ -6542,7 +6548,7 @@ fn validate_public_turn_coordinates(record: &PublicTurnMetadata) -> Result<()> {
         "public turn format is unsupported"
     );
     session_identity("turn origin session", &record.origin_session_id, 128)?;
-    session_identity("public turn identity", &record.turn_id, 128)?;
+    validate_public_turn_id(&record.turn_id)?;
     validate_public_node_id("public turn node", &record.node_id)?;
     let expected_node_id = match record.kind {
         PublicTurnKind::Primary => {
@@ -7258,7 +7264,7 @@ pub(crate) fn validate_session_turn_checkpoint(
         expected_generation <= i64::MAX as u64,
         "public turn generation exceeds the store range"
     );
-    session_identity("public turn identity", turn_id, 128)?;
+    validate_public_turn_id(turn_id)?;
     match checkpoint {
         SessionTurnCheckpoint::Admit {
             label,
@@ -8732,6 +8738,15 @@ mod tests {
 
     #[test]
     fn session_catalog_and_public_turn_validators_preserve_lifecycle_boundaries() -> Result<()> {
+        let boundary = "é".repeat(64);
+        validate_public_turn_id(&boundary)?;
+        assert!(validate_public_turn_id(&format!("{boundary}a")).is_err());
+        assert!(validate_public_turn_id("   ").is_err());
+        assert!(validate_public_turn_id("id\ttext").is_err());
+        assert_ne!(
+            public_turn_node_id("session-a", "turn")?,
+            public_turn_node_id("session-a", " turn")?
+        );
         let pending = pending_public_turn();
         validate_public_turn(&pending)?;
 

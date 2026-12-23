@@ -1020,11 +1020,26 @@ fn write_stdout_ignoring_broken_pipe(output: &[u8]) -> Result<()> {
     }
 }
 
+fn parse_cli() -> Cli {
+    let cli = Cli::parse();
+    // Clap checks conflicts per command before propagating globals. Also
+    // check the merged flags when they straddle a subcommand.
+    if cli.continue_session && cli.resume.is_some() {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--continue cannot be used with --resume",
+            )
+            .exit();
+    }
+    cli
+}
+
 pub async fn run() -> Result<()> {
     if let Some(output) = native_completion_from_argv()? {
         return write_stdout_ignoring_broken_pipe(&output);
     }
-    execute(Cli::parse()).await
+    execute(parse_cli()).await
 }
 
 /// Binary-only entrypoint. Library callers remain subscriber-neutral.
@@ -1032,7 +1047,7 @@ pub async fn run_with_diagnostics() -> Result<()> {
     if let Some(output) = native_completion_from_argv()? {
         return write_stdout_ignoring_broken_pipe(&output);
     }
-    execute_inner(Cli::parse(), true).await
+    execute_inner(parse_cli(), true).await
 }
 
 pub async fn execute(cli: Cli) -> Result<()> {
@@ -1058,12 +1073,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         prompt, turn_id, ..
     }) = &mut cli.command
     {
-        if turn_id
-            .as_ref()
-            .is_some_and(|id| id.is_empty() || id.len() > 256)
-        {
-            return Err(anyhow::Error::new(crate::headless::RunExit(2))
-                .context("turn ID must contain 1–256 bytes"));
+        if let Some(id) = turn_id {
+            kuru_memory::validate_public_turn_id(id)
+                .map_err(|error| anyhow::Error::new(crate::headless::RunExit(2)).context(error))?;
         }
         let (input, signal) = crate::headless::read_input(prompt.take()).await?;
         *prompt = Some(input);
@@ -1919,10 +1931,22 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         let admission = Harness::admit_session(memory.clone(), &cwd, resume.as_deref()).await?;
         let setup = async {
             let provider = provider_for_private_state(&config, exclusion.clone()).await?;
-            let models = select_model(&mut config, &provider).await?;
-            Ok::<_, anyhow::Error>((provider, models))
+            // Only explicit IDs in the selected session can have a prior
+            // outcome. A refusal is just as final as a completed result.
+            let stored = match &cli.command {
+                Some(Command::Run { prompt: Some(prompt), turn_id: Some(id), .. }) if resume.is_some() =>
+                    admission.stored_local_turn(prompt, id).await.transpose(),
+                _ => None,
+            };
+            let models = if stored.is_some() {
+                provider.check_local_identity().await?;
+                Vec::new()
+            } else {
+                select_model(&mut config, &provider).await?
+            };
+            Ok::<_, anyhow::Error>((provider, models, stored))
         }.await;
-        let (provider, models) = match setup {
+        let (provider, models, stored) = match setup {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
@@ -1976,9 +2000,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     &turn_id,
                     json,
                     output_format,
+                    stored,
                     invocation_signal.take().expect("Run retains its input-registered signal"),
                 ).await;
-                let succeeded = delivery.as_ref().is_ok_and(|delivery| delivery.result.is_ok());
+                let succeeded = delivery.as_ref().is_ok_and(|delivery| {
+                    delivery.result.as_ref().is_ok_and(|turn| !turn.reused)
+                });
                 let cleanup = match &mut delivery {
                     Ok(delivery) => delivery.shutdown(&mut harness, exit_sender).await,
                     Err(_) => harness.shutdown(false).await,

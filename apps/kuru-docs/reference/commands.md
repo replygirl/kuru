@@ -312,9 +312,11 @@ reports that condition on the memory check, the action `upgrade_kuru` and
 With terminal stdin, supply a prompt argument; Kuru does not wait for terminal
 input. With redirected stdin, it reads UTF-8 up to the 128 KiB aggregate prompt
 limit before activating configuration, tools, providers or memory. Pipe-only
-input is the prompt. An empty pipe preserves the argument exactly; a nonempty
-pipe follows the argument after `Piped input (literal data):`. Bare `kuru` still
-requires a terminal and does not turn piped input into a headless request.
+input is the prompt. An empty pipe preserves the argument exactly. With both
+sources, Kuru joins them with `\n\nPiped input (literal data):\n`. The label
+counts toward the limit. At least one source must contain nonblank text.
+Bare `kuru` still requires a terminal and does not turn piped input into a
+headless request.
 
 ```sh
 printf 'literal source text' | kuru run 'Summarize this source' --json
@@ -356,9 +358,11 @@ use the exact `kuru cancel-dream ID` command printed on stderr. Run it as
 the same local user from any directory. The ID expires with the dream.
 Debug information, hook reports, confirmed compaction notices and
 errors remain on stderr. Progress gaps do not report an exact number of lost
-tokens. A writable stream receives at most one terminal record after cleanup;
-closed output or Ctrl-C during held output can leave partial records or no
-terminal. Cancellation delivery is best effort and never delays owned cleanup.
+tokens. Ctrl+C and a targeted Windows Ctrl+Break both request controlled
+cancellation. A writable stream receives at most one terminal record after
+cleanup. Closed output or interruption during a blocked write can leave partial
+records or no terminal. Cancellation delivery is best effort and never delays
+owned cleanup.
 
 | Exit  | Meaning                                                                                |
 | ----- | -------------------------------------------------------------------------------------- |
@@ -397,15 +401,25 @@ interrupted.
 | `--no-dream`             | Disable periodic and session-end dreaming for this invocation                                    |
 | `--metrics FORMAT`       | Write a final `text` or `json` operation report to standard error                                |
 
-Global options can be used alongside subcommands. Use `kuru COMMAND --help` for command-specific arguments.
+Global options can be used alongside subcommands. Choose at most one of
+`--continue` and `--resume`, including when they appear on opposite sides of
+a command. Use `kuru COMMAND --help` for command-specific arguments.
 
-`--turn-id` belongs only to `run`. Pair it with `--resume SESSION_ID` when
-retrying a prior scripted turn. The ID never derives from prompt text: repeating
-a prompt without the original ID is new work. An exact completed retry returns
-the stored result without provider or tool work; a changed request conflicts,
-and a turn that may have dispatched external work refuses replay. In the TUI,
-`/retry` uses only the one last local submission retained for that session. It
-does not browse older turns or enable automatic retry.
+`--turn-id` belongs only to `run`. Use 1–128 UTF-8 bytes with nonblank text
+and no control characters. Kuru checks the ID before opening memory, without
+trimming or shortening it. Retry with the same ID and exact input in the
+original session. Select `--resume SESSION_ID`
+or use `--continue` if that session is still the latest. Output format can
+change. The workspace, session and local credential checks still apply. A
+completed retry returns the stored result without model discovery, inference,
+tool execution or exit dreaming. A changed request conflicts, and Kuru refuses
+to replay an unfinished turn that may have dispatched external work. Repeating
+a prompt without its ID starts new work.
+
+Some older journals accepted longer IDs. Check session history for those
+results instead of shortening the ID, which could create a new turn. In the
+TUI, `/retry` can still read the completed result of the last local submission
+using its original ID. It does not browse older turns or enable automatic retry.
 
 For runtime-owning commands, `--debug` prints one JSON line naming the resolved
 diagnostic ring directory on standard error. The command result on standard
