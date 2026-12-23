@@ -121,9 +121,74 @@ each card distinguishes a cancelled call, a proposal that never started and
 an unknown outcome after dispatch. Check an uncertain effect before repeating
 it. Private results stay with the calling part in that session.
 
-Conversation styling distinguishes speakers, headings, quotations, bullets, code
-fences, inline code and bold text. This is a small terminal presentation layer,
-not a full Markdown engine.
+## Reading Markdown
+
+Your messages, replies and the provisional draft preserve source line breaks,
+list numbers and backslash escapes. Headings, quotes, rules, nested bullets,
+numbered lists and task boxes give the text structure. Use paired asterisks or
+underscores for emphasis and bold, double tildes for strikethrough and backticks
+for inline code. Indented and fenced code stays literal. The draft shows code
+as soon as the opening fence line arrives. Partial markers and text cut off
+from an opening block can remain plain until the next clear boundary.
+
+Pipe tables use a header and a divider row with at least three dashes per
+column. Long cells wrap. When columns would become too narrow, each record
+appears as a list of fields labelled by the headers. If the header line exceeds
+256 bytes, a numbered legend shows the full headings once and each stacked
+record uses the same column numbers. Search still matches
+the original source, including markup and link destinations.
+
+Kuru uses [OSC 8 links](https://iterm2.com/feature-reporting/Hyperlinks_in_Terminal_Emulators.html)
+for simple HTTP and HTTPS destinations on recognized, directly attached
+terminals such as iTerm2, WezTerm, kitty, Ghostty, Windows Terminal and the
+VS Code terminal. Use your terminal's link-opening gesture with mouse capture
+enabled. Unknown terminals and multiplexers show the destination beside the
+label unless the two match. Links with embedded credentials, misleading
+address labels or unsupported schemes stay inert.
+
+Help, settings, status messages, errors, notices and tool data remain literal.
+HTML, mathematical notation, diagrams, images and footnotes keep their source
+text. Session exports and headless output retain the original messages.
+
+### Selection and terminal clipboard
+
+Click targets come from the completed frame. A bar marks the selected public
+message even with color and motion disabled. Header clicks toggle tool cards.
+Composer clicks reuse the grapheme and wrapping rules used for keyboard
+movement. A compact paste treats each edge as a caret position.
+
+The clipboard writer accepts one bounded source text on an explicit request.
+It reports only the handoff to the terminal. Native selection remains available
+through mouse release. See [Select and copy](../apps/kuru-docs/reference/commands.md#select-and-copy)
+for shortcuts, limits and fallbacks.
+
+### Reading fenced code
+
+Put the language on the opening fence to distinguish keywords, strings,
+comments and other tokens. This example selects Rust.
+
+````markdown
+```rust
+let answer = "hello"; // a greeting
+```
+````
+
+Kuru recognizes Rust (`rs`), Python (`py`), JavaScript (`js`), TypeScript
+(`ts`), JSX, TSX, Go, Java, Kotlin, Swift, C, C++ (`cpp`), C# (`csharp`),
+Ruby, PHP, SQL, shell (`sh`, `bash`), PowerShell (`pwsh`, `ps1`), JSON, YAML
+(`yml`), TOML, HTML, XML, CSS, Markdown (`md`), Dockerfile, Makefile and diff.
+Labels are case-insensitive. The built-in scanner recognizes common syntax
+and can approximate unusual dialects. It never runs the code.
+
+An open draft uses its retained language label as soon as the opening line
+is complete. Missing or unknown labels, an opening outside the retained draft,
+unclosed settled blocks and blocks over 64 KiB or with a line over 4 KiB stay
+readable without token colors. Inline and indented code keep their usual style.
+
+The [palette](configuration.md#terminal-presentation) accepts `comment`,
+`keyword`, `string`, `number`, `type`, `function`, `variable`, `operator` and
+`punctuation`. Nonempty `NO_COLOR` or a terminal without color support
+disables token colors. Wrapping, search and text stay the same.
 
 ## Motion and rendering
 
@@ -136,8 +201,9 @@ update. Animation never changes the draft or caret.
 `apps/kuru-tui/src/ui.rs` maps events and input to view state and a supplied animation
 clock. `ui/render.rs` draws layout, text and controls. `ui/scene.rs` draws the four
 portraits from that state. Rendering never accesses providers or private memory.
-Transcript layout is cached until text or width changes. No dependencies were
-added for this presentation system.
+The terminal uses pulldown-cmark offsets for inline styles. One layout path
+counts, searches and draws rows. The viewport caches item heights and a single
+restart point, including the current table header or fence when needed.
 
 Public paging validates the selected session's complete predecessor metadata
 chain once for an unchanged committed cut. A small view-local proof remembers

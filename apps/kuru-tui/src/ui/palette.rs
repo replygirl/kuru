@@ -40,7 +40,8 @@ impl CommandCompletion {
 
 impl View {
     pub(super) fn palette(&self) -> Option<&CommandCompletion> {
-        if self.instruction_prompt.is_some()
+        if self.transcript_navigation.selection.keyboard
+            || self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
             || self.picker.is_some()

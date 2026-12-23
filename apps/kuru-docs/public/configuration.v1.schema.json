@@ -95,7 +95,8 @@
         "theme": { "type": "string", "enum": ["dark", "light"], "default": "dark" },
         "palette": {
           "type": "object",
-          "maxProperties": 13,
+          "description": "Optional #RRGGBB overrides. Fenced code uses inherited token roles by default for Rust, Python, JavaScript, TypeScript, JSX, TSX, Go, Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, SQL, shell, PowerShell, JSON, YAML, TOML, HTML, XML, CSS, Markdown, Dockerfile, Makefile and diff. Missing or unknown labels, oversized blocks and unclosed settled code keep a single color. An open draft can use a retained label. A nonempty NO_COLOR or an unsupported terminal disables token colors.",
+          "maxProperties": 22,
           "propertyNames": {
             "enum": [
               "background",
@@ -110,7 +111,16 @@
               "info",
               "error",
               "scene_ghost",
-              "scene_trace"
+              "scene_trace",
+              "comment",
+              "keyword",
+              "string",
+              "number",
+              "type",
+              "function",
+              "variable",
+              "operator",
+              "punctuation"
             ]
           },
           "additionalProperties": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },

@@ -73,7 +73,7 @@ pub struct UiConfig {
     pub palette: BTreeMap<String, String>,
 }
 
-const UI_ROLES: [&str; 13] = [
+const UI_ROLES: [&str; 22] = [
     "background",
     "surface",
     "raised",
@@ -87,6 +87,15 @@ const UI_ROLES: [&str; 13] = [
     "error",
     "scene_ghost",
     "scene_trace",
+    "comment",
+    "keyword",
+    "string",
+    "number",
+    "type",
+    "function",
+    "variable",
+    "operator",
+    "punctuation",
 ];
 
 impl UiConfig {

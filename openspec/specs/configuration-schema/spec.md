@@ -231,3 +231,16 @@ The native parser and published schema SHALL reserve `Last-Event-ID` for the con
 #### Scenario: Configured cursor header
 - **WHEN** an alias maps any casing of this header to a static environment value
 - **THEN** both validation paths reject it before a request is sent
+
+### Requirement: Optional syntax palette roles
+
+The native parser and published configuration schema SHALL accept comment,
+keyword, string, number, type, function, variable, operator and punctuation
+in `ui.palette` with the existing RGB validation and layering rules. Omitted
+token roles MUST inherit existing theme colors. Unknown roles MUST continue
+to fail validation.
+
+#### Scenario: Customize one token
+
+- **WHEN** a user sets only the string color
+- **THEN** the syntax theme changes the string foreground alone and resolves all other colors from their existing roles.

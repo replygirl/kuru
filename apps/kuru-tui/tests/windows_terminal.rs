@@ -18,14 +18,20 @@ use std::{
 
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
+#[path = "support/highlight.rs"]
+mod highlight;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/mouse.rs"]
+mod mouse;
 #[path = "support/notice_https.rs"]
 mod notice_https;
 #[path = "support/queue.rs"]
 mod queue;
 #[path = "support/windows_terminal.rs"]
 mod terminal;
+#[path = "support/tool_cards.rs"]
+mod tool_cards;
 #[path = "support/windows_recall.rs"]
 mod windows_recall;
 use terminal::{EXIT, READY, Terminal};

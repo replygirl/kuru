@@ -358,7 +358,9 @@ error up to 8,192 UTF-8 bytes in its JSON-escaped output string, excluding the
 outer quotes. Direct consultation replies stay inside `peer_send`. Before
 dispatching a batch, Kuru estimates the mandatory continuation using empty
 results for every proposed ID. It subtracts the mandatory input and output
-reserve from the model window and divides the remainder among all calls,
+reserve from the model window. When the actor can compact its history, Kuru
+also reserves the configured compaction output allowance for growth of the
+required summary. It divides the remainder among all calls,
 using two bytes per remaining token for byte-estimated requests and one for
 tokenizer estimates. The minimum allowance of 256 bytes fits essential
 metadata. Normal preflight still rejects an impossible mandatory request.

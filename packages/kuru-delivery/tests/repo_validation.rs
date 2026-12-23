@@ -1497,6 +1497,21 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         assert_eq!(result.status.success(), base != "missing", "{result:?}");
         String::from_utf8(result.stdout).unwrap()
     };
+    fn batches(plan: &str) -> Vec<String> {
+        let raw = plan
+            .lines()
+            .find_map(|line| line.strip_prefix("batches="))
+            .expect("missing PR matrix");
+        let scheduled: Vec<serde_json::Value> = serde_json::from_str(raw).unwrap();
+        scheduled
+            .iter()
+            .enumerate()
+            .map(|(index, batch)| {
+                assert_eq!(batch["id"], index + 1);
+                batch["tests"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
     let original = repo.write("packages/kuru-core/src/lib.rs", "pub fn first() {}");
     let base = tree().await;
     repo.write("apps/kuru-docs/guide/renamed\ntests=bogus.md", "Guide");
@@ -1504,7 +1519,7 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let docs = tree().await;
     let result = plan(&base, &docs).await;
     assert!(
-        result.contains("docs:check") && result.ends_with("tests=\n"),
+        result.contains("docs:check") && batches(&result) == [""],
         "{result}"
     );
     assert!(!result.contains("bogus"));
@@ -1517,17 +1532,17 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let native = "hosts=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]\n";
     assert!(result.starts_with(native), "{result}");
     assert!(
-        result.ends_with("tests=//packages/kuru-core:test\n"),
+        batches(&result) == ["//packages/kuru-core:test"],
         "{result}"
     );
     repo.write("apps/kuru-tui/src/new.rs", "pub fn first() {}");
     let moved = tree().await;
-    let both = "tests=//apps/kuru-tui:test //packages/kuru-core:test\n";
+    let both = ["//apps/kuru-tui:test //packages/kuru-core:test"];
     let result = plan(&docs, &moved).await;
-    assert!(result.ends_with(both), "{result}");
+    assert!(batches(&result) == both, "{result}");
     repo.write("Cargo.lock", "shared");
     let shared = tree().await;
-    assert!(plan(&moved, &shared).await.ends_with(both));
+    assert!(batches(&plan(&moved, &shared).await) == both);
     assert!(plan(&moved, &shared).await.starts_with(native));
     repo.write(
         "apps/kuru-tui/Cargo.toml",
@@ -1561,21 +1576,48 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     repo.write(library, &api.replace('1', "2"));
     let revised = tree().await;
     let result = plan(&initial, &revised).await;
-    assert!(result.ends_with(both), "{result}");
+    assert!(batches(&result) == both, "{result}");
     assert!(result.starts_with(native));
 
     repo.write(library, &api.replace("pub fn", "fn"));
     let private = tree().await;
     let result = plan(&initial, &private).await;
     assert!(
-        result.ends_with("tests=//packages/kuru-core:test\n"),
+        batches(&result) == ["//packages/kuru-core:test"],
         "{result}"
     );
+
+    // Four owners fit one worker. The fifth begins a second. A shared
+    // dependency still requires every owner exactly once in either case.
+    let four = batches(&plan(&moved, &private).await);
+    assert_eq!(four.len(), 1);
+    assert_eq!(four[0].split_whitespace().count(), 4);
+    for owner in ["a", "b", "c", "d", "e"] {
+        repo.write(&format!("packages/{owner}/Cargo.toml"), "[package]\n");
+        let broad = tree().await;
+        let groups = batches(&plan(&moved, &broad).await);
+        let expected = 5 + (owner.as_bytes()[0] - b'a') as usize;
+        assert_eq!(groups.len(), expected.div_ceil(4));
+        let mut seen = std::collections::BTreeSet::new();
+        for group in &groups {
+            assert!((1..=4).contains(&group.split_whitespace().count()));
+            for task in group.split_whitespace() {
+                assert!(seen.insert(task), "duplicate {task}");
+                let address = task
+                    .strip_prefix("//")
+                    .unwrap()
+                    .strip_suffix(":test")
+                    .unwrap();
+                assert!(root.join(address).join("Cargo.toml").is_file());
+            }
+        }
+        assert_eq!(seen.len(), expected);
+    }
 
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
-        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
+        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\nbatches=[{\"id\":1,\"tests\":\"\"}]\n"
     );
 }
 
@@ -1595,6 +1637,8 @@ async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures
 echo "invoke $*"
 case "$OUTCOME" in
   fail) exit 23 ;;
+  late) case "$*" in *case_085_*) exit 27 ;; esac
+        echo 'test result: ok. 1 passed; 0 failed' ;;
   empty) echo 'test result: ok. 0 passed; 0 failed' ;;
   *) echo 'test result: ok. 1 passed; 0 failed' ;;
 esac
@@ -1661,6 +1705,45 @@ esac
     let shared = tree().await;
     assert_eq!(select(&base, &shared, "ok", 0).await, [full]);
     assert!(select("bad-revision", &shared, "ok", 128).await.is_empty());
+
+    // A list that fits by count can still overflow a Windows shell. Keep
+    // every name, including the final partial batch, on the native task.
+    let long_source = "packages/kuru-core/tests/long.rs";
+    let before = tree().await;
+    let names: Vec<_> = (0..151)
+        .map(|i| format!("case_{i:03}_{}", "long_test_name_".repeat(6)))
+        .collect();
+    let prefix = format!("{full} -- -- ");
+    for length in [127, names.len()] {
+        repo.write(
+            long_source,
+            &names[..length]
+                .iter()
+                .map(|name| format!("#[test]\nfn {name}() {{}}\n"))
+                .collect::<String>(),
+        );
+        let head = tree().await;
+        let runs = select(&before, &head, "ok", 0).await;
+        assert!(runs.len() >= 2);
+        let mut dispatched = Vec::new();
+        for run in &runs {
+            let args = run.strip_prefix(&prefix).unwrap();
+            assert!(args.len() <= 6144);
+            dispatched.extend(args.split_whitespace());
+        }
+        assert_eq!(dispatched, names[..length]);
+        let empty = select(&before, &head, "empty", 0).await;
+        assert_eq!(empty.last().unwrap(), full);
+        assert_eq!(&empty[..runs.len()], &runs);
+        assert_eq!(empty.len(), runs.len() + 1);
+        let late = select(&before, &head, "late", 27).await;
+        assert_eq!(late, runs[..2]);
+    }
+    repo.write(
+        long_source,
+        &format!("#[test]\nfn {}() {{}}\n", "x".repeat(6145)),
+    );
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
 
     // A Windows-only fixture helper can change alongside an unrelated
     // test. The existing native case calls it through another function.
@@ -1737,4 +1820,90 @@ fn adjacent() {
     );
     // The local helper has no local test. Its owner still runs in full.
     assert_eq!(select(&original, &mixed, "ok", 0).await, [full]);
+
+    // A separate test edit must not mask a change within a declaration.
+    // An ordinary free helper is unrelated to the same word after a dot.
+    let definitions = r#"pub enum Choice {
+    Keep,
+    Pause,
+    Retry,
+    Skip,
+    Cancel,
+    Replace,
+}
+struct Page {
+    size: u32,
+}
+const DEFAULT_SIZE: u32 =
+    80;
+fn contains() -> bool { false }
+#[test]
+fn plain() { assert!(contains()); }
+#[test]
+fn receiver() { assert!("abc".contains("ab")); }
+#[test]
+fn inspect() { check(Choice::Keep); }
+#[test]
+fn layout() { check(Page { size: 1 }); }
+#[test]
+fn width() { check(DEFAULT_SIZE); }
+#[test]
+fn edited_case() { check(5); }
+"#;
+    repo.write(source, definitions);
+    repo.write(
+        consumer,
+        "#[test]\nfn render() { show(kuru_core::Choice::Keep); }\n",
+    );
+    let before = tree().await;
+    repo.write(source, &definitions.replace("false", "true"));
+    let helper = tree().await;
+    assert_eq!(
+        select(&before, &helper, "ok", 0).await,
+        [format!("{full} -- -- plain")]
+    );
+    repo.write(
+        source,
+        &definitions
+            .replace("Replace,", "Update,")
+            .replace("size: u32", "size: u64")
+            .replace("80;", "96;")
+            .replace("check(5)", "check(6)"),
+    );
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- edited_case inspect layout width")]
+    );
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- render")]
+    );
+
+    // Some tests inspect the source tree as data. A fixture path alone
+    // does not make a test an inspection of the Rust sources.
+    let inspect = r#"#[test]
+fn source_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    check_tree(root.join("src"));
+}
+#[test]
+fn reads_a_fixture() {
+    read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
+}
+#[test]
+fn changed_again() { check(1); }
+fn dormant() { check(2); }
+"#;
+    repo.write(source, inspect);
+    let before = tree().await;
+    repo.write(source, &inspect.replace("check(1)", "check(7)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- changed_again source_contract")]
+    );
+    repo.write(source, &inspect.replace("check(2)", "check(3)"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [full]);
 }
