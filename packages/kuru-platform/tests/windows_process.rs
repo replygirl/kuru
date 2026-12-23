@@ -606,11 +606,16 @@ async fn root_exit_does_not_hide_a_descendant_or_its_open_output() {
     }
     assert!(lines.contains("leaf-ready") && lines.contains("root-ready"));
     unlocked(&root_lock).await; // actual root-owned lock released, not a sleep
+    root_exited(&child).await;
+    let initial = child.cleanup_progress();
     assert!(child.try_wait().unwrap().is_none());
+    let root_only = child.cleanup_progress();
+    assert_ne!(root_only, initial);
     assert_eq!(
         child.wait(SHORT).await.unwrap_err().kind(),
         io::ErrorKind::TimedOut
     );
+    assert_eq!(child.cleanup_progress(), root_only);
     let mut remainder = String::new();
     assert!(
         tokio::time::timeout(SHORT, output.read_to_string(&mut remainder))
@@ -619,6 +624,7 @@ async fn root_exit_does_not_hide_a_descendant_or_its_open_output() {
     );
     fs::write(release, b"go").unwrap();
     assert!(child.wait(LIMIT).await.unwrap().success());
+    assert_ne!(child.cleanup_progress(), root_only);
     tokio::time::timeout(LIMIT, output.read_to_string(&mut remainder))
         .await
         .unwrap()

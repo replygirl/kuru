@@ -6,7 +6,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -19,10 +19,14 @@ use kuru_platform::{
     },
 };
 use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 
 use crate::mcp_cache::check_state_directory;
 
+// A continually busy native lock has made no acquisition progress. Give
+// up this attempt only. Time never authorizes deleting or breaking a lock.
 pub(crate) const LOCK_DEADLINE: Duration = Duration::from_secs(30);
+// Pace nonblocking ownership probes.
 const LOCK_POLL: Duration = Duration::from_millis(25);
 const LOGICAL_CREDENTIAL_BYTES: usize = 67_899;
 const MAX_CHUNKS: usize = 27;
@@ -1571,6 +1575,12 @@ mod tests {
             McpCredentialStore::new(data.path(), root, snapshot.manifest().full_digest()).unwrap(),
         );
         let held = store.acquire("first").await.unwrap();
+        tokio::time::pause();
+        let start = Instant::now();
+        let error = store.acquire("first").await.err().unwrap();
+        assert!(error.to_string().contains("busy"));
+        assert!(start.elapsed() >= LOCK_DEADLINE);
+        tokio::time::resume();
         let other_alias = store.acquire("second").await.unwrap();
         drop(other_alias);
         // The first poll now starts a worker. Observe actual contention on
