@@ -38,11 +38,10 @@ Replace the command or URL with your server. Each entry must have exactly one tr
 
 Entries default to `enabled = true`. Setting `enabled = false` leaves the alias visible as disabled but performs no header resolution, process start, connection, or cache read. `allow_tools` and `deny_tools` match original server names with `*` and `?`; deny wins, and a nonempty allow list omits unmatched tools before Kuru creates routes or provider-facing names.
 
-OAuth aliases require HTTPS. Configure either `client_id`, or a canonical HTTPS
-`client_metadata_url`, or rely on an advertised dynamic-registration endpoint.
-Client metadata is preferred when advertised; dynamic registration is a
-compatibility fallback and registers a native application. Configured scopes are
-a ceiling: the protected resource's Bearer challenge controls the initial scope,
+OAuth aliases require HTTPS. Configure `client_id` or `client_metadata_url`.
+If you omit both, Kuru can register a native application through an advertised
+dynamic-registration endpoint. Configured scopes set a ceiling.
+The protected resource's Bearer challenge controls the initial scope,
 and an `insufficient_scope` challenge can add only its advertised scope to the
 prior grant. `Authorization` and `Proxy-Authorization` static header references
 cannot be combined with OAuth. Other validated static headers go only to the
@@ -57,6 +56,30 @@ redacted state with `kuru mcp status ALIAS` and sign out with
 and `/mcp logout` family.
 
 Aliases namespace tool identifiers. The discovered description retains the original server and tool names. Call the identifier returned by `kuru tools` rather than guessing it.
+
+## Client metadata
+
+Set `client_metadata_url = "https://client.example.com/kuru.json"` in the OAuth
+table and omit `client_id` and `client_secret_env`. Use an HTTPS URL with a
+non-root path, up to 2048 bytes. You supply and host the public JSON document.
+Its `client_id` must match the configured URL exactly, including any explicit
+port. A browser client document can look like this.
+
+```json
+{
+  "client_id": "https://client.example.com/kuru.json",
+  "client_name": "Kuru",
+  "redirect_uris": ["http://127.0.0.1/oauth/callback"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+Kuru picks a free loopback port for each browser login. The authorization
+server must allow this [variable port](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)
+on the listed callback. If it does not advertise
+`client_id_metadata_document_supported`, Kuru stops before browser or device
+authorization, even if dynamic registration is available. Kuru keeps the same
+client ID for token exchange, refresh and logout.
 
 ## Supported operations
 
@@ -83,6 +106,22 @@ request can refresh once and repeat only discovery. Kuru never replays a tool
 call after an authorization or transport failure.
 
 Discovery validates each configured alias as a complete unit. If one server cannot start, initialize, or return a valid complete catalog, Kuru reports that alias as degraded while built-in tools and healthy-server tools remain usable. A valid, context-bound private cache may preserve its filtered metadata as explicitly stale, but stale metadata creates no executable route and grants no permission. Previously discovered routes for the unavailable alias dispatch nothing. Running discovery again is the explicit recovery attempt, and a healthy discovery replaces corrupt cache state.
+
+## HTTP recovery
+
+An empty server-sent event can prime a response. If the stream closes early
+with a cursor, Kuru waits the server's `retry` interval and resumes by GET at
+the same endpoint. Kuru supplies `Last-Event-ID` alongside the authorization,
+static, session and protocol headers. Leave that cursor header out of
+`header_env`. Resuming keeps the original response size limit, follows no
+redirects and stops on cancellation or after three consecutive GETs without
+cursor progress.
+
+When a server returns HTTP 404 for a session-bound request, Kuru tries one
+fresh session and rebuilds the filtered catalog from page one. An expired tool
+call reports failure and is never sent again automatically. Check whether the
+operation took effect before trying again. Later calls can use the new session
+once discovery succeeds.
 
 ## Bounds and permissions
 

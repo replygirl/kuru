@@ -95,6 +95,7 @@ pub struct Recorded {
     pub body: Value,
     pub headers: HeaderMap,
     pub method: Method,
+    pub uri: axum::http::Uri,
 }
 pub struct Reply {
     pub body: String,
@@ -165,15 +166,20 @@ impl Drop for HttpFixture {
 async fn handle(
     State(state): State<Queue>,
     method: Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    state.requests.lock().await.push(Recorded {
+    let mut requests = state.requests.lock().await;
+    requests.push(Recorded {
         body: body.clone(),
         headers,
         method,
+        uri,
     });
+    let sequence = requests.len();
+    drop(requests);
     let reply = state
         .replies
         .lock()
@@ -205,9 +211,10 @@ async fn handle(
     };
     let mut response = (reply.status, [("Content-Type", content_type)], text).into_response();
     if reply.session {
-        response
-            .headers_mut()
-            .insert("Mcp-Session-Id", "fixture-session".parse().unwrap());
+        response.headers_mut().insert(
+            "Mcp-Session-Id",
+            format!("fixture-session-{sequence}").parse().unwrap(),
+        );
     }
     response
 }

@@ -5,13 +5,17 @@ use serde_json::Value;
 use crate::{IO_TIMEOUT, MAX_BYTES};
 
 pub(crate) fn client() -> Result<Client> {
+    Ok(client_builder()?.build()?)
+}
+
+pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder> {
     let builder = Client::builder()
         .timeout(IO_TIMEOUT)
         .connect_timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     #[cfg(feature = "test-support")]
     let builder = with_fixture_root(builder)?;
-    Ok(builder.build()?)
+    Ok(builder)
 }
 
 // Only owned test children may add a synthetic CA. This keeps the normal

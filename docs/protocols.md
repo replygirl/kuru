@@ -431,6 +431,21 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+For [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+an empty SSE event can prime the response. If the stream breaks or closes before
+the answer, Kuru waits the server's `retry` interval in milliseconds, then sends
+a GET to the same endpoint with the last complete event's `Last-Event-ID`,
+authorization, static headers, session ID and negotiated version. Kuru never
+redirects the request or repeats the original POST. A missing cursor, three
+consecutive GETs without cursor progress, cancellation or the shared 2 MiB
+response limit ends recovery. Resuming only reads the outstanding response.
+
+HTTP 404 on a request carrying a session ID retires that session. Kuru tries
+one new initialization without the expired ID and restarts discovery at page
+one. Only the complete, validated and filtered catalog restores routes. An
+expired tool call reports failure even when renewal succeeds. Check the effect
+before deciding whether to try it again.
+
 Each tool receives a stable namespaced identifier derived from the configured
 server alias and original tool name. Its description retains both names. This
 prevents collisions with built-ins and between servers. A server must advertise
@@ -449,6 +464,14 @@ negotiated transport without claiming full 2026 stateless-wire support. It
 validates protected-resource and authorization-server discovery, resource
 binding, PKCE, state, RFC 9207 issuer responses, challenge-authoritative scopes,
 configured/CIMD/DCR client registration and advertised device flow.
+
+For `client_metadata_url`, the operator hosts a public HTTPS document at a
+non-root path. It lists `client_name`, the exact configured URL as `client_id`
+and `redirect_uris` including `http://127.0.0.1/oauth/callback`. The issuer must
+accept Kuru's per-login loopback port. Kuru keeps that exact client ID through
+login, refresh and revocation. If the issuer does not advertise
+`client_id_metadata_document_supported`, login stops before authorization
+without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
 Refresh rotates the stored generation before use. An invalid-token discovery may
