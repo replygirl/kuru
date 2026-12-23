@@ -81,7 +81,8 @@ the rule. Direct `kuru tool` output stops after producer capture and redaction.
 | Local peers          | 32 KiB per sent message. A direct consultation reply shares the calling tool's result                           |
 
 When a part proposes several calls together, Kuru first reserves space for
-required input, call IDs and the model's output. It allows one byte per
+required input, call IDs and the model's output. If that part can compact
+its history, Kuru also leaves room for its updated summary. It allows one byte per
 remaining token with a tokenizer estimate, or two with the byte estimator.
 All calls divide that space equally, including calls that run in parallel.
 A 256-byte minimum leaves room for status and cursors. The provider request
