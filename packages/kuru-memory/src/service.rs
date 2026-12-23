@@ -32,8 +32,8 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-// Composer prompt history requires both operation and reply variants.
-pub const PROTOCOL_MINOR: u16 = 3;
+// Shell evidence has a distinct checkpoint and public record kind.
+pub const PROTOCOL_MINOR: u16 = 4;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake

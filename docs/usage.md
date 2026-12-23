@@ -14,7 +14,8 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Control | Action |
 | --- | --- |
 | Enter (↵) | Accept a command selection, send while idle or queue while busy |
-| F9 during work | Queue the draft for a later turn |
+| `!command` while idle | Run your command with Enter on Unix or F9 on Windows |
+| F9 during work | Queue an ordinary prompt for a later turn |
 | `@` at the start of a word | Find a project file or directory |
 | F10 in file suggestions | Include or hide ignored entries |
 | Alt+J / Alt+K | Select the next / previous waiting entry |
@@ -154,6 +155,36 @@ Malformed or oversized entries are omitted with a bounded notice. See
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
+
+## Run your own command
+
+Start an idle draft with `!` and your command, such as `!git status --short`.
+Press Enter on macOS or Linux. On Windows press F9. Windows consoles can
+deliver pasted returns as individual keys, so Enter keeps a newline in a
+shell draft. Busy commands stay in the composer for explicit submission.
+A leading space lets you send a prompt that starts with an exclamation mark.
+
+Kuru asks the ordinary shell permission question unless a rule or grant
+already resolves it. A deny rule stops execution. Once covers just this
+invocation. Session and Always can also authorize later shell requests
+from parts. Esc or Ctrl+C cancels the request or stops the owned Unix
+process group or Windows Job. A process that leaves it can survive.
+An uncertain cleanup or save does not undo the command. Check its effects
+before running it again.
+
+Commands use `sh` or stock Windows PowerShell in the project root with
+closed input and captured output. Use your own terminal for interactive
+programs. The built-in shell passes a limited set of command search,
+home, temporary, locale and standard platform paths. It omits other
+exports, provider keys, proxy settings and inherited `PSModulePath`.
+**Commands are not sandboxed.** They can access files and networks with
+your permissions. Direct commands skip actor lifecycle hooks.
+
+A command starts no model turn. Kuru saves a labelled user entry with the
+command, exit status and bounded output. Later prompts can include it
+under the mode's public history policy. The filter removes recognizable
+secrets from commands and output before storage. It can miss secrets.
+Avoid putting sensitive values in commands or printing them.
 
 ## Edit and recall prompts
 

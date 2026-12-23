@@ -109,7 +109,7 @@ keeps the draft, caret, paste chips and queue intact. A new review closes
 the preview. See [terminal presentation](configuration.md#terminal-presentation)
 for user files, automatic background detection and limited-color fallbacks.
 
-During a turn, compaction or dream, Enter or F9 moves the draft into a
+During a turn, compaction or dream, Enter or F9 moves an ordinary draft into a
 numbered queue above the model controls. Alt+J and Alt+K select the next
 or previous entry. Alt+D discards it. Alt+E puts it before the current
 draft for editing. A command needs an empty draft for take-back.
@@ -170,6 +170,22 @@ address labels or unsupported schemes stay inert.
 Help, settings, status messages, errors, notices and tool data remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
+
+### Shell drafts
+
+A leading `!` offers a shell command only in the idle interactive composer.
+Press Enter on macOS or Linux, or F9 on Windows. The Windows console can
+deliver a pasted return as a key, so Enter inserts a newline there.
+A busy shell draft stays editable. It cannot enter the waiting queue.
+Headless input, slash commands, skills and generated text never dispatch
+this escape.
+
+The standard shell permission check applies, including deny, ask and
+stored grants. Choose Once to keep later requests separate. Esc cancels
+review or execution. A completed command appears as user evidence with
+its exit status, standard output and standard error. Only recognizable
+secrets are filtered. See [command authority and history](usage.md#run-your-own-command)
+for environment and cleanup limits. Direct shell commands are not sandboxed.
 
 ### External editor
 

@@ -169,7 +169,11 @@ fn boundary_label(record: &kuru_memory::PublicTurnRecord) -> String {
             _ => None,
         })
         .unwrap_or_else(|| "No public text".into());
-    let speaker = line(record.speaker_id.as_deref().unwrap_or("unknown"), 24);
+    let speaker = if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
+        "user shell".to_owned()
+    } else {
+        line(record.speaker_id.as_deref().unwrap_or("unknown"), 24)
+    };
     let status = if record.settlement == kuru_memory::PublicTurnSettlement::Interrupted {
         " · interrupted"
     } else {
@@ -247,6 +251,7 @@ fn session_picker_label(session: &SessionSummary) -> String {
 #[derive(Debug)]
 pub(crate) enum DispatchOutcome {
     Command(String),
+    Shell(Option<kuru_runtime::UserShellEvidence>),
     Session {
         initial: Box<InitialViewData>,
         notice: String,
@@ -266,6 +271,7 @@ impl DispatchOutcome {
         match self {
             Self::Turn(turn) => turn.output.session == session,
             Self::Command(_) => true,
+            Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::Session { .. } | Self::Sessions(_) | Self::SessionBoundaries { .. } => false,
         }
     }
@@ -1006,6 +1012,20 @@ impl View {
         self.completion_locked = true;
     }
 
+    fn idle_composer(&self) -> bool {
+        !self.busy
+            && self.instruction_prompt.is_none()
+            && self.permission_prompt.is_none()
+            && self.permission_rows.is_none()
+            && self.picker.is_none()
+            && self.saved_input.is_none()
+            && self.recall.is_none()
+            && self.transcript_search.is_none()
+            && !self.transcript_navigation.selection.keyboard
+            && self.mentions.is_none()
+            && self.palette().is_none()
+    }
+
     pub fn terminal_event(&mut self, event: TerminalEvent) -> (bool, Option<String>) {
         let command = match event {
             TerminalEvent::Key(key) if key.kind == KeyEventKind::Release => return (false, None),
@@ -1524,8 +1544,12 @@ impl View {
             {
                 self.insert("\n")
             }
+            #[cfg(windows)]
+            KeyCode::Enter if self.input.starts_with('!') => self.insert("\n"),
             KeyCode::Enter => return self.submit_input(),
-            KeyCode::F(9) if self.busy => return self.submit_input(),
+            KeyCode::F(9) if self.busy || self.input.starts_with('!') => {
+                return self.submit_input();
+            }
             KeyCode::Char(c @ ('j' | 'k' | 'd' | 'e'))
                 if key.modifiers == KeyModifiers::ALT && self.queue.len() > 0 =>
             {
@@ -2891,6 +2915,22 @@ async fn apply_completion(
         });
     }
     match message {
+        Ok(DispatchOutcome::Shell(result)) => {
+            view.status = if let Some(result) = result {
+                let status = result.exit_code.map_or_else(
+                    || "Shell ended by signal".into(),
+                    |code| format!("Shell · exit {code}"),
+                );
+                view.transcript.push_shell(result.node_id, result.text);
+                view.show_scene = false;
+                view.scroll = 0;
+                view.transcript_navigation.follow();
+                status
+            } else {
+                "Cancelled shell · check effects before running again".into()
+            };
+            view.completion_locked = true;
+        }
         Ok(DispatchOutcome::Command(text)) => {
             if text.starts_with("Mode:")
                 || text.starts_with("Model:")
@@ -3374,17 +3414,17 @@ where
                 LoopWake::Regular(wake) => wake,
             };
 
-            let command = match wake {
+            let (command, direct_shell) = match wake {
                 Wake::Queued(command) => {
                     dirty = true;
-                    Some(command)
+                    (Some(command), false)
                 }
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
                     if quit_pending { continue; }
                     if external_editor::requested(&event) {
                         view.memory_notice = None;
-                        if view.editor_ready() && let Some(data) = terminal_signals.private_data.clone() {
+                        if view.idle_composer() && let Some(data) = terminal_signals.private_data.clone() {
                             // Dropping EventStream also shuts down its polling thread.
                             drop(input);
                             terminal.show_cursor().context("release terminal cursor")?;
@@ -3407,13 +3447,18 @@ where
                         continue;
                     }
                     let released = view.mouse_released;
-                    let (redraw, command) = background.input(&mut view, event);
+                    let (redraw, command, direct_shell) = if let Some(draft) = view.take_shell_draft(&event) {
+                        (true, Some(draft), true)
+                    } else {
+                        let (redraw, command) = background.input(&mut view, event);
+                        (redraw, command, false)
+                    };
                     view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
                     if released != view.mouse_released && let Some(session) = terminal_signals.session.as_deref() {
                         session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
                     }
                     dirty |= redraw;
-                    command
+                    (command, direct_shell)
                 }
                 Wake::Terminal(Some(Err(error))) => {
                     scheduler.served(WakeSource::Terminal);
@@ -3586,8 +3631,11 @@ where
                     });
                     dirty = true;
                 } else if command == "/cancel" {
-                    // The worker may be awaiting this exact oneshot. Close
-                    // both ends before waiting for its cancelled result.
+                    // Signal first so closing a pending approval cannot race
+                    // cancellation and report an absent permission channel.
+                    if let Some(token) = cancellation.take() {
+                        token.cancel();
+                    }
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
@@ -3744,24 +3792,26 @@ where
                         view.open_picker(Picker::Modes);
                         continue;
                     }
-                    if !command.starts_with('/') || custom_prompt.is_some() {
+                    let prompt = !direct_shell && (!command.starts_with('/') || custom_prompt.is_some());
+                    if prompt {
                         view.transcript.push(("user".into(), command.clone()));
                         view.show_scene = false;
                         view.scroll = 0;
                         view.transcript_navigation.follow();
                     }
                     view.begin_operation();
-                    view.status = if command.starts_with('/') && custom_prompt.is_none() {
-                        "Updating session"
-                    } else {
+                    view.status = if direct_shell {
+                        "Running shell · Esc cancels"
+                    } else if prompt {
                         "Listening to the parts"
+                    } else {
+                        "Updating session"
                     }
                     .into();
                     view.part_activity.clear();
                     view.routes.clear();
                     generation = generation.wrapping_add(1);
-                    let turn_id = (!command.starts_with('/') || custom_prompt.is_some())
-                        .then(|| uuid::Uuid::new_v4().to_string());
+                    let turn_id = prompt.then(|| uuid::Uuid::new_v4().to_string());
                     view.active_operation_id = turn_id.clone();
                     view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
                     if let Some(turn) = &turn_id {
@@ -3785,20 +3835,26 @@ where
                     let (instruction_tx, receiver) = mpsc::channel(1);
                     instruction_rx = Some(receiver);
                     job = Some(tokio::spawn(async move {
-                        let result = dispatch_controlled(
-                            &mut *harness.lock().await,
-                            &models,
-                            &command,
-                            &command_registry,
-                            &operation_cancellation,
-                            turn_id.as_deref(),
-                            DispatchReviews {
-                                boundary_cut,
-                                permission: Some(ApprovalSender::new(approval_tx)),
-                                instructions: Some(InstructionReviewSender::new(instruction_tx)),
-                            },
-                        )
-                        .await;
+                        let approval = ApprovalSender::new(approval_tx);
+                        let result = if direct_shell {
+                            harness.lock().await.run_user_shell(
+                                &command[1..], &operation_cancellation, Some(&approval)
+                            ).await.map(DispatchOutcome::Shell)
+                        } else {
+                            dispatch_controlled(
+                                &mut *harness.lock().await,
+                                &models,
+                                &command,
+                                &command_registry,
+                                &operation_cancellation,
+                                turn_id.as_deref(),
+                                DispatchReviews {
+                                    boundary_cut,
+                                    permission: Some(approval),
+                                    instructions: Some(InstructionReviewSender::new(instruction_tx)),
+                                },
+                            ).await
+                        };
                         let _ = tx.send((generation, result)).await;
                     }));
                 }
@@ -5010,6 +5066,39 @@ mod tests {
     }
 
     #[test]
+    fn shell_draft_needs_an_explicit_idle_key_and_never_queues() {
+        let mut view = fixture();
+        let submit = key(queue::RUN_SHELL);
+        let press = TerminalEvent::Key(submit);
+        let pasted = TerminalEvent::Paste("!echo literal".into());
+        assert!(view.take_shell_draft(&pasted).is_none());
+        assert_eq!(view.terminal_event(pasted), (true, None));
+        for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+            let event = TerminalEvent::Key(KeyEvent { kind, ..submit });
+            assert!(view.take_shell_draft(&event).is_none());
+            assert!(view.terminal_event(event).1.is_none());
+        }
+        view.busy = true;
+        assert!(view.take_shell_draft(&press).is_none());
+        assert!(view.key(submit).is_none());
+        assert!(view.key(key(KeyCode::F(9))).is_none());
+        assert_eq!(view.queue.len(), 0);
+        view.busy = false;
+        view.picker = Some(Picker::Models);
+        assert!(view.take_shell_draft(&press).is_none());
+        view.picker = None;
+        assert_eq!(
+            view.take_shell_draft(&press).as_deref(),
+            Some("!echo literal")
+        );
+        assert!(view.input.is_empty());
+        view.insert("!  ");
+        assert!(view.take_shell_draft(&press).is_none());
+        assert!(view.key(submit).is_none());
+        assert_eq!(view.input, "!  ");
+    }
+
+    #[test]
     fn queue_controls_preserve_live_drafts_and_recover_commands_separately() {
         let mut view = fixture();
         view.begin_operation();
@@ -5460,6 +5549,10 @@ mod tests {
     #[test]
     fn session_picker_repeated_words_keep_exact_boundaries_and_a_private_draft() {
         let mut view = fixture();
+        for ch in "/resume".chars() {
+            view.key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/resume"));
         let row = kuru_memory::PublicTurnRecord {
             node_id: "a".repeat(64),
             origin_session_id: "other".into(),

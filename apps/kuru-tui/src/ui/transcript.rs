@@ -104,6 +104,7 @@ impl Navigation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Origin {
     Person,
+    Shell,
     Reply,
     Notice,
 }
@@ -224,6 +225,19 @@ pub(super) fn turn_key(session: &str, turn: &str, view: &str) -> String {
 impl Transcript {
     pub fn push(&mut self, text: (String, String)) {
         self.push_item(text, None);
+    }
+
+    /// Preserve the checked occurrence across page refreshes without
+    /// attaching actor tool cards to a direct command.
+    pub(super) fn push_shell(&mut self, node: String, text: String) {
+        self.push(("user".into(), text));
+        if let Some(item) = self.items.last_mut() {
+            item.origin = Origin::Shell;
+            item.id = ItemId::Turn {
+                node,
+                slot: MessageSlot::User,
+            };
+        }
     }
 
     /// Push a reply that keeps its raw speaker id, so a later roster change can
@@ -649,9 +663,14 @@ impl Transcript {
                         node: record.node_id.clone(),
                         slot: MessageSlot::User,
                     },
-                    origin: Origin::Person,
+                    origin: if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
+                        Origin::Shell
+                    } else {
+                        Origin::Person
+                    },
                     plain: message.plain_text().is_some(),
-                    turn_key: Some(key.clone()),
+                    turn_key: (record.kind != kuru_memory::PublicTurnKind::ShellEvidence)
+                        .then(|| key.clone()),
                     speaker: None,
                     local: false,
                     anchor: None,

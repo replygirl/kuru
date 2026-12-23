@@ -12,15 +12,15 @@ fn only_a_direct_idle_press_may_open_an_editor() {
     }
     assert!(!requested(&TerminalEvent::Paste("\u{f}".into())));
     let mut view = fixture();
-    assert!(view.editor_ready());
+    assert!(view.idle_composer());
     view.busy = true;
-    assert!(!view.editor_ready());
+    assert!(!view.idle_composer());
     view.busy = false;
     view.picker = Some(Picker::Models);
-    assert!(!view.editor_ready());
+    assert!(!view.idle_composer());
     view.picker = None;
     view.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
-    assert!(!view.editor_ready());
+    assert!(!view.idle_composer());
 }
 
 #[test]

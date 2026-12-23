@@ -921,6 +921,10 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             )?,
         ),
         (
+            "public_turn_kind",
+            serde_variants::<crate::store::PublicTurnKind>("PublicTurnKind", unknown_unit())?,
+        ),
+        (
             "public_turn_settlement",
             serde_variants::<crate::store::PublicTurnSettlement>(
                 "PublicTurnSettlement",
@@ -1061,6 +1065,10 @@ fn content_block_samples() -> Vec<kuru_core::ContentBlock> {
 fn session_turn_checkpoint_samples() -> Vec<crate::SessionTurnCheckpoint> {
     use crate::SessionTurnCheckpoint;
     vec![
+        SessionTurnCheckpoint::ShellEvidence {
+            expected_generation: 0,
+            occurrence_id: "command".into(),
+        },
         SessionTurnCheckpoint::Admit {
             expected_generation: 0,
             turn_id: "turn".into(),

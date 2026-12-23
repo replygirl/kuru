@@ -844,7 +844,7 @@ fn layout_with_cards<'a>(
     let (speaker, body) = &view.transcript[index];
     let origin = view.transcript.items[index].origin;
     let (label, color) = match origin {
-        Origin::Person => ("you", BLUE),
+        Origin::Person | Origin::Shell => ("you", BLUE),
         Origin::Notice if matches!(speaker.as_str(), "system" | "help") => {
             (speaker.as_str(), AMBER)
         }
@@ -865,13 +865,22 @@ fn layout_with_cards<'a>(
         ]));
     }
     // Public adapters can supply an answer's display label without its
-    // raw id. Only Kuru's own rows are literal. A known speaker takes
+    // raw id. Shell output and Kuru's own rows are literal. A known speaker takes
     // precedence even if its display label matches a built-in category.
-    let format = if origin == Origin::Notice
-        && matches!(
-            speaker.as_str(),
-            "kuru" | "system" | "help" | "status" | "config" | "error" | "notice" | "mcp" | "tool"
-        ) {
+    let format = if origin == Origin::Shell
+        || (origin == Origin::Notice
+            && matches!(
+                speaker.as_str(),
+                "kuru"
+                    | "system"
+                    | "help"
+                    | "status"
+                    | "config"
+                    | "error"
+                    | "notice"
+                    | "mcp"
+                    | "tool"
+            )) {
         Format::Literal
     } else {
         Format::Message
@@ -1966,7 +1975,8 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         frame.render_widget(Paragraph::new(hint).style(style(theme, AMBER)), area);
         return;
     }
-    if view.paste_chips.get_at(&view.input, view.cursor).is_some() {
+    let shell = view.input.starts_with('!') && view.saved_input.is_none();
+    if !shell && view.paste_chips.get_at(&view.input, view.cursor).is_some() {
         frame.render_widget(
             Paragraph::new("  paste · Ctrl+G expand/compact · Ctrl+X remove")
                 .style(style(theme, MUTED)),
@@ -1974,7 +1984,15 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         );
         return;
     }
-    let hint = if view.queue.len() > 0 {
+    let hint = if shell {
+        if view.busy {
+            "  shell draft kept  ·  esc cancel"
+        } else if cfg!(windows) {
+            "  F9 run shell  ·  ↵ newline"
+        } else {
+            "  ↵ run shell  ·  alt+↵ newline"
+        }
+    } else if view.queue.len() > 0 {
         "  esc cancel  ·  Alt+J/K select  ·  Alt+D discard  ·  Alt+E edit"
     } else if view.busy {
         "  esc cancel  ·  F9 queue  ·  alt+↵ newline"

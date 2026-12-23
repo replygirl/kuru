@@ -38,6 +38,8 @@ use tokio::sync::watch;
 
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
+#[path = "support/composer_shell.rs"]
+mod composer_shell;
 #[path = "support/editing.rs"]
 mod editing;
 #[path = "support/exit_dream.rs"]
@@ -3574,7 +3576,7 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
         std::fs::create_dir_all(custom.parent().context("command parent")?)?;
         std::fs::write(
             &custom,
-            "---\nname: review\ndescription: Review this change\n---\nCUSTOM-PROMPT-SENTINEL\n",
+            "---\nname: review\ndescription: Review this change\n---\n!touch generated-shell # CUSTOM-PROMPT-SENTINEL\n",
         )?;
         let unapproved = sandbox
             .command("demo")
@@ -3617,6 +3619,7 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
         }));
         let mut command = sandbox.command("responses");
         command
+            .arg("--allow-shell")
             .args(["--model", "fixture", "--trust-workspace-once", "--config"])
             .arg(&config)
             .env("KURU_FIXTURE_KEY", "fixture")
@@ -3657,6 +3660,7 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
             "custom prompt and literal arguments were absent from the provider request"
         );
         drop(seen);
+        ensure!(!sandbox.project.join("generated-shell").exists());
         terminal.send(b"\x1b[A")?;
         terminal.wait_composer_frame(
             &["history 1/1", "/review literal $HOME $(echo no-execution)"],
@@ -3671,6 +3675,10 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
         );
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
+        let headless = sandbox.command("demo")
+            .args(["--allow-shell", "--trust-workspace-once", "run", "!touch headless-shell"])
+            .output()?;
+        ensure!(headless.status.success() && !sandbox.project.join("headless-shell").exists());
         terminal.assert_restored()
     })
     .await
