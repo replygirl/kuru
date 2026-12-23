@@ -1,0 +1,19 @@
+# Verification
+
+## 1. Durable identities and scope [critical]
+
+- [x] 1.1 @integration (agent) forget the highest note, reopen and append -> The isolated macOS store forgot its only note, closed and reopened under the same project, then generated a strictly higher sequence. The original ID returned no current row, an exact start at it failed, and its earlier revision returned the original wording with the historical flag.
+- [x] 1.2 @integration (agent) move private histories and notes and remap a real backup -> A real part and relationship kept all history and note IDs through a move and a physical location swap. Cursors from before both moves returned the original next rows. The managed concurrent backup restored an identical private row and ID under a new project, and refused its source cursor.
+- [x] 1.3 @integration (agent) inspect typed, signed and unattributed records with varying scope -> A managed upgrade preserved schema 2 sequence −7, a JSON-looking literal and no session before and after migration. The new scoped reads also preserved typed tool blocks, excluded unattributed and other-session rows, and refused a physical alias or a mismatched identity.
+
+## 2. Exact pages and selected revisions [critical]
+
+- [x] 2.1 @integration (agent) traverse both directions from edges and named rows across append, forget and promotion -> Real Dolt fixtures walked both directions from edges and middle rows without duplication. A pending dream added a lower sequence, a live page advanced beyond it, and a concurrent append, forget, reconciliation and promotion followed. Continuations returned exactly the original rows with the original revision flagged historical. Fresh traversal included the promoted ID and later append and excluded the forgotten row.
+- [x] 2.2 @integration (agent) vary scope, direction, branch, revision and anchor and cross byte limits -> Direct and managed tests refused wrong project, physical instance, view, namespace, session, direction, malformed revision, sibling and abandoned candidate revisions and absent anchors. Escaped records split at the 32 MiB encoded reply limit. An oversized first row and out-of-range row limits returned typed failures.
+- [x] 2.3 @runtime (agent) compare the real owner, ordinary attached session and read-only inspection, then compare the protocol pin without recording -> The owner and its regular attachment returned equal captured pages in the native backup fixture. The read-only client matched the writer's exact advance and historical lookup. Scope and cursor refusals survived RPC. All seven operation contract tests passed, including an unrecorded 2.10 pin comparison.
+- [x] 2.4 @eval (agent) read forgotten material historically and capture subsequent provider input -> The captured script for the reference and notice-enabled modes found the forgotten text in an explicitly historical lookup and no live row. Requests for the owner and another peer omitted the forgotten wording. The visible replacement in a different note remained available only to its owner.
+
+## 3. Existing contracts
+
+- [x] 3.1 @equivalence (agent) rerun history, note, export, transcript and four mode baselines -> All 27 focused memory tests and all 12 runtime tests passed, including public transcript paging, exact-session checkpoints, exports, selected notes and malformed history, compaction and each of the four mode baseline fixtures.
+- [x] 3.2 @regression (agent) run scoped lint, formatting, docs, strict validation and managed drift checks -> Host and Windows-target Clippy passed for memory and runtime. Format checks, documentation build, local links and anchors, strict validation and managed-drift check passed. The final macOS rerun included typed forged end-marker refusal. Native Windows and Linux and workspace coverage remain for CI.

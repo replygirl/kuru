@@ -126,6 +126,57 @@ even if someone changed its wording after you opened the view.
 It retains conversations, other notes and older revisions. It provides no
 secure erasure.
 
+### Addressing a stored message
+
+In `kuru-memory`, `MessageId` pairs the stored signed sequence with a
+logical namespace. For example, a note ID has this shape with the project
+digest shortened for display.
+
+```json
+{
+  "namespace": {
+    "history_scope": "project/…",
+    "stream": { "kind": "notes", "mode": "ifs", "owner": "witness" }
+  },
+  "sequence": -7
+}
+```
+
+Use the checked `MemoryStore::history_scope` and canonical owner. Select
+`MessageStream::History` or `Notes` for a part or relationship. The store
+resolves its physical location at the requested revision. Use `Named` for a
+fixed stream such as a transcript, composer history or declared store.
+IDs survive a layout move, later commits, reopening and checked restore of
+the same history. They identify rows. An edit can change the wording at the
+same ID. Candidates and live memory can contain different rows.
+
+The privileged `MemoryStore` inspection API requires a separate authorized
+`MessageScope` on every call. A session filter excludes all other sessions
+and rows without recorded attribution. Omit the filter only with authority
+to inspect the whole stream. IDs and cursors grant no access. Actors keep
+their existing context rules and cannot request historical pages.
+
+- `lookup_message` returns a typed row or definite absence. Forget removes
+  the row from current memory. Pass an earlier full revision hash from the
+  selected view's history to inspect its earlier wording.
+- `message_page` takes a direction and a `MessageStart`. Use `From` with
+  an optional revision and ID. The named row must exist and is included.
+  With no ID, `Older` starts at the newest row and `Newer` at the oldest.
+  Rows follow signed sequence order in the chosen direction.
+- Request 1–1024 rows. Each serialized page fits in 32 MiB. An individually
+  oversized row produces a `MessageRefusal` when reached as the first row.
+  A nonempty `next` means more rows remain. Pass it unchanged to `Continue`
+  on the same project instance, view, namespace, session and direction.
+  A mismatch or missing anchor returns a typed refusal.
+
+Both calls report the selected view and exact revision. When that revision
+differs from the view's current head, `snapshot.historical` is true.
+Continuations stay on the original commit across unrelated writes, forget,
+layout changes and dream promotion, even if promotion inserts an earlier
+sequence. Start a fresh page to see current memory. A restored project keeps
+the IDs in its backup and requires a fresh cursor. The same rules apply on
+the service owner, attached clients and read-only inspection handles.
+
 ### Pending dream candidates
 
 Dream candidate writes remain private until promotion. `kuru memory candidates`

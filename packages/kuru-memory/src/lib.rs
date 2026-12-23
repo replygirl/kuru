@@ -32,6 +32,10 @@ pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRe
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};
 pub use store::composer::{ComposerHistory, ComposerPrompt, MAX_COMPOSER_INPUT_BYTES};
 pub use store::layout::{NoteEdit, NoteEditor, NoteEdits};
+pub use store::messages::{
+    AddressedMessage, MessageCursor, MessageDirection, MessageId, MessageLookup, MessageNamespace,
+    MessagePage, MessageRefusal, MessageScope, MessageSnapshot, MessageStart, MessageStream,
+};
 pub use store::purge::PurgeOutcome;
 pub use store::{
     CandidateConflict, CandidateInventoryPage, CandidateReconciliationResult, CandidateRefRefusal,

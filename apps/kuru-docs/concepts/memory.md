@@ -201,6 +201,25 @@ someone changed it since you opened the view. It records a new revision and leav
 conversations, other notes and earlier revisions intact.
 It provides no secure erasure.
 
+### Stable message IDs
+
+For programs using `kuru-memory`, a `MessageId` combines the retained project
+history, logical stream and signed sequence. For a private note this names
+the mode and owner even after a layout move. The same ID can have corrected
+text in a later revision. Forget makes it absent from current memory.
+
+The privileged `MemoryStore::lookup_message` and `message_page` calls require
+an independently authorized namespace. An optional session filter excludes
+unattributed rows. Read older or newer from either end or include a specific
+starting message. Each page returns up to 1024 rows and 32 MiB. Pass the
+opaque `next` cursor unchanged in the same scope and direction. Pages stay on
+the captured revision as the project changes. The `historical` flag signals
+that the selected view has advanced. An earlier revision can be inspected
+explicitly without bringing forgotten text into a part's context. Restoring
+a backup keeps its message IDs and requires a new cursor.
+
+### Project removal
+
 Use `kuru memory purge --yes` only when you intend to remove one project's
 managed local Dolt memory and revision history. It also removes recognised
 managed recovery copies and suppresses that project's automatic legacy SQLite

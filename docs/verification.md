@@ -131,6 +131,14 @@ and layout change. Provider captures establish owner-only notice behavior.
 The credential-free CLI and shared PTY and ConPTY tests exercise distinct edit
 and forget receipts and draft preservation.
 
+Stored message fixtures traverse a single private stream in both directions.
+They advance live memory and promote a lower sequence between pages, swap
+layout locations, inspect a signed legacy row and compare the same captured
+message with an offline remapped restore. Attached and read-only clients
+exercise scope checks. Escaped records test the serialized byte limit.
+Scripted requests check that inspecting a forgotten message cannot return it
+to a part's context.
+
 Observed local results are recorded in the archived change ledgers. Hosted CI
 and release results are recorded separately; the dated release evidence below
 retains its stated version and platform scope.

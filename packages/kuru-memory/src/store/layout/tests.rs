@@ -1,5 +1,8 @@
 use super::*;
 use crate as kuru_memory;
+use crate::store::messages::{
+    MessageDirection, MessageNamespace, MessageRead, MessageScope, MessageStart, MessageStream,
+};
 use kuru_core::{ModeProfile, RelationshipKind};
 use serde_json::json;
 
@@ -101,6 +104,109 @@ async fn historical(
     .bind(sequence)
     .fetch_one(store.pool.as_ref())
     .await?)
+}
+
+#[tokio::test]
+async fn message_ids_and_earlier_cursors_survive_layout_moves_and_swaps() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let Fixture {
+            store,
+            owner,
+            mut change,
+            ids,
+            _driver,
+        } = fixture().await?;
+        let mut streams = Vec::new();
+        for id in [&ids[0], ids.last().unwrap()] {
+            let before = locations(&MemoryLayout::default(), id);
+            for (location, stream) in [
+                (
+                    before.notes,
+                    MessageStream::Notes {
+                        mode: Mode::Ifs,
+                        owner: id.clone(),
+                    },
+                ),
+                (
+                    before.history,
+                    MessageStream::History {
+                        mode: Mode::Ifs,
+                        owner: id.clone(),
+                    },
+                ),
+            ] {
+                for role in ["first", "second"] {
+                    store.append(&location, role, &location).await?;
+                }
+                let scope = MessageScope {
+                    namespace: MessageNamespace {
+                        history_scope: SCOPE.into(),
+                        stream,
+                    },
+                    session_id: None,
+                };
+                let page = store
+                    .read_messages(
+                        scope.clone(),
+                        MessageRead::Page {
+                            direction: MessageDirection::Newer,
+                            start: MessageStart::From {
+                                id: None,
+                                revision: None,
+                            },
+                            limit: 1,
+                        },
+                    )
+                    .await?;
+                streams.push((scope, page));
+            }
+        }
+        owner.move_actor_layout(change.clone()).await?;
+        change.expected = StateExpectation::Version(
+            store
+                .get_versioned(&PublishedLayout::key(SCOPE, Mode::Ifs))
+                .await?
+                .unwrap()
+                .version,
+        );
+        change.target.layout = MemoryLayout::Grouped {
+            history: "memo".into(),
+            notes: "journal".into(),
+        };
+        owner.move_actor_layout(change).await?;
+        for (scope, first) in streams {
+            let earlier = store
+                .read_messages(
+                    scope.clone(),
+                    MessageRead::Page {
+                        direction: MessageDirection::Newer,
+                        start: MessageStart::Continue {
+                            cursor: first.next.unwrap(),
+                        },
+                        limit: 2,
+                    },
+                )
+                .await?;
+            assert_eq!(earlier.snapshot.revision, first.snapshot.revision);
+            assert!(earlier.snapshot.historical && earlier.next.is_none());
+            assert_eq!(earlier.rows.len(), 1);
+            for row in first.rows.into_iter().chain(earlier.rows) {
+                let current = store
+                    .read_messages(
+                        scope.clone(),
+                        MessageRead::Lookup {
+                            id: row.id.clone(),
+                            revision: None,
+                        },
+                    )
+                    .await?;
+                assert!(!current.snapshot.historical);
+                assert_eq!(current.rows, [row]);
+            }
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

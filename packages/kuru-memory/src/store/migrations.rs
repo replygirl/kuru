@@ -2374,7 +2374,7 @@ async fn verified_records(
 /// Dolt's commit hash: 20 bytes as 32 characters of base32 `{0-9,a-v}`.
 /// Neither `AS OF` nor `USE` accepts a placeholder, so every revision is
 /// checked against this alphabet before it is placed in SQL text.
-fn commit_hash(value: &str) -> Result<&str> {
+pub(super) fn commit_hash(value: &str) -> Result<&str> {
     ensure!(
         value.len() == 32
             && value
@@ -2401,7 +2401,7 @@ async fn branch_head(main: &MemoryPool, name: &str) -> Result<String> {
     Ok(head)
 }
 
-async fn version_as_of(main: &MemoryPool, commit: &str) -> Result<i32> {
+pub(super) async fn version_as_of(main: &MemoryPool, commit: &str) -> Result<i32> {
     bounded_query(
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT version FROM kuru_schema AS OF '{}' WHERE id = 1",
@@ -3898,6 +3898,11 @@ mod tests {
                 .execute(main.as_ref()),
         )
         .await?;
+        bounded_query(
+            sqlx::query("INSERT INTO messages (sequence, namespace, role, content) VALUES (-7, 'signed', 'user', ?)")
+                .bind(legacy)
+                .execute(main.as_ref()),
+        ).await?;
         commit_fixture(&main, "Retain JSON-looking literal text").await?;
         let old_head = revision(&main).await?;
         main.close().await;
@@ -3917,6 +3922,43 @@ mod tests {
         )
         .await?;
         assert_eq!(format, "text-v1");
+        let mut scope = crate::MessageScope {
+            namespace: crate::MessageNamespace {
+                history_scope: store.history_scope().into(),
+                stream: crate::MessageStream::Named {
+                    name: "signed".into(),
+                },
+            },
+            session_id: None,
+        };
+        let inspect = |revision| crate::store::messages::MessageRead::Page {
+            direction: crate::MessageDirection::Older,
+            start: crate::MessageStart::From { id: None, revision },
+            limit: 2,
+        };
+        let past = store
+            .read_messages(scope.clone(), inspect(Some(old_head.clone())))
+            .await?;
+        assert!(past.snapshot.historical && past.next.is_none());
+        assert_eq!(past.rows.len(), 1);
+        assert_eq!(past.rows[0].id.sequence, -7);
+        assert_eq!(past.rows[0].session_id, None);
+        assert_eq!(past.rows[0].message.plain_text(), Some(legacy));
+        assert_eq!(
+            store
+                .read_messages(scope.clone(), inspect(None))
+                .await?
+                .rows,
+            past.rows
+        );
+        scope.session_id = Some("not-inferred".into());
+        assert!(
+            store
+                .read_messages(scope, inspect(Some(old_head.clone())))
+                .await?
+                .rows
+                .is_empty()
+        );
         let old_pool = store.shared.server.pool(&old_head).await?;
         let old_view = super::super::MemoryStore {
             shared: store.shared.clone(),
