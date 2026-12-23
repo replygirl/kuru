@@ -110,6 +110,7 @@ effect in the table below. A required value refuses none.
 | `roles.order` | Permutation of seed IDs, in seed order by default | Required |
 | `roles.required` | Roles that must stay covered, initially all seed roles | Required |
 | `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
+| `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
@@ -130,6 +131,38 @@ effect in the table below. A required value refuses none.
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
 | `memory.development` | Named tracks and validated stage conditions with optional plans, default empty | No stage changes |
+
+A `peering.relationships` value lists only admitted kinds. A rule inherits
+the reference values for omitted fields. This example admits pairs and lets
+the first member address the second during focus.
+
+```json
+{
+  "protection": {
+    "instruction": "Give voice to the exchange between these two positions.",
+    "presentation": "by_member",
+    "max_members": 2,
+    "sides": { "first": "offering", "others": "receiving" },
+    "direction": "first_to_others",
+    "address": { "from_outside": false },
+    "focus_turns": 2,
+    "activate": [{ "cue": "check both" }],
+    "activation": 0.7,
+    "end": [{ "report": { "side": "receiving", "at_least": 0.8 } }]
+  }
+}
+```
+
+Use a nonblank instruction on one line of at most 2,048 bytes.
+`min_members` and `max_members` narrow the two-to-four range. The first
+member follows the active proposal order, falling back to canonical order
+for a fresh focus. A directional rule needs two distinct side names.
+`address` switches for `members`, `to_outside`, `from_outside`, `outside` and
+`relationship` default to true. Other policies may still deny a route.
+`by_member` adds visible names and sides to the default `drafts` presentation.
+The reference focus lasts three completed turns. An optional score in 0–1
+applies when an activation condition matches. Conditions match any listed
+literal substring or fresh member report, with up to 32 conditions in total.
 
 Resolution reports a list of refusals, each with a statement path, rule, origin
 and explanation. For example, an out-of-range history weight names

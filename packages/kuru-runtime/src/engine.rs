@@ -1,4 +1,5 @@
 mod dispatch;
+mod edges;
 mod selection;
 mod work;
 
@@ -117,6 +118,8 @@ pub(crate) use kuru_memory::{addition_rewrite_key, pre_turn_rewrite_key};
 pub struct Focus {
     pub id: String,
     pub remaining: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_member: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4261,7 +4264,7 @@ impl Harness {
             self.refresh_topology_for_turn().await?;
         }
         let next = identity
-            .map(|i| self.resolve(i).map(|id| Focus { id, remaining: 3 }))
+            .map(|i| self.resolve(i).and_then(|id| self.focus_identity(id)))
             .transpose()?;
         let mut topology = self.topology.clone();
         topology.focus = next;
@@ -4365,6 +4368,9 @@ impl Harness {
             );
         }
         let proposed = Relationship::new(kind, members.clone())?;
+        let rule = self.profile.peering.edges().rule(kind)?;
+        rule.check_membership(&proposed)?;
+        let next = Focus::edge(&proposed, rule, members.first().map(String::as_str));
         let relation = self
             .profile
             .peering
@@ -4376,10 +4382,7 @@ impl Harness {
         if changed {
             topology.relationships.push(relation.clone());
         }
-        topology.focus = Some(Focus {
-            id: relation.id.clone(),
-            remaining: 3,
-        });
+        topology.focus = Some(next);
         if changed {
             self.persist_membership(
                 topology,
@@ -4399,15 +4402,17 @@ impl Harness {
             )
             .await?;
         }
+        self.activation.edge = edges::Change::Unchanged;
         Ok(relation)
     }
 
     fn instruction_parts(
         &self,
-        topology: &Topology,
+        candidate: Option<&Topology>,
         id: &str,
         phase: &str,
     ) -> Result<(String, usize)> {
+        let topology = candidate.unwrap_or(&self.topology);
         let knowledge = self.profile.knowledge(id, self.session.turns);
         let visible = |peer: &str| {
             if let Some(rule) = knowledge.hidden(peer) {
@@ -4433,12 +4438,15 @@ impl Harness {
                 .filter(|member| visible(member))
                 .filter_map(|id| topology.parts.iter().find(|p| &p.id == id))
                 .collect::<Vec<_>>();
-            format!(
-                "You embody this temporary {} relationship, ID {}. Its members are {}. Express their interaction as one conversational perspective. You have only relationship memory and explicitly shared contributions, not members' private memory.",
-                relation.kind,
-                relation.id,
-                serde_json::to_string(&parts)?
-            )
+            let focus = match candidate {
+                Some(view) => view.focus.as_ref(),
+                None => self.effective_focus(),
+            };
+            self.profile.peering.edges().rule(relation.kind)?.identity(
+                relation,
+                edges::first_member(relation, focus),
+                &parts,
+            )?
         };
         let roster = topology
             .parts
@@ -4836,7 +4844,7 @@ impl Harness {
             .max(inputs.len())
             .saturating_add(64);
         let (instructions, shared_instruction_prefix_bytes) =
-            self.instruction_parts(control.topology.unwrap_or(&self.topology), id, phase)?;
+            self.instruction_parts(control.topology, id, phase)?;
         let work = Work {
             memory: access,
             metrics: self.metrics(),
@@ -5447,6 +5455,7 @@ impl Harness {
                 .chain(std::iter::once(user(text)))
                 .collect::<Vec<_>>()
         };
+        self.update_edge(Some(&effective_prompt))?;
         let direct = self.profile.work.order == kuru_core::TurnOrder::Direct;
         let mut pending = BTreeMap::<String, Vec<Message>>::new();
         if !direct {
@@ -5643,6 +5652,7 @@ impl Harness {
                 self.preserve_mail(&id, messages, cancellation).await?;
             }
         }
+        self.update_edge(None)?;
         let candidates = if direct {
             initial.into_iter().collect()
         } else {
@@ -5762,6 +5772,7 @@ impl Harness {
         session.last_completed_speaker = Some(speaker.clone());
         self.record_activation_history(&mut session, &candidates);
         let mut topology = self.topology.clone();
+        topology.focus = self.effective_focus().cloned();
         if let Some(focus) = &mut topology.focus {
             focus.remaining = focus.remaining.saturating_sub(1);
             if focus.remaining == 0 {
@@ -6079,6 +6090,9 @@ impl Harness {
                     .reports
                     .insert(sender.into(), report.activation);
                 self.activation.changed = true;
+                if speaking {
+                    self.update_edge(None)?;
+                }
                 self.emit_event(Event::State {
                     actor: sender.into(),
                     report: report.clone(),
@@ -6837,6 +6851,17 @@ pub(crate) fn validate_topology_with_profile(
         .map(|p| &p.id)
         .collect::<BTreeSet<_>>();
     ensure!(ids.len() == topology.parts.len(), "duplicate part ID");
+    if let Some(focus) = &topology.focus
+        && let Some(first) = &focus.first_member
+    {
+        ensure!(
+            topology
+                .relationships
+                .iter()
+                .any(|r| r.id == focus.id && r.members.contains(first)),
+            "invalid relationship side assignment"
+        );
+    }
     ensure!(
         topology
             .parts
@@ -6853,6 +6878,11 @@ pub(crate) fn validate_topology_with_profile(
     }
     for relation in &topology.relationships {
         let canonical = Relationship::new(relation.kind, relation.members.clone())?;
+        profile
+            .peering
+            .edges()
+            .rule(relation.kind)?
+            .check_membership(relation)?;
         ensure!(
             canonical.id == relation.id && relation.members.iter().all(|id| ids.contains(id)),
             "invalid stored relationship"
@@ -7074,6 +7104,7 @@ mod publication_tests {
             let selected = harness.topology.parts[1].id.clone();
             let mut refreshed = harness.session.clone();
             refreshed.focus = Some(Focus {
+                first_member: None,
                 id: selected.clone(),
                 remaining: 3,
             });

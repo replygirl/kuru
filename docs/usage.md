@@ -75,6 +75,12 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/quit` | End the session |
 
 Supported relationship kinds are `protection`, `polarization` and `alliance`.
+The four reference profiles let a relationship speak for three completed
+turns. Use `/focus auto` to release it early. Activating the same kind with
+the same members in another order reuses the relationship and its history.
+A framework may assign sides in the order you give, restrict messages while
+the relationship is active or change focus on a cue or a current state report.
+A refused message returns an explanation to its sender.
 Use `/parts` to find unambiguous identities; roles containing multiple members
 need a unique name or ID. The human user can inspect private memories; parts
 receive only the memory available to their own identity.

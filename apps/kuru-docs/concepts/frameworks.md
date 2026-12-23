@@ -42,6 +42,12 @@ go back to the requester. Transfers and calls draw from one turn allowance.
 Each part keeps its private history. The speaker receives its own draft, or
 the members' contributions when a relationship speaks.
 
+Use `/relate alliance ID,ID` with two IDs from `/parts` to hear their shared
+perspective. The reference profiles keep that focus for three completed turns.
+You can release it with `/focus auto`. Reversing the IDs preserves the
+relationship's history. A framework can use the order to assign sides, limit
+who may send messages or choose when another relationship takes over.
+
 ## Who speaks
 
 An explicit target takes priority, followed by an active focus. Otherwise,

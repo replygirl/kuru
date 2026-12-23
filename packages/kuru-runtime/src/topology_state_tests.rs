@@ -299,6 +299,7 @@ fn retired_focus_cannot_resolve_through_an_active_name_alias() {
         relationships: vec![],
         states: BTreeMap::new(),
         focus: Some(Focus {
+            first_member: None,
             id: retired_id,
             remaining: 3,
         }),

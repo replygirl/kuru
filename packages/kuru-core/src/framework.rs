@@ -242,7 +242,7 @@ pub(crate) fn builtin_seed_parts(mode: Mode) -> Vec<Part> {
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum RelationshipKind {
     Protection,

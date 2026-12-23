@@ -8,6 +8,7 @@ use std::{
 };
 
 pub mod declaration;
+pub mod edges;
 pub mod facing;
 
 const MAX_PROPOSALS: usize = 2;
@@ -29,6 +30,12 @@ pub trait RolesPolicy: Send + Sync {
 }
 
 pub trait PeeringPolicy: Send + Sync {
+    fn edges(&self) -> &edges::Edges {
+        static REFERENCE: std::sync::LazyLock<edges::Edges> =
+            std::sync::LazyLock::new(edges::Edges::default);
+        &REFERENCE
+    }
+
     fn allows_direct(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool;
     fn relationship(
         &self,
@@ -209,6 +216,7 @@ impl ModeProfile {
 
     pub fn validate(&self, max_parts: usize) -> Result<()> {
         self.activation.validate()?;
+        self.peering.edges().validate()?;
         self.work.validate()?;
         let seeds = self.roles.seeds();
         self.eligible.validate(&seeds)?;
@@ -428,8 +436,13 @@ impl RolesPolicy for ReferenceRoles {
 
 struct ReferencePeering {
     direct: bool,
+    edges: edges::Edges,
 }
 impl PeeringPolicy for ReferencePeering {
+    fn edges(&self) -> &edges::Edges {
+        &self.edges
+    }
+
     fn allows_direct(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool {
         self.direct && sender != recipient && active.contains(sender) && active.contains(recipient)
     }
@@ -445,6 +458,7 @@ impl PeeringPolicy for ReferencePeering {
             "relationship members must be active parts"
         );
         let relationship = Relationship::new(kind, members)?;
+        self.edges.rule(kind)?.check_membership(&relationship)?;
         if let RelationshipOrigin::Peer {
             sender,
             sender_members,
