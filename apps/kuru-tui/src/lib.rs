@@ -11,6 +11,7 @@ mod instruction_gate;
 pub mod memory_activity;
 mod memory_export;
 mod memory_notice;
+mod metrics;
 mod permission_store;
 mod public_transcript;
 mod session_export;

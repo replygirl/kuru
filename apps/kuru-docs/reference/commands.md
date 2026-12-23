@@ -167,6 +167,7 @@ the session and select the saved text.
 | `/dream`                                     | Run bounded consolidation                                                                                        |
 | `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
 | `/quit`                                      | End the session                                                                                                  |
+| `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                   |
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 
@@ -394,6 +395,7 @@ interrupted.
 | `--allow-shell`          | Permit shell processes with your account's authority                                             |
 | `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting                       |
 | `--no-dream`             | Disable periodic and session-end dreaming for this invocation                                    |
+| `--metrics FORMAT`       | Write a final `text` or `json` operation report to standard error                                |
 
 Global options can be used alongside subcommands. Use `kuru COMMAND --help` for command-specific arguments.
 
@@ -474,3 +476,43 @@ authority, and retains its checked historical session and memory namespace.
 Dirty main and usage values are preserved through appended native snapshots
 before released migrations. The original image remains unchanged. See
 [restorable backups](../concepts/memory.md) for privacy and recovery limits.
+
+## Operation metrics
+
+Use `/metrics` for a table or `/metrics json` for the same snapshot as JSON.
+For a final report on standard error, use `--metrics text` or `--metrics json`
+with interactive chat, `run`, `dream` or `serve`. For example,
+`kuru run "hello" --json --metrics json` leaves the answer on standard output.
+Parse the line on standard error with `scope` set to `current_harness`. Other
+diagnostics can appear on separate lines. Kuru reports even on failure once
+the harness exists.
+A closed report destination leaves the command's result unchanged.
+
+The [version 1 JSON schema](/metrics.v1.schema.json) describes a `version`, a `scope` and a
+`metrics` array. Each row groups a `name` and `outcome`, with a `count` and
+`elapsed_ms` summed in whole milliseconds (`total_ms` in the table).
+Durations overlap across parallel
+calls and nested work, so the sum can exceed wall time. Missing pairs mean zero.
+Only settled work counts, across all sessions in this running harness. Starting
+Kuru again resets the counters, even when resuming a session.
+
+| Name               | What counts                                                                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `turn`             | One newly admitted turn. Reusing a completed answer or rejecting input before admission adds none.                                                                                                                                                |
+| `tool_call`        | One call when its receipt settles, including refusals and interrupted batch members. Dream suggestions count when submitted for validation, even if the proposal is later rejected.                                                               |
+| `provider_request` | One logical completion, including deliberation, compaction and dream work. Context fitting after admission, retry delays and additional sends stay within that operation.                                                                         |
+| `provider_retry`   | Each additional HTTP send for a native completion, including after credential refresh, timed until response headers or transport failure. A scheduled retry cancelled during backoff adds none. Catalog and authentication requests are excluded. |
+| `dream`            | One manual, periodic or exit consolidation, including failed or cancelled attempts. A successful dream may have rejected proposals.                                                                                                               |
+
+Outcomes are `ok`, `error`, `cancelled` and `interrupted` (work dropped before
+a final result). For `provider_retry`, a successful HTTP status is `ok` even
+when the stream later fails. Other statuses and transport failures are `error`.
+An abandoned send is `interrupted`, including on cancellation. Tool calls can
+also be `denied`, `not_started` (zero elapsed time) or `unknown` when an effect
+cannot be proved.
+
+The counters stay in memory on this machine and survive diagnostic ring rotation.
+They contain no prompts, identifiers, tool arguments, paths, endpoints or error
+messages. Use the session usage ledger through `/cost` for tokens and estimated
+prices, the durable turn journal for safe retry, `--debug` for extra recent
+diagnostic detail and `kuru doctor` for installation health.

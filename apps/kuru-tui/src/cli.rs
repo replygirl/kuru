@@ -59,6 +59,7 @@ use crate::{
 };
 
 pub use crate::headless::OutputFormat;
+pub use crate::metrics::MetricsFormat;
 
 mod help;
 mod legacy;
@@ -121,6 +122,13 @@ pub struct Cli {
         help = "Record additional bounded local operational diagnostics"
     )]
     pub debug: bool,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        help = "Report settled operations on stderr at exit for chat, run, dream or serve"
+    )]
+    pub metrics: Option<MetricsFormat>,
     #[arg(
         long,
         global = true,
@@ -1029,6 +1037,14 @@ pub async fn execute(cli: Cli) -> Result<()> {
 }
 
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    ensure!(
+        cli.metrics.is_none()
+            || matches!(
+                cli.command,
+                None | Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+            ),
+        "--metrics is available for chat, run, dream and serve"
+    );
     if let Some(Command::CancelDream { id }) = &cli.command {
         return crate::exit_dream::cancel(*id).await;
     }
@@ -1616,6 +1632,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let mut memory_to_close = existing_memory.clone();
     let mut run_delivery = None;
     let mut background = None;
+    let mut metrics = None;
     let result = async {
         let preferences = if let Some(memory) = &existing_memory {
             Harness::load_preferences(memory, &cwd).await?
@@ -1940,6 +1957,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             tools,
         )
         .await?;
+        metrics = cli.metrics.map(|format| (format, harness.metrics()));
         match cli.command {
             Some(Command::Run {
                 prompt,
@@ -2141,6 +2159,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     } else {
         settled
     };
+    if let Some((format, metrics)) = metrics {
+        // A slow diagnostic pipe must not occupy an async worker. Neither a
+        // closed pipe nor a failed writer can replace the settled result.
+        let _ =
+            tokio::task::spawn_blocking(move || format.report(&metrics, io::stderr().lock())).await;
+    }
     match background {
         Some(worker) => worker.finish(result).await,
         None => result,
