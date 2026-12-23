@@ -341,7 +341,7 @@ fn schema_and_parser_reject_unknown_keys_and_shared_bounds() {
 }
 
 #[test]
-fn memory_service_idle_retention_has_schema_parser_parity() {
+fn legacy_memory_service_idle_key_has_schema_parser_parity() {
     let validator = schema();
     assert_eq!(Config::default().memory.service_idle_timeout_secs, 30);
     for seconds in [0, 30, 300] {
