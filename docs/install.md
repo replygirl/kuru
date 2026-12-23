@@ -83,6 +83,10 @@ before the executable is replaced. The stable Unix manual page is published
 only after the executable replacement is confirmed. The bootstrap does not run
 the downloaded executable during installation or edit shell profiles.
 
+The Unix bootstrap allows 15 seconds to connect. curl stops a download
+if the transfer stays below one byte per second for 60 seconds. Large
+downloads can continue as long as data keeps arriving at that rate.
+
 To choose a version and destination, download the script and pass options:
 
 ```sh
@@ -140,6 +144,11 @@ target-paired shell-support ZIP with exactly five files, installed under the
 selected install directory before `kuru.exe` is replaced. It never runs the
 downloaded candidate to validate it or edits shell profiles. Reparse points,
 extra hardlinks, unsafe names and unexpected installation objects are refused.
+
+The Windows bootstrap allows 15 seconds to get a response and 15 seconds
+for each read. It checks archive sizes and structure throughout extraction.
+If an earlier update needs trusted recovery, the installer waits for that
+helper to exit before proceeding.
 
 Add `-Verbose` when running the saved PowerShell script to see bootstrap stages
 while troubleshooting installation.
@@ -431,9 +440,11 @@ services after its installation pathname is replaced.
 
 On Windows, the current trusted executable performs replacement through a
 verified helper copy. It records publication before reporting success and waits
-for the old process to exit before cleanup. Publication has a two-minute
-acknowledgment deadline to allow for verified copies of the bundled executable;
-connection startup and individual protocol frames retain shorter deadlines.
+for the old process to exit before cleanup. The parent waits through slow verified
+copies as long as the helper advances. Two minutes without a completed step
+or image transfer triggers a stall report. Connection startup and incomplete
+messages have shorter limits. Only the final acknowledgment and verification
+of the installed file establish that replacement succeeded.
 Close other old Kuru instances if
 cleanup remains pending. Rerunning the normal PowerShell installer reconciles
 the private receipt, including an interrupted update where `kuru.exe` is absent.
@@ -444,6 +455,12 @@ variable is set, otherwise `%LOCALAPPDATA%\kuru\update-helpers`.
 
 For a source installation, select the desired revision and install it again, or
 run `kuru update --source /path/to/kuru`.
+
+Each native source command can run while it produces output. A 30-minute
+gap with no output or pipe closure stalls the build before publication.
+Kuru continues to drain both streams after its Unix diagnostic preview fills.
+Background update notices also limit read inactivity, so a manifest can arrive
+over several successive reads.
 
 The native Unix source updater invokes the selected checkout's package-owned mise
 build directly and copies its verified output without executing it. Read-only

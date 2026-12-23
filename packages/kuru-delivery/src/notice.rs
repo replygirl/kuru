@@ -290,7 +290,14 @@ fn client() -> Result<reqwest::Client> {
 async fn fetch(target: &str) -> std::result::Result<String, Failure> {
     let client = client().map_err(|_| Failure::Offline)?;
     let url = endpoint().map_err(|_| Failure::Malformed)?;
-    let mut response = client.get(url).send().await.map_err(|_| Failure::Offline)?;
+    let response = client.get(url).send().await.map_err(|_| Failure::Offline)?;
+    read_notice(response, target).await
+}
+
+async fn read_notice(
+    mut response: reqwest::Response,
+    target: &str,
+) -> std::result::Result<String, Failure> {
     if !response.status().is_success() {
         return Err(Failure::Http);
     }
@@ -528,6 +535,61 @@ mod tests {
             latest: Some("0.10.0".into()),
             failure: None,
         }
+    }
+
+    async fn notice_response() -> (reqwest::Response, tokio::net::TcpStream) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/SHA256SUMS", listener.local_addr().unwrap());
+        let client = transport().no_proxy().build().unwrap();
+        let (response, socket) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(client.get(url).send(), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 4096);
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let size = 1 + manifest("0.10.0").len();
+                socket
+                    .write_all(
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                socket
+            })
+        })
+        .await
+        .unwrap();
+        (response.unwrap(), socket)
+    }
+
+    #[tokio::test]
+    async fn notice_reads_renew_on_progress_and_stop_on_silence() {
+        use tokio::io::AsyncWriteExt;
+        let (mut response, mut socket) = notice_response().await;
+        // Advance only between actual network observations. The loopback
+        // reads use the real clock so runtime auto-advance cannot race I/O.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::time::resume();
+        socket.write_all(b"\n").await.unwrap();
+        assert_eq!(response.chunk().await.unwrap().unwrap().as_ref(), b"\n");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        tokio::time::resume();
+        socket.write_all(&manifest("0.10.0")).await.unwrap();
+        assert_eq!(read_notice(response, TARGET).await, Ok("0.10.0".into()));
+
+        let (stalled, _held) = notice_response().await;
+        tokio::time::pause();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(7), read_notice(stalled, TARGET))
+                .await
+                .unwrap(),
+            Err(Failure::Offline)
+        );
     }
 
     #[test]
