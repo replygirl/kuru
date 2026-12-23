@@ -767,7 +767,7 @@ async fn read_captured_file(
         .map_err(|error| ToolFailure::built_in(error.into()))?
         .len;
     let result = if args.get("offset").is_some() || args.get("limit").is_some() {
-        ToolExecution::Json(
+        ToolExecution::ProjectedJson(
             super::page_file_read(
                 file,
                 extent,

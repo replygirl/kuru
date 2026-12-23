@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::{
     COMPLETION_TIMEOUT, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSink,
-    STREAM_IDLE_TIMEOUT, collect_completion, largest_fitting_context_prefix,
+    STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion, largest_fitting_context_prefix,
 };
 use kuru_core::{
     Completion, CompletionRequest, ContentBlock, ContextBudget, ContextCompactionPolicy,
@@ -772,7 +772,42 @@ impl Actor {
                         if let Some(batches) = &work.tool_batches
                             && !calls.is_empty()
                         {
-                            let marker = batches.propose(&namespace, &work.invocation, calls)?;
+                            // Only the connector can measure a pending native
+                            // continuation. Size all mandatory IDs once, with
+                            // optional history removable by normal preflight.
+                            let empty = calls
+                                .iter()
+                                .map(|call| {
+                                    Message::tool_result(
+                                        &call.id,
+                                        Value::String(String::new()),
+                                        false,
+                                    )
+                                })
+                                .collect::<Vec<_>>();
+                            let (next, _) = ordinary_request(
+                                &work,
+                                &namespace,
+                                &[],
+                                &[],
+                                retained_summary.as_ref(),
+                                &[],
+                                &[],
+                                &empty,
+                            )?;
+                            let required = work
+                                .cancellation
+                                .wait(provider.estimate_context(&next))
+                                .await?;
+                            // Automatic compaction before the continuation can produce a
+                            // new mandatory summary after all receipts have settled.
+                            let summary_growth = compaction_source
+                                .as_ref()
+                                .map_or(0, |_| work.compaction_policy.output_reserve_tokens);
+                            let budget =
+                                ToolResultBudget::share(&required, calls.len(), summary_growth);
+                            let marker =
+                                batches.propose(&namespace, &work.invocation, calls, budget)?;
                             work.memory
                                 .checkpoint_session(
                                     &namespace,
