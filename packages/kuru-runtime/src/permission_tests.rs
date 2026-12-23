@@ -120,6 +120,7 @@ async fn newly_activated_instructions_settle_stale_parallel_calls_without_effect
             ],
             timeout_ms: 5_000,
             max_output_bytes: 64 * 1024,
+            matcher: None,
         });
         let gate = Arc::new(FirstPathInstructions {
             active: Arc::new(std::sync::atomic::AtomicBool::new(false)),

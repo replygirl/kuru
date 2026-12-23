@@ -229,6 +229,7 @@ fn hook(script: &str) -> HookCommand {
         args: vec!["-c".into(), script.into()],
         timeout_ms: 2_000,
         max_output_bytes: 1024,
+        matcher: None,
     }
 }
 
