@@ -243,7 +243,7 @@ jobs:
         run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock Cargo.lock
 
   quality-gate:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [format, lint, typecheck, tooling, cospec, cospec-managed, docs, advisories]
     runs-on: ubuntu-latest
     steps:
