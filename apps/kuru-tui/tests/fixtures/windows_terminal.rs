@@ -31,9 +31,26 @@ async fn main() -> anyhow::Result<()> {
         if args.next().is_some_and(|arg| arg == "two words") {
             ensure!(text == "original");
             let marker = std::fs::read_to_string(&sequence)? + "x";
-            std::fs::write(sequence, &marker)?;
+            let sequence = PathBuf::from(sequence);
+            let mut interrupt = if marker == "xx" {
+                kuru_platform::windows::console::prepare_test_editor_interrupt()?;
+                Some(tokio::signal::windows::ctrl_c()?)
+            } else {
+                None
+            };
+            std::fs::write(&sequence, &marker)?;
             println!("EDITOR_READY_{marker}");
             std::io::stdout().flush()?;
+            if let Some(signal) = &mut interrupt {
+                // Leave time for the parent to recover the draft even if
+                // the host fails to deliver a control event.
+                tokio::time::timeout(Duration::from_secs(15), signal.recv())
+                    .await
+                    .context("test editor did not receive Ctrl+C")?
+                    .context("test editor interrupt channel closed")?;
+                std::fs::write(sequence.with_extension("interrupted"), &marker)?;
+                anyhow::bail!("editor interrupted");
+            }
             let mut line = String::new();
             std::io::stdin().read_line(&mut line)?;
             std::fs::write(draft, "new first\r\nedited second")?;
