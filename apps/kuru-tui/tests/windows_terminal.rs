@@ -875,7 +875,11 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
         terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
         terminal.frame_text(&["Fork name"], READY)?;
         terminal.committed_text("Native fork")?;
-        terminal.frame_text(&["Native fork", "Fork name"], READY)?;
+        terminal.composer("Native fork")?;
+        ensure!(
+            terminal.screen().contains("Fork name"),
+            "fork editor closed before submission"
+        );
         terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
         terminal.frame_text(
             &[
