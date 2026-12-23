@@ -1,0 +1,7 @@
+# Verification
+
+## 1. Packaging [critical]
+
+- [x] 1.1 @regression (agent) run the real macOS instrumented embedded runtime test from the failing main commit then the revised tree -> at 7bdd9ee6 the instrumented test failed locally at 201,996,408 raw bytes against 201,326,592, matching the native failure. The same cargo-llvm-cov run with line tables on the revised source passed all eight embedded-runtime tests. The prepared child wrote its profile and independently installed and updated copies each persisted a conversation offline.
+- [x] 1.2 @integration (agent) exercise the raw fixture bound and exact length checks with files, and measure raw and staged Mach-O sizes -> the raw debug executable measured 181,429,624 bytes with only the entry point exported. Its independent copy went from 132,131,784 to 111,565,176 bytes and the resulting archive was 57,751,769 bytes. The length test admitted the 202,007,064-byte CI measurement and rejected zero, an oversize, growth and truncation. The 134,217,728-byte archive cap is unchanged.
+- [x] 1.3 @equivalence (agent) check ordinary tests, lint, formatting, specification and documentation -> the ordinary debug run passed both the file and package cases, including cold offline installation and update. The TUI host and Windows-target Clippy tasks passed with warnings denied. Formatting, docs:check and strict Cospec passed. Native CI on other systems and the full coverage aggregate remain for CI.
