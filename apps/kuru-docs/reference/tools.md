@@ -24,10 +24,28 @@ result with <kbd>Page Up</kbd> and <kbd>Page Down</kbd>. These keys leave the
 draft intact. Permission prompts, pickers and prompt search keep their own
 key handling.
 
-Calls stay in their admitted order. Each header gives the tool, its public
-target when available, outcome and retained result size in bytes. Pending,
-complete, failed, denied, cancelled and interrupted calls have distinct labels.
-An interrupted call without a settled result has an unknown outcome.
+To stop one running parallel read, select its card and press <kbd>F8</kbd>.
+Its siblings and the turn continue. If the read already finished, it keeps
+its result. A stale selection or a serial call cannot stop another call.
+A partial preview cannot establish whether an effect occurred.
+
+| Outcome          | What survives                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Complete         | The calling part keeps its result, including any file checkpoint ID.                                                 |
+| Failed or denied | The part keeps an error or refusal. Other eligible calls can continue.                                               |
+| Cancelled        | The call stopped. A continuing turn receives a cancellation result in the call's original position.                  |
+| Not started      | The turn ended before this proposal ran.                                                                             |
+| Outcome unknown  | Dispatch may have caused an effect. Check the file, process or remote service before requesting the operation again. |
+
+Stopping the whole turn with <kbd>Escape</kbd> leaves these receipts in the
+calling part's private history for that session. Its later requests can use
+them within normal context limits. The public conversation records the turn
+interruption without tool results. Kuru never automatically resends uncertain
+work. If exact settlement evidence is missing, the card says it is unavailable.
+
+Cards stay in their admitted order even when parallel calls finish out of
+order. Each header gives the tool, its public target when available, outcome
+and retained result size in bytes.
 
 Expanded cards show matches with paths and line numbers, directory listings,
 file pages, web response bodies, structured MCP data or plain text. Shell exit

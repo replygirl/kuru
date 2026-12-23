@@ -434,6 +434,7 @@ impl Terminal {
         // Backspace is VK_BACK/U+0008, not VK_DELETE despite legacy byte 127.
         let (virtual_key, character, controls) = match (key, modifiers) {
             (KeyCode::Enter, KeyModifiers::NONE) => (13, 13, 0),
+            (KeyCode::Tab, KeyModifiers::NONE) => (9, 9, 0),
             (KeyCode::Esc, KeyModifiers::NONE) => (27, 27, 0),
             (KeyCode::Backspace, KeyModifiers::NONE) => (8, 8, 0),
             (KeyCode::Up, KeyModifiers::NONE) => (38, 0, 0),
@@ -441,6 +442,11 @@ impl Terminal {
             (KeyCode::Left, KeyModifiers::NONE) => (37, 0, 0),
             (KeyCode::F(6), KeyModifiers::NONE) => (117, 0, 0),
             (KeyCode::F(7), KeyModifiers::NONE) => (118, 0, 0),
+            (KeyCode::F(9), KeyModifiers::NONE) => (120, 0, 0),
+            (KeyCode::F(10), KeyModifiers::NONE) => (121, 0, 0),
+            (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd')), KeyModifiers::ALT) => {
+                (ch.to_ascii_uppercase() as u16, ch as u16, 2)
+            }
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => (82, 18, 8),
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => (69, 5, 8),
             _ => bail!("unsupported committed fixture key {key:?}/{modifiers:?}"),
@@ -619,12 +625,12 @@ impl Terminal {
     }
 
     pub fn command(&mut self, value: &str) -> Result<()> {
-        self.text(&["enter send"], READY)?;
+        self.text(&["↵ send"], READY)?;
         self.send(value.as_bytes())?;
         self.composer(value)?;
         self.send(b"\r")?;
         self.wait("command completed", READY, |terminal| {
-            terminal.screen().contains("enter send")
+            terminal.screen().contains("↵ send")
                 && terminal.screen().contains("What shall we explore")
         })
     }

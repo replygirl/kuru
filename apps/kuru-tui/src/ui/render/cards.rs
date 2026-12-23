@@ -48,6 +48,8 @@ fn header(view: &View, card: &kuru_runtime::ToolCard, width: usize) -> Line<'sta
         ToolCardState::Settled(ToolOutcome::Error) => ("Failed", ROSE),
         ToolCardState::Settled(ToolOutcome::Denied) => ("Denied", AMBER),
         ToolCardState::Settled(ToolOutcome::Cancelled) => ("Cancelled", AMBER),
+        ToolCardState::Settled(ToolOutcome::NotStarted) => ("Not started", AMBER),
+        ToolCardState::Settled(ToolOutcome::Unknown) => ("Outcome unknown", AMBER),
         ToolCardState::Interrupted => ("Interrupted", AMBER),
     };
     let selected = view.selected_tool_card.as_deref() == Some(card.id.as_str());
@@ -124,10 +126,14 @@ pub(super) fn draw(view: &View, card: &CardView, width: usize, flow: &mut Flow<'
         detail(
             flow,
             theme,
-            if call.state == ToolCardState::Pending {
-                "Settled result not available yet"
-            } else {
-                "No settled output available. A partial preview does not establish the outcome."
+            match call.state {
+                ToolCardState::Pending => "Settled result not available yet",
+                ToolCardState::Settled(ToolOutcome::Unknown) => {
+                    "Outcome unknown · Check effects before retrying"
+                }
+                _ => {
+                    "No settled output available. A partial preview does not establish the outcome."
+                }
             },
             MUTED,
         );

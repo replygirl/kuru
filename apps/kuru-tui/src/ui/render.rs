@@ -234,6 +234,19 @@ fn spinner(view: &View) -> &'static str {
     }
 }
 
+fn dock_control_rows(view: &View, width: u16) -> u16 {
+    // Model, effort and mode wrap with width. Meters and permissions
+    // always have a row each. Waiting input uses one row when present.
+    let chips = if width >= 72 {
+        1
+    } else if width >= 38 {
+        2
+    } else {
+        3
+    };
+    chips + 2 + u16::from(view.queue.len() > 0)
+}
+
 /// Draw from presentation state only; no timers, random values or runtime work.
 pub fn draw(frame: &mut Frame<'_>, view: &View) {
     let theme = &view.theme;
@@ -246,17 +259,15 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
         return;
     }
     if area.height < 7 || area.width < 14 {
-        draw_tiny(frame, view, area);
+        let height = draw_palette(frame, view, area, area.bottom().saturating_sub(1));
+        draw_tiny(
+            frame,
+            view,
+            Rect::new(area.x, area.y + height, area.width, area.height - height),
+        );
         return;
     }
-    // Chip rows, then the standing cost/context meters, then permissions.
-    let control_rows = 2 + if area.width >= 72 {
-        1
-    } else if area.width >= 38 {
-        2
-    } else {
-        3
-    };
+    let control_rows = dock_control_rows(view, area.width);
     let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
     let input_rows = editor_layout(
         &projected_input,
@@ -298,6 +309,12 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
     draw_status(frame, view, rows[3]);
     draw_composer(frame, view, rows[4]);
     draw_footer(frame, view, rows[5]);
+    let bottom = if view.mentions.is_some() && rows[3].y < area.y + 2 {
+        rows[4].y
+    } else {
+        rows[3].y.max(rows[4].y.min(area.y + 1))
+    };
+    draw_palette(frame, view, area, bottom);
     if view.picker.is_some() {
         draw_picker(frame, view, area);
     }
@@ -321,13 +338,7 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
         view.scroll = 0;
         return;
     }
-    let control_rows = 2 + if size.width >= 72 {
-        1
-    } else if size.width >= 38 {
-        2
-    } else {
-        3
-    };
+    let control_rows = dock_control_rows(view, size.width);
     let (projected_input, projected_cursor) = view.paste_chips.project(&view.input, view.cursor);
     let input_rows = editor_layout(
         &projected_input,
@@ -707,7 +718,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect) {
     });
     if let Some(search) = &view.transcript_search {
         let label = format!(
-            " Find: {} · {} · Enter next · Esc return ",
+            " Find: {} · {} · ↵ next · Esc return ",
             super::tool_cards::safe(&search.query),
             search.status
         );
@@ -890,7 +901,7 @@ fn layout_with_cards<'a>(
             return (flow, remembered);
         }
         flow.literal(Line::from(Span::styled(
-            "Tool cards · F6 select · Shift+F6 previous · F7 expand/collapse",
+            "Tool cards · F6 next · Shift+F6 previous · F7 toggle · F8 stop read",
             style(theme, MUTED),
         )));
     }
@@ -1125,6 +1136,34 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+fn queue_line(view: &View, width: u16) -> Line<'static> {
+    let theme = &view.theme;
+    let label = format!("Queued {} ", view.queue.len());
+    let available = usize::from(width).saturating_sub(label.width());
+    let count = (available / 22).clamp(1, 3).min(view.queue.len());
+    let mut spans = vec![Span::styled(label, bold(theme, BLUE))];
+    for (position, text, selected) in view.queue.previews(count) {
+        let marker = if selected { '›' } else { ' ' };
+        let number = format!("{marker}{position} ");
+        let budget = (available / count).saturating_sub(number.width() + 1);
+        let preview: String = text
+            .chars()
+            .take(budget + 1)
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let entry = format!("{number}{} ", clipped(&preview, budget));
+        spans.push(Span::styled(
+            entry,
+            if selected {
+                bold(theme, TEXT)
+            } else {
+                style(theme, MUTED)
+            },
+        ));
+    }
+    Line::from(spans)
+}
+
 fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     let theme = &view.theme;
     let identity = scene::identity(&view.mode);
@@ -1168,6 +1207,9 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     } else {
         vec![Line::from(model), Line::from(effort), Line::from(mode)]
     };
+    if view.queue.len() > 0 {
+        rows.insert(0, queue_line(view, width));
+    }
     rows.push(Line::from(Span::styled(
         clipped(&dock_meters(view, width), usize::from(width)),
         style(theme, AMBER),
@@ -1582,6 +1624,165 @@ fn draw_status(frame: &mut Frame<'_>, view: &View, area: Rect) {
     frame.render_widget(Paragraph::new(text), area);
 }
 
+/// Draw over conversation space only. Retain the composer layout and cursor
+/// as matches come and go, and keep the selected entry in the window.
+fn draw_mentions(
+    frame: &mut Frame<'_>,
+    view: &View,
+    picker: &super::mentions::Picker,
+    area: Rect,
+    bottom: u16,
+) -> u16 {
+    let available = usize::from(bottom.saturating_sub(area.y)).min(8);
+    if available == 0 {
+        return 0;
+    }
+    let theme = &view.theme;
+    let toggle = if picker.ignored { "on" } else { "off" };
+    let status = picker.status();
+    let mut heading = if area.width >= 30 {
+        format!(" @ Files · F10 ignored {toggle}")
+    } else {
+        format!("@ F10 {toggle}")
+    };
+    let mut lines = Vec::new();
+    let few_rows = available <= 1 + usize::from(picker.count() > 0);
+    if status.is_empty() || heading.width() + status.width() + 3 <= usize::from(area.width) {
+        if !status.is_empty() {
+            heading.push_str(" · ");
+            heading.push_str(&status);
+        }
+    } else if few_rows {
+        heading = status;
+    } else {
+        lines.push((status, bold(theme, AMBER), false));
+    }
+    if available > 1 || picker.count() == 0 {
+        lines.insert(0, (heading, bold(theme, MINT), false));
+    }
+    let count = picker.count().min(available - lines.len());
+    let offset = picker
+        .selected
+        .saturating_sub(count / 2)
+        .min(picker.count() - count);
+    for row in offset..offset + count {
+        let active = row == picker.selected;
+        let mark = if active { '›' } else { ' ' };
+        let path = picker.path(row).expect("matched path");
+        let kind = if path.ends_with('/') { "dir " } else { "file" };
+        let text = format!("{mark} {kind} {path}");
+        let fg = if active {
+            bold(theme, MINT)
+        } else {
+            style(theme, TEXT)
+        };
+        lines.push((text, fg, active));
+    }
+    let height = lines.len() as u16;
+    let top = if area.height < 7 || area.width < 14 {
+        area.y
+    } else {
+        bottom - height
+    };
+    for (i, (text, fg, active)) in lines.into_iter().enumerate() {
+        let row = Rect::new(area.x, top + i as u16, area.width, 1);
+        frame.render_widget(Clear, row);
+        let color = if active { RAISED } else { SURFACE };
+        frame.render_widget(
+            Paragraph::new(clipped(&text, area.width.into())).style(bg(theme, fg, color)),
+            row,
+        );
+    }
+    height
+}
+
+fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> u16 {
+    use super::{commands::BusyAction, palette::Hit};
+    if let Some(picker) = &view.mentions
+        && view.instruction_prompt.is_none()
+        && view.permission_prompt.is_none()
+        && view.permission_rows.is_none()
+        && view.picker.is_none()
+    {
+        return draw_mentions(frame, view, picker, area, bottom);
+    }
+    let Some(list) = view.palette() else { return 0 };
+    let count = list
+        .hits
+        .len()
+        .min(7)
+        .min(usize::from(bottom.saturating_sub(area.y)));
+    if count == 0 {
+        return 0;
+    }
+    let theme = &view.theme;
+    let offset = list
+        .selected
+        .unwrap_or(0)
+        .saturating_sub(count / 2)
+        .min(list.hits.len() - count);
+    let args = view
+        .input
+        .split_once(' ')
+        .map_or("", |(_, args)| args.trim());
+    let top = if area.height < 7 || area.width < 14 {
+        area.y
+    } else {
+        bottom - count as u16
+    };
+    for (row, hit) in list.hits[offset..offset + count].iter().enumerate() {
+        let active = list.selected == Some(offset + row);
+        let mark = if active { "› " } else { "  " };
+        let (usage, summary, policy) = match hit {
+            Hit::Name(hit) => {
+                let policy = if view.busy {
+                    match hit.while_busy(args) {
+                        BusyAction::Now => "now ",
+                        BusyAction::Queue => "queue ",
+                        BusyAction::Refuse(_) => "refused ",
+                    }
+                } else {
+                    ""
+                };
+                (hit.usage.as_str(), hit.summary.as_str(), policy)
+            }
+            Hit::Value(value) => (value.as_str(), "", ""),
+        };
+        let width = usize::from(area.width).saturating_sub(mark.width() + policy.width());
+        let usage = clipped(usage, width);
+        let left = width.saturating_sub(usage.width());
+        let mut spans = vec![
+            Span::styled(mark, bold(theme, MINT)),
+            Span::styled(policy, style(theme, AMBER)),
+            Span::styled(
+                usage,
+                if active {
+                    bold(theme, MINT)
+                } else {
+                    style(theme, TEXT)
+                },
+            ),
+        ];
+        if left > 4 && !summary.is_empty() {
+            spans.push(Span::styled(
+                format!(" · {}", clipped(summary, left - 3)),
+                style(theme, MUTED),
+            ));
+        }
+        let line = Rect::new(area.x, top + row as u16, area.width, 1);
+        frame.render_widget(Clear, line);
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(bg(
+                theme,
+                Style::default(),
+                if active { RAISED } else { SURFACE },
+            )),
+            line,
+        );
+    }
+    count as u16
+}
+
 fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
     if area.height == 0 || area.width == 0 {
@@ -1594,7 +1795,8 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
     );
     let inner = inset(area, u16::from(area.width >= 8) * 2, 0);
     let controls = dock_controls(view, inner.width);
-    let control_height = (controls.len() as u16).min(inner.height.saturating_sub(1));
+    // Even a short dock needs a separator and a separate editable row.
+    let control_height = (controls.len() as u16).min(inner.height.saturating_sub(2));
     let control_area = Rect::new(
         inner.x,
         inner.bottom().saturating_sub(control_height),
@@ -1617,6 +1819,13 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Paragraph::new(line),
         Rect::new(area.x, area.y, area.width, 1),
     );
+    if let Some(list) = view.palette().filter(|list| !list.hint.is_empty()) {
+        let hint = clipped(&list.hint, usize::from(area.width.saturating_sub(9)));
+        frame.render_widget(
+            Paragraph::new(format!(" {hint} ")).style(style(theme, MUTED)),
+            Rect::new(area.x + 6, area.y, area.width - 6, 1),
+        );
+    }
     if input.width == 0 || input.height == 0 {
         return;
     }
@@ -1660,6 +1869,33 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 fn draw_footer(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
+    if view.mentions.is_some()
+        && view.permission_prompt.is_none()
+        && view.instruction_prompt.is_none()
+    {
+        let keys = if area.width >= 52 {
+            " ↑↓ select · ↵/Tab insert · Esc close · F10 ignored"
+        } else if area.width >= 30 {
+            " ↑↓ ↵/Tab Esc · F10 ignored"
+        } else {
+            " ↑↓ ↵ Esc F10"
+        };
+        frame.render_widget(Paragraph::new(keys).style(style(theme, MUTED)), area);
+        return;
+    }
+    if let Some(list) = view.palette().filter(|list| !list.hits.is_empty()) {
+        let current = list.selected.map_or(0, |i| i + 1);
+        let keys = if area.width >= 56 {
+            "↑↓ select · Tab fill · ↵ accept · Esc close"
+        } else if area.width >= 34 {
+            "↑↓ · Tab fill · Esc close"
+        } else {
+            "↑↓ Tab Esc"
+        };
+        let hint = format!(" {current}/{}  {keys}", list.hits.len());
+        frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
+        return;
+    }
     if let Some(hint) = view.recall_hint() {
         frame.render_widget(Paragraph::new(hint).style(style(theme, AMBER)), area);
         return;
@@ -1672,10 +1908,12 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, area: Rect) {
         );
         return;
     }
-    let hint = if view.busy {
-        "  esc cancel  ·  alt+enter newline"
+    let hint = if view.queue.len() > 0 {
+        "  esc cancel  ·  Alt+J/K select  ·  Alt+D discard  ·  Alt+E edit"
+    } else if view.busy {
+        "  esc cancel  ·  F9 queue  ·  alt+↵ newline"
     } else {
-        "  enter send  ·  alt+enter newline"
+        "  ↵ send  ·  alt+↵ newline"
     };
     let mut spans = vec![Span::styled(hint, style(theme, MUTED))];
     if area.width >= 65 {
@@ -1728,14 +1966,14 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Some(Picker::Modes) => ("Modes", LILAC),
         Some(Picker::SessionBoundaries) => (
             if view.session_boundaries_next.is_some() {
-                "Settled boundaries · Enter fork · PageDown older"
+                "Settled boundaries · ↵ fork · PageDown older"
             } else {
-                "Settled boundaries · Enter fork"
+                "Settled boundaries · ↵ fork"
             },
             MINT,
         ),
         Some(Picker::Sessions) => (
-            "Sessions · Enter resume · Del remove · Ctrl+R restore · Ctrl+L rename · Ctrl+F fork",
+            "Sessions · ↵ resume · Del remove · Ctrl+R restore · Ctrl+L rename · Ctrl+F fork",
             MINT,
         ),
         None => unreachable!("picker rendering requires an active picker"),
@@ -1876,9 +2114,9 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         }
     }
     let guide = if rows[2].width >= 54 {
-        " ↑↓ move · Enter selects · Esc back · saved for project"
+        " ↑↓ move · ↵ selects · Esc back · saved for project"
     } else {
-        " Enter selects · Esc back"
+        " ↵ selects · Esc back"
     };
     frame.render_widget(Paragraph::new(guide).style(style(theme, MUTED)), rows[2]);
 }
