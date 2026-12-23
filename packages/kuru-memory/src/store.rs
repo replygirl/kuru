@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::pool::{MemoryPool, PooledSession};
+use crate::pool::{MemoryPool, Observed, PooledSession};
 use anyhow::{Context, Result, bail, ensure};
 use futures::TryStreamExt;
 use kuru_core::{ContentBlock, MemoryConfig, Message, Mode};
@@ -96,6 +96,8 @@ pub(crate) mod template_stage_tests;
 #[path = "store/template_tests.rs"]
 mod template_tests;
 
+/// A pending SQL step may remain silent for this long. A new checkout
+/// must complete authentication and identity checks before it can advance.
 pub(crate) const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const AUTHOR: &str = "Kuru <memory@kuru.local>";
 const CANDIDATE_PREFIX: &str = "candidate_";
@@ -1168,7 +1170,7 @@ impl Candidate {
         let names = CandidateNames::from_open(&self.view.branch)?;
         let expected_target = expected_target.map(str::to_owned);
         // Keep accepted promotion alive if the UI cancels while awaiting its reply.
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
             let before = candidate_heads(&live.pool, &names)
                 .await
@@ -1221,8 +1223,7 @@ impl Candidate {
             if current != base {
                 return Err(CandidateConflict.into());
             }
-            let deadline = write_deadline();
-            let (mut connection, id) = owned_connection(&live.pool, deadline).await?;
+            let (mut connection, id) = owned_connection(&live.pool).await?;
             *live.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: live.pool.clone(),
                 connection: id,
@@ -1231,11 +1232,11 @@ impl Candidate {
                     target: target.clone(),
                 },
             });
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 sqlx::query("CALL DOLT_MERGE(?, '--ff-only')")
                     .bind(&names.promoting)
-                    .fetch_all(&mut connection),
+                    .fetch_all(Observed(&mut connection)),
             )
             .await;
             drop(connection);
@@ -1290,7 +1291,7 @@ impl Candidate {
         let promoted = self.promoted.clone();
         let names = CandidateNames::from_open(&self.view.branch)?;
         let expected_target = expected_target.map(str::to_owned);
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let guard = live.shared.write.clone().lock_owned().await;
             let _guard = guard;
             live.resolve_uncertain()
@@ -1515,8 +1516,7 @@ async fn transition_candidate_with_retirement_deadline(
         .await
         .context(CandidateFailureStage::PoolRetirement)?;
     let sessions = retire_branch_sessions(store, &source_admission, retirement_deadline).await?;
-    let deadline = write_deadline();
-    let (mut connection, id) = owned_connection(&store.pool, deadline).await?;
+    let (mut connection, id) = owned_connection(&store.pool).await?;
     *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
         pool: store.pool.clone(),
         connection: id,
@@ -1526,9 +1526,11 @@ async fn transition_candidate_with_retirement_deadline(
             expected: expected.to_owned(),
         },
     });
-    let result =
-        crate::pool::within_until(deadline, sessions.rename(status).fetch_all(&mut connection))
-            .await;
+    let result = crate::pool::within(
+        QUERY_TIMEOUT,
+        sessions.rename(status).fetch_all(Observed(&mut connection)),
+    )
+    .await;
     drop(connection);
     let settled = store
         .resolve_uncertain()
@@ -1605,8 +1607,7 @@ async fn delete_candidate_ref(
         // qualified, which the wait above cannot.
         confirm_no_live_candidate_session(store, &sessions, expected).await?;
     }
-    let deadline = write_deadline();
-    let (mut connection, id) = owned_connection(&store.pool, deadline).await?;
+    let (mut connection, id) = owned_connection(&store.pool).await?;
     *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
         pool: store.pool.clone(),
         connection: id,
@@ -1615,9 +1616,11 @@ async fn delete_candidate_ref(
             expected: expected.to_owned(),
         },
     });
-    let result =
-        crate::pool::within_until(deadline, sessions.delete(force).fetch_all(&mut connection))
-            .await;
+    let result = crate::pool::within(
+        QUERY_TIMEOUT,
+        sessions.delete(force).fetch_all(Observed(&mut connection)),
+    )
+    .await;
     drop(connection);
     let settled = store.resolve_uncertain().await? == Some(true);
     let after = candidate_heads(&store.pool, &CandidateNames::from_status_or_open(branch)?).await?;
@@ -1638,8 +1641,7 @@ async fn confirm_no_live_candidate_session(
     expected: &str,
 ) -> Result<()> {
     let branch = sessions.branch();
-    let deadline = write_deadline();
-    let (mut connection, id) = owned_connection(&store.pool, deadline).await?;
+    let (mut connection, id) = owned_connection(&store.pool).await?;
     *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
         pool: store.pool.clone(),
         connection: id,
@@ -1648,9 +1650,11 @@ async fn confirm_no_live_candidate_session(
             expected: expected.to_owned(),
         },
     });
-    let result = crate::pool::within_until(
-        deadline,
-        sessions.exclusion_probe().fetch_all(&mut connection),
+    let result = crate::pool::within(
+        QUERY_TIMEOUT,
+        sessions
+            .exclusion_probe()
+            .fetch_all(Observed(&mut connection)),
     )
     .await;
     drop(connection);
@@ -2545,7 +2549,7 @@ impl MemoryStore {
         }
         // Open-sequence pools, including recovery and the usage ledger above,
         // used this server's startup silence interval. Later pools are created
-        // under one creation budget.
+        // under the ordinary statement silence interval.
         store.shared.server.finish_opening();
         progress.milestone(open_timeline::Event::StoreReady);
         progress.report(MemoryOpenStage::Ready);
@@ -2834,7 +2838,7 @@ impl MemoryStore {
             QUERY_TIMEOUT,
             sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE namespace = ?")
                 .bind(namespace.as_bytes())
-                .fetch_one(&mut *transaction),
+                .fetch_one(Observed(&mut transaction)),
         )
         .await
         .context("memory history count deadline exceeded")??;
@@ -2843,7 +2847,7 @@ impl MemoryStore {
             sqlx::query(query)
                 .bind(namespace.as_bytes())
                 .bind(limit)
-                .fetch_all(&mut *transaction),
+                .fetch_all(Observed(&mut transaction)),
         )
         .await
         .context("memory history window deadline exceeded")??;
@@ -2893,7 +2897,7 @@ impl MemoryStore {
             sqlx::query_scalar(session_queries::HISTORY_COUNT)
                 .bind(namespace.as_bytes())
                 .bind(session_id.as_bytes())
-                .fetch_one(&mut *transaction),
+                .fetch_one(Observed(&mut transaction)),
         )
         .await
         .context("session history count deadline exceeded")??;
@@ -2902,7 +2906,7 @@ impl MemoryStore {
                 .bind(namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(i64::try_from(limit).context("session history limit exceeds integer range")?)
-                .fetch(&mut *transaction);
+                .fetch(Observed(&mut transaction));
             let mut messages = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
@@ -2949,7 +2953,7 @@ impl MemoryStore {
         let mut transaction = self.pool.begin().await?;
         let captured_revision: String = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')").fetch_one(&mut *transaction),
+            sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')").fetch_one(Observed(&mut transaction)),
         )
         .await
         .context("session cursor history revision deadline exceeded")??;
@@ -2959,7 +2963,7 @@ impl MemoryStore {
                 .bind(namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(after_exclusive)
-                .fetch_one(&mut *transaction),
+                .fetch_one(Observed(&mut transaction)),
         )
         .await
         .context("session cursor history count deadline exceeded")??;
@@ -2972,7 +2976,7 @@ impl MemoryStore {
                     i64::try_from(limit)
                         .context("session cursor history limit exceeds integer range")?,
                 )
-                .fetch(&mut *transaction);
+                .fetch(Observed(&mut transaction));
             let mut rows = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
@@ -3149,11 +3153,10 @@ impl MemoryStore {
         mut mutation: SessionLifecycleMutation,
     ) -> Result<SessionLifecycleOutcome> {
         self.writable()?;
-        let (guard, deadline) = loop {
+        let guard = loop {
             let guard = self.shared.write.clone().lock_owned().await;
             self.check_session_lifecycle_claim(&mutation)?;
-            let deadline = write_deadline();
-            let receipted = crate::pool::within_until(deadline, async {
+            let receipted = crate::pool::within(QUERY_TIMEOUT, async {
                 ensure!(
                     self.schema_version().await? >= 7,
                     "session lifecycle requires an upgraded memory view"
@@ -3190,10 +3193,10 @@ impl MemoryStore {
                 ..
             } = &mut mutation
             else {
-                break (guard, deadline);
+                break guard;
             };
             if validated.is_some() {
-                break (guard, deadline);
+                break guard;
             }
             let captured = revision(&self.pool).await?;
             drop(guard);
@@ -3213,7 +3216,7 @@ impl MemoryStore {
         };
         let store = self.clone();
         let label = label.to_owned();
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
             let logical = store.logical_receipt.clone();
             let operation = logical.as_ref().map_or_else(
@@ -3221,14 +3224,14 @@ impl MemoryStore {
                 |receipt| receipt.physical_id.clone(),
             );
             let session_id = mutation.session_id().to_owned();
-            let (mut connection, id) = write_session(&store.pool, deadline).await?;
+            let (mut connection, id) = write_session(&store.pool).await?;
             *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
                 receipt: Receipt::Operation(operation.clone()),
             });
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 apply_session_lifecycle(
                     &mut connection,
                     &operation,
@@ -3240,7 +3243,7 @@ impl MemoryStore {
             .await;
             if let Ok(Ok(outcome)) = result {
                 *store.shared.uncertain.lock().expect("uncertain lock") = None;
-                connection.settle_receipted(deadline).await;
+                connection.settle_receipted(QUERY_TIMEOUT).await;
                 store.note_session_catalog_outcome(&outcome)?;
                 return Ok(outcome);
             }
@@ -3520,7 +3523,7 @@ impl MemoryStore {
                 .bind(summary_namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(source_namespace.as_bytes())
-                .fetch_one(&mut *transaction)
+                .fetch_one(Observed(&mut transaction))
                 .await,
                 (Some(session_id), None) => sqlx::query_scalar(
                     "SELECT COUNT(*) FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace WHERE s.actor_namespace = ? AND s.summary_namespace = ? AND s.session_id = ?",
@@ -3528,7 +3531,7 @@ impl MemoryStore {
                 .bind(actor_namespace.as_bytes())
                 .bind(summary_namespace.as_bytes())
                 .bind(session_id.as_bytes())
-                .fetch_one(&mut *transaction)
+                .fetch_one(Observed(&mut transaction))
                 .await,
                 (None, Some(source_namespace)) => sqlx::query_scalar(
                     "SELECT COUNT(*) FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace WHERE s.actor_namespace = ? AND s.summary_namespace = ? AND s.source_namespace = ?",
@@ -3536,14 +3539,14 @@ impl MemoryStore {
                 .bind(actor_namespace.as_bytes())
                 .bind(summary_namespace.as_bytes())
                 .bind(source_namespace.as_bytes())
-                .fetch_one(&mut *transaction)
+                .fetch_one(Observed(&mut transaction))
                 .await,
                 (None, None) => sqlx::query_scalar(
                     "SELECT COUNT(*) FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace WHERE s.actor_namespace = ? AND s.summary_namespace = ?",
                 )
                 .bind(actor_namespace.as_bytes())
                 .bind(summary_namespace.as_bytes())
-                .fetch_one(&mut *transaction)
+                .fetch_one(Observed(&mut transaction))
                 .await,
             }
         })
@@ -3593,7 +3596,7 @@ impl MemoryStore {
                     .bind(summary_namespace.as_bytes())
                     .bind(i64::try_from(limit).context("context summary limit exceeds integer range")?),
             };
-            let mut source = query.fetch(&mut *transaction);
+            let mut source = query.fetch(Observed(&mut transaction));
             let mut records = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
@@ -3894,13 +3897,9 @@ impl MemoryStore {
         self.writable()?;
         let guard = self.shared.write.clone().lock_owned().await;
         self.check_mutation_claim(&mutation)?;
-        // One write budget, taken once this write holds the write lock and
-        // before its first pool acquisition, bounds the reads before its
-        // pending record, its acquisition, the write and its session's
-        // return, so that work fits the service client's wait; the write-lock
-        // wait and a later reconciliation are outside it.
-        let deadline = write_deadline();
-        let receipted = crate::pool::within_until(deadline, async {
+        // Check prior receipts under the same writer guard. A completed
+        // read cannot consume the next statement's silence interval.
+        let receipted = crate::pool::within(QUERY_TIMEOUT, async {
             self.resolve_uncertain().await?;
             let Some(receipt) = &self.logical_receipt else {
                 return Ok(false);
@@ -3918,14 +3917,14 @@ impl MemoryStore {
         }
         let store = self.clone();
         let label = label.to_owned();
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
             let logical = store.logical_receipt.clone();
             let operation = logical.as_ref().map_or_else(
                 || Uuid::new_v4().to_string(),
                 |receipt| receipt.physical_id.clone(),
             );
-            let (mut connection, id) = write_session(&store.pool, deadline).await?;
+            let (mut connection, id) = write_session(&store.pool).await?;
             *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
@@ -3938,8 +3937,8 @@ impl MemoryStore {
                 .lock()
                 .expect("apply pause lock")
                 .take();
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 apply(
                     &mut connection,
                     &operation,
@@ -3953,7 +3952,7 @@ impl MemoryStore {
             .await;
             if matches!(result, Ok(Ok(()))) {
                 *store.shared.uncertain.lock().expect("uncertain lock") = None;
-                connection.settle_receipted(deadline).await;
+                connection.settle_receipted(QUERY_TIMEOUT).await;
                 return Ok(());
             }
             // Not a receipted success: end the session before reconciling.
@@ -4097,14 +4096,9 @@ impl MemoryStore {
         self.writable()?;
         identifier("candidate label", label, 128)?;
         let guard = self.shared.write.clone().lock_owned().await;
-        // One write budget, taken once this creation holds the write lock and
-        // before its first pool acquisition, bounds the reads before its
-        // pending record, its acquisition, the branch creation and the new
-        // branch's pool creation.
-        let deadline = write_deadline();
         let branch = self.candidate_branch_for_id(id);
         let names = CandidateNames::from_open(&branch)?;
-        let base = crate::pool::within_until(deadline, async {
+        let base = crate::pool::within(QUERY_TIMEOUT, async {
             self.resolve_uncertain().await?;
             let heads = candidate_heads(&self.pool, &names).await?;
             ensure!(
@@ -4118,9 +4112,9 @@ impl MemoryStore {
         let worker = self.clone();
         let created_branch = branch.clone();
         let created_base = base.clone();
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
-            let (mut connection, connection_id) = owned_connection(&worker.pool, deadline).await?;
+            let (mut connection, connection_id) = owned_connection(&worker.pool).await?;
             *worker.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: worker.pool.clone(),
                 connection: connection_id,
@@ -4129,12 +4123,12 @@ impl MemoryStore {
                     base: created_base.clone(),
                 },
             });
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 sqlx::query("CALL DOLT_BRANCH(?, ?)")
                     .bind(&created_branch)
                     .bind(&created_base)
-                    .fetch_all(&mut connection),
+                    .fetch_all(Observed(&mut connection)),
             )
             .await;
             drop(connection);
@@ -4146,10 +4140,9 @@ impl MemoryStore {
         })
         .await
         .context("candidate creation worker failed")??;
-        // The new branch's pool creation finishes the same call, so it nests
-        // in what remains of the write budget. A reply lost here is recovered
+        // The branch is already durable. A reply lost here is recovered
         // by the creation identity's read-only lookup (`candidate_for_id`).
-        crate::pool::within_until(deadline, self.candidate_from_branch(branch, base))
+        crate::pool::within(QUERY_TIMEOUT, self.candidate_from_branch(branch, base))
             .await
             .context("candidate creation deadline exceeded")?
     }
@@ -5127,8 +5120,9 @@ async fn apply(
     #[cfg(test)] pause: Option<&ApplyPause>,
 ) -> Result<()> {
     let mut transaction = connection.begin().await?;
+    crate::pool::advanced();
     let version: i32 = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
-        .fetch_one(&mut *transaction)
+        .fetch_one(Observed(&mut transaction))
         .await?;
     match mutation {
         Mutation::Append {
@@ -5146,7 +5140,7 @@ async fn apply(
                     .bind(role.as_bytes())
                     .bind(format)
                     .bind(content)
-                    .execute(&mut *transaction)
+                    .execute(Observed(&mut transaction))
                     .await?;
             } else if let Some(format) = format {
                 sqlx::query("INSERT INTO messages (namespace, role, content_format, content) VALUES (?, ?, ?, ?)")
@@ -5154,7 +5148,7 @@ async fn apply(
                     .bind(role.as_bytes())
                     .bind(format)
                     .bind(content)
-                    .execute(&mut *transaction)
+                    .execute(Observed(&mut transaction))
                     .await?;
             } else {
                 // This path also works for a retained pre-v3 candidate branch.
@@ -5162,7 +5156,7 @@ async fn apply(
                     .bind(namespace.as_bytes())
                     .bind(role.as_bytes())
                     .bind(content)
-                    .execute(&mut *transaction)
+                    .execute(Observed(&mut transaction))
                     .await?;
             }
         }
@@ -5187,7 +5181,7 @@ async fn apply(
                 let existing: Option<String> =
                     sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
                         .bind(key.as_bytes())
-                        .fetch_optional(&mut *transaction)
+                        .fetch_optional(Observed(&mut transaction))
                         .await?;
                 if let Some(existing) = existing {
                     if existing != value {
@@ -5197,7 +5191,7 @@ async fn apply(
                     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
                         .bind(key.as_bytes())
                         .bind(value)
-                        .execute(&mut *transaction)
+                        .execute(Observed(&mut transaction))
                         .await?;
                 }
             }
@@ -5242,7 +5236,7 @@ async fn apply(
                         .bind(role.as_bytes())
                         .bind(TYPED_FORMAT)
                         .bind(content)
-                        .execute(&mut *transaction)
+                        .execute(Observed(&mut transaction))
                         .await?;
                 } else {
                     sqlx::query("INSERT INTO messages (namespace, role, content_format, content) VALUES (?, ?, ?, ?)")
@@ -5250,7 +5244,7 @@ async fn apply(
                         .bind(role.as_bytes())
                         .bind(TYPED_FORMAT)
                         .bind(content)
-                        .execute(&mut *transaction)
+                        .execute(Observed(&mut transaction))
                         .await?;
                 }
             }
@@ -5264,7 +5258,7 @@ async fn apply(
         Mutation::Clear(namespace) => {
             sqlx::query("DELETE FROM messages WHERE namespace = ?")
                 .bind(namespace.as_bytes())
-                .execute(&mut *transaction)
+                .execute(Observed(&mut transaction))
                 .await?;
         }
         Mutation::ForgetNote {
@@ -5274,7 +5268,7 @@ async fn apply(
             let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
                 .bind(namespace.as_bytes())
                 .bind(sequence)
-                .execute(&mut *transaction)
+                .execute(Observed(&mut transaction))
                 .await?;
             ensure!(
                 deleted.rows_affected() == 1,
@@ -5288,7 +5282,7 @@ async fn apply(
             private_reasoning,
         } => {
             let current_revision: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
-                .fetch_one(&mut *transaction)
+                .fetch_one(Observed(&mut transaction))
                 .await?;
             if current_revision != record.source_revision {
                 ensure!(
@@ -5303,7 +5297,7 @@ async fn apply(
             .bind(record.actor_namespace.as_bytes())
             .bind(record.session_id.as_bytes())
             .bind(record.source_namespace.as_bytes())
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(Observed(&mut transaction))
             .await?;
             ensure!(
                 current_cursor.unwrap_or(0) == record.after_sequence,
@@ -5317,7 +5311,7 @@ async fn apply(
                 let existing: Option<String> =
                     sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
                         .bind(key.as_bytes())
-                        .fetch_optional(&mut *transaction)
+                        .fetch_optional(Observed(&mut transaction))
                         .await?;
                 if let Some(existing) = existing {
                     if existing != value {
@@ -5327,7 +5321,7 @@ async fn apply(
                     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
                         .bind(key.as_bytes())
                         .bind(value)
-                        .execute(&mut *transaction)
+                        .execute(Observed(&mut transaction))
                         .await?;
                 }
             }
@@ -5347,7 +5341,7 @@ async fn apply(
                 .bind(record.invocation_id.as_bytes())
                 .bind(record_format)
                 .bind(&record.summary)
-                .execute(&mut *transaction)
+                .execute(Observed(&mut transaction))
                 .await?;
             if current_cursor.is_some() {
                 let updated = sqlx::query("UPDATE context_summary_cursors SET through_sequence = ?, summary_id = ?, source_view = ?, source_revision = ? WHERE actor_namespace = ? AND session_id = ? AND source_namespace = ? AND through_sequence = ?")
@@ -5359,7 +5353,7 @@ async fn apply(
                     .bind(record.session_id.as_bytes())
                     .bind(record.source_namespace.as_bytes())
                     .bind(record.after_sequence)
-                    .execute(&mut *transaction)
+                    .execute(Observed(&mut transaction))
                     .await?;
                 ensure!(updated.rows_affected() == 1, ContextSummaryStale);
             } else {
@@ -5371,7 +5365,7 @@ async fn apply(
                     .bind(&summary_id)
                     .bind(&record.source_view)
                     .bind(&record.source_revision)
-                    .execute(&mut *transaction)
+                    .execute(Observed(&mut transaction))
                     .await?;
             }
         }
@@ -5381,7 +5375,7 @@ async fn apply(
     // sibling mutation cannot erase evidence of an accepted operation.
     if version <= 4 {
         sqlx::query("DELETE FROM operations")
-            .execute(&mut *transaction)
+            .execute(Observed(&mut transaction))
             .await?;
     } else {
         ensure!(
@@ -5395,13 +5389,13 @@ async fn apply(
             .bind(label)
             .bind(&receipt.method)
             .bind(&receipt.digest)
-            .execute(&mut *transaction)
+            .execute(Observed(&mut transaction))
             .await?;
     } else {
         sqlx::query("INSERT INTO operations (id, label) VALUES (?, ?)")
             .bind(operation)
             .bind(label)
-            .execute(&mut *transaction)
+            .execute(Observed(&mut transaction))
             .await?;
     }
     #[cfg(test)]
@@ -5411,7 +5405,7 @@ async fn apply(
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
         .bind(format!("{label} [{operation}]"))
         .bind(AUTHOR)
-        .fetch_all(&mut *transaction)
+        .fetch_all(Observed(&mut transaction))
         .await?;
     #[cfg(test)]
     if let Some(pause) = pause {
@@ -5432,15 +5426,16 @@ async fn apply_session_lifecycle(
     logical: Option<&LogicalReceipt>,
 ) -> Result<SessionLifecycleOutcome> {
     let mut transaction = connection.begin().await?;
+    crate::pool::advanced();
     let session_id = mutation.session_id().to_owned();
     let existing = sqlx::query(session_queries::LOCK_SESSION)
         .bind(session_id.as_bytes())
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(Observed(&mut transaction))
         .await?
         .map(|row| decode_session_catalog_row(&row))
         .transpose()?;
     let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
-        .fetch_one(&mut *transaction)
+        .fetch_one(Observed(&mut transaction))
         .await?;
     ensure!(next_order > 0, "session catalog order overflowed");
     let next_order = u64::try_from(next_order)?;
@@ -5484,7 +5479,7 @@ async fn apply_session_lifecycle(
                 .bind(record.head_node_id.as_deref())
                 .bind(record.pending_node_id.as_deref())
                 .bind(&record.record_format)
-                .execute(&mut *transaction)
+                .execute(Observed(&mut transaction))
                 .await?;
             record
         }
@@ -5566,7 +5561,7 @@ async fn apply_session_lifecycle(
             );
             let current_source = sqlx::query(session_queries::LOCK_SESSION)
                 .bind(source_session_id.as_bytes())
-                .fetch_optional(&mut *transaction)
+                .fetch_optional(Observed(&mut transaction))
                 .await?
                 .map(|row| decode_session_catalog_row(&row))
                 .transpose()?
@@ -5631,7 +5626,7 @@ async fn apply_session_lifecycle(
                 .bind(record.legacy_prefix.as_ref().map(serde_json::to_string).transpose()?)
                 .bind(record.fork_provenance.as_ref().map(serde_json::to_string).transpose()?)
                 .bind(&record.record_format)
-                .execute(&mut *transaction)
+                .execute(Observed(&mut transaction))
                 .await?;
             record
         }
@@ -5640,7 +5635,7 @@ async fn apply_session_lifecycle(
     let outcome = session_lifecycle_outcome(&record)?;
     let result_ref = encode_session_lifecycle_result_ref(&outcome)?;
     let version: i32 = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
-        .fetch_one(&mut *transaction)
+        .fetch_one(Observed(&mut transaction))
         .await?;
     ensure!(
         version == migrations::CURRENT_VERSION,
@@ -5653,20 +5648,20 @@ async fn apply_session_lifecycle(
             .bind(&receipt.method)
             .bind(&receipt.digest)
             .bind(&result_ref)
-            .execute(&mut *transaction)
+            .execute(Observed(&mut transaction))
             .await?;
     } else {
         sqlx::query("INSERT INTO operations (id, label, result_ref) VALUES (?, ?, ?)")
             .bind(operation)
             .bind(label)
             .bind(&result_ref)
-            .execute(&mut *transaction)
+            .execute(Observed(&mut transaction))
             .await?;
     }
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
         .bind(format!("{label} [{operation}]"))
         .bind(AUTHOR)
-        .fetch_all(&mut *transaction)
+        .fetch_all(Observed(&mut transaction))
         .await?;
     transaction.commit().await?;
     Ok(outcome)
@@ -5681,7 +5676,7 @@ async fn apply_session_mode_checkpoint(
 ) -> Result<()> {
     let row = sqlx::query(session_queries::LOCK_SESSION)
         .bind(session_id.as_bytes())
-        .fetch_optional(&mut **transaction)
+        .fetch_optional(Observed(transaction))
         .await?
         .context("mode checkpoint session is absent from the catalog")?;
     let mut catalog = decode_session_catalog_row(&row)?;
@@ -5721,7 +5716,7 @@ async fn apply_session_mode_checkpoint(
         "mode checkpoint runtime state has a different lifecycle generation"
     );
     let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
-        .fetch_one(&mut **transaction)
+        .fetch_one(Observed(transaction))
         .await?;
     ensure!(next_order > 0, "session catalog order overflowed");
     catalog.mode = checkpoint.mode;
@@ -5739,7 +5734,7 @@ async fn apply_session_mode_checkpoint(
         .bind(session_id.as_bytes())
         .bind(i64::try_from(checkpoint.expected_generation)?)
         .bind(old_mode)
-        .execute(&mut **transaction)
+        .execute(Observed(transaction))
         .await?;
     ensure!(
         updated.rows_affected() == 1,
@@ -5766,7 +5761,7 @@ async fn apply_session_turn_checkpoint(
 ) -> Result<()> {
     let row = sqlx::query(session_queries::LOCK_SESSION)
         .bind(session_id.as_bytes())
-        .fetch_optional(&mut **transaction)
+        .fetch_optional(Observed(transaction))
         .await?;
     let catalog = row
         .map(|row| decode_session_catalog_row(&row))
@@ -5802,7 +5797,7 @@ async fn apply_session_turn_checkpoint(
     }
     let node_id = public_turn_node_id(session_id, turn_id)?;
     let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
-        .fetch_one(&mut **transaction)
+        .fetch_one(Observed(transaction))
         .await?;
     ensure!(next_order > 0, "session catalog order overflowed");
 
@@ -5817,7 +5812,7 @@ async fn apply_session_turn_checkpoint(
                 let actual_rows: i64 =
                     sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE namespace = ?")
                         .bind(namespace.as_bytes())
-                        .fetch_one(&mut **transaction)
+                        .fetch_one(Observed(transaction))
                         .await?;
                 if u64::try_from(actual_rows)? != *expected_rows {
                     return Err(SessionTurnRejected(SessionTurnRefusal::TranscriptChanged).into());
@@ -5838,7 +5833,7 @@ async fn apply_session_turn_checkpoint(
                     PublicTurnKind::Primary if !pending.terminal_entries.is_empty() => {
                         let updated = sqlx::query("UPDATE session_public_turns SET settlement = 'interrupted' WHERE node_id = ? AND settlement = 'pending'")
                             .bind(&pending.node_id)
-                            .execute(&mut **transaction)
+                            .execute(Observed(transaction))
                             .await?;
                         ensure!(
                             updated.rows_affected() == 1,
@@ -5892,7 +5887,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(record.predecessor_node_id.as_deref())
                 .bind(user_entry)
                 .bind(&record.record_format)
-                .execute(&mut **transaction)
+                .execute(Observed(transaction))
                 .await?;
             let updated = if let Some(superseded_pending) = superseded_pending {
                 sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), head_node_id = ?, pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id = ?")
@@ -5903,7 +5898,7 @@ async fn apply_session_turn_checkpoint(
                     .bind(session_id.as_bytes())
                     .bind(i64::try_from(expected_generation)?)
                     .bind(&superseded_pending)
-                    .execute(&mut **transaction)
+                    .execute(Observed(transaction))
                     .await?
             } else {
                 sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id IS NULL")
@@ -5912,7 +5907,7 @@ async fn apply_session_turn_checkpoint(
                     .bind(next_order)
                     .bind(session_id.as_bytes())
                     .bind(i64::try_from(expected_generation)?)
-                    .execute(&mut **transaction)
+                    .execute(Observed(transaction))
                     .await?
             };
             ensure!(
@@ -5959,7 +5954,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(speaker_id.as_bytes())
                 .bind(terminal_entries)
                 .bind(&record.node_id)
-                .execute(&mut **transaction)
+                .execute(Observed(transaction))
                 .await?;
             ensure!(
                 updated.rows_affected() == 1,
@@ -5970,7 +5965,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(session_id.as_bytes())
                 .bind(i64::try_from(expected_generation)?)
                 .bind(&record.node_id)
-                .execute(&mut **transaction)
+                .execute(Observed(transaction))
                 .await?;
             ensure!(
                 updated.rows_affected() == 1,
@@ -6051,7 +6046,7 @@ async fn apply_session_turn_checkpoint(
                     let updated = sqlx::query("UPDATE session_public_turns SET predecessor_node_id = ? WHERE node_id = ? AND settlement = 'pending'")
                         .bind(continuation.predecessor_node_id.as_deref())
                         .bind(&continuation_id)
-                        .execute(&mut **transaction)
+                        .execute(Observed(transaction))
                         .await?;
                     ensure!(
                         updated.rows_affected() == 1,
@@ -6084,7 +6079,7 @@ async fn apply_session_turn_checkpoint(
                         .bind(continuation.continuation_of_node_id.as_deref())
                         .bind(continuation.predecessor_node_id.as_deref())
                         .bind(&continuation.record_format)
-                        .execute(&mut **transaction)
+                        .execute(Observed(transaction))
                         .await?;
                 }
                 continuation_id
@@ -6097,7 +6092,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(session_id.as_bytes())
                 .bind(i64::try_from(expected_generation)?)
                 .bind(&active_node_id)
-                .execute(&mut **transaction)
+                .execute(Observed(transaction))
                 .await?;
             ensure!(
                 updated.rows_affected() == 1,
@@ -6151,7 +6146,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(speaker_id.as_bytes())
                 .bind(&combined_terminal_entries)
                 .bind(&record.node_id)
-                .execute(&mut **transaction)
+                .execute(Observed(transaction))
                 .await?;
             ensure!(
                 updated.rows_affected() == 1,
@@ -6163,7 +6158,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(session_id.as_bytes())
                 .bind(i64::try_from(expected_generation)?)
                 .bind(&record.node_id)
-                .execute(&mut **transaction)
+                .execute(Observed(transaction))
                 .await?;
             ensure!(
                 updated.rows_affected() == 1,
@@ -6215,7 +6210,7 @@ async fn validate_legacy_resume_binding(
     let retained: Option<String> =
         sqlx::query_scalar("SELECT value FROM state WHERE BINARY `key` = BINARY ? FOR UPDATE")
             .bind(proof.journal_key.as_bytes())
-            .fetch_optional(&mut **transaction)
+            .fetch_optional(Observed(transaction))
             .await?;
     ensure!(
         retained.as_deref() == Some(expected.as_str()),
@@ -6247,7 +6242,7 @@ async fn update_session_lifecycle_row(
         .bind(session_lifecycle_sql(record.lifecycle_state))
         .bind(record.session_id.as_bytes())
         .bind(i64::try_from(expected_generation)?)
-        .execute(&mut **transaction)
+        .execute(Observed(transaction))
         .await?;
     ensure!(
         updated.rows_affected() == 1,
@@ -6833,7 +6828,7 @@ async fn load_public_turn_metadata(
     validate_public_node_id("public transcript node", node_id)?;
     let row = sqlx::query(session_queries::TURN_METADATA)
         .bind(node_id)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(Observed(transaction))
         .await?;
     row.as_ref()
         .map(|row| {
@@ -6885,7 +6880,7 @@ async fn load_public_turn(
     validate_public_node_id("public transcript node", node_id)?;
     let row = sqlx::query(session_queries::TURN)
         .bind(node_id)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(Observed(transaction))
         .await?;
     row.as_ref().map(decode_public_turn_row).transpose()
 }
@@ -7630,7 +7625,7 @@ async fn context_summary_range_is_bounded(
         .bind(record.after_sequence)
         .bind(record.through_sequence)
         .bind(query_limit)
-        .fetch(&mut **transaction);
+        .fetch(Observed(transaction));
     let mut budget = SessionSourceBudget::new(MAX_SESSION_SOURCE_ROWS);
     let mut observed_through = None;
     while let Some(row) = source.try_next().await? {
@@ -7666,7 +7661,7 @@ async fn context_summary_source_unchanged(
     let merge_base: Option<String> = sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
         .bind(&record.source_revision)
         .bind(current_revision)
-        .fetch_one(&mut **transaction)
+        .fetch_one(Observed(transaction))
         .await?;
     if merge_base.as_deref() != Some(record.source_revision.as_str()) {
         return Ok(false);
@@ -7706,7 +7701,7 @@ async fn context_summary_source_rows(
         .bind(record.after_sequence)
         .bind(record.through_sequence)
         .bind(i64::try_from(MAX_SESSION_SOURCE_ROWS + 1)?)
-        .fetch(&mut **transaction);
+        .fetch(Observed(transaction));
     let mut rows = Vec::new();
     let mut budget = SessionSourceBudget::new(MAX_SESSION_SOURCE_ROWS);
     while let Some(row) = source.try_next().await? {
@@ -7732,7 +7727,7 @@ async fn context_summary_prior_state(
         .bind(record.actor_namespace.as_bytes())
         .bind(record.session_id.as_bytes())
         .bind(record.source_namespace.as_bytes())
-        .fetch_optional(&mut **transaction)
+        .fetch_optional(Observed(transaction))
         .await?
         .map(|row| {
             let cursor = ContextSummaryCursor {
@@ -7756,7 +7751,7 @@ async fn context_summary_prior_state(
     );
     let summary = sqlx::query(sqlx::AssertSqlSafe(summary_query))
         .bind(&cursor.summary_id)
-        .fetch_optional(&mut **transaction)
+        .fetch_optional(Observed(transaction))
         .await?
         .map(|row| decode_context_summary_item(&row))
         .transpose()?;
@@ -7863,31 +7858,13 @@ fn decode_message(role: String, format: &str, content: &str) -> Result<Message> 
     }
 }
 
-/// A new write budget, `QUERY_TIMEOUT` from now. A receipt-bearing writer
-/// takes it before its pool acquisition, so one budget bounds the
-/// acquisition, the identity statement, any validation before its pending
-/// record, the write and the session's return. `mutate`,
-/// `mutate_session_catalog`, `begin_candidate_with_id` and the usage ledger's
-/// `change` take it as soon as they hold the write lock, so it also bounds
-/// their reads before the pending record. The candidate promotion merge,
-/// transition, deletion and exclusion writers and the usage validation record
-/// take it at their acquisition; their earlier reads keep their own
-/// statement budgets.
-fn write_deadline() -> tokio::time::Instant {
-    tokio::time::Instant::now() + QUERY_TIMEOUT
-}
-
-/// A detached write connection and its server session id. `deadline` is the
-/// write's one budget, taken before this acquisition: the acquisition, the
-/// identity statement and the write's later statements all spend it.
-async fn owned_connection(
-    pool: &MemoryPool,
-    deadline: tokio::time::Instant,
-) -> Result<(MySqlConnection, u64)> {
-    crate::pool::within_until(deadline, async {
+/// A detached write connection and its server session id. An authenticated
+/// checkout renews the wait for the identity query before any pending write.
+async fn owned_connection(pool: &MemoryPool) -> Result<(MySqlConnection, u64)> {
+    crate::pool::within(QUERY_TIMEOUT, async {
         let mut connection = pool.acquire().await?.detach();
         let id = sqlx::query_scalar("SELECT CONNECTION_ID()")
-            .fetch_one(&mut connection)
+            .fetch_one(Observed(&mut connection))
             .await?;
         Ok::<_, anyhow::Error>((connection, id))
     })
@@ -7911,20 +7888,22 @@ impl WriteSession {
     /// `apply_change`. A writer that changes session state must let the
     /// session drop instead.
     ///
-    /// `deadline` is the write's one budget, taken before its acquisition.
-    /// SQLx's release ping is bounded by what remains of it: when it runs out, the
+    /// SQLx's release ping has its own silence interval. When it runs out, the
     /// release future is dropped, SQLx closes the floating connection and
     /// lowers the pool size, and the session already stopped counting as
     /// held when the release began. The write is receipted either way, so an
     /// expired release never turns its success into an error.
-    async fn settle_receipted(mut self, deadline: tokio::time::Instant) {
+    async fn settle_receipted(mut self, silence: Duration) {
+        // The transaction just settled. A slow COMMIT must not consume
+        // the client's interval for the subsequent release ping.
+        crate::pool::advanced();
         if let Some(session) = self.0.take()
-            && crate::pool::within_until(deadline, session.release())
+            && crate::pool::within(silence, session.release())
                 .await
                 .is_err()
         {
             tracing::warn!(
-                "receipted memory write's session release exceeded the write's budget; \
+                "receipted memory write's session release stalled; \
                  the connection was closed instead of returned to the pool"
             );
         }
@@ -7958,16 +7937,12 @@ impl std::ops::DerefMut for WriteSession {
 }
 
 /// A write session that stays pooled until its outcome is known; see
-/// [`WriteSession`]. `owned_connection` detaches at once instead. `deadline`
-/// is the write's one budget, as for `owned_connection`.
-async fn write_session(
-    pool: &MemoryPool,
-    deadline: tokio::time::Instant,
-) -> Result<(WriteSession, u64)> {
-    crate::pool::within_until(deadline, async {
+/// [`WriteSession`]. `owned_connection` detaches at once instead.
+async fn write_session(pool: &MemoryPool) -> Result<(WriteSession, u64)> {
+    crate::pool::within(QUERY_TIMEOUT, async {
         let mut session = WriteSession(Some(pool.acquire().await?));
         let id = sqlx::query_scalar("SELECT CONNECTION_ID()")
-            .fetch_one(&mut *session)
+            .fetch_one(Observed(&mut session))
             .await?;
         Ok::<_, anyhow::Error>((session, id))
     })
@@ -7976,7 +7951,8 @@ async fn write_session(
 }
 
 async fn await_session_end(pool: &MemoryPool, id: u64, duration: Duration) -> Result<()> {
-    crate::pool::within(duration, async {
+    // A successful probe of the same live session cannot renew this wait.
+    crate::pool::within_until(tokio::time::Instant::now() + duration, async {
         loop {
             let active: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM information_schema.processlist WHERE ID = ?",
@@ -7991,7 +7967,9 @@ async fn await_session_end(pool: &MemoryPool, id: u64, duration: Duration) -> Re
         }
     })
     .await
-    .context("memory SQL session teardown deadline exceeded")?
+    .context("memory SQL session teardown deadline exceeded")??;
+    crate::pool::advanced();
+    Ok(())
 }
 
 /// Observe server-side session end on `kuru/<branch>` through this store's
@@ -13337,9 +13315,7 @@ mod tests {
         let store = MemoryStore::temporary().await.unwrap();
         store.put("one", &json!(1)).await.unwrap();
         let operation = Uuid::new_v4().to_string();
-        let (mut connection, id) = owned_connection(&store.pool, write_deadline())
-            .await
-            .unwrap();
+        let (mut connection, id) = owned_connection(&store.pool).await.unwrap();
         apply(
             &mut connection,
             &operation,
@@ -13444,9 +13420,7 @@ mod tests {
         let written = message.clone();
         let mut writer =
             tokio::spawn(async move { view.append_message("publication", &written).await });
-        // The write reaches each pause point inside its one write budget, and
-        // the lock-free probe runs its receipt read under its own statement
-        // budget: both are `QUERY_TIMEOUT`.
+        // The fixture waits one statement interval at each pause point.
         let tested = async {
             tokio::time::timeout(QUERY_TIMEOUT, pause.receipt_inserted.reached.notified())
                 .await

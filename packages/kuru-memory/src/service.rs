@@ -30,9 +30,9 @@ pub use frame::{read_frame, write_frame};
 pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, ServiceValue};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-// Exact-ref recovery and session-provenance calls require this owner version.
-// Older owners reject the new client before a mutating frame.
-pub const PROTOCOL_MINOR: u16 = 14;
+// Older clients reject operation progress outside history. Negotiate
+// before accepting any mutation that can report SQL progress.
+pub const PROTOCOL_MINOR: u16 = 15;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake
@@ -3731,8 +3731,8 @@ mod tests {
     /// An owner-side step of one write request that a test awaits: its
     /// receipt registration precedes its write, its settlement pause follows
     /// it, and its serving task ends after it (or at once on an abort or a
-    /// departed client). The write spends at most its write budget
-    /// (`QUERY_TIMEOUT`, taken by `write_deadline`).
+    /// departed client). The fixture allows one statement interval per
+    /// observed step.
     const OWNER_STEP_WITHIN: Duration = crate::store::QUERY_TIMEOUT;
 
     /// A failed start hands its owner's stderr, collected privately for its
@@ -7738,9 +7738,7 @@ mod tests {
             self.client.is_finished() || self.server.is_finished()
         }
 
-        /// One request round trip, which its client bounds by its reply
-        /// deadline (`OPERATION_TIMEOUT`): a write's budget and an outcome
-        /// handler's budget both fit inside it.
+        /// The fixture allows one reply interval per short round trip.
         async fn finish(mut self) -> Result<rpc::ServiceResponse> {
             let (client, server) = tokio::time::timeout(rpc::OPERATION_TIMEOUT, async {
                 tokio::join!(&mut self.client, &mut self.server)
@@ -8801,8 +8799,7 @@ mod tests {
                 .await;
             };
             ensure!(sibling.generation() == generation);
-            // The owner commits the accepted write within its write budget
-            // (`QUERY_TIMEOUT`, taken by `write_deadline`).
+            // Allow one statement interval to observe this fixture's commit.
             tokio::time::timeout(crate::store::QUERY_TIMEOUT, async {
                 loop {
                     let ServiceValue::HistoryWindow(window) = sibling

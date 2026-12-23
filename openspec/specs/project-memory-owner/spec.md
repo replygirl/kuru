@@ -69,6 +69,14 @@ The owner SHALL expose only enumerated storage operations over bounded request a
 - **WHEN** a connection provides only part of a private handshake proof
 - **THEN** partial proof grants no authority or additional authentication interval. A cancelled writable exchange can retain its old connection while a replacement authenticates to the same owner.
 
+#### Scenario: Advancing managed storage operation
+- **WHEN** an authenticated typed operation completes several SQL steps, including steps in its owned write worker
+- **THEN** the owner may send coalesced increasing counts for that request and generation. No other task, unchanged poll or elapsed interval can advance the count. The client may wait across repeated intervals and still needs a final result or existing receipt proof.
+
+#### Scenario: Service cannot interpret operation progress
+- **WHEN** a client and owner differ on support for progress outside the public history calls
+- **THEN** the private protocol rejects the mismatch before any operation can dispatch
+
 ### Requirement: Attachment-bound idle cleanup
 
 The owner SHALL retain the engine through every attachment and accepted operation. Once empty, it SHALL close immediately after authenticated handoff, starter departure or starter silence. It SHALL stop accepting and retire the endpoint and activity record, close the store and reap Dolt before releasing the owner lock. Pre-handoff failure SHALL follow the tagged activity record failure ordering.
