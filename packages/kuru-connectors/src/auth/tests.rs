@@ -810,6 +810,10 @@ async fn native_auth_refresh_rejection_and_account_change_never_retry_or_echo_to
     }
 }
 
+// Loopback port zero has no listener. Binding to zero allocates a different
+// port, so a parallel fixture cannot receive these real refused requests.
+const REFUSED_ISSUER: &str = "http://127.0.0.1:0";
+
 #[tokio::test]
 async fn refresh_preparation_failure_and_connect_refusal_preserve_credentials() {
     let mut preparation = Fixture::new(vec![]).await;
@@ -835,10 +839,8 @@ async fn refresh_preparation_failure_and_connect_refusal_preserve_credentials() 
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let manager = AuthManager::test_issuer(temp.path().join("data"), project, &issuer).unwrap();
+    let manager =
+        AuthManager::test_issuer(temp.path().join("data"), project, REFUSED_ISSUER).unwrap();
     manager
         .seed_test_session("old-access", "old-refresh", "account-one")
         .await
@@ -864,10 +866,8 @@ async fn caller_loss_during_proved_unsent_backoff_rolls_back_before_lease_releas
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let mut manager = AuthManager::test_issuer(temp.path().join("data"), project, &issuer).unwrap();
+    let mut manager =
+        AuthManager::test_issuer(temp.path().join("data"), project, REFUSED_ISSUER).unwrap();
     let gate = manager.pause_refresh(RefreshPhase::BeforeSecond);
     manager
         .seed_test_session("old-access", "old-refresh", "account-one")
@@ -908,10 +908,16 @@ async fn caller_loss_during_proved_unsent_backoff_rolls_back_before_lease_releas
 
 #[tokio::test]
 async fn owned_refresh_gate_retries_once_after_safe_refusal_and_publishes() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    // This endpoint needs a real port for the successful retry. Retain the
+    // same socket across the refused attempt and the transition to listen.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = reserved.local_addr().unwrap();
+    assert!(
+        tokio::net::TcpListener::bind(address).await.is_err(),
+        "a concurrent fixture acquired the refused issuer port"
+    );
     let issuer = format!("http://{address}");
-    drop(listener);
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -935,7 +941,7 @@ async fn owned_refresh_gate_retries_once_after_safe_refusal_and_publishes() {
         let cleanup = clean_up_refresh_after_gate_timeout(refresh, &manager).await;
         panic!("refresh did not reach the retry gate; {cleanup}");
     }
-    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    let listener = reserved.listen(1).unwrap();
     let mut server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut bytes = Vec::new();
@@ -1106,10 +1112,8 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let mut manager = AuthManager::test_issuer(temp.path().join("data"), project, &issuer).unwrap();
+    let mut manager =
+        AuthManager::test_issuer(temp.path().join("data"), project, REFUSED_ISSUER).unwrap();
     let gate = manager.pause_refresh(RefreshPhase::BeforeSecond);
     manager
         .seed_test_session("old-access", "old-refresh", "account-one")
@@ -1642,13 +1646,10 @@ async fn token_exchange(manager: &AuthManager) -> Result<()> {
 #[tokio::test]
 async fn auth_transport_failures_distinguish_refused_from_stalled_without_echo() {
     let refused = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
     // A refusal returns as soon as the reset arrives, but Windows retries a
     // loopback SYN for about 2 s first. Give the refused case a 5 s budget
     // (under BOUND) so its connect error cannot lose a race to the timeout.
-    let manager = short_timeout_manager(&refused, &closed, Duration::from_secs(5));
+    let manager = short_timeout_manager(&refused, REFUSED_ISSUER, Duration::from_secs(5));
     let post_refused = post(&manager).await.unwrap_err();
     let exchange_refused = token_exchange(&manager).await.unwrap_err();
     assert_eq!(
@@ -1659,8 +1660,8 @@ async fn auth_transport_failures_distinguish_refused_from_stalled_without_echo()
         exchange_refused.to_string(),
         "OpenAI token exchange request could not connect"
     );
-    assert_redacted(&post_refused, &closed);
-    assert_redacted(&exchange_refused, &closed);
+    assert_redacted(&post_refused, REFUSED_ISSUER);
+    assert_redacted(&exchange_refused, REFUSED_ISSUER);
 
     let stalled = tempfile::tempdir().unwrap();
     let (issuer, task) = stalled_issuer(None).await;
