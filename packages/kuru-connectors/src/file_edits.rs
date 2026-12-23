@@ -23,9 +23,7 @@ const MAX_ENTRIES: usize = 10_000;
 const FORMAT: u8 = 1;
 const MAX_DIFF_INPUT_BYTES: usize = crate::MAX_BYTES;
 const MAX_DIFF_LINES: usize = 32_768;
-const MAX_DIFF_SIDE_PREVIEW: usize = 1920;
 const MAX_DIFF_OUTPUT_BYTES: usize = 8 * 1024;
-const DIFF_TRUNCATED: &str = "\n[diff truncated]\n";
 const DIFF_NO_NEWLINE: &str = "\\ No newline at end of file\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -61,12 +59,21 @@ pub struct CheckpointSummary {
     pub created: bool,
 }
 
+mod diff;
+pub use diff::{DiffCursor, DiffPage};
+
 /// Checked receipt projection for the conversation surface. Raw snapshots
 /// never leave the connector, and explicit receipt pruning removes the source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckpointDiff {
-    Available { text: String, truncated: bool },
-    Unavailable { reason: &'static str },
+    Available {
+        text: String,
+        truncated: bool,
+        page: DiffPage,
+    },
+    Unavailable {
+        reason: &'static str,
+    },
 }
 
 type CheckpointSnapshots = (CheckpointSummary, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -196,6 +203,12 @@ impl CheckpointDiffReader {
 
     pub fn read(&self, id: &str) -> Result<CheckpointDiff> {
         self.0.diff(id)
+    }
+
+    /// Revalidate the receipt for each requested page. No snapshot is held
+    /// across requests, so pruning remains effective.
+    pub fn read_page(&self, id: &str, cursor: DiffCursor) -> Result<CheckpointDiff> {
+        self.0.diff_at(id, Some(cursor))
     }
 }
 
@@ -388,17 +401,51 @@ impl CheckpointStore {
     }
 
     pub fn diff(&self, id: &str) -> Result<CheckpointDiff> {
-        let Some((summary, before, after)) = self.lease()?.snapshots(id)? else {
+        self.diff_at(id, None)
+    }
+
+    fn diff_at(&self, id: &str, cursor: Option<DiffCursor>) -> Result<CheckpointDiff> {
+        // A card may open while a later operation is writing its own receipt.
+        // Never contend for the writer's try_lock. A receipt is one atomically
+        // published file. Check the exact handle and binding on every page,
+        // and only display an applied record.
+        let Some((record, file)) = self.read_receipt(id)? else {
             return Ok(CheckpointDiff::Unavailable {
                 reason: "checked receipt unavailable (missing or pruned)",
             });
         };
-        if summary.state != CheckpointState::Applied {
+        if record.state != CheckpointState::Applied {
             return Ok(CheckpointDiff::Unavailable {
                 reason: "checked receipt has no proven applied effect",
             });
         }
-        Ok(project_checked_diff(before.as_deref(), after.as_deref()))
+        let binding: [u8; 32] = Sha256::new()
+            .chain_update(regular_file_info(&file)?.identity.to_bytes())
+            .chain_update(&record.fingerprint)
+            .chain_update(record.before_sha256.as_deref().unwrap_or("-"))
+            .chain_update(record.after_sha256.as_deref().unwrap_or("-"))
+            .chain_update(id)
+            .finalize()
+            .into();
+        if cursor.is_some_and(|cursor| cursor.binding != binding) {
+            return Ok(CheckpointDiff::Unavailable {
+                reason: "checked receipt changed during paging",
+            });
+        }
+        let mut result = project_checked_page(
+            record.bytes(true)?.as_deref(),
+            record.bytes(false)?.as_deref(),
+            cursor,
+        );
+        self.root.revalidate()?;
+        self.directory
+            .verify(OsStr::new(&receipt_name(id)?), &file)?;
+        if let CheckpointDiff::Available { page, .. } = &mut result
+            && let Some(next) = &mut page.next
+        {
+            next.binding = binding;
+        }
+        Ok(result)
     }
 
     pub fn list(&self, limit: usize) -> Result<Vec<CheckpointSummary>> {
@@ -410,7 +457,16 @@ impl CheckpointStore {
     }
 }
 
+#[cfg(test)]
 fn project_checked_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> CheckpointDiff {
+    project_checked_page(before, after, None)
+}
+
+fn project_checked_page(
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+    cursor: Option<DiffCursor>,
+) -> CheckpointDiff {
     let before = before.unwrap_or_default();
     let after = after.unwrap_or_default();
     if before.len() > MAX_DIFF_INPUT_BYTES || after.len() > MAX_DIFF_INPUT_BYTES {
@@ -441,11 +497,12 @@ fn project_checked_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> Checkpoi
         return CheckpointDiff::Available {
             text: "No content change".into(),
             truncated: false,
+            page: DiffPage::default(),
         };
     }
     // Scan the entire checked file so a secret opener before the changed line
     // still controls projection. Scanner growth is capped at six times the
-    // already checked 2 MiB input; hunk matching below remains linear.
+    // already checked 2 MiB input. Matching runs on the projected text.
     let (Ok(before), Ok(after)) = (
         crate::redaction::text(std::str::from_utf8(before).expect("validated UTF-8")),
         crate::redaction::text(std::str::from_utf8(after).expect("validated UTF-8")),
@@ -458,96 +515,10 @@ fn project_checked_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> Checkpoi
         return CheckpointDiff::Available {
             text: "No visible change after redaction".into(),
             truncated: false,
+            page: DiffPage::default(),
         };
     }
-    let before = before.as_bytes();
-    let after = after.as_bytes();
-    let common_prefix = before
-        .iter()
-        .zip(after)
-        .take_while(|(left, right)| left == right)
-        .count();
-    let prefix = before[..common_prefix]
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |position| position + 1);
-    let prefix_line = line_count(&before[..prefix]) + 1;
-    let mut suffix = 0;
-    while suffix < before.len() - prefix
-        && suffix < after.len() - prefix
-        && before[before.len() - 1 - suffix] == after[after.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-    let common_start_before = before.len() - suffix;
-    let common_start_after = after.len() - suffix;
-    let whole_line_boundary = (common_start_before == 0
-        || before[common_start_before - 1] == b'\n')
-        && (common_start_after == 0 || after[common_start_after - 1] == b'\n');
-    let advance = if whole_line_boundary {
-        0
-    } else {
-        before[common_start_before..]
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .map_or(suffix, |position| position + 1)
-    };
-    let removed = &before[prefix..common_start_before + advance];
-    let added = &after[prefix..common_start_after + advance];
-    let removed = std::str::from_utf8(removed).expect("whole-line redacted UTF-8");
-    let added = std::str::from_utf8(added).expect("whole-line redacted UTF-8");
-    let removed_truncated = removed.len() > MAX_DIFF_SIDE_PREVIEW;
-    let added_truncated = added.len() > MAX_DIFF_SIDE_PREVIEW;
-    let removed_text = crate::redaction::truncate_tool_output(removed, MAX_DIFF_SIDE_PREVIEW);
-    let added_text = crate::redaction::truncate_tool_output(added, MAX_DIFF_SIDE_PREVIEW);
-    let mut output = format!(
-        "--- before\n+++ after\n@@ -{},{} +{},{} @@\n",
-        prefix_line,
-        line_count(removed.as_bytes()),
-        prefix_line,
-        line_count(added.as_bytes())
-    );
-    let mut truncated = removed_truncated || added_truncated;
-    for (marker, projected, side_truncated) in [
-        ('-', removed_text.as_str(), removed_truncated),
-        ('+', added_text.as_str(), added_truncated),
-    ] {
-        for line in projected.split_inclusive('\n') {
-            let extra_newline = usize::from(!line.ends_with('\n'));
-            let annotation = if extra_newline == 1 && !side_truncated {
-                DIFF_NO_NEWLINE
-            } else {
-                ""
-            };
-            if output.len()
-                + 1
-                + line.len()
-                + extra_newline
-                + annotation.len()
-                + DIFF_TRUNCATED.len()
-                > MAX_DIFF_OUTPUT_BYTES
-            {
-                truncated = true;
-                break;
-            }
-            output.push(marker);
-            output.push_str(line);
-            if extra_newline == 1 {
-                output.push('\n');
-            }
-            output.push_str(annotation);
-        }
-        if output.len() + DIFF_TRUNCATED.len() >= MAX_DIFF_OUTPUT_BYTES {
-            break;
-        }
-    }
-    if truncated {
-        output.push_str(DIFF_TRUNCATED);
-    }
-    CheckpointDiff::Available {
-        text: output,
-        truncated,
-    }
+    diff::page(&before, &after, cursor)
 }
 
 impl CheckpointLease<'_> {
@@ -561,8 +532,15 @@ impl CheckpointLease<'_> {
 
     fn read(&self, id: &str) -> Result<Option<Receipt>> {
         self.verify()?;
+        Ok(self.store.read_receipt(id)?.map(|(record, _)| record))
+    }
+}
+
+impl CheckpointStore {
+    fn read_receipt(&self, id: &str) -> Result<Option<(Receipt, File)>> {
+        self.root.revalidate()?;
         let name = receipt_name(id)?;
-        let mut file = match self.store.directory.read(OsStr::new(&name)) {
+        let mut file = match self.directory.read(OsStr::new(&name)) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("read file checkpoint receipt"),
@@ -575,13 +553,13 @@ impl CheckpointLease<'_> {
             bytes.len() <= MAX_RECEIPT_BYTES,
             "checkpoint receipt exceeds bound"
         );
-        self.store.directory.verify(OsStr::new(&name), &file)?;
+        self.directory.verify(OsStr::new(&name), &file)?;
         let record: Receipt =
             serde_json::from_slice(&bytes).context("decode file checkpoint receipt")?;
         ensure!(
             record.format == FORMAT
-                && record.project == self.store.project
-                && record.project_identity == self.store.project_identity
+                && record.project == self.project
+                && record.project_identity == self.project_identity
                 && record.id == id,
             "checkpoint receipt binding differs"
         );
@@ -636,9 +614,11 @@ impl CheckpointLease<'_> {
                 .all(|part| matches!(part, Component::Normal(_))),
             "checkpoint path is invalid"
         );
-        Ok(Some(record))
+        Ok(Some((record, file)))
     }
+}
 
+impl CheckpointLease<'_> {
     fn occupied_bytes(&self) -> Result<u64> {
         self.verify()?;
         let mut total = 0u64;
@@ -1456,7 +1436,8 @@ mod tests {
         let private_parent =
             Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
         let private = private_parent.create_private_directory(OsStr::new("private"))?;
-        let store = CheckpointStore::new(private.path(), root)?;
+        let store = Arc::new(CheckpointStore::new(private.path(), root)?);
+        let reader = CheckpointDiffReader::new(store.clone());
         let name = OsStr::new("note.txt");
         {
             let lease = store.lease()?;
@@ -1488,6 +1469,19 @@ mod tests {
                 name,
                 |_| Ok(None),
             )?;
+            lease.mutate(
+                "large-diff",
+                &hash(b"large-diff-args"),
+                "note.txt",
+                FileEffect::Write,
+                &parent,
+                name,
+                |_| {
+                    Ok(Some(
+                        format!("{}end marker\n", "retained\n".repeat(70)).into_bytes(),
+                    ))
+                },
+            )?;
             lease.prepare(
                 "uncertain-diff",
                 &hash(b"uncertain-diff-args"),
@@ -1512,7 +1506,10 @@ mod tests {
             (&format!("undo-{}", hash(b"edit-diff")), "-second\n+first"),
             ("delete-diff", "-first"),
         ] {
-            let CheckpointDiff::Available { text, truncated } = store.diff(id)? else {
+            let CheckpointDiff::Available {
+                text, truncated, ..
+            } = store.diff(id)?
+            else {
                 anyhow::bail!("applied receipt {id} lost its checked diff")
             };
             ensure!(
@@ -1520,7 +1517,46 @@ mod tests {
                 "wrong {id} diff: {text}"
             );
         }
+        let CheckpointDiff::Available { page, .. } = reader.read("large-diff")? else {
+            anyhow::bail!("missing checked overview");
+        };
+        let cursor = page.next.expect("more checked lines");
+        {
+            let writer = store.lease()?;
+            assert!(matches!(reader.read_page("large-diff", cursor)?,
+                CheckpointDiff::Available {text, ..} if text.contains("+retained")));
+            assert!(
+                store.lease().is_err(),
+                "reading a diff disturbed the writer"
+            );
+            writer.verify()?;
+        }
         std::fs::write(project.join("note.txt"), b"later unrelated target bytes")?;
+        let CheckpointDiff::Available { text, page, .. } =
+            reader.read_page("large-diff", cursor)?
+        else {
+            anyhow::bail!("missing checked page");
+        };
+        assert!(text.contains("+retained") && !text.contains("later unrelated"));
+        let last = page.next.unwrap();
+        assert!(
+            matches!(reader.read_page("large-diff", last)?, CheckpointDiff::Available { text, .. } if text.contains("+end marker"))
+        );
+        assert!(matches!(reader.read_page("edit-diff", last)?,
+            CheckpointDiff::Unavailable { reason } if reason.contains("changed")));
+        {
+            // An atomically replaced, otherwise valid receipt cannot inherit
+            // a continuation from the old handle.
+            let writer = store.lease()?;
+            writer.write(&writer.read("large-diff")?.unwrap())?;
+        }
+        assert!(matches!(reader.read_page("large-diff", last)?,
+            CheckpointDiff::Unavailable { reason } if reason.contains("changed")));
+        assert!(store.prune("large-diff", false)?);
+        assert!(
+            matches!(reader.read_page("large-diff", last)?, CheckpointDiff::Unavailable { reason } if reason.contains("pruned"))
+        );
+
         let CheckpointDiff::Available { text, .. } = store.diff("edit-diff")? else {
             anyhow::bail!("later target change erased immutable edit receipt")
         };
@@ -1557,8 +1593,9 @@ mod tests {
                 "-夏\n+秋\n\\ No newline at end of file\n",
             ),
         ] {
-            let CheckpointDiff::Available { text, truncated } =
-                project_checked_diff(Some(before.as_bytes()), Some(after.as_bytes()))
+            let CheckpointDiff::Available {
+                text, truncated, ..
+            } = project_checked_diff(Some(before.as_bytes()), Some(after.as_bytes()))
             else {
                 panic!("EOF/Unicode text diff was unavailable")
             };
@@ -1586,8 +1623,9 @@ mod tests {
             CheckpointDiff::Unavailable { reason } if reason.contains("line/work")
         ));
         let bounded = "long line\n".repeat(900);
-        let CheckpointDiff::Available { text, truncated } =
-            project_checked_diff(None, Some(bounded.as_bytes()))
+        let CheckpointDiff::Available {
+            text, truncated, ..
+        } = project_checked_diff(None, Some(bounded.as_bytes()))
         else {
             panic!("bounded text snapshot was unavailable")
         };
@@ -1598,8 +1636,9 @@ mod tests {
         before.push_str(&"same trailing line\n".repeat(5000));
         let after = before.replacen("old line\n", "new line\n", 1);
         assert!(before.len() > 64 * 1024 && after.len() < MAX_DIFF_INPUT_BYTES);
-        let CheckpointDiff::Available { text, truncated } =
-            project_checked_diff(Some(before.as_bytes()), Some(after.as_bytes()))
+        let CheckpointDiff::Available {
+            text, truncated, ..
+        } = project_checked_diff(Some(before.as_bytes()), Some(after.as_bytes()))
         else {
             panic!("small edit in a larger checked file lost its diff")
         };

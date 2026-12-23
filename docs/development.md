@@ -60,13 +60,24 @@ Workflow and script edits select repository tooling and delivery tests.
 Each changed Rust package runs all-target Clippy. Rust changes and native
 build inputs also run the selected tests on macOS and Windows in parallel
 with Linux. Even shared tests can encounter host-specific paths and process
-behavior. The required `ci-gate` checks the plan and every scheduled host.
+behavior. Each host runs up to four package suites per worker. Larger
+selections distribute the same tasks round-robin across more workers.
+The first Ubuntu worker runs the static checks, even on a docs-only PR.
+The required `ci-gate` checks the plan and every worker on every host.
 
 For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
 filters to the ordinary package task. The selector identifies edited
 `#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
 looks for unchanged tests that call edited functions, including calls
 through helpers, and references to changed type and constant declarations.
+An edit to a field, variant or initializer counts even if the declaration
+header is unchanged. When the owner defines a unique top-level function,
+a receiver call like `items.contains(x)` does not count as a call to that
+free function. When filtering a changed package, the selector also retains
+tests that reference both the package root and a Rust source tree. This
+covers checks that read source files as data, including fixture cleanup
+checks. These extra matches cannot replace the full-package fallback when
+there are no ordinary matches.
 A second pass follows public names across the workspace dependencies declared
 in the proposed Cargo manifests. A change inside a library can therefore
 select an unchanged test through a chain of callers in other packages.
@@ -79,10 +90,25 @@ Libtest substring matching may include related names. Review the filters
 printed in the job log when changing a shared API.
 
 Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
-use the full package. The same applies when the selector finds more than 128
-names, finds none, or observes no passing test on that host. A failed test
-fails the job immediately. Shared Cargo inputs and the Rust toolchain select
-all packages. Ubuntu secret-store tests run in an isolated D-Bus session.
+use the full package. The filter list is split into batches of at most
+6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
+on Windows. A single name over that limit, no matches, or no passing test
+across the batches on that host triggers a full package run. A failed task
+stops the job immediately.
+
+The selector follows changes to member manifests and additions to Cargo's
+version 4 lockfile back to the packages that use them. It runs complete
+suites for those packages and their consumers. This includes changes to
+default features that leave the lockfile untouched. Multiple
+versions of a dependency count together. Rust edits elsewhere in the same PR
+keep their ordinary filters. Inspect these owners with
+`bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD --cargo`.
+An empty result for a shared Cargo change means run all packages. This
+covers removals, version changes, workspace settings outside simple additions
+to `[workspace.dependencies]` and unrecognized inputs. Changes to `.cargo`
+or the Rust toolchain also select all packages.
+
+Ubuntu secret-store tests run in an isolated D-Bus session.
 The separate PR title check and path-filtered engine reproducibility job
 still run.
 
