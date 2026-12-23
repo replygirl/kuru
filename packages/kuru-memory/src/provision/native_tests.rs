@@ -1243,8 +1243,8 @@ async fn held_descendant_releases_after_checked_no_move_and_activation_recovers(
     let lock_path = cache.join(".install.lock");
     let mut blocker = Some(blocker);
     let mut denied = 0_u32;
-    // The native move and reconciliation are synchronous. Keep the real probe
-    // above, then isolate only this positive retry from runner wall-clock load.
+    // Exclude scheduling delays while proving the deliberate refusal. Once
+    // released, Windows needs real time between native move attempts.
     tokio::time::pause();
     let result =
         activate_staged_observed(stage, lock, &candidate, &destination, |proven_no_move| {
@@ -1261,10 +1261,12 @@ async fn held_descendant_releases_after_checked_no_move_and_activation_recovers(
                 contender.try_lock(),
                 Err(TryLockError::WouldBlock)
             ));
-            drop(blocker.take());
+            if let Some(held) = blocker.take() {
+                drop(held);
+                tokio::time::resume();
+            }
         })
         .await;
-    tokio::time::resume();
     assert!(result.unwrap().is_none());
     assert!(
         denied >= 1,
