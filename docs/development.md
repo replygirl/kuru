@@ -95,7 +95,9 @@ printed in the job log when changing a shared API.
 Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
 use the full package. The filter list is split into batches of at most
 6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
-on Windows. A single name over that limit, no matches, or no passing test
+on Windows. Each filtered task receives empty standard input so commands that
+read piped data cannot consume the remaining test names.
+A single name over that limit, no matches, or no passing test
 across the batches on that host triggers a full package run. A failed task
 stops the job immediately.
 
