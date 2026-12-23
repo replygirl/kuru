@@ -5902,7 +5902,7 @@ async fn real_pty_tool_cards_expand_checked_recorded_diffs_at_120_and_80() -> Re
             terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             terminal.submit("edit this note")?;
             terminal.wait_composer_frame(
-                &["file_write", "Complete", "PERMISSION_FINAL", "F6 select"],
+                &["file_write", "Complete", "PERMISSION_FINAL", "F6 next"],
                 READY_TIMEOUT,
             )?;
             ensure!(
@@ -6054,7 +6054,7 @@ async fn real_pty_tool_cards_keep_safe_partial_preview_after_owned_shell_cancell
         let mut terminal = Terminal::spawn(command, 24, 80)?;
         terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.submit("run the held shell")?;
-        terminal.wait_composer_frame(&["shell", "Pending", "F6 select"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["shell", "Pending", "F6 next"], READY_TIMEOUT)?;
         terminal.send(b"\x1b[17~\x1b[18~")?;
         // Pending was observed before expansion; its header can now be above
         // the viewport. The cancel hint proves this safe preview is still live.
@@ -6668,7 +6668,7 @@ async fn real_pty_shell_permission_cancel_closes_reply_and_preserves_draft() -> 
         terminal.send(b"\x1b")?;
         terminal.wait_composer_frame(&["Cancelled", "Next draft", "↵ send"], READY_TIMEOUT)?;
         ensure!(
-            terminal.screen().contains("shell") && terminal.screen().contains("F6 select"),
+            terminal.screen().contains("shell") && terminal.screen().contains("F6 next"),
             "cancelled card missing: {}",
             terminal.screen()
         );
@@ -6692,7 +6692,7 @@ async fn real_pty_shell_permission_cancel_closes_reply_and_preserves_draft() -> 
                 && terminal.screen().contains("↵ send"))
         })?;
         ensure!(!marker.exists(), "denied shell created a marker");
-        terminal.wait_composer_frame(&["shell", "Denied", "F6 select", "↵ send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["shell", "Denied", "F6 next", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()
