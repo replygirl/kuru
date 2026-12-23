@@ -67,6 +67,7 @@ usage-lib = { version = "=6.12.0", features = ["clap"] }
 usage-cli = "=6.12.0"
 usage-argv = { version = "=6.12.0", features = ["complete"] }
 tempfile = "=3.27.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 url = "=2.5.9"
 unicode-width = "=0.2.2"
 unicode-normalization = "=0.1.26"
