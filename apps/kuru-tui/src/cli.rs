@@ -2876,40 +2876,43 @@ mod candidate_command_tests {
 
     #[tokio::test(start_paused = true)]
     async fn selected_abandon_waits_for_proof_and_returns_uncertainty_immediately() {
-        use SelectedAbandonResolution::{
-            Abandoned, OpenConflict, OpenUnchanged, PreservedConflict,
-        };
-        use tokio::time::{Duration, Instant};
+        kuru_memory::test_support::closing(async {
+            use SelectedAbandonResolution::{
+                Abandoned, OpenConflict, OpenUnchanged, PreservedConflict,
+            };
+            use tokio::time::{Duration, Instant};
 
-        let lost = || anyhow::anyhow!("lost reply");
-        let start = Instant::now();
-        settle_selected_candidate_abandon(lost(), async {
-            tokio::time::sleep(Duration::from_secs(36)).await;
-            Ok(Some(Abandoned))
+            let lost = || anyhow::anyhow!("lost reply");
+            let start = Instant::now();
+            settle_selected_candidate_abandon(lost(), async {
+                tokio::time::sleep(Duration::from_secs(36)).await;
+                Ok(Some(Abandoned))
+            })
+            .await
+            .unwrap();
+            assert!(start.elapsed() >= Duration::from_secs(36));
+
+            let observed = Instant::now();
+            for (answer, expected) in [
+                (Ok(Some(OpenUnchanged)), "OpenUnchanged"),
+                (Ok(Some(OpenConflict)), "OpenConflict"),
+                (Ok(Some(PreservedConflict)), "PreservedConflict"),
+                (Ok(None), "no retained request identity"),
+                (
+                    Err(kuru_memory::SelectedAbandonUncertain.into()),
+                    "remains uncertain",
+                ),
+                (Err(anyhow::anyhow!("owner lost")), "owner lost"),
+            ] {
+                let error = settle_selected_candidate_abandon(lost(), std::future::ready(answer))
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains(expected), "{error:#}");
+                assert_eq!(error.root_cause().to_string(), "lost reply");
+                assert_eq!(observed.elapsed(), Duration::ZERO);
+            }
         })
         .await
-        .unwrap();
-        assert!(start.elapsed() >= Duration::from_secs(36));
-
-        let observed = Instant::now();
-        for (answer, expected) in [
-            (Ok(Some(OpenUnchanged)), "OpenUnchanged"),
-            (Ok(Some(OpenConflict)), "OpenConflict"),
-            (Ok(Some(PreservedConflict)), "PreservedConflict"),
-            (Ok(None), "no retained request identity"),
-            (
-                Err(kuru_memory::SelectedAbandonUncertain.into()),
-                "remains uncertain",
-            ),
-            (Err(anyhow::anyhow!("owner lost")), "owner lost"),
-        ] {
-            let error = settle_selected_candidate_abandon(lost(), std::future::ready(answer))
-                .await
-                .unwrap_err();
-            assert!(error.to_string().contains(expected), "{error:#}");
-            assert_eq!(error.root_cause().to_string(), "lost reply");
-            assert_eq!(observed.elapsed(), Duration::ZERO);
-        }
     }
 
     #[test]
