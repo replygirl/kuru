@@ -1648,4 +1648,90 @@ fn adjacent() {
     );
     // The local helper has no local test. Its owner still runs in full.
     assert_eq!(select(&original, &mixed, "ok", 0).await, [full]);
+
+    // A separate test edit must not mask a change within a declaration.
+    // An ordinary free helper is unrelated to the same word after a dot.
+    let definitions = r#"pub enum Choice {
+    Keep,
+    Pause,
+    Retry,
+    Skip,
+    Cancel,
+    Replace,
+}
+struct Page {
+    size: u32,
+}
+const DEFAULT_SIZE: u32 =
+    80;
+fn contains() -> bool { false }
+#[test]
+fn plain() { assert!(contains()); }
+#[test]
+fn receiver() { assert!("abc".contains("ab")); }
+#[test]
+fn inspect() { check(Choice::Keep); }
+#[test]
+fn layout() { check(Page { size: 1 }); }
+#[test]
+fn width() { check(DEFAULT_SIZE); }
+#[test]
+fn edited_case() { check(5); }
+"#;
+    repo.write(source, definitions);
+    repo.write(
+        consumer,
+        "#[test]\nfn render() { show(kuru_core::Choice::Keep); }\n",
+    );
+    let before = tree().await;
+    repo.write(source, &definitions.replace("false", "true"));
+    let helper = tree().await;
+    assert_eq!(
+        select(&before, &helper, "ok", 0).await,
+        [format!("{full} -- -- plain")]
+    );
+    repo.write(
+        source,
+        &definitions
+            .replace("Replace,", "Update,")
+            .replace("size: u32", "size: u64")
+            .replace("80;", "96;")
+            .replace("check(5)", "check(6)"),
+    );
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- edited_case inspect layout width")]
+    );
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- render")]
+    );
+
+    // Some tests inspect the source tree as data. A fixture path alone
+    // does not make a test an inspection of the Rust sources.
+    let inspect = r#"#[test]
+fn source_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    check_tree(root.join("src"));
+}
+#[test]
+fn reads_a_fixture() {
+    read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
+}
+#[test]
+fn changed_again() { check(1); }
+fn dormant() { check(2); }
+"#;
+    repo.write(source, inspect);
+    let before = tree().await;
+    repo.write(source, &inspect.replace("check(1)", "check(7)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- changed_again source_contract")]
+    );
+    repo.write(source, &inspect.replace("check(2)", "check(3)"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [full]);
 }
