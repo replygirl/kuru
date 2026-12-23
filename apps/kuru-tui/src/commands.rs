@@ -11,6 +11,7 @@ pub(crate) const CANDIDATE_PAGE_LIMIT: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandId {
+    Auth,
     Clear,
     Compact,
     Config,
@@ -25,6 +26,8 @@ pub(crate) enum CommandId {
     FileUndo,
     Focus,
     Help,
+    Login,
+    Logout,
     Memory,
     MemoryCandidateAbandon,
     MemoryCandidateStatus,
@@ -65,6 +68,12 @@ pub(crate) struct CommandSpec {
 
 /// Sorted by canonical name so help and completion have stable order.
 pub(crate) const BUILT_INS: &[CommandSpec] = &[
+    CommandSpec {
+        id: CommandId::Auth,
+        name: "/auth",
+        usage: "/auth",
+        summary: "Show local ChatGPT status and review project sharing",
+    },
     CommandSpec {
         id: CommandId::Clear,
         name: "/clear",
@@ -148,6 +157,18 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/help",
         usage: "/help",
         summary: "Show working commands and keys",
+    },
+    CommandSpec {
+        id: CommandId::Login,
+        name: "/login",
+        usage: "/login [--device|--no-browser]",
+        summary: "Sign in to ChatGPT with a browser or device code",
+    },
+    CommandSpec {
+        id: CommandId::Logout,
+        name: "/logout",
+        usage: "/logout",
+        summary: "Sign out of ChatGPT across this Kuru data directory",
     },
     CommandSpec {
         id: CommandId::Mcp,
@@ -343,10 +364,14 @@ impl CommandRequest<'_> {
             Theme => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
-            Help | Config | Status | Parts | Cost | Copy | Quit if self.args.is_empty() => {
+            Auth | Help | Config | Copy | Status | Parts | Cost | Quit if self.args.is_empty() => {
                 BusyAction::Now
             }
-            Help | Config | Status | Parts | Cost | Copy | Quit => {
+            Auth => BusyAction::Refuse("Usage: /auth"),
+            Login | Logout => {
+                BusyAction::Refuse("Wait for current work to finish before changing sign-in")
+            }
+            Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
             Permissions | Sessions | SessionBoundaries => {
@@ -430,6 +455,8 @@ impl Suggestion {
             self.id,
             Some(
                 Copy | Quit
+                    | Login
+                    | Logout
                     | UndoDream
                     | FileUndo
                     | FilePrune

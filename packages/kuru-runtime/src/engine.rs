@@ -318,7 +318,8 @@ impl CancellationToken {
         Ok(())
     }
 
-    pub(crate) async fn cancelled(&self) {
+    /// Wait for cancellation without polling or consuming the signal.
+    pub async fn cancelled(&self) {
         self.inner.cancelled().await;
     }
 
@@ -2357,9 +2358,8 @@ impl Harness {
             .collect()
     }
 
-    /// A dropped join cannot cancel accepted file work. Keep the invocation
-    /// lease until its checkpoint and the actor queues have settled. A lost
-    /// worker is observed and recovered by the same mailbox barrier.
+    /// Preserve the session claim until each worker acknowledges FIFO
+    /// settlement or recovery joins that exact failed worker.
     async fn drain_actors(&self) {
         self.tools.drain_file_workers().await;
         join_all(
@@ -9718,7 +9718,7 @@ mod publication_tests {
                 harness.actors.values().next().unwrap().hold_mailbox(),
             )
             .await
-            .expect("could not hold a live actor mailbox before the session switch");
+            .expect("could not hold actor admission before selection");
             let driver = harness.driver.clone();
             let next = {
                 let selection = harness.new_session();

@@ -161,7 +161,8 @@ impl Provider for CapturingProvider {
 fn command_text(outcome: DispatchOutcome) -> String {
     match outcome {
         DispatchOutcome::Command(text) => text,
-        DispatchOutcome::Shell(_)
+        DispatchOutcome::Account(_)
+        | DispatchOutcome::Shell(_)
         | DispatchOutcome::Session { .. }
         | DispatchOutcome::Sessions(_)
         | DispatchOutcome::SessionBoundaries { .. }
@@ -252,7 +253,8 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         assert_eq!(h.topology.relationships.len(), 1);
         let first = match dispatch(&mut h, &models, "hello").await.unwrap() {
             DispatchOutcome::Turn(result) => result,
-            DispatchOutcome::Command(_)
+            DispatchOutcome::Account(_)
+            | DispatchOutcome::Command(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
@@ -280,7 +282,8 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         let history = h.history().await.unwrap();
         let retry = match dispatch(&mut h, &models, "/retry").await.unwrap() {
             DispatchOutcome::Turn(result) => result,
-            DispatchOutcome::Command(_)
+            DispatchOutcome::Account(_)
+            | DispatchOutcome::Command(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)

@@ -609,6 +609,11 @@ credential store, and tokens do not belong in TOML or project files.
 project memory. It does not prove that a live model request will succeed.
 `kuru logout` requests [revocation](protocols.md#openai-authentication-and-models)
 and signs out locally. Environment API keys stay unchanged.
+The [terminal account controls](usage.md#authentication-and-service-commands)
+use the same operations. A private `destinations` directory stores opaque
+account approvals bound to the canonical project and its physical memory
+store. They stay outside the grant, transcript and memory backup. Signing
+out leaves these approvals intact. Restoring a store requires fresh review.
 Kuru refreshes its own session when needed;
 if refresh fails or its outcome is uncertain, follow the error's sign-in guidance.
 

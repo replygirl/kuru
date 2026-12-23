@@ -517,6 +517,10 @@ async fn native_auth_browser_busy_port_expiry_and_inflight_cancel_are_owned() {
     .unwrap();
     Arc::get_mut(&mut other.inner).unwrap().callback_port = port;
     let error = other.begin_browser().await.err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<LoginIssue>(),
+        Some(&LoginIssue::CallbackUnavailable)
+    );
     assert!(error.to_string().contains("--device"));
     let task = tokio::spawn(login.finish());
     let client = tokio::spawn(async move {
@@ -1426,13 +1430,12 @@ async fn native_auth_expiry_rotates_and_logout_fences_pending_browser_login() {
     .await;
     assert!(received.starts_with("HTTP/1.1 200"));
     assert!(received.contains("Authorization received; return to Kuru for the result."));
-    assert!(
-        task.await
-            .unwrap()
-            .unwrap_err()
-            .to_string()
-            .contains("authentication changed")
+    let error = task.await.unwrap().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<LoginIssue>(),
+        Some(&LoginIssue::Superseded)
     );
+    assert!(error.to_string().contains("authentication changed"));
     assert_eq!(fixture.bytes(), original);
     assert!(!fixture.manager.status().await.unwrap().authenticated);
 }

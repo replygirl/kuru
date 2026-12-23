@@ -15,6 +15,9 @@ use kuru_connectors::{
 use kuru_core::ModelInfo;
 use kuru_platform::fs::DirectoryExclusion;
 
+mod destinations;
+pub(crate) mod session;
+
 pub(crate) async fn run(
     command: &Command,
     responses_api_key_env: Option<&str>,
@@ -83,7 +86,9 @@ fn logout_message(remote: ChatGptRevocation) -> String {
         ChatGptRevocation::Refused => "OpenAI refused the revocation request.",
         ChatGptRevocation::Unknown => "Remote revocation could not be confirmed.",
     };
-    format!("Signed out of ChatGPT in Kuru. {detail} Environment API keys are unchanged.")
+    format!(
+        "Signed out of ChatGPT in Kuru. {detail}\nOther Kuru processes using this data directory are signed out too.\nEnvironment API keys are unchanged."
+    )
 }
 
 async fn complete_login(
@@ -157,8 +162,18 @@ async fn finish(login: impl Future<Output = Result<AuthStatus>>) -> Result<AuthS
     }
 }
 
-#[cfg(unix)]
 pub(crate) async fn open_browser(url: &str) -> Result<()> {
+    #[cfg(feature = "test-support")]
+    if url.starts_with("http://127.0.0.1:")
+        && std::env::var_os("KURU_TEST_CHATGPT_ADDRESS").is_some()
+    {
+        bail!("isolated issuer has no desktop browser");
+    }
+    desktop_browser(url).await
+}
+
+#[cfg(unix)]
+async fn desktop_browser(url: &str) -> Result<()> {
     use std::process::Stdio;
     let program = if cfg!(target_os = "macos") {
         "open"
@@ -239,7 +254,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub(crate) async fn open_browser(url: &str) -> Result<()> {
+async fn desktop_browser(url: &str) -> Result<()> {
     kuru_platform::windows::browser::open_http_url(url)
         .await
         .map_err(Into::into)
@@ -264,6 +279,10 @@ mod catalog_tests {
             assert!(message.starts_with("Signed out of ChatGPT in Kuru."));
             assert!(message.contains(detail), "{message}");
             assert!(message.ends_with("Environment API keys are unchanged."));
+            assert!(
+                message
+                    .contains("Other Kuru processes using this data directory are signed out too.")
+            );
         }
     }
 

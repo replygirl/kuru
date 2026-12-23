@@ -913,6 +913,11 @@ pub async fn select_model(
     provider: &Arc<dyn Provider>,
 ) -> Result<Vec<ModelInfo>> {
     let models = provider.models().await?;
+    apply_model_catalog(config, &models)?;
+    Ok(models)
+}
+
+pub(crate) fn apply_model_catalog(config: &mut Config, models: &[ModelInfo]) -> Result<()> {
     if config.model == "auto" {
         ensure!(
             config.provider != "responses",
@@ -926,8 +931,7 @@ pub async fn select_model(
             config.effort = model.default_effort.clone();
         }
     }
-    validate_effort(&models, &config.model, config.effort.as_deref())?;
-    Ok(models)
+    validate_effort(models, &config.model, config.effort.as_deref())
 }
 
 pub fn validate_effort(models: &[ModelInfo], model: &str, effort: Option<&str>) -> Result<()> {
@@ -1909,7 +1913,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         let memory = match existing_memory {
             Some(memory) => memory,
             None => {
-                let mut options = MemoryOptions::new(data.clone(), scope);
+                let mut options = MemoryOptions::new(data.clone(), scope.clone());
                 options.config = memory_config;
                 open_memory(options, &cwd, interactive).await?
             }
@@ -1930,7 +1934,6 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         };
         let admission = Harness::admit_session(memory.clone(), &cwd, resume.as_deref()).await?;
         let setup = async {
-            let provider = provider_for_private_state(&config, exclusion.clone()).await?;
             // Only explicit IDs in the selected session can have a prior
             // outcome. A refusal is just as final as a completed result.
             let stored = match &cli.command {
@@ -1938,15 +1941,19 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     admission.stored_local_turn(prompt, id).await.transpose(),
                 _ => None,
             };
-            let models = if stored.is_some() {
-                provider.check_local_identity().await?;
-                Vec::new()
-            } else {
-                select_model(&mut config, &provider).await?
+            let launch = crate::authentication::session::Launch {
+                data: retained_data.clone(),
+                exclusion: exclusion.clone(),
+                memory: &memory,
+                scope: &scope,
+                cold: !exists && !legacy && resume.is_none(),
+                interactive,
+                retry: stored.is_some(),
             };
-            Ok::<_, anyhow::Error>((provider, models, stored))
+            let (provider, models, accounts) = launch.prepare(&mut config).await?;
+            Ok::<_, anyhow::Error>((provider, models, stored, accounts))
         }.await;
-        let (provider, models, stored) = match setup {
+        let (provider, models, stored, accounts) = match setup {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
@@ -1970,7 +1977,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             .with_skill_gate(prompt_gate, has_skills);
         let update_notice_enabled = config.update.notice;
         let presentation_ui = config.ui.clone();
-        let login = provider.login_binding();
+        let login_provider = provider.clone();
         // Only the installed CLI can dispatch its own private worker. Library
         // callers retain the ordinary awaited runtime shutdown.
         let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel();
@@ -2132,7 +2139,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     notice,
                     registry,
                     Some(config_projection),
-                    Some(retained_data.clone()),
+                    accounts,
                     exit_sender,
                 )
                 .await;
@@ -2154,7 +2161,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 .as_ref()
                 .expect("retained foreground memory")
                 .handoff_generation()?;
-            background = Some(plan.launch(&root, &retained_data, login, generation).await?);
+            background = Some(plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?);
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -2311,6 +2318,20 @@ pub fn headless_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::headless::RunExit>()
         .map(|exit| exit.0)
+}
+
+/// Before dispatch there is no stdout stream. Keep this refusal machine
+/// readable on stderr in every output format.
+pub fn destination_refusal_json(error: &anyhow::Error) -> Option<serde_json::Value> {
+    error
+        .downcast_ref::<crate::headless::DestinationRefusal>()
+        .map(|refusal| {
+            serde_json::json!({
+                "error": "chatgpt_destination_unconfirmed",
+                "message": refusal.to_string(),
+                "action": "Open kuru in this project and use /auth to review sharing."
+            })
+        })
 }
 
 fn report_actor_notices(harness: &Harness) {

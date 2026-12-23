@@ -36,6 +36,9 @@ use sqlx::{
 };
 use tokio::sync::watch;
 
+#[cfg(feature = "test-support")]
+#[path = "support/accounts.rs"]
+mod accounts;
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
 #[path = "support/composer_shell.rs"]

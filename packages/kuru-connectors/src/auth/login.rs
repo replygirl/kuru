@@ -37,7 +37,7 @@ impl BrowserLogin {
     pub async fn finish(self) -> Result<AuthStatus> {
         let (mut socket, code) = tokio::time::timeout_at(self.deadline, self.authorization())
             .await
-            .context("ChatGPT browser login expired; run kuru login again")??;
+            .context(super::LoginIssue::BrowserExpired)??;
         let tokens =
             match http::exchange(&self.manager, &code, &self.verifier, &self.redirect).await {
                 Ok(tokens) => tokens,
@@ -80,15 +80,13 @@ impl BrowserLogin {
                 Ok(Callback::Code(code)) => {
                     ensure!(
                         Instant::now() < self.deadline,
-                        "ChatGPT browser login expired; run kuru login again"
+                        super::LoginIssue::BrowserExpired
                     );
                     return Ok((socket, code));
                 }
                 Ok(Callback::Denied) => {
                     reply(&mut socket, 400, "Login was declined. Return to Kuru.").await;
-                    bail!(
-                        "ChatGPT authorization was declined; existing credentials were preserved"
-                    );
+                    bail!(super::LoginIssue::Declined);
                 }
                 _ => {
                     reply(
@@ -106,8 +104,9 @@ impl BrowserLogin {
 
 pub(super) async fn browser(manager: AuthManager) -> Result<BrowserLogin> {
     let revision = manager.read_record().await?.map(|record| record.revision);
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, manager.inner.callback_port)).await
-        .context("cannot bind the local ChatGPT callback; close your other login or use kuru login --device")?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, manager.inner.callback_port))
+        .await
+        .context(super::LoginIssue::CallbackUnavailable)?;
     let redirect = format!(
         "http://localhost:{}/auth/callback",
         listener.local_addr()?.port()
@@ -277,7 +276,7 @@ impl DeviceLogin {
             tokio::time::sleep_until(next.min(self.deadline)).await;
             ensure!(
                 Instant::now() < self.deadline,
-                "ChatGPT device login expired; run kuru login again"
+                super::LoginIssue::DeviceExpired
             );
             let response = http::post_json(
                 &self.manager,

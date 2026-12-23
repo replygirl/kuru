@@ -53,6 +53,7 @@ use crate::{
     memory_notice::MemoryNotice,
 };
 
+mod accounts;
 mod ansi16;
 mod background;
 mod composer;
@@ -250,6 +251,7 @@ fn session_picker_label(session: &SessionSummary) -> String {
 
 #[derive(Debug)]
 pub(crate) enum DispatchOutcome {
+    Account(crate::authentication::session::Feedback),
     Command(String),
     Shell(Option<kuru_runtime::UserShellEvidence>),
     Session {
@@ -271,6 +273,7 @@ impl DispatchOutcome {
         match self {
             Self::Turn(turn) => turn.output.session == session,
             Self::Command(_) => true,
+            Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::Session { .. } | Self::Sessions(_) | Self::SessionBoundaries { .. } => false,
         }
@@ -315,6 +318,7 @@ pub struct View {
     mentions: Option<mentions::Picker>,
     command_registry: Arc<commands::Registry>,
     saved_input: Option<(SavedDraft, edit::Edits)>,
+    account: accounts::Panel,
     queue: queue::Queue,
     naming_fork: Option<String>,
     paste_chips: composer::PasteChips,
@@ -436,6 +440,7 @@ impl View {
             mentions: None,
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
+            account: accounts::Panel::default(),
             queue: queue::Queue::default(),
             naming_fork: None,
             paste_chips: composer::PasteChips::default(),
@@ -1014,6 +1019,7 @@ impl View {
 
     fn idle_composer(&self) -> bool {
         !self.busy
+            && !self.account.reviewing
             && self.instruction_prompt.is_none()
             && self.permission_prompt.is_none()
             && self.permission_rows.is_none()
@@ -1033,7 +1039,9 @@ impl View {
                 self.memory_notice = None;
                 self.key(key)
             }
-            TerminalEvent::Paste(_) if self.transcript_navigation.selection.keyboard => {
+            TerminalEvent::Paste(_)
+                if self.transcript_navigation.selection.keyboard || self.account.reviewing =>
+            {
                 return (false, None);
             }
             TerminalEvent::Paste(text) => {
@@ -1070,6 +1078,7 @@ impl View {
             }
             TerminalEvent::Mouse(event)
                 if !self.mouse_released
+                    && !self.account.reviewing
                     && self.picker.is_none()
                     && self.transcript_search.is_none()
                     && self.saved_input.is_none()
@@ -1115,6 +1124,12 @@ impl View {
             if key.kind == KeyEventKind::Press {
                 self.mouse_released = !self.mouse_released;
             }
+            return None;
+        }
+        if self.account.reviewing {
+            return self.account.review_key(key, self.targets.account_review);
+        }
+        if self.account_key(key) {
             return None;
         }
         if let Some(prompt) = &mut self.instruction_prompt {
@@ -2352,7 +2367,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
-    private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
+    accounts: Option<crate::authentication::session::Terminal>,
     exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
     ensure!(
@@ -2365,7 +2380,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
         &mut guard,
         color_depth,
         harness.config.ui.notifications,
-        private_data,
+        accounts,
     );
     let mut terminal = Terminal::new(CrosstermBackend::new(ansi16::Writer::new(
         io::stdout(),
@@ -2915,6 +2930,11 @@ async fn apply_completion(
         });
     }
     match message {
+        Ok(DispatchOutcome::Account(feedback)) => {
+            view.account_feedback(feedback);
+            view.status = "Ready".into();
+            view.completion_locked = true;
+        }
         Ok(DispatchOutcome::Shell(result)) => {
             view.status = if let Some(result) = result {
                 let status = result.exit_code.map_or_else(
@@ -3137,6 +3157,10 @@ where
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
     let mut background = background::Probe::default();
+    let account = terminal_signals.accounts.take().map(|terminal| {
+        view.account_feedback(terminal.notice);
+        terminal.account
+    });
     view.config_projection = config_projection;
     view.presentation = harness.config.ui.clone();
     view.theme = Theme::new(&view.presentation, terminal_signals.color_depth);
@@ -3276,6 +3300,9 @@ where
                     // This frame contains the status-line indicator. Persist
                     // only after it completed and before input is admitted.
                     notice.record().await?;
+                    if let Some(account) = &account {
+                        account.opened(harness.lock().await.memory()).await?;
+                    }
                 }
                 // A captured native console answer can be ready immediately.
                 // Paint it even if animation and all input sources are idle.
@@ -3422,6 +3449,14 @@ where
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
                     if quit_pending { continue; }
+                    if !view.busy && view.account.ready() && view.idle_composer()
+                        && matches!(event, TerminalEvent::Key(KeyEvent { code: KeyCode::Enter, kind: KeyEventKind::Press, modifiers, .. }) if modifiers.is_empty())
+                        && view.sends_context()
+                        && let Some(account) = &account && !account.current().await {
+                        view.account_feedback(crate::authentication::session::Feedback::signed_out(
+                            "ChatGPT login changed. Use /login to sign in."
+                        ));
+                    }
                     if external_editor::requested(&event) {
                         view.memory_notice = None;
                         if view.idle_composer() && let Some(data) = terminal_signals.private_data.clone() {
@@ -3572,6 +3607,7 @@ where
                 }
                 Wake::Animation => {
                     scheduler.served(WakeSource::Animation);
+                    dirty |= view.account.refresh_guide();
                     dirty |= view.advance_animation(started.elapsed())
                         || preview_paint.due(TokioInstant::now());
                     let delay = if view.busy {
@@ -3586,6 +3622,24 @@ where
 
             if let Some(command) = command {
                 let registered = commands::parse(&command);
+                if let Some(control) = view.account_control(registered, account.as_ref()).await {
+                    dirty = true;
+                    if let accounts::Control::Run(account, action, guide) = control {
+                        view.begin_operation();
+                        view.active_operation_id = None;
+                        view.status = "Updating ChatGPT sign-in · Esc cancels".into();
+                        generation = generation.wrapping_add(1);
+                        let harness = harness.clone();
+                        let tx = tx.clone();
+                        let token = CancellationToken::new();
+                        cancellation = Some(token.clone());
+                        job = Some(tokio::spawn(async move {
+                            let feedback = account.run(action, &mut *harness.lock().await, &token, guide).await;
+                            let _ = tx.send((generation, Ok(DispatchOutcome::Account(feedback)))).await;
+                        }));
+                    }
+                    continue;
+                }
                 let custom_prompt = view
                     .command_registry
                     .custom(&command)
@@ -3701,10 +3755,11 @@ where
                     let harness = harness.clone();
                     let tx = tx.clone();
                     let exit_sender = exit_sender.take();
+                    let can_dream = view.account.ready();
                     job = Some(tokio::spawn(async move {
                         let result = crate::exit_dream::shutdown(
                             &mut *harness.lock().await,
-                            true,
+                            can_dream,
                             exit_sender,
                             &CancellationToken::new(),
                         )
@@ -4370,7 +4425,10 @@ async fn dispatch_controlled_inner(
             "Previous membership restored.".into()
         }
         Some(
-            CommandId::Clear
+            CommandId::Auth
+            | CommandId::Login
+            | CommandId::Logout
+            | CommandId::Clear
             | CommandId::Help
             | CommandId::Permissions
             | CommandId::Quit
@@ -5063,6 +5121,100 @@ mod tests {
         ] {
             assert!(!boundary.keeps_queue(&view.session));
         }
+    }
+
+    #[test]
+    fn account_commands_complete_and_refuse_mutations_while_busy() {
+        for (prefix, command) in [
+            ("/aut", "/auth"),
+            ("/logi", "/login"),
+            ("/logo", "/logout"),
+            ("/login --d", "/login --device"),
+            ("/login --n", "/login --no-browser"),
+        ] {
+            let mut view = fixture();
+            assert!(
+                view.command_registry
+                    .help_text()
+                    .contains(command.split(' ').next().unwrap())
+            );
+            view.paste(prefix);
+            assert_eq!(view.key(key(KeyCode::Tab)), None);
+            assert_eq!(view.input, command);
+            view.begin_operation();
+            if command == "/auth" {
+                assert_eq!(view.submit_input().as_deref(), Some(command));
+            } else {
+                assert_eq!(view.submit_input(), None);
+                assert!(view.notice.as_deref().unwrap().contains("finish"));
+                assert_eq!(view.input, command);
+            }
+            assert_eq!(view.queue.len(), 0);
+        }
+    }
+
+    #[test]
+    fn account_hold_preserves_the_draft_when_login_is_abandoned() {
+        let mut view = fixture();
+        view.account_feedback(crate::authentication::session::Feedback::signed_out(
+            "Signed out",
+        ));
+        view.paste("a\nb\nc\n猫");
+        view.insert(" ending");
+        view.key(key(KeyCode::Left));
+        let expected = view.paste_chips.project(&view.input, view.cursor);
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(rendered(&view).contains("Your draft will stay"));
+        view.key(key(KeyCode::Char('/')));
+        view.insert("login");
+        assert_eq!(view.input, "/login");
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.paste_chips.project(&view.input, view.cursor), expected);
+        assert_eq!(view.input, "a\nb\nc\n猫 ending");
+        assert!(view.transcript.is_empty());
+    }
+
+    #[test]
+    fn account_review_requires_a_visible_complete_choice_and_ignores_pasted_answers() {
+        use crate::authentication::session::{Feedback, Gate};
+        let mut view = fixture();
+        let review = || Feedback {
+            gate: Some(Gate::Review),
+            review: Some("test-private-account".into()),
+            ..Feedback::default()
+        };
+        let draw_review = |view: &mut View, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut targets = Default::default();
+            terminal
+                .draw(|frame| render::draw_with_targets(frame, view, &mut targets))
+                .unwrap();
+            view.targets = targets;
+        };
+        view.account_feedback(review());
+        draw_review(&mut view, 24, 12);
+        assert!(!view.targets.account_review);
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(rendered(&view).contains("Sharing declined"));
+        view.account_feedback(review());
+        draw_review(&mut view, 80, 24);
+        assert!(view.targets.account_review);
+        assert!(rendered(&view).contains("test-private-account"));
+        assert!(!format!("{:?}", view.account).contains("test-private-account"));
+        assert_eq!(
+            view.terminal_event(TerminalEvent::Paste("/auth\n".into())),
+            (false, None)
+        );
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        view.terminal_event(TerminalEvent::Resize(24, 10));
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(rendered(&view).contains("Sharing declined"));
+        view.account_feedback(review());
+        draw_review(&mut view, 80, 24);
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/auth"));
+        assert!(view.input.is_empty() && view.transcript.is_empty());
     }
 
     #[test]

@@ -1057,24 +1057,6 @@ A part SHALL be able to read omitted, redacted output of an effectful tool using
 - **WHEN** another part requests a result or the caller switches or closes its session
 - **THEN** the result cannot be read from that other part, session or a later reopen
 
-### Requirement: Native authorization and transfer progress
-
-Native authentication SHALL distinguish waiting for valid authorization, the permission to dispatch a refresh, and lack of transport progress. Once a request is admitted, crossing an earlier deadline MUST NOT by itself lose a progressing bounded response or abandon an accepted rotation.
-
-#### Scenario: Accepted authorization
-- **WHEN** a valid browser callback arrives or an authorized device poll begins within its grant
-- **THEN** exchange and publication may finish after the waiting window, subject to cancellation and the existing identity and revision checks
-- **AND** malformed callbacks do not extend that window and no new poll starts after device expiry
-
-#### Scenario: Owned rotation
-- **WHEN** a refresh starts within its absolute permission and the issuer sends bounded data across the end of that permission
-- **THEN** the owner reads through completion or lost progress and reconciles under the lease
-- **AND** expiry never permits another refresh send and lost responses never authorize replay
-
-#### Scenario: Stalled issuer
-- **WHEN** an authentication endpoint stops sending headers or body data
-- **THEN** missing progress still ends the wait without exposing secrets or switching providers
-
 ### Requirement: Cancellable direct user shell
 
 A direct composer command SHALL execute through the existing shell authority, native launch, finite environment, closed input, bounded capture and recognizable-secret projection. The direct operation MUST skip actor hooks. Cancellation SHALL preserve native ownership through cleanup and surface uncertainty without replay.
@@ -1098,3 +1080,37 @@ A direct composer command SHALL execute through the existing shell authority, na
 
 - **WHEN** cancellation or driver loss wins while the process is active
 - **THEN** the owned Unix group or Windows Job is stopped and checked. The invocation retains its lease through cleanup and never signals from a stale numeric identity.
+
+### Requirement: Native authorization and transfer progress
+
+Native authentication SHALL distinguish waiting for valid authorization, the permission to dispatch a refresh, and lack of transport progress. Once a request is admitted, crossing an earlier deadline MUST NOT by itself lose a progressing bounded response or abandon an accepted rotation.
+
+#### Scenario: Accepted authorization
+- **WHEN** a valid browser callback arrives or an authorized device poll begins within its grant
+- **THEN** exchange and publication may finish after the waiting window, subject to cancellation and the existing identity and revision checks
+- **AND** malformed callbacks do not extend that window and no new poll starts after device expiry
+
+#### Scenario: Owned rotation
+- **WHEN** a refresh starts within its absolute permission and the issuer sends bounded data across the end of that permission
+- **THEN** the owner reads through completion or lost progress and reconciles under the lease
+- **AND** expiry never permits another refresh send and lost responses never authorize replay
+
+#### Scenario: Stalled issuer
+- **WHEN** an authentication endpoint stops sending headers or body data
+- **THEN** missing progress still ends the wait without exposing secrets or switching providers
+
+### Requirement: Checked subscription destination for project context
+
+Before sending existing project context to a new ChatGPT account Kuru SHALL require explicit affirmative terminal review once per canonical project, physical store and destination. Only a verified unused project MAY establish an initial destination without a prior approval. Persist only opaque project-bound evidence outside conversation data. Authentication and model listing MUST remain separate from content authorization.
+
+#### Scenario: Reopen, resume or fork
+- **WHEN** a project already has memory, including a pre-upgrade store, and opens under an unrecognized account
+- **THEN** the conversation stays readable and no content reaches the provider before confirmation. Declining preserves that state. Accepting continues the session and authorizes later sessions in this store under this account.
+
+#### Scenario: Replaced store or ambiguous start
+- **WHEN** a store was restored, remapped, already exists without reliable destination evidence, or another writer has consumed first-use eligibility
+- **THEN** Kuru cannot infer prior approval from the current login, session labels or imported history.
+
+#### Scenario: Idle login change
+- **WHEN** the user renews their login
+- **THEN** the connector can bind the checked new session only between requests. Same-account renewal keeps the conversation usable. A changed or superseded login cannot carry pending requests, authorize another account or fall back to API keys.

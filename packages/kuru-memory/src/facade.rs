@@ -3414,6 +3414,16 @@ impl MemoryStore {
         Ok(restored.unwrap_or(canonical_scope))
     }
 
+    /// Physical store identity for private local decisions. A restore can
+    /// inherit another history namespace but never the source's instance.
+    pub fn store_instance(&self, canonical_scope: &str) -> Result<&str> {
+        self.ensure_project_scope(canonical_scope)?;
+        Ok(match &self.backend {
+            Backend::Local(store) => store.service_instance(),
+            Backend::Remote(remote) => remote.session.factory.store_instance(),
+        })
+    }
+
     /// The name pinned when this handle selected its view. This is metadata,
     /// not a liveness, revision, ownership or mutation-authority check.
     pub fn selected_view_name(&self) -> &str {

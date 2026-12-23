@@ -44,6 +44,31 @@ pub enum ChatGptRevocation {
     Unknown,
 }
 
+/// Local classification only. Callers can offer the relevant recovery action
+/// without parsing a diagnostic or displaying an issuer-supplied description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginIssue {
+    BrowserExpired,
+    DeviceExpired,
+    Declined,
+    CallbackUnavailable,
+    Superseded,
+}
+
+impl std::fmt::Display for LoginIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BrowserExpired => "ChatGPT browser login expired; run kuru login again",
+            Self::DeviceExpired => "ChatGPT device login expired; run kuru login again",
+            Self::Declined => "ChatGPT authorization was declined; existing credentials were preserved",
+            Self::CallbackUnavailable => "cannot bind the local ChatGPT callback; close your other login or use kuru login --device",
+            Self::Superseded => "authentication changed while login was pending; start login again",
+        })
+    }
+}
+
+impl std::error::Error for LoginIssue {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthRoute {
     #[cfg(test)]
@@ -125,7 +150,34 @@ impl AuthManager {
         exclusion: Arc<kuru_platform::fs::DirectoryExclusion>,
         api_key: Option<String>,
     ) -> Result<Self> {
-        Self::with_store(store::Store::excluded(exclusion), api_key)
+        let manager = Self::with_store(store::Store::excluded(exclusion), api_key)?;
+        #[cfg(feature = "test-support")]
+        if let Some(address) = std::env::var_os("KURU_TEST_CHATGPT_ADDRESS") {
+            let mut manager = manager;
+            let address = address
+                .to_str()
+                .and_then(|value| value.parse::<std::net::SocketAddrV4>().ok())
+                .filter(|value| *value.ip() == std::net::Ipv4Addr::LOCALHOST && value.port() != 0)
+                .context("test issuer must use IPv4 loopback")?;
+            let settings = Arc::get_mut(&mut manager.inner).unwrap();
+            settings.issuer = format!("http://{address}");
+            settings.callback_port = std::env::var_os("KURU_TEST_CHATGPT_CALLBACK_PORT")
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|port| port.parse().ok())
+                        .context("invalid test callback port")
+                })
+                .transpose()?
+                .unwrap_or(0);
+            return Ok(manager);
+        }
+        Ok(manager)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn test_subscription_base(&self) -> Option<String> {
+        (self.inner.issuer != ISSUER).then(|| format!("{}/backend-api/codex", self.inner.issuer))
     }
 
     fn with_store(store: store::Store, api_key: Option<String>) -> Result<Self> {
@@ -319,6 +371,15 @@ impl AuthManager {
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")
             .map(|session| session.credentials())
+    }
+
+    pub(crate) async fn usable_login(&self) -> Result<Option<RequestCredentials>> {
+        Ok(self
+            .read_record()
+            .await?
+            .and_then(|record| record.session)
+            .filter(|session| !session.refresh_pending)
+            .map(|session| session.credentials()))
     }
 
     /// Inspection never takes a write lease or rotates credentials. Decide
@@ -646,7 +707,7 @@ impl AuthManager {
         let current = lease.read()?;
         ensure!(
             current.as_ref().map(|record| &record.revision) == expected_revision.as_ref(),
-            "authentication changed while login was pending; start login again"
+            LoginIssue::Superseded
         );
         let status = self.status_from(Some(&session));
         lease.write(&store::Record::new(Some(session))?)?;

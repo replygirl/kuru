@@ -32,6 +32,8 @@ pub use catalog::{CatalogObservation, observe_responses_catalog, observe_subscri
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod sse;
+mod subscription;
+pub use subscription::{SubscriptionLogin, SubscriptionSession};
 #[cfg(test)]
 mod subscription_tests;
 
@@ -642,8 +644,11 @@ impl ResponsesProvider {
             initial.route() == AuthRoute::Chatgpt,
             "subscription authentication required"
         );
+        let base = SUBSCRIPTION_BASE.to_owned();
+        #[cfg(any(test, feature = "test-support"))]
+        let base = manager.test_subscription_base().unwrap_or(base);
         Ok(Self {
-            base: SUBSCRIPTION_BASE.into(),
+            base,
             auth: Authentication::Subscription { manager, initial },
             client: provider_client()?,
             start_timeout: COMPLETION_TIMEOUT,

@@ -57,6 +57,7 @@ impl View {
     fn argument_choices(&self, name: &str) -> Vec<String> {
         use CommandId::*;
         match super::commands::parse(name).map(|c| c.id) {
+            Some(Login) => vec!["--device".into(), "--no-browser".into()],
             Some(Mode) => self.picker_choices(Picker::Modes),
             Some(Theme) => self.picker_choices(Picker::Themes),
             Some(Model) => self.picker_choices(Picker::Models),

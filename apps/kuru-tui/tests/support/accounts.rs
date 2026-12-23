@@ -1,0 +1,963 @@
+//! One local issuer and subscription service for the real Unix and Windows terminals.
+
+#[cfg(windows)]
+use super::READY;
+#[cfg(unix)]
+use super::READY_TIMEOUT as READY;
+use super::{Sandbox, Terminal};
+use anyhow::{Context, Result, ensure};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+use std::{
+    process::Output,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering::SeqCst},
+    },
+};
+use tokio::sync::Notify;
+
+const FIRST: &str = "account-alpha-private";
+const SECOND: &str = "account-beta-private";
+const CODE: &str = "KURU-TEST-520";
+const KEY: &str = "sk-private-fixture-key-123456";
+
+#[derive(Default)]
+struct Provider {
+    second: AtomicBool,
+    hold_device: AtomicBool,
+    expire: AtomicBool,
+    fail_catalog: AtomicBool,
+    hold_turn: AtomicBool,
+    release: Notify,
+    entered: Notify,
+    revoke: AtomicU16,
+    catalogs: AtomicUsize,
+    requests: Mutex<Vec<(String, String)>>,
+}
+
+impl Provider {
+    fn calls(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+}
+
+async fn tokens(State(provider): State<Arc<Provider>>) -> Json<Value> {
+    let account = if provider.second.load(SeqCst) {
+        SECOND
+    } else {
+        FIRST
+    };
+    let jwt = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(serde_json::to_vec(
+        &json!({"exp":4_102_444_800u64,"https://api.openai.com/auth":{"chatgpt_account_id":account}})
+    ).unwrap()));
+    Json(json!({"access_token":jwt, "id_token":jwt, "refresh_token":"fixture-refresh-private"}))
+}
+
+async fn catalog(State(provider): State<Arc<Provider>>) -> Response {
+    provider.catalogs.fetch_add(1, SeqCst);
+    if provider.fail_catalog.load(SeqCst) {
+        return (StatusCode::BAD_REQUEST, "PRIVATE_CATALOG_ERROR").into_response();
+    }
+    Json(
+        json!({"models":[{"slug":"future-model","default_reasoning_level":"future-effort",
+        "supported_reasoning_levels":[{"effort":"future-effort"}]}]}),
+    )
+    .into_response()
+}
+
+async fn complete(
+    State(provider): State<Arc<Provider>>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    let account = headers
+        .get("chatgpt-account-id")
+        .map(|h| h.to_str().unwrap())
+        .unwrap_or("api");
+    if account == "api" {
+        assert_eq!(headers["authorization"], format!("Bearer {KEY}"));
+    }
+    provider
+        .requests
+        .lock()
+        .unwrap()
+        .push((account.into(), request.to_string()));
+    if provider.hold_turn.swap(false, SeqCst) {
+        provider.entered.notify_one();
+        provider.release.notified().await;
+    }
+    let answer = if account == SECOND {
+        "REPLY_BETA"
+    } else if account == FIRST {
+        "REPLY_ALPHA"
+    } else {
+        "REPLY_API"
+    };
+    ([(CONTENT_TYPE, "text/event-stream")], format!("data: {}\n\n", json!({
+        "type":"response.completed",
+        "response":{"id":"auth-fixture", "status":"completed",
+        "output":[{"type":"message","id":"answer","content":[{"type":"output_text","text":answer}]}],
+        "usage":{"input_tokens":8,"output_tokens":5}}}))).into_response()
+}
+
+struct Issuer {
+    address: String,
+    callback: String,
+    provider: Arc<Provider>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Issuer {
+    fn drop(&mut self) {
+        self.provider.release.notify_one();
+        self.task.abort();
+    }
+}
+
+impl Issuer {
+    async fn start() -> Result<Self> {
+        let provider = Arc::new(Provider::default());
+        provider.revoke.store(200, SeqCst);
+        let router = Router::new()
+            .route("/api/accounts/deviceauth/usercode", post(|State(p): State<Arc<Provider>>| async move {
+                let expiry = if p.expire.load(SeqCst) { 1 } else { 600 };
+                Json(json!({"device_auth_id":"device-fixture", "user_code":CODE, "interval":1, "expires_in":expiry}))
+            }))
+            .route("/api/accounts/deviceauth/token", post(|State(p): State<Arc<Provider>>| async move {
+                if p.hold_device.load(SeqCst) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                Json(json!({"authorization_code":"auth-private", "code_verifier":"verifier-private"})).into_response()
+            }))
+            .route("/oauth/token", post(tokens))
+            .route("/oauth/revoke", post(|State(p): State<Arc<Provider>>| async move {
+                (StatusCode::from_u16(p.revoke.load(SeqCst)).unwrap(), "PRIVATE_REVOKE_BODY")
+            }))
+            .route("/backend-api/codex/models", get(catalog))
+            .route("/backend-api/codex/responses", post(complete))
+            .route("/v1/models", get(|| async {Json(json!({"data":[{"id":"fixture"}]}))}))
+            .route("/v1/responses", post(complete))
+            .with_state(provider.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?.to_string();
+        let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        Ok(Self {
+            address,
+            provider,
+            task,
+            callback: "0".into(),
+        })
+    }
+
+    fn env(&self) -> [(&str, &str); 4] {
+        [
+            ("KURU_TEST_CHATGPT_ADDRESS", &self.address),
+            ("KURU_TEST_CHATGPT_CALLBACK_PORT", &self.callback),
+            ("KURU_PROJECT_API_KEY", KEY),
+            ("NO_PROXY", "*"),
+        ]
+    }
+
+    fn terminal(
+        &self,
+        sandbox: &Sandbox,
+        label: &str,
+        route: &str,
+        args: &[&str],
+        ready: &[&str],
+    ) -> Result<Terminal> {
+        let mut extra = vec!["--mode", "freudian", "-c", "max_rounds=1"];
+        extra.extend(args);
+        #[cfg(unix)]
+        {
+            let _ = label;
+            let mut command = sandbox.command(route);
+            command
+                .envs(self.env())
+                .args(extra)
+                .env("KURU_REDUCED_MOTION", "1");
+            let mut terminal = Terminal::spawn(command, 35, 120)?;
+            terminal.wait_composer_frame(ready, sandbox.startup_timeout)?;
+            Ok(terminal)
+        }
+        #[cfg(windows)]
+        {
+            let mut terminal = sandbox.start(label, "app", &extra, true, route, &self.env())?;
+            terminal.frame_text(ready, sandbox.startup)?;
+            Ok(terminal)
+        }
+    }
+
+    fn cli(&self, sandbox: &Sandbox, args: &[&str]) -> Result<Output> {
+        self.cli_for(sandbox, "codex", args)
+    }
+
+    fn cli_for(&self, sandbox: &Sandbox, route: &str, args: &[&str]) -> Result<Output> {
+        #[cfg(unix)]
+        let mut command = sandbox.command(route);
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = super::BlockingCommand::new(env!("CARGO_BIN_EXE_kuru"));
+            command
+                .args(sandbox.args(route))
+                .env_clear()
+                .envs(&sandbox.environment);
+            command
+        };
+        Ok(command
+            .envs(self.env())
+            .args(["--mode", "freudian", "-c", "max_rounds=1"])
+            .args(args)
+            .output()?)
+    }
+
+    fn status(&self, sandbox: &Sandbox) -> Result<Value> {
+        let output = self.cli(sandbox, &["auth"])?;
+        ensure!(
+            output.status.success(),
+            "auth failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(serde_json::from_slice(&output.stdout)?)
+    }
+}
+
+fn frame(terminal: &mut Terminal, present: &[&str], draft: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut contains = present.to_vec();
+        if !draft.is_empty() {
+            contains.push(draft);
+        }
+        terminal.wait_composer_frame(&contains, super::READY_TIMEOUT)
+    }
+    #[cfg(windows)]
+    {
+        if draft.is_empty() {
+            terminal.frame_text(present, super::READY)
+        } else {
+            terminal.text(present, super::READY)?;
+            terminal.composer(draft)
+        }
+    }
+}
+
+fn close(mut terminal: Terminal) -> Result<()> {
+    terminal.send(b"\x03")?;
+    #[cfg(unix)]
+    {
+        terminal.wait_exit(super::EXIT_TIMEOUT)?;
+        terminal.assert_restored()
+    }
+    #[cfg(windows)]
+    {
+        ensure!(terminal.finish(super::EXIT)?["status"] == 0);
+        Ok(())
+    }
+}
+
+fn assert_safe(text: &str) -> Result<()> {
+    for value in [
+        FIRST,
+        SECOND,
+        CODE,
+        KEY,
+        "fixture-refresh-private",
+        "auth-private",
+        "e30.",
+        "PRIVATE_REVOKE_BODY",
+        "/oauth/authorize",
+        "/codex/device",
+    ] {
+        ensure!(
+            !text.contains(value),
+            "account material escaped ephemeral UI"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_out_draft_native_login_status_and_logout() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let result = (|| {
+            let mut terminal = issuer.terminal(
+                &sandbox,
+                "native-account",
+                "codex",
+                &[],
+                &["Signed out of ChatGPT", "/login", "↵ send"],
+            )?;
+            terminal.send(b"First draft\r")?;
+            frame(&mut terminal, &["Your draft will stay"], "First draft")?;
+            terminal.send(b"/login --device\r")?;
+            frame(&mut terminal, &[CODE, "/codex/device"], "First draft")?;
+            frame(
+                &mut terminal,
+                &["Signed in to ChatGPT", "future-model", "↵ send"],
+                "First draft",
+            )?;
+            ensure!(issuer.provider.calls() == 0);
+            terminal.send(b"\r")?;
+            frame(&mut terminal, &["REPLY_ALPHA", "1 turns", "↵ send"], "")?;
+            terminal.send(b"/auth\r")?;
+            frame(
+                &mut terminal,
+                &[
+                    "authenticated: true",
+                    FIRST,
+                    "4102444800",
+                    "api_key_available: false",
+                ],
+                "",
+            )?;
+            let status = issuer.status(&sandbox)?;
+            ensure!(status["authenticated"] == true && status["account_id"] == FIRST);
+            ensure!(
+                status["expires_at"] == 4_102_444_800u64 && status["api_key_available"] == false
+            );
+            terminal.send(b"/logout\r")?;
+            frame(
+                &mut terminal,
+                &[
+                    "Signed out of ChatGPT",
+                    "acknowledged",
+                    "Environment API keys",
+                    "Other Kuru processes",
+                    "↵ send",
+                ],
+                "",
+            )?;
+            terminal.send(b"/auth\r")?;
+            frame(
+                &mut terminal,
+                &["authenticated: false", "account_id: none"],
+                "",
+            )?;
+            ensure!(issuer.status(&sandbox)?["authenticated"] == false);
+            close(terminal)?;
+            let catalog = issuer.cli(&sandbox, &["sessions"])?;
+            let sessions: Vec<kuru_runtime::Session> = serde_json::from_slice(&catalog.stdout)?;
+            ensure!(sessions.len() == 1 && sessions[0].turns == 1);
+            let export = issuer.cli(
+                &sandbox,
+                &["sessions", "export", &sessions[0].id, "--format", "jsonl"],
+            )?;
+            ensure!(export.status.success());
+            let history = std::str::from_utf8(&export.stdout)?;
+            ensure!(history.contains("First draft"));
+            assert_safe(history)?;
+            #[cfg(unix)]
+            assert_safe(&super::diagnostics(&sandbox.data)?)?;
+            Ok(())
+        })();
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
+
+fn escape(terminal: &mut Terminal) -> Result<()> {
+    #[cfg(unix)]
+    return terminal.send(b"\x1b");
+    #[cfg(windows)]
+    return terminal.committed_key(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+}
+
+fn approve(terminal: &mut Terminal, draft: &str) -> Result<()> {
+    #[cfg(unix)]
+    terminal.send(b"\x1b[C")?;
+    #[cfg(windows)]
+    terminal.committed_key(
+        crossterm::event::KeyCode::Right,
+        crossterm::event::KeyModifiers::NONE,
+    )?;
+    frame(terminal, &["[Yes]"], draft)?;
+    terminal.send(b"\r")?;
+    frame(terminal, &["ChatGPT ready", "↵ send"], draft)
+}
+
+fn require_refusal(output: Output) -> Result<()> {
+    ensure!(
+        output.status.code() == Some(3) && output.stdout.is_empty(),
+        "unconfirmed headless request escaped"
+    );
+    let stderr = std::str::from_utf8(&output.stderr)?;
+    let mut lines = stderr.lines();
+    let record: Value = serde_json::from_str(lines.next_back().context("expected a refusal")?)?;
+    ensure!(
+        lines.all(|line| kuru::memory_activity::SENTENCES.contains(&line)
+            || line.starts_with("Memory is ready at ")),
+        "unexpected output before refusal"
+    );
+    ensure!(record["error"] == "chatgpt_destination_unconfirmed");
+    ensure!(
+        record["action"]
+            .as_str()
+            .is_some_and(|s| s.contains("/auth"))
+    );
+    assert_safe(stderr)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_history_prevents_an_initial_login_from_assuming_an_empty_project() -> Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let result = (|| {
+            let mut terminal = issuer.terminal(
+                &sandbox,
+                "initial-login",
+                "codex",
+                &[],
+                &["Signed out of ChatGPT", "↵ send"],
+            )?;
+            let other = issuer.cli_for(&sandbox, "demo", &["run", "private second session"])?;
+            ensure!(
+                other.status.success(),
+                "could not add history in a second session"
+            );
+            terminal.send(b"/login --device\r")?;
+            frame(&mut terminal, &["Share this project's", FIRST, "[No]"], "")?;
+            escape(&mut terminal)?;
+            frame(&mut terminal, &["Sharing declined", "Nothing sent"], "")?;
+            require_refusal(issuer.cli(&sandbox, &["run", "new prompt"])?)?;
+            ensure!(issuer.provider.calls() == 0);
+            close(terminal)
+        })();
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn headless_refuses_changed_destination_until_resumed_project_approval() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let signed_out = Sandbox::warmed().await?;
+        let sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let result = (|| {
+            let missing = issuer.cli(&signed_out, &["run", "signed out prompt"])?;
+            ensure!(
+                !missing.status.success()
+                    && String::from_utf8_lossy(&missing.stderr).contains("kuru login")
+            );
+            ensure!(issuer.provider.calls() == 0 && issuer.provider.catalogs.load(SeqCst) == 0);
+            // The failed start still opened storage. A later invocation cannot
+            // infer a previous destination for that store from a new sign-in.
+            ensure!(
+                issuer
+                    .cli(&signed_out, &["login", "--device"])?
+                    .status
+                    .success()
+            );
+            let catalogs = issuer.provider.catalogs.load(SeqCst);
+            require_refusal(issuer.cli(&signed_out, &["run", "existing store"])?)?;
+            ensure!(
+                issuer.provider.calls() == 0 && issuer.provider.catalogs.load(SeqCst) == catalogs
+            );
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["login", "--device"])?
+                    .status
+                    .success()
+            );
+            let run = |args: &[&str]| -> Result<Value> {
+                let output = issuer.cli(&sandbox, args)?;
+                ensure!(
+                    output.status.success(),
+                    "headless operation failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                serde_json::from_slice(&output.stdout)
+                    .context("expected a successful turn JSON output")
+            };
+            let original = run(&[
+                "run",
+                "PRIVATE-FIRST-HISTORY",
+                "--json",
+                "--turn-id",
+                "origin",
+            ])?;
+            let session = original["session"]
+                .as_str()
+                .context("headless session ID missing")?;
+            let resume = ["--resume", session, "run", "another prompt", "--json"];
+            let retry = [
+                "--resume",
+                session,
+                "run",
+                "PRIVATE-FIRST-HISTORY",
+                "--json",
+                "--turn-id",
+                "origin",
+            ];
+            let fresh = ["run", "new conversation", "--json"];
+            let calls = issuer.provider.calls();
+            let catalogs = issuer.provider.catalogs.load(SeqCst);
+            ensure!(run(&retry)? == original);
+            ensure!(
+                issuer.provider.calls() == calls
+                    && issuer.provider.catalogs.load(SeqCst) == catalogs
+            );
+            run(&resume)?;
+            run(&fresh)?;
+            issuer.provider.second.store(true, SeqCst);
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["login", "--device"])?
+                    .status
+                    .success()
+            );
+            let before_change = issuer.provider.calls();
+            let before_catalogs = issuer.provider.catalogs.load(SeqCst);
+            for args in [&retry[..], &resume[..], &fresh[..]] {
+                require_refusal(issuer.cli(&sandbox, args)?)?;
+            }
+            let review = ["Share this project's", SECOND, "[No]"];
+            let mut new = issuer.terminal(&sandbox, "review-new", "codex", &[], &review)?;
+            escape(&mut new)?;
+            frame(&mut new, &["Sharing declined", "Nothing sent"], "")?;
+            close(new)?;
+            let mut resumed = issuer.terminal(
+                &sandbox,
+                "review-resume",
+                "codex",
+                &["--resume", session],
+                &review,
+            )?;
+            resumed.send(b"\r")?;
+            frame(
+                &mut resumed,
+                &["Sharing declined", "PRIVATE-FIRST-HISTORY", "REPLY_ALPHA"],
+                "",
+            )?;
+            require_refusal(issuer.cli(&sandbox, &fresh)?)?;
+            ensure!(
+                issuer.provider.calls() == before_change
+                    && issuer.provider.catalogs.load(SeqCst) == before_catalogs
+            );
+            resumed.send(b"/auth\r")?;
+            frame(&mut resumed, &review, "")?;
+            approve(&mut resumed, "")?;
+            ensure!(issuer.provider.calls() == before_change);
+            resumed.send(b"share this time\r")?;
+            frame(&mut resumed, &["REPLY_BETA", "3 turns", "↵ send"], "")?;
+            close(resumed)?;
+            {
+                let requests = issuer.provider.requests.lock().unwrap();
+                ensure!(
+                    requests[..before_change]
+                        .iter()
+                        .all(|(account, _)| account == FIRST)
+                );
+                ensure!(
+                    requests[before_change..]
+                        .iter()
+                        .all(|(account, _)| account == SECOND)
+                );
+                ensure!(
+                    requests[before_change..]
+                        .iter()
+                        .any(|(_, body)| body.contains("PRIVATE-FIRST-HISTORY"))
+                );
+            }
+            run(&fresh)?;
+            run(&resume)?;
+            Ok(())
+        })();
+        #[cfg(windows)]
+        let result = signed_out.release(sandbox.release(result));
+        result
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn busy_status_and_same_account_relogin_keep_one_terminal_and_changed_queue_unsent()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let result = async {
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["login", "--device"])?
+                    .status
+                    .success()
+            );
+            let mut terminal = issuer.terminal(
+                &sandbox,
+                "busy-login",
+                "codex",
+                &[],
+                &["future-effort", "↵ send"],
+            )?;
+            issuer.provider.hold_turn.store(true, SeqCst);
+            terminal.send(b"first turn\r")?;
+            tokio::time::timeout(READY, issuer.provider.entered.notified())
+                .await
+                .context("turn did not reach loopback provider")?;
+            terminal.send(b"/auth\r")?;
+            frame(&mut terminal, &["authenticated: true", FIRST], "")?;
+            for draft in ["/login", "/logout"] {
+                terminal.send(format!("{draft}\r").as_bytes())?;
+                frame(&mut terminal, &["before changing sign-in"], draft)?;
+                terminal.send(&vec![0x7f; draft.len()])?;
+            }
+            ensure!(issuer.status(&sandbox)?["authenticated"] == true);
+            issuer.provider.release.notify_one();
+            frame(&mut terminal, &["REPLY_ALPHA", "1 turns", "↵ send"], "")?;
+            issuer.provider.hold_device.store(true, SeqCst);
+            terminal.send(b"/login --device\r")?;
+            frame(&mut terminal, &[CODE], "")?;
+            terminal.send(b"after renewal\r")?;
+            frame(&mut terminal, &["Queued 1", "after renewal"], "")?;
+            issuer.provider.hold_device.store(false, SeqCst);
+            frame(&mut terminal, &["REPLY_ALPHA", "2 turns", "↵ send"], "")?;
+            let before_change = issuer.provider.calls();
+            issuer.provider.second.store(true, SeqCst);
+            issuer.provider.hold_device.store(true, SeqCst);
+            terminal.send(b"/login --device\r")?;
+            frame(&mut terminal, &[CODE], "")?;
+            terminal.send(b"pending destination\r")?;
+            frame(&mut terminal, &["Queued 1", "pending destination"], "")?;
+            issuer.provider.hold_device.store(false, SeqCst);
+            frame(
+                &mut terminal,
+                &[SECOND, "[No]", "Signed in to ChatGPT"],
+                "pending destination",
+            )?;
+            ensure!(issuer.provider.calls() == before_change);
+            approve(&mut terminal, "pending destination")?;
+            ensure!(issuer.provider.calls() == before_change);
+            terminal.send(b"\r")?;
+            frame(&mut terminal, &["REPLY_BETA", "3 turns", "↵ send"], "")?;
+            close(terminal)?;
+            let catalog = issuer.cli(&sandbox, &["sessions"])?;
+            let sessions: Vec<kuru_runtime::Session> = serde_json::from_slice(&catalog.stdout)?;
+            ensure!(sessions.len() == 1 && sessions[0].turns == 3);
+            let requests = issuer.provider.requests.lock().unwrap();
+            ensure!(
+                requests[..before_change]
+                    .iter()
+                    .any(|(_, body)| body.contains("after renewal"))
+            );
+            ensure!(
+                requests[..before_change]
+                    .iter()
+                    .all(|(_, body)| !body.contains("pending destination"))
+            );
+            ensure!(
+                requests[before_change..]
+                    .iter()
+                    .all(|(account, _)| account == SECOND)
+            );
+            Ok(())
+        }
+        .await;
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_browser_and_device_leave_the_previous_grant_and_draft_intact() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let mut issuer = Issuer::start().await?;
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = occupied.local_addr()?;
+        issuer.callback = address.port().to_string();
+        let result = async {
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["login", "--device"])?
+                    .status
+                    .success()
+            );
+            let mut terminal =
+                issuer.terminal(&sandbox, "browser-login", "codex", &[], &["↵ send"])?;
+            let before = issuer.status(&sandbox)?;
+            terminal.send(b"/login --device --no-browser\r")?;
+            frame(
+                &mut terminal,
+                &["Usage: /login", "--device|--no-browser"],
+                "",
+            )?;
+            terminal.send(b"/login\r")?;
+            frame(
+                &mut terminal,
+                &["Callback port unavailable", "/login --device"],
+                "",
+            )?;
+            drop(occupied);
+            terminal.send(b"/login\r")?;
+            frame(
+                &mut terminal,
+                &["Open this URL", "/oauth/authorize", "code_challenge"],
+                "",
+            )?;
+            escape(&mut terminal)?;
+            frame(&mut terminal, &["Login cancelled", "↵ send"], "")?;
+            for (query, expected, feedback) in [
+                (
+                    "error=access_denied",
+                    StatusCode::BAD_REQUEST,
+                    "Login declined",
+                ),
+                (
+                    "code=auth-private",
+                    StatusCode::OK,
+                    "superseded this attempt",
+                ),
+            ] {
+                terminal.send(b"/login --no-browser\r")?;
+                frame(
+                    &mut terminal,
+                    &["Sign in to ChatGPT", "/oauth/authorize", "code_challenge"],
+                    "",
+                )?;
+                let screen = terminal.screen().replace(['\n', '│', ' '], "");
+                let state = screen
+                    .split_once("&state=")
+                    .context("browser state missing")?
+                    .1
+                    .split('&')
+                    .next()
+                    .context("browser callback state")?;
+                if expected == StatusCode::OK {
+                    // A new sign-in wins before the pending callback returns
+                    // a grant for a different account.
+                    ensure!(
+                        issuer
+                            .cli(&sandbox, &["login", "--device"])?
+                            .status
+                            .success()
+                    );
+                    issuer.provider.second.store(true, SeqCst);
+                }
+                let reply = reqwest::Client::builder()
+                    .no_proxy()
+                    .timeout(READY)
+                    .build()?
+                    .get(format!(
+                        "http://{address}/auth/callback?{query}&state={state}"
+                    ))
+                    .header("host", format!("localhost:{}", address.port()))
+                    .send()
+                    .await?;
+                ensure!(reply.status() == expected);
+                frame(&mut terminal, &[feedback, "↵ send"], "")?;
+                ensure!(issuer.status(&sandbox)? == before);
+                issuer.provider.second.store(false, SeqCst);
+            }
+            issuer.provider.expire.store(true, SeqCst);
+            terminal.send(b"/login --device\r")?;
+            frame(&mut terminal, &["Login expired", "↵ send"], "")?;
+            issuer.provider.expire.store(false, SeqCst);
+            issuer.provider.hold_device.store(true, SeqCst);
+            terminal.send(b"/login --device\r")?;
+            frame(&mut terminal, &[CODE], "")?;
+            terminal.send(b"unsent on escape\r")?;
+            frame(&mut terminal, &["Queued 1", "unsent on escape"], "")?;
+            escape(&mut terminal)?;
+            frame(
+                &mut terminal,
+                &["Login cancelled", "↵ send"],
+                "unsent on escape",
+            )?;
+            ensure!(issuer.status(&sandbox)? == before);
+            ensure!(issuer.provider.calls() == 0);
+            close(terminal)?;
+            let _callback = tokio::net::TcpListener::bind(address).await?;
+            #[cfg(unix)]
+            assert_safe(&super::diagnostics(&sandbox.data)?)?;
+            Ok(())
+        }
+        .await;
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_listing_preserves_login_and_retry_refreshes_the_active_picker() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let result = (|| {
+            let mut terminal = issuer.terminal(
+                &sandbox,
+                "retry-models",
+                "codex",
+                &[],
+                &["Signed out of ChatGPT"],
+            )?;
+            issuer.provider.fail_catalog.store(true, SeqCst);
+            terminal.send(b"/login --device\r")?;
+            frame(
+                &mut terminal,
+                &["Signed in to ChatGPT", "Retry with /model", "↵ send"],
+                "",
+            )?;
+            ensure!(!terminal.screen().contains("PRIVATE_CATALOG_ERROR"));
+            ensure!(issuer.status(&sandbox)?["authenticated"] == true);
+            issuer.provider.fail_catalog.store(false, SeqCst);
+            terminal.send(b"/model\r")?;
+            frame(
+                &mut terminal,
+                &["ChatGPT ready", "future-model", "future-effort"],
+                "",
+            )?;
+            terminal.send(b"/model\r")?;
+            #[cfg(unix)]
+            terminal.wait_text(&["future-model", "Esc back"], &[])?;
+            #[cfg(windows)]
+            terminal.text(&["future-model", "Esc back"], super::READY)?;
+            escape(&mut terminal)?;
+            frame(&mut terminal, &["future-model", "↵ send"], "")?;
+            ensure!(issuer.provider.calls() == 0);
+            close(terminal)
+        })();
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_logout_outcomes_leave_the_configured_api_key_working() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let issuer = Issuer::start().await?;
+        let api = Issuer::start().await?;
+        let config = sandbox
+            .project
+            .parent()
+            .context("project root")?
+            .join("account-api.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "api_base='http://{}/v1'\napi_key_env='KURU_PROJECT_API_KEY'\n",
+                api.address
+            ),
+        )?;
+        let result = (|| {
+            let mut terminal = issuer.terminal(
+                &sandbox,
+                "api-login",
+                "responses",
+                &[
+                    "--model",
+                    "fixture",
+                    "--config",
+                    config.to_str().context("fixture path")?,
+                ],
+                &["↵ send"],
+            )?;
+            for (index, (code, expected)) in [
+                (200, "acknowledged"),
+                (403, "refused"),
+                (0, "could not be confirmed"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                terminal.send(b"/login --device\r")?;
+                frame(
+                    &mut terminal,
+                    &[
+                        "Signed in to ChatGPT",
+                        "future-model",
+                        "fixture F2",
+                        "↵ send",
+                    ],
+                    "",
+                )?;
+                terminal.send(b"/auth\r")?;
+                frame(
+                    &mut terminal,
+                    &["authenticated: true", "api_key_available: true"],
+                    "",
+                )?;
+                ensure!(!terminal.screen().contains(KEY));
+                if code == 0 {
+                    issuer.task.abort();
+                } else {
+                    issuer.provider.revoke.store(code, SeqCst);
+                }
+                terminal.send(b"/logout\r")?;
+                frame(
+                    &mut terminal,
+                    &[
+                        "Signed out of ChatGPT",
+                        expected,
+                        "Environment API keys",
+                        "↵ send",
+                    ],
+                    "",
+                )?;
+                assert_safe(&terminal.screen())?;
+                terminal.send(b"/auth\r")?;
+                frame(
+                    &mut terminal,
+                    &["authenticated: false", "api_key_available: true"],
+                    "",
+                )?;
+                terminal.send(format!("api turn {index}\r").as_bytes())?;
+                frame(
+                    &mut terminal,
+                    &["REPLY_API", &format!("{} turns", index + 1), "↵ send"],
+                    "",
+                )?;
+            }
+            ensure!(issuer.provider.calls() == 0 && api.provider.calls() > 0);
+            close(terminal)?;
+            #[cfg(unix)]
+            assert_safe(&super::diagnostics(&sandbox.data)?)?;
+            Ok(())
+        })();
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
