@@ -13,7 +13,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 
 | Control | Action |
 | --- | --- |
-| Enter (↵) | Accept a command selection, send while idle or queue while busy |
+| Enter (↵) | Accept a selection, send while idle, add to a running turn or queue during other work |
 | `!command` while idle | Run your command with Enter on Unix or F9 on Windows |
 | F9 during work | Queue an ordinary prompt for a later turn |
 | `@` at the start of a word | Find a project file or directory |
@@ -102,12 +102,17 @@ refuses the retry and explains that entering a new prompt starts new work. Kuru
 never retries automatically and does not provide an arbitrary turn-history
 browser.
 
-During a turn, compaction or dream, watch the numbered queue above the model
-controls. Taking back a message puts it before your draft. Take back a command
-only into an empty draft. Submitting the edit adds it at the end. The queue
-and draft share 128 KiB. Wait for any review prompt to clear before queueing.
+During a turn, press Enter to add a correction at the next model request.
+Requests and tools already running finish normally. The row above the model
+controls shows `Waiting to join` until the message enters the turn. If Kuru
+finishes first, the correction starts the next turn ahead of queued messages.
+Press F9 for a separate turn. During compaction or a dream, either key queues.
 
-`/help`, `/auth`, `/status`, `/config`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+While a message is waiting, take it back to edit before your draft or discard
+it. Take back a command only into an empty draft. The queue and draft share
+128 KiB. Wait for any review prompt to clear before submitting text.
+
+`/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
 Session changes, `/login`, `/logout` and other pickers must wait until idle. Other commands join the
 queue. Each result, even a limited answer, starts the next entry with its
 own permission checks. Cancellation, failure, switching sessions or opening
@@ -223,7 +228,9 @@ Kuru reads up to 32 recent submissions from the current session first, then
 other active sessions in the same project, up to 128 prompts and 512 KiB total.
 
 A dispatched prompt is private project memory, including its pasted text or
-the original custom command. Pending queue entries, local controls, retries,
+the original custom command. Kuru remembers an addition when it enters the
+turn, including the original wording of any text a hook rewrote.
+Pending queue entries, local controls, retries,
 scripted turns and replies stay out of recall. Removing a session hides it
 from subsequent searches until restored. Treat full [memory exports and
 backups](memory.md) as private. Purging project memory removes stored prompts.
@@ -556,13 +563,6 @@ bytes causes undo to conflict instead of overwriting it.
 
 ## Authentication and service commands
 
-`kuru doctor` checks local evidence. Add `--online` to request a model
-listing from the selected, authorized route and independently check the latest
-release manifest. Doctor sends no prompt, refreshes no credentials and does
-not install anything. Both modes accept `--json`. A new version alone leaves
-the exit code at zero. See the [condition index](../apps/kuru-docs/guide/troubleshooting.md#online-checks)
-for the meaning of `provider_catalog` and `release`.
-
 When the subscription is signed out, local commands still work. If you
 submit a prompt, type `/login` at the prompt to keep that text while you
 sign in. Use `/login --device` for a device code or `/login --no-browser`
@@ -589,6 +589,13 @@ Signing in and listing models do not send a conversation.
 `/logout` takes effect without a confirmation. It leaves Kuru open, reports
 revocation separately and leaves environment keys intact. Keep codes and
 login URLs private. These details appear only in the temporary account panel.
+
+`kuru doctor` checks local evidence. Add `--online` to request a model
+listing from the selected, authorized route and independently check the latest
+release manifest. Doctor sends no prompt, refreshes no credentials and does
+not install anything. Both modes accept `--json`. A new version alone leaves
+the exit code at zero. See the [condition index](../apps/kuru-docs/guide/troubleshooting.md#online-checks)
+for the meaning of `provider_catalog` and `release`.
 
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device

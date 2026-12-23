@@ -29,7 +29,11 @@ the mouse for native terminal selection.
 To stop one running parallel read, select its card and press <kbd>F8</kbd>.
 Its siblings and the turn continue. If the read already finished, it keeps
 its result. A stale selection or a serial call cannot stop another call.
-A partial preview cannot establish whether an effect occurred.
+
+Calls keep their admitted order even when parallel results arrive out of order.
+Each header gives the tool, its public target when available, outcome and
+retained result size in bytes. A partial preview cannot establish whether
+an effect occurred.
 
 | Outcome          | What survives                                                                                                        |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -43,11 +47,8 @@ Stopping the whole turn with <kbd>Escape</kbd> leaves these receipts in the
 calling part's private history for that session. Its later requests can use
 them within normal context limits. The public conversation records the turn
 interruption without tool results. Kuru never automatically resends uncertain
-work. If exact settlement evidence is missing, the card says it is unavailable.
-
-Cards stay in their admitted order even when parallel calls finish out of
-order. Each header gives the tool, its public target when available, outcome
-and retained result size in bytes.
+work. A pending card with no final evidence becomes **Interrupted** and
+reports that its exact outcome is unavailable.
 
 Expanded cards show matches with paths and line numbers, directory listings,
 file pages, web response bodies, structured MCP data or plain text. Shell exit

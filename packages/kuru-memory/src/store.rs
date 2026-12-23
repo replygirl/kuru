@@ -29,6 +29,7 @@ mod session_queries;
 mod session_read;
 use public_transcript_proof::PublicTranscriptProof;
 mod state_read_cut;
+mod turn_inputs;
 pub use candidate_reconciliation::{
     CandidateReconciliationObservation, CandidateReconciliationResult,
 };
@@ -38,6 +39,7 @@ pub use session_claims::{
     LiveSessionDriver, SessionDriverOutcome, SessionDriverProof, SessionDriverRefusal,
     SessionDriverRejected, SessionDriverSelection, SessionDriverTarget,
 };
+pub use turn_inputs::{MAX_TURN_ADDITIONS, TurnAddition, TurnAdditions, TurnBoundary};
 pub(crate) fn validate_reconciliation_heads(from: &str, live: &str) -> Result<()> {
     candidate_reconciliation::commit(from)?;
     candidate_reconciliation::commit(live)
@@ -787,6 +789,14 @@ pub struct LegacySessionTurnResume {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "transition", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionTurnCheckpoint {
+    AddInputs {
+        expected_generation: u64,
+        turn_id: String,
+        expected_node_id: String,
+        expected_count: u32,
+        before: TurnBoundary,
+        rewritten: Vec<bool>,
+    },
     /// A filtered user message with no pending work or model answer.
     ShellEvidence {
         expected_generation: u64,
@@ -897,6 +907,8 @@ pub struct PublicTurnRecord {
     pub settlement: PublicTurnSettlement,
     pub user_entry: Option<Message>,
     pub speaker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_inputs: Option<Box<TurnAdditions>>,
     pub terminal_entries: Vec<Message>,
     pub record_format: String,
 }
@@ -3833,6 +3845,11 @@ impl MemoryStore {
     ) -> Result<()> {
         validate_session_checkpoint(namespace, session_id, messages, values)?;
         if let Some(public_turn) = public_turn {
+            ensure!(
+                self.branch == "main"
+                    || !matches!(public_turn, SessionTurnCheckpoint::AddInputs { .. }),
+                "added input requires live memory"
+            );
             validate_session_turn_checkpoint(session_id, messages, public_turn)?;
         }
         if let Some(mode) = mode {
@@ -3862,7 +3879,10 @@ impl MemoryStore {
         }
         let encoded_state = encode_state(values)?;
         let public_turn = public_turn
-            .map(|checkpoint| encode_session_turn_checkpoint(checkpoint, messages).map(Box::new))
+            .map(|checkpoint| {
+                encode_session_turn_checkpoint(checkpoint, messages, self.history_scope())
+                    .map(Box::new)
+            })
             .transpose()?;
         ensure!(
             !encoded_messages.is_empty() || !encoded_state.is_empty(),
@@ -4704,7 +4724,7 @@ impl MemoryStore {
                 })
                 .bind(record.user_entry.as_ref().map(serde_json::to_string).transpose()?)
                 .bind(record.speaker_id.as_deref().map(str::as_bytes))
-                .bind((!record.terminal_entries.is_empty()).then(|| serde_json::to_string(&record.terminal_entries)).transpose()?)
+                .bind((!record.terminal_entries.is_empty() || record.added_inputs.is_some()).then(|| turn_inputs::encode(record)).transpose()?)
                 .bind(&record.record_format)
                 .execute(&mut *transaction)
                 .await?;
@@ -5044,6 +5064,15 @@ enum Mutation {
 
 #[derive(Debug)]
 enum EncodedSessionTurnCheckpoint {
+    AddInputs {
+        expected_generation: u64,
+        turn_id: String,
+        expected_node_id: String,
+        expected_count: u32,
+        before: TurnBoundary,
+        composer_namespace: String,
+        inputs: Vec<(String, bool)>,
+    },
     Admit {
         expected_generation: u64,
         turn_id: String,
@@ -5763,6 +5792,61 @@ fn session_mode_state_key(namespace: &str, session_id: &str) -> Result<String> {
     Ok(format!("{scope}/session/{session_id}"))
 }
 
+async fn checked_pending_turn(
+    transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    catalog: &SessionCatalogRecord,
+    session_id: &str,
+    turn_id: &str,
+    node_id: &str,
+) -> Result<PublicTurnRecord> {
+    let pending = catalog
+        .pending_node_id
+        .as_deref()
+        .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
+    let record = load_public_turn(transaction, pending)
+        .await?
+        .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
+    if record.settlement != PublicTurnSettlement::Pending {
+        return Err(SessionTurnRejected(SessionTurnRefusal::TurnAlreadySettled).into());
+    }
+    ensure!(
+        record.origin_session_id == session_id
+            && record.turn_id == turn_id
+            && record.predecessor_node_id == catalog.head_node_id,
+        "pending public turn no longer matches its catalog boundary"
+    );
+    ensure!(
+        record.node_id == node_id
+            || record.node_id == public_turn_continuation_node_id(session_id, turn_id)?
+            || record.node_id == public_turn_legacy_continuation_node_id(session_id, turn_id)?,
+        SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
+    );
+
+    Ok(record)
+}
+
+async fn touch_pending_turn(
+    transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    session_id: &str,
+    expected_generation: u64,
+    next_order: i64,
+    node_id: &str,
+) -> Result<()> {
+    let updated = sqlx::query("UPDATE session_catalog SET updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id = ?")
+                .bind(next_order)
+                .bind(session_id.as_bytes())
+                .bind(i64::try_from(expected_generation)?)
+                .bind(node_id)
+                .execute(Observed(transaction))
+                .await?;
+    ensure!(
+        updated.rows_affected() == 1,
+        SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
+    );
+
+    Ok(())
+}
+
 async fn apply_session_turn_checkpoint(
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     namespace: &str,
@@ -5783,6 +5867,11 @@ async fn apply_session_turn_checkpoint(
     }
     let (expected_generation, turn_id) = match checkpoint {
         EncodedSessionTurnCheckpoint::Admit {
+            expected_generation,
+            turn_id,
+            ..
+        }
+        | EncodedSessionTurnCheckpoint::AddInputs {
             expected_generation,
             turn_id,
             ..
@@ -5851,6 +5940,10 @@ async fn apply_session_turn_checkpoint(
                         && pending.origin_session_id == session_id,
                     "session catalog pending turn coordinates are invalid"
                 );
+                ensure!(
+                    pending.added_inputs.is_none(),
+                    SessionTurnRejected(SessionTurnRefusal::PendingTurnExists)
+                );
                 match pending.kind {
                     PublicTurnKind::Primary if !pending.terminal_entries.is_empty() => {
                         let updated = sqlx::query("UPDATE session_public_turns SET settlement = 'interrupted' WHERE node_id = ? AND settlement = 'pending'")
@@ -5915,6 +6008,7 @@ async fn apply_session_turn_checkpoint(
                         .context("encoded public user entry is malformed")?,
                 ),
                 speaker_id: None,
+                added_inputs: None,
                 terminal_entries: vec![],
                 record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
             };
@@ -5972,7 +6066,10 @@ async fn apply_session_turn_checkpoint(
             if record.settlement != PublicTurnSettlement::Pending {
                 return Err(SessionTurnRejected(SessionTurnRefusal::TurnAlreadySettled).into());
             }
-            if !record.terminal_entries.is_empty() || record.speaker_id.is_some() {
+            if !record.terminal_entries.is_empty()
+                || record.speaker_id.is_some()
+                || record.added_inputs.is_some()
+            {
                 return Err(SessionTurnRejected(
                     SessionTurnRefusal::RetryableInterruptionAlreadyMarked,
                 )
@@ -6002,17 +6099,14 @@ async fn apply_session_turn_checkpoint(
                 updated.rows_affected() == 1,
                 SessionTurnRejected(SessionTurnRefusal::RetryableInterruptionAlreadyMarked)
             );
-            let updated = sqlx::query("UPDATE session_catalog SET updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id = ?")
-                .bind(next_order)
-                .bind(session_id.as_bytes())
-                .bind(i64::try_from(expected_generation)?)
-                .bind(&record.node_id)
-                .execute(Observed(transaction))
-                .await?;
-            ensure!(
-                updated.rows_affected() == 1,
-                SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
-            );
+            touch_pending_turn(
+                transaction,
+                session_id,
+                expected_generation,
+                next_order,
+                &record.node_id,
+            )
+            .await?;
         }
         EncodedSessionTurnCheckpoint::Resume { legacy, .. } => {
             let primary = load_public_turn(transaction, &node_id).await?;
@@ -6021,7 +6115,8 @@ async fn apply_session_turn_checkpoint(
                     ensure!(
                         primary.kind == PublicTurnKind::Primary
                             && primary.origin_session_id == session_id
-                            && primary.turn_id == *turn_id,
+                            && primary.turn_id == *turn_id
+                            && primary.added_inputs.is_none(),
                         "resumed public turn does not match its primary identity"
                     );
                     match primary.settlement {
@@ -6080,7 +6175,8 @@ async fn apply_session_turn_checkpoint(
                         continuation.kind == kind
                             && continuation.settlement == PublicTurnSettlement::Pending
                             && continuation.continuation_of_node_id == original
-                            && continuation.terminal_entries.is_empty(),
+                            && continuation.terminal_entries.is_empty()
+                            && continuation.added_inputs.is_none(),
                         SessionTurnRejected(SessionTurnRefusal::TurnAlreadySettled)
                     );
                     continuation.predecessor_node_id = catalog.head_node_id.clone();
@@ -6105,6 +6201,7 @@ async fn apply_session_turn_checkpoint(
                         settlement: PublicTurnSettlement::Pending,
                         user_entry: None,
                         speaker_id: None,
+                        added_inputs: None,
                         terminal_entries: vec![],
                         record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
                     };
@@ -6141,42 +6238,84 @@ async fn apply_session_turn_checkpoint(
                 SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
             );
         }
+        EncodedSessionTurnCheckpoint::AddInputs {
+            expected_node_id,
+            expected_count,
+            before,
+            composer_namespace,
+            inputs,
+            ..
+        } => {
+            let mut record =
+                checked_pending_turn(transaction, &catalog, session_id, turn_id, &node_id).await?;
+            ensure!(
+                record.node_id == *expected_node_id
+                    && record.additions().len() == *expected_count as usize,
+                SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
+            );
+            let prior = u8::try_from(record.terminal_entries.len())?;
+            record
+                .added_inputs
+                .get_or_insert_with(|| {
+                    Box::new(TurnAdditions {
+                        after_terminal_entries: prior,
+                        entries: vec![],
+                    })
+                })
+                .entries
+                .extend(inputs.iter().map(|(text, rewritten)| TurnAddition {
+                    text: text.clone(),
+                    before: *before,
+                    rewritten: *rewritten,
+                }));
+            record.record_format = turn_inputs::FORMAT.into();
+            validate_public_turn(&record)?;
+            let updated = sqlx::query("UPDATE session_public_turns SET terminal_entries = ?, record_format = ? WHERE node_id = ? AND settlement = 'pending'")
+                .bind(turn_inputs::encode(&record)?)
+                .bind(&record.record_format)
+                .bind(&record.node_id)
+                .execute(Observed(transaction))
+                .await?;
+            ensure!(
+                updated.rows_affected() == 1,
+                SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
+            );
+            // The main checkpoint appends the raw transcript. Only accepted
+            // additions have a matching composer submission to remember.
+            for (text, _) in inputs {
+                sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content) VALUES (?, ?, ?, ?, ?)")
+                    .bind(composer_namespace.as_bytes())
+                    .bind(session_id.as_bytes())
+                    .bind(composer::ROLE.as_bytes())
+                    .bind(TYPED_FORMAT)
+                    .bind(encode_typed_message(&Message::text(composer::ROLE, text))?)
+                    .execute(Observed(transaction))
+                    .await?;
+            }
+            touch_pending_turn(
+                transaction,
+                session_id,
+                expected_generation,
+                next_order,
+                &record.node_id,
+            )
+            .await?;
+        }
         EncodedSessionTurnCheckpoint::Settle {
             settlement,
             speaker_id,
             terminal_entries,
             ..
         } => {
-            let pending = catalog
-                .pending_node_id
-                .as_deref()
-                .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
-            let mut record = load_public_turn(transaction, pending)
-                .await?
-                .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
-            if record.settlement != PublicTurnSettlement::Pending {
-                return Err(SessionTurnRejected(SessionTurnRefusal::TurnAlreadySettled).into());
-            }
-            ensure!(
-                record.origin_session_id == session_id
-                    && record.turn_id == *turn_id
-                    && record.predecessor_node_id == catalog.head_node_id,
-                "pending public turn no longer matches its catalog boundary"
-            );
-            ensure!(
-                record.node_id == node_id
-                    || record.node_id == public_turn_continuation_node_id(session_id, turn_id)?
-                    || record.node_id
-                        == public_turn_legacy_continuation_node_id(session_id, turn_id)?,
-                SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
-            );
+            let mut record =
+                checked_pending_turn(transaction, &catalog, session_id, turn_id, &node_id).await?;
             let mut appended_entries: Vec<Message> = serde_json::from_str(terminal_entries)
                 .context("encoded public terminal entries are malformed")?;
             record.settlement = *settlement;
             record.speaker_id = Some(speaker_id.clone());
             record.terminal_entries.append(&mut appended_entries);
             validate_public_turn(&record)?;
-            let combined_terminal_entries = serde_json::to_string(&record.terminal_entries)?;
+            let combined_terminal_entries = turn_inputs::encode(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET settlement = ?, speaker_id = ?, terminal_entries = ? WHERE node_id = ? AND settlement = 'pending'")
                 .bind(match settlement {
                     PublicTurnSettlement::Completed => "completed",
@@ -6599,7 +6738,10 @@ pub(crate) fn validate_session_catalog_page(page: &SessionCatalogPage) -> Result
 
 fn validate_public_turn_coordinates(record: &PublicTurnMetadata) -> Result<()> {
     ensure!(
-        record.record_format == PUBLIC_TURN_RECORD_FORMAT,
+        matches!(
+            record.record_format.as_str(),
+            PUBLIC_TURN_RECORD_FORMAT | turn_inputs::FORMAT
+        ),
         "public turn format is unsupported"
     );
     session_identity("turn origin session", &record.origin_session_id, 128)?;
@@ -6662,6 +6804,7 @@ fn validate_public_turn_coordinates(record: &PublicTurnMetadata) -> Result<()> {
 
 pub(crate) fn validate_public_turn(record: &PublicTurnRecord) -> Result<()> {
     validate_public_turn_coordinates(&PublicTurnMetadata::from(record))?;
+    turn_inputs::validate(record)?;
     if let Some(user_entry) = &record.user_entry {
         validate_public_message(user_entry)?;
         ensure!(
@@ -6974,7 +7117,9 @@ fn decode_public_turn_row(row: &sqlx::mysql::MySqlRow) -> Result<PublicTurnRecor
     let settlement: String = row.try_get("settlement")?;
     let record_kind: String = row.try_get("record_kind")?;
     let user_entry: Option<String> = row.try_get("user_entry")?;
-    let terminal_entries: Option<String> = row.try_get("terminal_entries")?;
+    let body: Option<String> = row.try_get("terminal_entries")?;
+    let record_format: String = row.try_get("record_format")?;
+    let (added_inputs, terminal_entries) = turn_inputs::decode(&record_format, body.as_deref())?;
     let record = PublicTurnRecord {
         node_id: row.try_get("node_id")?,
         origin_session_id: String::from_utf8(row.try_get::<Vec<u8>, _>("origin_session_id")?)
@@ -6994,12 +7139,9 @@ fn decode_public_turn_row(row: &sqlx::mysql::MySqlRow) -> Result<PublicTurnRecor
             .map(String::from_utf8)
             .transpose()
             .context("stored public turn speaker is not UTF-8")?,
-        terminal_entries: terminal_entries
-            .map(|entries| serde_json::from_str(&entries))
-            .transpose()
-            .context("stored public terminal entries are malformed")?
-            .unwrap_or_default(),
-        record_format: row.try_get("record_format")?,
+        added_inputs,
+        terminal_entries,
+        record_format,
     };
     validate_public_turn(&record)?;
     Ok(record)
@@ -7325,6 +7467,11 @@ pub(crate) fn validate_session_turn_checkpoint(
             turn_id,
             ..
         }
+        | SessionTurnCheckpoint::AddInputs {
+            expected_generation,
+            turn_id,
+            ..
+        }
         | SessionTurnCheckpoint::MarkRetryableInterruption {
             expected_generation,
             turn_id,
@@ -7347,6 +7494,36 @@ pub(crate) fn validate_session_turn_checkpoint(
     );
     validate_public_turn_id(turn_id)?;
     match checkpoint {
+        SessionTurnCheckpoint::AddInputs {
+            expected_node_id,
+            expected_count,
+            before,
+            rewritten,
+            ..
+        } => {
+            validate_public_node_id("pending public turn", expected_node_id)?;
+            before.validate()?;
+            ensure!(
+                !messages.is_empty()
+                    && messages.len() == rewritten.len()
+                    && messages.len().saturating_add(*expected_count as usize)
+                        <= MAX_TURN_ADDITIONS,
+                "invalid number of added inputs"
+            );
+            let mut bytes = 0;
+            for message in messages {
+                ensure!(message.role == "user", "added input requires a user entry");
+                let text = message
+                    .plain_text()
+                    .context("added input requires plain text")?;
+                composer::validate_prompt(text)?;
+                bytes += text.len();
+                ensure!(
+                    bytes <= composer::MAX_COMPOSER_INPUT_BYTES,
+                    "added inputs exceed the turn limit"
+                );
+            }
+        }
         SessionTurnCheckpoint::ShellEvidence { .. } => {
             ensure!(
                 messages.len() == 1
@@ -7429,8 +7606,37 @@ pub(crate) fn validate_session_turn_checkpoint(
 fn encode_session_turn_checkpoint(
     checkpoint: &SessionTurnCheckpoint,
     messages: &[Message],
+    history_scope: &str,
 ) -> Result<EncodedSessionTurnCheckpoint> {
     match checkpoint {
+        SessionTurnCheckpoint::AddInputs {
+            expected_generation,
+            turn_id,
+            expected_node_id,
+            expected_count,
+            before,
+            rewritten,
+        } => Ok(EncodedSessionTurnCheckpoint::AddInputs {
+            expected_generation: *expected_generation,
+            turn_id: turn_id.clone(),
+            expected_node_id: expected_node_id.clone(),
+            expected_count: *expected_count,
+            before: *before,
+            composer_namespace: composer::namespace(history_scope),
+            inputs: messages
+                .iter()
+                .zip(rewritten)
+                .map(|(message, rewritten)| {
+                    Ok((
+                        message
+                            .plain_text()
+                            .context("added input requires plain text")?
+                            .to_owned(),
+                        *rewritten,
+                    ))
+                })
+                .collect::<Result<_>>()?,
+        }),
         SessionTurnCheckpoint::ShellEvidence {
             expected_generation,
             occurrence_id,
@@ -8833,9 +9039,75 @@ mod tests {
             settlement: PublicTurnSettlement::Pending,
             user_entry: Some(Message::text("user", "hello")),
             speaker_id: None,
+            added_inputs: None,
             terminal_entries: vec![],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
         }
+    }
+
+    #[test]
+    fn added_inputs_refuse_downgrade_and_invalid_positions() -> Result<()> {
+        let mut record = pending_public_turn();
+        let ordinary = serde_json::to_value(&record)?;
+        assert!(ordinary.get("added_inputs").is_none());
+        assert_eq!(turn_inputs::encode(&record)?, "[]");
+        record.added_inputs = Some(Box::new(TurnAdditions {
+            after_terminal_entries: 0,
+            entries: vec![TurnAddition {
+                text: "correction".into(),
+                before: TurnBoundary::Deliberation(2),
+                rewritten: false,
+            }],
+        }));
+        assert!(validate_public_turn(&record).is_err());
+        record.record_format = turn_inputs::FORMAT.into();
+        validate_public_turn(&record)?;
+        let body = turn_inputs::encode(&record)?;
+        // The original payload decoder cannot read, modify and save this as
+        // a plain list, even if the v2 tag is incorrectly replaced.
+        assert!(serde_json::from_str::<Vec<Message>>(&body).is_err());
+        assert!(turn_inputs::decode(PUBLIC_TURN_RECORD_FORMAT, Some(&body)).is_err());
+        assert!(turn_inputs::decode("unknown", Some(&body)).is_err());
+        assert!(turn_inputs::decode(turn_inputs::FORMAT, None).is_err());
+        assert!(turn_inputs::decode(turn_inputs::FORMAT, Some("[]")).is_err());
+        let (added, terminal) = turn_inputs::decode(turn_inputs::FORMAT, Some(&body))?;
+        assert_eq!(record.added_inputs, added);
+        assert!(terminal.is_empty());
+        let mut stripped = record.clone();
+        stripped.added_inputs.as_mut().unwrap().entries.clear();
+        assert!(validate_public_turn(&stripped).is_err());
+        stripped.added_inputs = None;
+        assert!(validate_public_turn(&stripped).is_err());
+        record.added_inputs.as_mut().unwrap().after_terminal_entries = 1;
+        assert!(validate_public_turn(&record).is_err());
+        record.added_inputs.as_mut().unwrap().after_terminal_entries = 0;
+        let mut next = record.additions()[0].clone();
+        next.before = TurnBoundary::Deliberation(1);
+        record.added_inputs.as_mut().unwrap().entries.push(next);
+        assert!(validate_public_turn(&record).is_err());
+        let next = &mut record.added_inputs.as_mut().unwrap().entries[1];
+        next.before = TurnBoundary::Speaking(1);
+        next.text = "x".repeat(composer::MAX_COMPOSER_INPUT_BYTES);
+        assert!(validate_public_turn(&record).is_err());
+        let checkpoint = SessionTurnCheckpoint::AddInputs {
+            turn_id: record.turn_id,
+            expected_node_id: record.node_id,
+            expected_generation: 0,
+            expected_count: 0,
+            before: TurnBoundary::Speaking(1),
+            rewritten: vec![false],
+        };
+        for invalid in [
+            vec![],
+            vec![Message::text("assistant", "wrong")],
+            vec![Message::text("user", "  ")],
+            vec![Message::text("user", "one"), Message::text("user", "two")],
+        ] {
+            assert!(validate_session_turn_checkpoint("session-a", &invalid, &checkpoint).is_err());
+        }
+        assert!(TurnBoundary::Speaking(0).validate().is_err());
+        assert!(TurnBoundary::Deliberation(0).validate().is_err());
+        Ok(())
     }
 
     #[test]
@@ -9167,6 +9439,7 @@ mod tests {
             settlement: PublicTurnSettlement::Interrupted,
             user_entry: Some(Message::text("user", "second question")),
             speaker_id: Some("speaker-b".into()),
+            added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "interrupted answer")],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
         };
@@ -9181,6 +9454,7 @@ mod tests {
             settlement: PublicTurnSettlement::Pending,
             user_entry: Some(Message::text("user", "pending question")),
             speaker_id: None,
+            added_inputs: None,
             terminal_entries: vec![],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
         };
@@ -9287,6 +9561,7 @@ mod tests {
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("speaker-a".into()),
+                added_inputs: None,
                 terminal_entries: vec![Message::text("assistant", format!("answer-{index:04}"))],
                 record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
             };
@@ -10474,7 +10749,38 @@ mod tests {
                         == [Message::text("kuru-interruption", "interrupted")]
         ));
 
+        let addition = SessionTurnCheckpoint::AddInputs {
+            expected_generation: 0,
+            turn_id: "turn-1".into(),
+            expected_node_id: public_turn_node_id("turn-session", "turn-1")?,
+            expected_count: 0,
+            before: TurnBoundary::Speaking(1),
+            rewritten: vec![false],
+        };
+        let messages = [Message::text("user", "correction")];
+        let append = || {
+            store.checkpoint_session_turn(
+                "project/transcript/turn-session",
+                "turn-session",
+                &messages,
+                &[],
+                &addition,
+            )
+        };
+        append().await?;
         let stale_revision = store.revision().await?;
+        assert_eq!(
+            append()
+                .await
+                .unwrap_err()
+                .downcast_ref::<SessionTurnRejected>()
+                .map(|e| e.0),
+            Some(SessionTurnRefusal::PendingTurnChanged)
+        );
+        let history = store.composer_history("turn-session").await?;
+        assert_eq!(history.prompts.len(), 1);
+        assert_eq!(history.prompts[0].text, "correction");
+        assert_eq!(store.revision().await?, stale_revision);
         let stale = store
             .checkpoint_session_turn(
                 "project/transcript/turn-session",
@@ -10525,6 +10831,12 @@ mod tests {
                 if record.turn_id == "turn-1"
                     && record.settlement == PublicTurnSettlement::Completed
                     && record.speaker_id.as_deref() == Some("part-a")
+                    && record.added_inputs.as_deref().is_some_and(|group| group.after_terminal_entries == 1)
+                    && record.additions() == [TurnAddition {
+                        before: TurnBoundary::Speaking(1),
+                        text: "correction".into(),
+                        rewritten: false,
+                    }]
                     && record.terminal_entries == [
                         Message::text("kuru-interruption", "interrupted"),
                         Message::text("assistant", "answer")
@@ -10539,6 +10851,7 @@ mod tests {
             [
                 Message::text("user", "question"),
                 Message::text("kuru-interruption", "interrupted"),
+                Message::text("user", "correction"),
                 Message::text("assistant", "answer")
             ]
         );
@@ -14490,6 +14803,7 @@ mod tests {
             settlement: PublicTurnSettlement::Completed,
             user_entry: Some(Message::text("user", "backup question")),
             speaker_id: Some("part-a".into()),
+            added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "backup answer")],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
         };

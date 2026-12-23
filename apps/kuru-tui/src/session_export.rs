@@ -368,6 +368,7 @@ mod tests {
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("speaker-a".into()),
+                added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
                     format!("answer-{index:04}:{payload}"),

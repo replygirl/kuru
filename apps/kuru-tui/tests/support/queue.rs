@@ -42,7 +42,10 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
     } else {
         "peer"
     };
-    let output = if let Some(content) = text.strip_prefix("write:") {
+    let output = if let Some(id) = text.strip_prefix("inspect:") {
+        json!([{"type":"function_call","call_id":id,"name":"file_list",
+            "arguments":json!({"path":"."}).to_string()}])
+    } else if let Some(content) = text.strip_prefix("write:") {
         json!([{"type":"function_call","call_id":content,"name":"file_write",
             "arguments":json!({"path":"queued.txt","content":content}).to_string()}])
     } else {
@@ -61,11 +64,19 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
 }
 
 async fn launch(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
-    launch_with_hints(sandbox, &[]).await
+    launch_configured(sandbox, "", &[]).await
 }
 
 async fn launch_with_hints(
     sandbox: &Sandbox,
+    hints: &[(&str, &str)],
+) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
+    launch_configured(sandbox, "", hints).await
+}
+
+async fn launch_configured(
+    sandbox: &Sandbox,
+    extra: &str,
     hints: &[(&str, &str)],
 ) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
     let (tx, rx) = mpsc::channel(8);
@@ -77,21 +88,30 @@ async fn launch_with_hints(
         .route("/v1/responses", post(respond))
         .with_state(tx);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    #[cfg(unix)]
-    let config = sandbox.root.path().join("queued.toml");
-    #[cfg(windows)]
-    let config = sandbox.root.join("queued.toml");
     std::fs::write(
-        &config,
+        config_path(sandbox),
         format!(
-            "api_base='http://{}/v1'\napi_key_env='KURU_QUEUE_KEY'\nmax_rounds=3\n",
+            "api_base='http://{}/v1'\napi_key_env='KURU_QUEUE_KEY'\nmax_rounds=3\n{extra}",
             listener.local_addr()?
         ),
     )?;
     let server = Server(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap()
     }));
-    let args = [
+    Ok((open_terminal(sandbox, false, hints)?, rx, server))
+}
+
+fn config_path(sandbox: &Sandbox) -> std::path::PathBuf {
+    #[cfg(unix)]
+    let root = sandbox.root.path();
+    #[cfg(windows)]
+    let root = &sandbox.root;
+    root.join("queued.toml")
+}
+
+fn open_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Result<Terminal> {
+    let config = config_path(sandbox);
+    let mut args = vec![
         "--model",
         "fixture",
         "--mode",
@@ -99,6 +119,9 @@ async fn launch_with_hints(
         "--config",
         config.to_str().context("fixture path")?,
     ];
+    if resume {
+        args.push("--continue");
+    }
     #[cfg(unix)]
     let terminal = {
         let mut command = sandbox.command("responses");
@@ -127,12 +150,22 @@ async fn launch_with_hints(
     let terminal = {
         let mut overrides = vec![("KURU_QUEUE_KEY", "fixture")];
         overrides.extend_from_slice(hints);
-        let mut terminal =
-            sandbox.start("native-queue", "app", &args, true, "responses", &overrides)?;
+        let mut terminal = sandbox.start(
+            if resume {
+                "native-queue-reopened"
+            } else {
+                "native-queue"
+            },
+            "app",
+            &args,
+            true,
+            "responses",
+            &overrides,
+        )?;
         terminal.frame_text(&["↵ send"], sandbox.startup)?;
         terminal
     };
-    Ok((terminal, rx, server))
+    Ok(terminal)
 }
 
 async fn start(sandbox: &Sandbox) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
@@ -156,6 +189,15 @@ fn next(
     prompt: &str,
     model: &str,
 ) -> Result<oneshot::Sender<Option<&'static str>>> {
+    Ok(next_request(terminal, rx, prompt, model)?.finish)
+}
+
+fn next_request(
+    terminal: &mut Terminal,
+    rx: &mut mpsc::Receiver<Request>,
+    prompt: &str,
+    model: &str,
+) -> Result<Request> {
     // The PTY reader has a bounded queue. Drain frames while a turn
     // approaches the provider, including tool-card and review redraws.
     let description = format!("waiting for turn {prompt:?}");
@@ -182,7 +224,7 @@ fn next(
         rx.is_empty(),
         "another turn arrived before this one settled"
     );
-    Ok(request.finish)
+    Ok(request)
 }
 
 fn frame(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
@@ -229,7 +271,13 @@ async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -
         terminal.send(b"first queued\rDISCARD_THIS\r/model later\r")?;
         frame(
             &mut terminal,
-            &["Queued 3", "first queued", "DISCARD_THIS", "/model later"],
+            &[
+                "Waiting to join 2",
+                "Queued 1",
+                "first queued",
+                "DISCARD_THIS",
+                "/model later",
+            ],
         )?;
         #[cfg(unix)]
         terminal.send(b"\x1bk\x1bd")?;
@@ -240,17 +288,22 @@ async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -
                 crossterm::event::KeyModifiers::ALT,
             )?;
         }
-        frame(&mut terminal, &["Queued 2", "first queued", "/model later"])?;
+        frame(
+            &mut terminal,
+            &[
+                "Waiting to join 1",
+                "Queued 1",
+                "first queued",
+                "/model later",
+            ],
+        )?;
         ensure!(!terminal.screen().contains("DISCARD_THIS"));
         terminal.send(b"last queued")?;
-        #[cfg(unix)]
-        terminal.send(b"\x1b[20~")?;
-        #[cfg(windows)]
-        terminal.committed_key(
-            crossterm::event::KeyCode::F(9),
-            crossterm::event::KeyModifiers::NONE,
+        palette::press(&mut terminal, crossterm::event::KeyCode::F(9))?;
+        frame(
+            &mut terminal,
+            &["Waiting to join 1", "Queued 2", "last queued"],
         )?;
-        frame(&mut terminal, &["Queued 3", "last queued"])?;
         ensure!(requests.is_empty());
         opening.send(Some("OPENING_DONE")).unwrap();
         let first = next(&mut terminal, &mut requests, "first queued", "fixture")?;
@@ -291,7 +344,7 @@ async fn queue_reviews_once_for_each_dispatch_even_with_the_same_file_scope() ->
         let file = sandbox.project.join("queued.txt");
         let (mut terminal, mut requests, _server) = start(&sandbox).await?;
         let opening = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
-        terminal.send(b"next write\rremaining draft")?;
+        terminal.send(b"next write\x1b[20~remaining draft")?;
         frame(
             &mut terminal,
             &["Queued 1", "next write", "remaining draft"],
@@ -339,16 +392,16 @@ async fn queued_edits_rejoin_at_the_tail_and_draining_preserves_the_live_paste()
         terminal.resize(30, 80)?;
         terminal.send(b"/new\r")?;
         frame(&mut terminal, &["/new", "before changing sessions"])?;
-        terminal.send(b"\x7f\x7f\x7f\x7fedit me\r")?;
+        terminal.send(b"\x7f\x7f\x7f\x7fedit me\x1b[20~")?;
         let paste = "alpha\nbeta\n猫\n\nlast";
-        terminal.send(format!("\x1b[200~{paste}\x1b[201~\r").as_bytes())?;
+        terminal.send(format!("\x1b[200~{paste}\x1b[201~\x1b[20~").as_bytes())?;
         frame(&mut terminal, &["Queued 2", "edit me", "alpha beta"])?;
         terminal.send(b"tail\x1bk\x1be")?;
         frame(
             &mut terminal,
             &["Queued 1", "edit me", "tail", "alpha beta"],
         )?;
-        terminal.send(b" please\r")?;
+        terminal.send(b" please\x1b[20~")?;
         frame(&mut terminal, &["Queued 2", "edit me please"])?;
         terminal.send(b"\x1b[200~a\nb\nc\nd\x1b[201~xy\x1b[D")?;
         frame(&mut terminal, &["[paste", "lines]xy"])?;
@@ -385,10 +438,16 @@ async fn queue_returns_unsent_drafts_and_withdraws_commands_on_cancel_and_failur
             let sandbox = Sandbox::warmed().await?;
             let (mut terminal, mut requests, _server) = start(&sandbox).await?;
             let opening = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
-            terminal.send(b"one\rtwo\r/model later\rlive\x1be")?;
+            terminal.send(b"one\rtwo\x1b[20~/model later\rlive\x1be")?;
             frame(
                 &mut terminal,
-                &["Queued 3", "Empty the draft", "live", "/model later"],
+                &[
+                    "Waiting to join 1",
+                    "Queued 2",
+                    "Empty the draft",
+                    "live",
+                    "/model later",
+                ],
             )?;
             if cancel {
                 terminal.send(b"\x1b")?;
@@ -432,7 +491,7 @@ async fn queue_quit_reports_unsent_count_without_dispatch_or_confirmation() -> R
         let (mut terminal, mut requests, _server) = start(&sandbox).await?;
         let _opening = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
         terminal.send(b"one\rtwo\r")?;
-        frame(&mut terminal, &["Queued 2", "one", "two"])?;
+        frame(&mut terminal, &["Waiting to join 2", "one", "two"])?;
         let before = terminal.output.len();
         quit(&mut terminal)?;
         let closing = String::from_utf8_lossy(&terminal.output[before..]);
@@ -440,6 +499,135 @@ async fn queue_quit_reports_unsent_count_without_dispatch_or_confirmation() -> R
             closing.contains("2 queued entries not sent"),
             "closing output {closing:?}"
         );
+        ensure!(requests.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_added_input_joins_once_before_the_separate_turn_and_exact_retry() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        #[cfg(unix)]
+        let hook = kuru_core::HookCommand {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), r#"case "$(cat)" in
+                *"reject this"*) printf '%s' '{"decision":"deny","reason":"local policy declined"}' ;;
+                *) printf '%s' '{"decision":"allow"}' ;; esac"#.into()],
+            ..Default::default()
+        };
+        #[cfg(windows)]
+        let hook = {
+            kuru_connectors::shell_warmup::warm_up_stock_powershell_hook_launch().await?;
+            kuru_core::HookCommand {
+                command: kuru_platform::windows::process::system_directory()?
+                    .join("WindowsPowerShell/v1.0/powershell.exe")
+                    .to_string_lossy().into_owned(),
+                args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                    r#"if ([Console]::In.ReadToEnd().Contains('reject this')) {
+                        [Console]::Out.Write('{"decision":"deny","reason":"local policy declined"}')
+                    } else { [Console]::Out.Write('{"decision":"allow"}') }"#]
+                    .map(String::from).to_vec(),
+                ..Default::default()
+            }
+        };
+        let extra = format!("[[hooks.pre_turn]]\n{}", toml::to_string(&hook)?);
+        let (mut terminal, mut requests, _server) = launch_configured(&sandbox, &extra, &[]).await?;
+        terminal.send(b"opening thought\r")?;
+        let opening = next_request(&mut terminal, &mut requests, "opening thought", "fixture")?;
+        frame(&mut terminal, &["↵ join", "F9 queue"])?;
+        terminal.send(b"separate turn")?;
+        palette::press(&mut terminal, crossterm::event::KeyCode::F(9))?;
+        terminal.send(b"first correction\r")?;
+        frame(
+            &mut terminal,
+            &[
+                "Waiting to join 1",
+                "Queued 1",
+                "first correction",
+                "separate turn",
+            ],
+        )?;
+        terminal.resize(28, 50)?;
+        frame(
+            &mut terminal,
+            &["Join 1", "Queue 1", "first correction", "F9 queue", "esc cancel"],
+        )?;
+        terminal.resize(40, 120)?;
+        frame(
+            &mut terminal,
+            &[
+                "Waiting to join 1",
+                "Queued 1",
+                "first correction",
+                "separate turn",
+            ],
+        )?;
+        ensure!(!opening.body.to_string().contains("correction"));
+        opening.finish.send(Some("inspect:one")).unwrap();
+        let joined = next_request(&mut terminal, &mut requests, "first correction", "fixture")?;
+        ensure!(contains(&joined.body["input"], "function_call_output"));
+        ensure!(!joined.body.to_string().contains("separate turn"));
+        frame(
+            &mut terminal,
+            &["you · added", "first correction", "Queued 1"],
+        )?;
+        joined.finish.send(Some("OPENING_DONE")).unwrap();
+        let queued = next_request(&mut terminal, &mut requests, "separate turn", "fixture")?;
+        frame(&mut terminal, &["OPENING_DONE", "↵ join"])?;
+        terminal.send(b"reject this\rsecond correction\r")?;
+        frame(&mut terminal, &["Waiting to join 2", "second correction"])?;
+        ensure!(!queued.body.to_string().contains("second correction"));
+        queued.finish.send(Some("inspect:two")).unwrap();
+        let correction = next_request(&mut terminal, &mut requests, "second correction", "fixture")?;
+        ensure!(!correction.body.to_string().contains("reject this"));
+        palette::draft(&mut terminal, "reject this", &["Message declined", "local policy declined", "second correction"])?;
+        correction.finish.send(Some("SEPARATE_DONE")).unwrap();
+        palette::draft(&mut terminal, "reject this", &["SEPARATE_DONE", "↵ send"])?;
+        for _ in 0.."reject this".len() {
+            palette::press(&mut terminal, crossterm::event::KeyCode::Backspace)?;
+        }
+        quit(&mut terminal)?;
+        let mut terminal = open_terminal(&sandbox, true, &[])?;
+        frame(&mut terminal, &["first correction", "OPENING_DONE", "second correction", "SEPARATE_DONE", "↵ send"])?;
+        let reopened = terminal.screen();
+        ensure!(reopened.matches("you · added").count() == 2);
+        ensure!(reopened.find("first correction") < reopened.find("OPENING_DONE"));
+        terminal.send(b"/retry\r")?;
+        frame(
+            &mut terminal,
+            &["Stored result reused", "second correction", "SEPARATE_DONE"],
+        )?;
+        let screen = terminal.screen();
+        ensure!(screen.matches("second correction").count() == 1);
+        ensure!(screen.find("second correction") < screen.find("SEPARATE_DONE"));
+        terminal.send(b"/export added.md\r")?;
+        frame(&mut terminal, &["Exported public session", "↵ send"])?;
+        let export = std::fs::read_to_string(sandbox.project.join("added.md"))?;
+        ensure!(!export.contains("reject this"));
+        let records: Vec<_> = export
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|row| row["kind"] == "turn")
+            .collect();
+        ensure!(records.len() == 2, "expected exactly two public turns");
+        for (row, correction) in records
+            .iter()
+            .zip(["first correction", "second correction"])
+        {
+            let entries = row["record"]["added_inputs"]["entries"]
+                .as_array()
+                .context("missing added inputs")?;
+            ensure!(
+                entries.len() == 1
+                    && entries[0]["text"] == correction
+                    && entries[0]["before"]["speaking"] == 2
+            );
+        }
+        quit(&mut terminal)?;
         ensure!(requests.is_empty());
         Ok(())
     })

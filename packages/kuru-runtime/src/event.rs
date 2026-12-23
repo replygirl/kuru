@@ -278,6 +278,10 @@ impl ToolObservation {
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    InputAdded {
+        actor: String,
+        detail: String,
+    },
     ActorLifecycle {
         actor: String,
         notice: ActorNotice,
@@ -361,6 +365,7 @@ pub enum Event {
 impl Event {
     pub fn kind(&self) -> &str {
         match self {
+            Self::InputAdded { .. } => "input-added",
             Self::ActorLifecycle { .. } => "actor-lifecycle",
             Self::Compaction { .. } => "compaction",
             Self::Active { .. } => "active",
@@ -384,7 +389,8 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
-            Self::ActorLifecycle { actor, .. }
+            Self::InputAdded { actor, .. }
+            | Self::ActorLifecycle { actor, .. }
             | Self::Compaction { actor, .. }
             | Self::Active { actor, .. }
             | Self::Idle { actor, .. }
@@ -410,7 +416,8 @@ impl Event {
         match self {
             Self::ActorLifecycle { notice, .. } => wire_json(notice),
             Self::Compaction { notice, .. } => wire_json(notice),
-            Self::Active { detail, .. }
+            Self::InputAdded { detail, .. }
+            | Self::Active { detail, .. }
             | Self::Idle { detail, .. }
             | Self::Mcp { detail, .. }
             | Self::Dream { detail, .. }
@@ -456,6 +463,21 @@ impl Event {
                     }
                 }
             }
+            Self::InputAdded { detail, .. } => Self::InputAdded {
+                actor,
+                // The public turn keeps the exact input. Only trace text
+                // that remains unchanged on projection and replay.
+                detail: if detail.len() <= MAX_EVENT_PAYLOAD_BYTES
+                    && !detail
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                    && project_text(&detail).is_ok_and(|text| text == detail)
+                {
+                    detail
+                } else {
+                    EVENT_WITHHELD.into()
+                },
+            },
             Self::Active { detail, .. } => Self::Active {
                 actor,
                 detail: project_detail(detail),
@@ -611,6 +633,7 @@ impl Event {
 
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
+            "input-added" => Self::InputAdded { actor, detail },
             "actor-lifecycle" => serde_json::from_str::<ActorNotice>(&detail)
                 .map(|notice| Self::ActorLifecycle {
                     actor: actor.clone(),
@@ -890,6 +913,31 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(observation.result_sha256.as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn added_input_events_redact_and_bound_live_and_replayed_text() {
+        let projected = |detail| {
+            Event::InputAdded {
+                actor: "user".into(),
+                detail,
+            }
+            .projected()
+        };
+        for detail in [
+            "correction api_key=synthetic-secret".into(),
+            "\u{1b}[31m".into(),
+            "x".repeat(super::MAX_EVENT_PAYLOAD_BYTES + 1),
+        ] {
+            let event = projected(detail);
+            assert_eq!(event.detail(), super::EVENT_WITHHELD);
+            let wire = serde_json::to_string(&event).unwrap();
+            let replay: Event = serde_json::from_str(&wire).unwrap();
+            assert_eq!(replay.kind(), "input-added");
+            assert_eq!(replay.actor(), "user");
+            assert_eq!(replay.detail(), event.detail());
+        }
+        assert_eq!(projected("new\n猫".into()).detail(), "new\n猫");
     }
 
     #[test]

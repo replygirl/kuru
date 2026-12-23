@@ -1148,11 +1148,36 @@ async fn read_public_window(
     let mut visible = Vec::new();
     for entry in page.records.into_iter().rev() {
         match entry {
-            PublicTranscriptEntry::Turn { record } => {
+            PublicTranscriptEntry::Turn { mut record } => {
                 if let Some(user) = &record.user_entry {
                     visible.push(
-                        provider_user_entry(memory, scope, &record, user, cancellation).await?,
+                        provider_user_entry(memory, scope, &record, user, None, cancellation)
+                            .await?,
                     );
+                }
+                if let Some(group) = &record.added_inputs {
+                    let prior = usize::from(group.after_terminal_entries);
+                    ensure!(
+                        prior <= record.terminal_entries.len(),
+                        "added input position exceeds public turn"
+                    );
+                    visible.extend(record.terminal_entries.drain(..prior));
+                    for (index, input) in group.entries.iter().enumerate() {
+                        let user = Message::text("user", &input.text);
+                        visible.push(if input.rewritten {
+                            provider_user_entry(
+                                memory,
+                                scope,
+                                &record,
+                                &user,
+                                Some(index),
+                                cancellation,
+                            )
+                            .await?
+                        } else {
+                            user
+                        });
+                    }
                 }
                 visible.extend(record.terminal_entries);
             }
@@ -1174,13 +1199,17 @@ async fn provider_user_entry(
     scope: &str,
     record: &PublicTurnRecord,
     user: &Message,
+    addition: Option<usize>,
     cancellation: &CancellationToken,
 ) -> Result<Message> {
     // A direct command has no actor admission, rewrite or pending attempt.
     if record.kind == PublicTurnKind::ShellEvidence {
         return Ok(user.clone());
     }
-    let key = crate::engine::pre_turn_rewrite_key(scope, &record.node_id);
+    let key = match addition {
+        Some(index) => crate::engine::addition_rewrite_key(scope, &record.node_id, index),
+        None => crate::engine::pre_turn_rewrite_key(scope, &record.node_id),
+    };
     let rewrite = cancellation
         .wait(async {
             memory
@@ -1191,12 +1220,15 @@ async fn provider_user_entry(
         })
         .await?;
     let Some(rewrite) = rewrite else {
+        ensure!(addition.is_none(), "added input lacks its private rewrite");
         return Ok(user.clone());
     };
     ensure!(
         rewrite["format"] == crate::engine::PRE_TURN_REWRITE_FORMAT
             && rewrite["session_id"] == record.origin_session_id.as_str()
-            && rewrite["turn_id"] == record.turn_id.as_str(),
+            && rewrite["turn_id"] == record.turn_id.as_str()
+            && addition
+                .is_none_or(|index| rewrite["addition"] == index && rewrite["cleared"] != true),
         "pre-turn rewrite record {key} does not match public turn {} (node {})",
         record.turn_id,
         record.node_id

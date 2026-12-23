@@ -522,7 +522,7 @@ fn rank(name: &str, description: &str, prefix: &str, query: &str) -> Option<Rank
 
 pub(crate) fn help_text() -> String {
     let mut help = String::from(
-        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nF11 select messages · Alt+Y copy · F12 release or retake mouse\nCtrl+O while idle · edit in VISUAL or EDITOR (default Notepad on Windows, nano or vi on Unix)\n!command while idle · Enter on Unix, F9 on Windows · Esc cancel · ordinary shell permissions\nFinite shell environment · no sandbox · only recognizable secrets filtered from history\nType / to search names, then summary words. Case and hyphens are ignored.\n↑/↓ select · Tab/Shift+Tab fill or cycle · Esc dismiss · Enter run or fill a selected value.\nWhile busy, Enter or F9 queues ordinary prompts. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
+        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nF11 select messages · Alt+Y copy · F12 release or retake mouse\nCtrl+O while idle · edit in VISUAL or EDITOR (default Notepad on Windows, nano or vi on Unix)\n!command while idle · Enter on Unix, F9 on Windows · Esc cancel · ordinary shell permissions\nFinite shell environment · no sandbox · only recognizable secrets filtered from history\nType / to search names, then summary words. Case and hyphens are ignored.\n↑/↓ select · Tab/Shift+Tab fill or cycle · Esc dismiss · Enter run or fill a selected value.\nDuring a prompt, Enter adds text at the next request. F9 queues a separate turn.\nDuring other work both keys queue. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
     );
     for spec in BUILT_INS {
         help.push_str(spec.usage);

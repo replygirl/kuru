@@ -79,12 +79,17 @@ available modes. Choosing a value fills just that word. Press <kbd>Enter</kbd>
 to submit, or <kbd>Escape</kbd> to close suggestions and keep editing. While
 work is running, the first Escape closes the list and a second cancels the work.
 
-While Kuru works, press <kbd>F9</kbd> or <kbd>Enter</kbd> to queue a
-follow-up. The row above the controls shows the waiting messages in order.
+If you remember a detail while Kuru works on your prompt, press
+<kbd>Enter</kbd> to add it at the next model request. Tools already
+running finish normally. Look for **Waiting to join**, then **you · added**
+in the conversation. If the answer finishes first, your message goes next.
+
+For a separate follow-up, press <kbd>F9</kbd>. During a dream or compaction
+either key queues the message. The row above the controls shows the order.
 Use <kbd>Alt</kbd>+<kbd>J</kbd> or <kbd>Alt</kbd>+<kbd>K</kbd> to select
 one, then <kbd>Alt</kbd>+<kbd>D</kbd> to discard it or
 <kbd>Alt</kbd>+<kbd>E</kbd> to put it before your draft for editing.
-Send the edit again to put it at the end.
+Submit the edit with the key for the timing you want.
 
 Each answer starts the next entry, even if a limit cut the answer short.
 Commands such as `/model NAME` wait their turn. Local information,

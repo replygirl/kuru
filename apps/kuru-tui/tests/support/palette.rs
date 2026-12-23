@@ -9,6 +9,7 @@ pub(super) fn press(terminal: &mut Terminal, key: KeyCode) -> Result<()> {
     terminal.send(match key {
         KeyCode::Esc => b"\x1b",
         KeyCode::Tab => b"\t",
+        KeyCode::F(9) => b"\x1b[20~",
         KeyCode::F(1) => b"\x1bOP",
         KeyCode::F(10) => b"\x1b[21~",
         KeyCode::Down => b"\x1b[B",
@@ -114,7 +115,9 @@ async fn native_palette_partial_quit_and_first_escape_leave_queued_work_intact()
         let sandbox = Sandbox::warmed().await?;
         let (mut terminal, mut requests, _server) = start(&sandbox).await?;
         let _held = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
-        terminal.send(b"kept\r/qu")?;
+        terminal.send(b"kept")?;
+        press(&mut terminal, KeyCode::F(9))?;
+        terminal.send(b"/qu")?;
         draft(&mut terminal, "/qu", &["Queued 1", "now /quit", "Tab fill"])?;
         press(&mut terminal, KeyCode::Enter)?;
         draft(&mut terminal, "/quit", &["Queued 1", "now /quit"])?;

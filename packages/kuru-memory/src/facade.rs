@@ -4337,6 +4337,7 @@ mod tests {
                     format!("managed question {index:04}"),
                 )),
                 speaker_id: Some("managed-speaker".into()),
+                added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
                     format!("managed answer {index:04}"),
@@ -5531,6 +5532,39 @@ mod tests {
                         // The cancelled admission left its attachment incomplete. A read
                         // reattaches it before the next reply barrier is installed.
                         let _ = memory.revision().await?;
+                        // Drop the client after sending the addition. The owner and
+                        // receipt must agree on the single committed user message.
+                        let addition_barrier = crate::test_support::ReplyBarrier::default();
+                        memory.fixture_pause_next_service_reply(&addition_barrier).await?;
+                        let checkpoint = store::SessionTurnCheckpoint::AddInputs {
+                            expected_generation: 0,
+                            turn_id: "turn-1".into(),
+                            expected_node_id: store::public_turn_node_id("managed-turn", "turn-1")?,
+                            expected_count: 0,
+                            before: store::TurnBoundary::Speaking(1),
+                            rewritten: vec![false],
+                        };
+                        let messages = [Message::text("user", "correction")];
+                        tokio::select! {
+                            result = memory.checkpoint_session_turn(&namespace, "managed-turn", &messages, &[], &checkpoint) => bail!("addition completed before pause: {result:?}"),
+                            sent = tokio::time::timeout(OWNER_COMMIT_WITHIN, addition_barrier.wait_sent()) => {
+                                sent.context("addition not sent to owner")?;
+                                tokio::time::timeout(OWNER_COMMIT_WITHIN, async {
+                                    loop {
+                                        let page = sibling.public_transcript_page("managed-turn", None, 0).await?;
+                                        if page.pending.is_some_and(|pending| !pending.additions().is_empty()) {
+                                            break Ok::<(), anyhow::Error>(());
+                                        }
+                                        tokio::time::sleep(Duration::from_millis(20)).await;
+                                    }
+                                }).await.context("owner did not commit the paused addition")??;
+                            },
+                        }
+                        ensure!(memory.reconcile().await? == Some(true));
+                        let pending = sibling.public_transcript_page("managed-turn", None, 0).await?.pending.context("addition lost pending turn")?;
+                        ensure!(pending.additions().len() == 1 && pending.additions()[0].text == "correction");
+                        ensure!(sibling.composer_history("managed-turn").await?.prompts.len() == 1);
+                        let _ = memory.revision().await?;
                         let settlement_barrier = crate::test_support::ReplyBarrier::default();
                         memory
                             .fixture_pause_next_service_reply(&settlement_barrier)
@@ -5601,6 +5635,7 @@ mod tests {
                                 .await?
                                 == [
                                     Message::text("user", "question"),
+                                    Message::text("user", "correction"),
                                     Message::text("assistant", "answer")
                                 ],
                             "managed public turn duplicated its raw transcript"
@@ -5811,6 +5846,7 @@ mod tests {
                             sibling.history(&namespace, 16).await?
                                 == [
                                     Message::text("user", "question"),
+                                    Message::text("user", "correction"),
                                     Message::text("assistant", "answer"),
                                     Message::text("user", "older question"),
                                     Message::text("kuru-interruption", "retryable"),

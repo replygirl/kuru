@@ -108,8 +108,12 @@ pub(super) fn draw(view: &View, card: &CardView, width: usize, flow: &mut Flow<'
             MUTED,
         );
     }
-    if call.state == ToolCardState::Interrupted {
-        detail(flow, theme, "Exact outcome unavailable", AMBER);
+    match call.state {
+        ToolCardState::Interrupted => detail(flow, theme, "Exact outcome unavailable", AMBER),
+        ToolCardState::Settled(ToolOutcome::Unknown) => {
+            detail(flow, theme, "Check effects before retrying", AMBER);
+        }
+        _ => {}
     }
     if call.private_content {
         detail(flow, theme, "Arguments and result withheld", MUTED);
