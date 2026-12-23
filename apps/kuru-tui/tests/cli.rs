@@ -2079,6 +2079,7 @@ fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
     use axum::{
         Json, Router,
         http::header::CONTENT_TYPE,
@@ -2111,7 +2112,6 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
                 ([(CONTENT_TYPE, "text/event-stream")], format!("data: {event}\n\n"))
             }
         }));
-    kuru_memory::test_support::closing(async {
         let env = Sandbox::warmed().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("api_base='http://{}/v1'", listener.local_addr()?);
