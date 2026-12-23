@@ -41,6 +41,9 @@ allows up to 35 more seconds for accepted memory work or a winning answer to
 settle. This settlement allowance is not proof of native subprocess cleanup.
 
 Protocol errors, malformed responses, excessive payloads, and timeouts become visible call errors.
+Outbound HTTP stops after ten seconds of stalled connection setup or
+60 seconds without a response read. Each new response frame renews the
+read window.
 
 ## Current scope
 
