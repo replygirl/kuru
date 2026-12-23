@@ -65,7 +65,7 @@ impl Harness {
     ) -> Result<()> {
         validate_peer_edge(sender, recipient, live)?;
         ensure!(
-            self.profile.peering.allows_direct(sender, recipient, live),
+            self.allows_route(sender, recipient, live),
             "mode denied peer delivery"
         );
         if !self

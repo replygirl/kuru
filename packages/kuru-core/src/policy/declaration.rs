@@ -374,6 +374,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" => rule == "runtime.consolidation",
         "peering.direct" | "flow.contributions" => rule == "runtime.equal_peers",
+        "peering.relationships" => rule == "runtime.valid_edges",
         "visibility.history" | "visibility.notes" | "visibility.transcript" => {
             rule == "runtime.isolation"
         }
@@ -463,6 +464,19 @@ impl ModeDeclaration {
             .errors
             .extend(role_faults(&seeds, &order, &required, max_parts));
         let direct = reader.choice("peering.direct", "active_peers", true, Some(false));
+        let edges = reader.choice(
+            "peering.relationships",
+            "reference_relationships",
+            edges::Edges::default(),
+            Some(edges::Edges(BTreeMap::new())),
+        );
+        if let Err(error) = edges.validate() {
+            reader.errors.push(Refusal::new(
+                "peering.relationships",
+                "runtime.valid_edges",
+                &format!("{error:#}"),
+            ));
+        }
         let contributions = reader.choice(
             "flow.contributions",
             "own_and_member_drafts",
@@ -604,7 +618,7 @@ impl ModeDeclaration {
                 order,
                 required,
             }),
-            peering: Arc::new(ReferencePeering { direct }),
+            peering: Arc::new(ReferencePeering { direct, edges }),
             flow: Arc::new(ReferenceFlow { contributions }),
             facing: Arc::new(dynamic),
             eligible,

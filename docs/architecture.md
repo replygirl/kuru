@@ -259,8 +259,27 @@ Protection, polarization and alliance relationships contain two to four
 unique active members. Canonical relationship IDs are independent of member
 ordering. A relationship can become the speaking identity and retain its own
 history after it stops speaking. Nonmembers have no implicit access to that
-history. Being a member of a relationship does not merge the members' private
-memories.
+history. A relationship receives verified contributions from its members.
+Each draft must match its recorded sender and text before the normal
+visibility and anonymity rules apply. The request never combines the private
+histories or notes of the members.
+
+The peering policy declares an instruction, membership range and presentation
+per kind. A session can assign sides by proposal order and limit delivery in
+either direction. Address rules can narrow member traffic, traffic to or from
+outside parts, exchanges between outside parts and contact with the relationship
+actor. A consultation needs both request and reply routes. A refused sender
+receives a tool result. Neither side acquires authority over another part.
+
+A new proposal or explicit focus takes effect at its usual checkpoint.
+A framework can also engage or end an existing edge on a literal cue in the
+effective prompt or a fresh report by a member. An explicit part focus takes
+priority over these triggers. An end condition wins over a start for the same
+edge in one evaluation. Simultaneous starts select the lowest canonical ID.
+A match can supply a score to the existing facing decision. A newly selected
+relationship replaces the previous focus. The session saves those automatic
+changes and counts down the lifetime on completed turns. See the
+[policy contract](../packages/kuru-core/README.md) for the declaration.
 
 Dolt persists namespaces in versioned transactions. Project identity derives from a
 canonical path hash. Workspace file tools and automatic configuration and prompt discovery exclude

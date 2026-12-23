@@ -7,6 +7,7 @@ use kuru_core::{
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
+    pub(super) edge: edges::Change,
     pub(super) reports: BTreeMap<String, f64>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
@@ -47,10 +48,22 @@ impl Harness {
                 Some((id.clone(), policy.score(current, prior, self.session.turns)))
             })
             .collect::<BTreeMap<_, _>>();
+        if let edges::Change::Engage {
+            focus,
+            level: Some(level),
+        } = &self.activation.edge
+            && live.contains(&focus.id)
+            && allowed(&focus.id)
+        {
+            candidates.insert(focus.id.clone());
+            let prior = self.session.activation_history.get(&focus.id).copied();
+            activation.insert(
+                focus.id.clone(),
+                policy.score(*level, prior, self.session.turns),
+            );
+        }
         let focus = self
-            .topology
-            .focus
-            .as_ref()
+            .effective_focus()
             .filter(|focus| focus.remaining > 0 && live.contains(&focus.id))
             .map(|focus| (focus.id.as_str(), focus.remaining));
         let (target, focus) = policy
@@ -161,6 +174,24 @@ impl Harness {
             self.actors.contains_key(id) && policy.prior_weight(*prior, session.turns) > 0.0
         });
         if policy.history.is_some() {
+            if let edges::Change::Engage {
+                focus,
+                level: Some(value),
+            } = &self.activation.edge
+                && self.actors.get(&focus.id).is_some_and(Actor::available)
+                && self
+                    .profile
+                    .eligible
+                    .allows(&focus.id, &self.topology.parts)
+            {
+                session.activation_history.insert(
+                    focus.id.clone(),
+                    PriorActivation {
+                        value: *value,
+                        completed_turn: session.turns,
+                    },
+                );
+            }
             let drafted = self.profile.work.order == TurnOrder::DeliberateThenSpeak;
             for id in candidates {
                 if let Some(value) =
@@ -247,7 +278,10 @@ impl Harness {
                     .iter()
                     .filter(|(id, _)| {
                         *id == &speaker
-                            || (self.profile.peering.allows_direct(id, &speaker, &live)
+                            || (relation
+                                .as_ref()
+                                .is_none_or(|edge| edge.members.contains(id))
+                                && self.allows_route(id, &speaker, &live)
                                 && self.profile.visibility.allows_delivery(id, &speaker, &live))
                     })
                     .map(|(id, text)| Contribution {
@@ -256,6 +290,12 @@ impl Harness {
                     })
                     .collect()
             }
+        };
+        let presentation = if let Some(edge) = &relation {
+            validate_contributions(&speaker, Some(edge), drafts, &contributions)?;
+            Some((edge, self.profile.peering.edges().rule(edge.kind)?))
+        } else {
+            None
         };
         self.emit_event(Event::SpeakerSelection {
             actor: speaker.clone(),
@@ -276,7 +316,23 @@ impl Harness {
                 let named = self.admit_flow(&speaker, &contribution.sender, Flow::Contribution)?;
                 self.record_delivery(&contribution.sender, &speaker, WorkMovement::Contribution);
                 Some(if named {
-                    json!({"sender":contribution.sender,"text":contribution.text})
+                    let mut item = json!({"sender":contribution.sender,"text":contribution.text});
+                    if let Some((edge, rule)) = presentation
+                        && rule.presentation == kuru_core::edges::Presentation::ByMember
+                        && let Some(part) = self
+                            .topology
+                            .parts
+                            .iter()
+                            .find(|p| p.id == contribution.sender)
+                    {
+                        item["name"] = json!(part.name);
+                        if let Some(side) =
+                            rule.side(&part.id, edges::first_member(edge, self.effective_focus()))
+                        {
+                            item["side"] = json!(side);
+                        }
+                    }
+                    item
                 } else {
                     json!({"text":contribution.text})
                 })
