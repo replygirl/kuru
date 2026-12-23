@@ -598,7 +598,7 @@ async fn rejected_write_closes_its_session() -> Result<()> {
     Ok(())
 }
 
-/// A receipted write's session release is bounded by the write's own budget.
+/// A receipted write's session release has its own silence interval.
 /// The release gate holds the return before SQLx's ping and never opens on
 /// its own, and the deadline has already passed, so only the bound can end
 /// the release: the connection is closed, not pooled, and stops counting.
@@ -606,17 +606,14 @@ async fn rejected_write_closes_its_session() -> Result<()> {
 async fn receipted_release_past_its_deadline_closes_the_connection() -> Result<()> {
     let store = MemoryStore::temporary().await?;
     let pool = store.pool.clone();
-    let (session, id) = write_session(&pool, write_deadline()).await?;
+    let (session, id) = write_session(&pool).await?;
     let (size, checked_out) = (pool.size(), pool.checked_out());
     ensure!(checked_out >= 1, "the write session is not counted as held");
     let gate = pool.observation().gate_releases();
     // The outer timeout only turns an unbounded regression into a failure.
-    tokio::time::timeout(
-        QUERY_TIMEOUT,
-        session.settle_receipted(tokio::time::Instant::now()),
-    )
-    .await
-    .context("a receipted release past its deadline was not cut")?;
+    tokio::time::timeout(QUERY_TIMEOUT, session.settle_receipted(Duration::ZERO))
+        .await
+        .context("a receipted release past its deadline was not cut")?;
     ensure!(
         gate.was_entered(),
         "the release did not reach the pool's return"
@@ -640,9 +637,9 @@ async fn receipted_release_past_its_deadline_closes_the_connection() -> Result<(
 }
 
 /// A receipted write whose session release never finishes still returns
-/// `Ok` once its budget ends, and its session leaves the pool. The release
-/// gate holds the return indefinitely, so the write's own `QUERY_TIMEOUT`
-/// budget is the bound under test and this test waits it out; the outer
+/// `Ok` once the return interval ends, and its session leaves the pool. The
+/// gate holds the return indefinitely, so only the release inactivity
+/// check can settle it. This test waits out `QUERY_TIMEOUT`. The outer
 /// timeout only turns an unbounded regression into a failure.
 #[tokio::test]
 async fn receipted_write_succeeds_when_its_release_outlasts_its_budget() -> Result<()> {
@@ -709,8 +706,8 @@ async fn create_probe_branch(store: &MemoryStore, branch: &str) -> Result<()> {
     Ok(())
 }
 
-/// Once memory is open, a new branch pool's first acquire, first release and
-/// identity verification share one creation budget. The take-once gate holds
+/// Once memory is open, a stalled first return fails branch pool creation.
+/// The take-once gate holds
 /// the first release, and the creation's scope ends once that release has
 /// reached the pool's return, an event standing in for the budget's
 /// deadline, so no new connection's handshake has to beat a budget. The

@@ -387,7 +387,14 @@ the progress count and the time since the last progress.
 | `memory service ended its open before readiness` | At once when the service ended its open without serving the command and without recording why.                                                                                                                |
 | `memory service open failed before readiness`    | At once when the service reported that its open, or its startup after opening the database, failed, followed by the reason it recorded.                                                                       |
 
-Waiting to become the project's only starter, a command that starts while the previous memory service is still shutting down, and an inspection command waiting for a starting service each stay limited to this timeout from the command's start, whatever progress is made. So when two commands start the same cold project together and its service takes longer than the timeout, the command that started it keeps waiting and attaches, and the other fails with `memory service election deadline exceeded`. Provider network access is independent of these memory settings.
+A command gets one startup interval to become the project's starter. Once
+it wins election it gets a fresh interval to wait for a previous service
+to release ownership. Inspection also gets one fresh interval when it
+first checks the owner lock. Repeated checks never extend the wait. If two
+commands start a cold project together, only the starter can rely on the
+new service's progress. The second command can still fail with
+`memory service election deadline exceeded`.
+Provider network access is independent of these memory settings.
 
 While a command opens memory, it shows one plain sentence on standard error about
 what Kuru is doing. On a terminal the sentence is rewritten in place and erased

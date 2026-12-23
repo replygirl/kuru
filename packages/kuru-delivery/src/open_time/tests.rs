@@ -1158,8 +1158,8 @@ fn product_budgets_match_their_sources() {
         support,
         "default_startup().saturating_add(crate::server::SUPERVISOR_TRANSPORT_ALLOWANCE)",
     );
-    // The owner retires on its last detach and waits the startup timeout for
-    // a starter that never attaches; it has no idle timeout.
+    // A stalled starter has a silence fallback. A departed starter
+    // releases its writer immediately, and existing clients keep serving.
     let service = "kuru-memory/src/service.rs";
     defines(
         service,

@@ -1,7 +1,6 @@
 //! Exact-input private merges. Ordinary main publication remains fast-forward only.
 
 use super::*;
-use tokio::time::Instant;
 
 /// A terminal checked reconciliation. Conflict metadata never contains row values.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -51,14 +50,9 @@ pub(super) fn commit(value: &str) -> Result<()> {
     Ok(())
 }
 
-async fn merge_base(
-    pool: &MemoryPool,
-    first: &str,
-    second: &str,
-    deadline: Instant,
-) -> Result<String> {
-    let base: String = crate::pool::within_until(
-        deadline,
+async fn merge_base(pool: &MemoryPool, first: &str, second: &str) -> Result<String> {
+    let base: String = crate::pool::within(
+        QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
             .bind(first)
             .bind(second)
@@ -70,9 +64,9 @@ async fn merge_base(
     Ok(base)
 }
 
-async fn clean(pool: &MemoryPool, deadline: Instant) -> Result<bool> {
-    Ok(crate::pool::within_until(
-        deadline,
+async fn clean(pool: &MemoryPool) -> Result<bool> {
+    Ok(crate::pool::within(
+        QUERY_TIMEOUT,
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM dolt_status").fetch_one(pool),
     )
     .await
@@ -80,14 +74,14 @@ async fn clean(pool: &MemoryPool, deadline: Instant) -> Result<bool> {
         == 0)
 }
 
-async fn parents(pool: &MemoryPool, head: &str, deadline: Instant) -> Result<Vec<(i64, String)>> {
+async fn parents(pool: &MemoryPool, head: &str) -> Result<Vec<(i64, String)>> {
     commit(head)?;
     let mut parents = Vec::new();
     // Dolt 2.3.5's broad commit-hash query failed with max1Row for two parents.
     // Exact-index queries work; separately prove there is no third parent.
     for index in 0..2 {
-        let rows: Vec<(i64, String)> = crate::pool::within_until(
-            deadline,
+        let rows: Vec<(i64, String)> = crate::pool::within(
+            QUERY_TIMEOUT,
             sqlx::query_as(
                 "SELECT parent_index, parent_hash FROM dolt_commit_ancestors \
                 WHERE commit_hash = ? AND parent_index = ? LIMIT 2",
@@ -104,8 +98,8 @@ async fn parents(pool: &MemoryPool, head: &str, deadline: Instant) -> Result<Vec
         }
         parents.extend(rows);
     }
-    let extra: Vec<i64> = crate::pool::within_until(
-        deadline,
+    let extra: Vec<i64> = crate::pool::within(
+        QUERY_TIMEOUT,
         sqlx::query_scalar(
             "SELECT parent_index FROM dolt_commit_ancestors \
             WHERE commit_hash = ? AND (parent_index < 0 OR parent_index >= 2) LIMIT 1",
@@ -138,17 +132,16 @@ pub(super) async fn observe(
     let head = &heads[branch];
     commit(head)?;
     let pool = store.shared.server.pool(branch).await?;
-    let deadline = write_deadline();
-    if !clean(&pool, deadline).await? {
+    if !clean(&pool).await? {
         return Ok(CandidateReconciliationObservation::StillUncertain);
     }
     if head == from {
         return Ok(CandidateReconciliationObservation::NotCommitted);
     }
     let proved = if head == live {
-        merge_base(&pool, from, live, deadline).await? == from
+        merge_base(&pool, from, live).await? == from
     } else {
-        parents(&pool, head, deadline).await? == [(0, from.to_owned()), (1, live.to_owned())]
+        parents(&pool, head).await? == [(0, from.to_owned()), (1, live.to_owned())]
     };
     Ok(if proved {
         CandidateReconciliationObservation::Committed { head: head.clone() }
@@ -157,10 +150,10 @@ pub(super) async fn observe(
     })
 }
 
-async fn schema_at(store: &MemoryStore, at: &str, deadline: Instant) -> Result<()> {
+async fn schema_at(store: &MemoryStore, at: &str) -> Result<()> {
     commit(at)?;
-    let schema: i32 = crate::pool::within_until(
-        deadline,
+    let schema: i32 = crate::pool::within(
+        QUERY_TIMEOUT,
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT version FROM kuru_schema AS OF '{at}' WHERE id = 1"
         )))
@@ -175,12 +168,8 @@ async fn schema_at(store: &MemoryStore, at: &str, deadline: Instant) -> Result<(
     Ok(())
 }
 
-async fn membership_tokens(
-    store: &MemoryStore,
-    at: &str,
-    deadline: Instant,
-) -> Result<BTreeMap<String, i64>> {
-    schema_at(store, at, deadline).await?;
+async fn membership_tokens(store: &MemoryStore, at: &str) -> Result<BTreeMap<String, i64>> {
+    schema_at(store, at).await?;
     let mut query = sqlx::QueryBuilder::<sqlx::MySql>::new(format!(
         "SELECT `key`, version FROM state AS OF '{at}' WHERE `key` IN ("
     ));
@@ -194,8 +183,8 @@ async fn membership_tokens(
     }
     separated.push_unseparated(") LIMIT ");
     query.push_bind((keys.len() + 1) as i64);
-    let rows: Vec<(Vec<u8>, i64)> = crate::pool::within_until(
-        deadline,
+    let rows: Vec<(Vec<u8>, i64)> = crate::pool::within(
+        QUERY_TIMEOUT,
         query.build_query_as().fetch_all(store.pool.as_ref()),
     )
     .await
@@ -246,7 +235,7 @@ impl MemoryStore {
         let (candidate, status) = match &observation {
             CandidateReconciliationObservation::StillUncertain => (None, None),
             CandidateReconciliationObservation::Committed { head } => {
-                schema_at(self, head, write_deadline()).await?;
+                schema_at(self, head).await?;
                 let candidate = self
                     .candidate_from_branch(branch.to_owned(), live.to_owned())
                     .await?;
@@ -264,9 +253,9 @@ impl MemoryStore {
                 (Some(candidate), Some(status))
             }
             CandidateReconciliationObservation::NotCommitted => {
-                schema_at(self, from, write_deadline()).await?;
+                schema_at(self, from).await?;
                 let current = self.revision().await?;
-                let base = merge_base(&self.pool, from, &current, write_deadline()).await?;
+                let base = merge_base(&self.pool, from, &current).await?;
                 let candidate = self
                     .candidate_from_branch(branch.to_owned(), base.clone())
                     .await?;
@@ -295,12 +284,11 @@ async fn conflict_coordinates(
     pool: &MemoryPool,
     from: &str,
     live: &str,
-    deadline: Instant,
 ) -> Result<(Vec<String>, Vec<String>)> {
     commit(from)?;
     commit(live)?;
-    let tables: Vec<String> = crate::pool::within_until(
-        deadline,
+    let tables: Vec<String> = crate::pool::within(
+        QUERY_TIMEOUT,
         sqlx::query_scalar(
             "SELECT `table` FROM DOLT_PREVIEW_MERGE_CONFLICTS_SUMMARY(?, ?) \
             ORDER BY `table` LIMIT 17",
@@ -332,8 +320,8 @@ async fn conflict_coordinates(
             "SELECT COALESCE(our_key, their_key, base_key) \
             FROM DOLT_PREVIEW_MERGE_CONFLICTS('{from}', '{live}', 'state') LIMIT 33"
         );
-        let rows: Vec<Vec<u8>> = crate::pool::within_until(
-            deadline,
+        let rows: Vec<Vec<u8>> = crate::pool::within(
+            QUERY_TIMEOUT,
             sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_all(pool),
         )
         .await
@@ -377,9 +365,8 @@ impl Candidate {
         let branch = self.view.branch.clone();
         let from = expected_head.to_owned();
         let live = expected_live.to_owned();
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
-            let deadline = write_deadline();
             let names = CandidateNames::from_open(&branch)?;
             let heads = candidate_heads(&worker.pool, &names).await?;
             ensure!(
@@ -388,7 +375,7 @@ impl Candidate {
             );
             let pool = worker.shared.server.pool(&branch).await?;
             ensure!(
-                clean(&pool, deadline).await?,
+                clean(&pool).await?,
                 CandidateRefRejected(CandidateRefRefusal::Changed)
             );
             let current = worker.revision().await?;
@@ -398,10 +385,10 @@ impl Candidate {
                     None,
                 ));
             }
-            let base = merge_base(&worker.pool, &from, &live, deadline).await?;
-            let old = membership_tokens(&worker, &base, deadline).await?;
-            let candidate = membership_tokens(&worker, &from, deadline).await?;
-            let latest = membership_tokens(&worker, &live, deadline).await?;
+            let base = merge_base(&worker.pool, &from, &live).await?;
+            let old = membership_tokens(&worker, &base).await?;
+            let candidate = membership_tokens(&worker, &from).await?;
+            let latest = membership_tokens(&worker, &live).await?;
             let overlapping: Vec<_> = candidate
                 .keys()
                 .chain(old.keys())
@@ -432,7 +419,7 @@ impl Candidate {
                     Some(fresh),
                 ));
             }
-            let (mut connection, id) = owned_connection(&pool, deadline).await?;
+            let (mut connection, id) = owned_connection(&pool).await?;
             *worker.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: pool.clone(),
                 connection: id,
@@ -442,11 +429,11 @@ impl Candidate {
                     live: live.clone(),
                 },
             });
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 sqlx::query("CALL DOLT_MERGE(?)")
                     .bind(&live)
-                    .fetch_all(&mut connection),
+                    .fetch_all(Observed(&mut connection)),
             )
             .await
             .context("candidate merge exceeded its existing budget")
@@ -454,9 +441,9 @@ impl Candidate {
             if result.is_err() {
                 // Refusal cleanup precedes proof; a failed rollback is not a
                 // definite conflict until the original session has ended.
-                let _ = crate::pool::within_until(
-                    deadline,
-                    sqlx::query("ROLLBACK").execute(&mut connection),
+                let _ = crate::pool::within(
+                    QUERY_TIMEOUT,
+                    sqlx::query("ROLLBACK").execute(Observed(&mut connection)),
                 )
                 .await;
             }
@@ -480,8 +467,7 @@ impl Candidate {
                         worker.revision().await? == live,
                         "live changed while the native refusal settled"
                     );
-                    let coordinates =
-                        conflict_coordinates(&worker.pool, &from, &live, deadline).await;
+                    let coordinates = conflict_coordinates(&worker.pool, &from, &live).await;
                     let available = coordinates.is_ok();
                     let (tables, state_keys) = coordinates.unwrap_or_default();
                     return Ok((
