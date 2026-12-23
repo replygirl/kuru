@@ -1779,7 +1779,13 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
     kuru_memory::test_support::closing(async {
         const COMMAND: &str = "/definitely/not/a/kuru-mcp-command-sentinel";
         const SECRET: &str = "sk-proj-mcp-environment-sentinel0123456789";
+        use crate::progress_wait::{
+            TaskWatch, describe_result, join_on_progress, unhooked_gap_bound,
+        };
+        use crate::tests::{CONNECTOR_IO_TIMEOUT, shutdown_guard};
         use axum::{Json, Router, routing::post};
+        use kuru_memory::test_support::fixture_deadline;
+        use tokio::time::timeout;
 
         let app = Router::new().route(
             "/",
@@ -1800,7 +1806,8 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move { axum::serve(listener, app).await.unwrap() });
         let provider = RecordingProvider::new(|_| reply("Healthy tools remain usable"));
         let mut config = config(Mode::Freudian);
         config.mcp.insert(
@@ -1820,17 +1827,45 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
         );
         let workspace = TempDir::new().unwrap();
         let data = kuru_memory::test_support::tempdir().unwrap();
-        let options = kuru_memory::test_support::warmed_open_options(
-            data.path().join("private"),
-            crate::project_scope(workspace.path()).unwrap(),
+        let options = timeout(
+            fixture_deadline(0, 0),
+            kuru_memory::test_support::warmed_open_options(
+                data.path().join("private"),
+                crate::project_scope(workspace.path()).unwrap(),
+            ),
         )
         .await
+        .expect("MCP fixture cache preparation stalled")
         .unwrap();
-        let memory = MemoryStore::open(options.clone()).await.unwrap();
-        let mut harness = Harness::new(config, workspace.path(), memory, provider.clone(), None)
+        let memory = timeout(fixture_deadline(1, 0), MemoryStore::open(options.clone()))
             .await
+            .expect("MCP fixture memory open stalled")
             .unwrap();
-        let output = harness.run("Continue with available tools").await.unwrap();
+        let mut harness = timeout(
+            shutdown_guard(),
+            Harness::new(config, workspace.path(), memory, provider.clone(), None),
+        )
+        .await
+        .expect("MCP fixture harness setup stalled")
+        .unwrap();
+        // Discovery runs on the turn path. The loopback server immediately
+        // answers each request. Renew on observed runtime progress, and
+        // allow a connector I/O stall to report its own error first.
+        let mut watch = TaskWatch::attach(&mut harness);
+        let gap = unhooked_gap_bound(&watch.hooks).saturating_add(CONNECTOR_IO_TIMEOUT);
+        let mut task = tokio::spawn(async move {
+            let output = harness.run("Continue with available tools").await;
+            (harness, output)
+        });
+        let (mut harness, output) = join_on_progress(
+            &mut task,
+            &mut watch,
+            gap,
+            "unavailable MCP privacy turn",
+            |(_, outcome)| describe_result(&outcome),
+        )
+        .await;
+        let output = output.unwrap();
         assert!(output.events.iter().any(|event| {
             event.kind() == "mcp"
                 && event.actor() == "failed-fixture"
@@ -1860,22 +1895,46 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
                 .any(|tool| tool.description.contains("MCP healthy-fixture/usable"))
         );
         assert!(!requests.contains(&endpoint));
-        let history = serde_json::to_string(&harness.history().await.unwrap()).unwrap();
+        let visible = timeout(fixture_deadline(0, 0), harness.history())
+            .await
+            .expect("MCP fixture history stalled")
+            .unwrap();
+        let history = serde_json::to_string(&visible).unwrap();
         assert!(!history.contains(COMMAND));
         assert!(!history.contains(SECRET));
         assert!(!history.contains("configured server unavailable"));
-        harness.shutdown(false).await.unwrap();
-        harness.memory.clone().close().await.unwrap();
+        timeout(shutdown_guard(), harness.shutdown(false))
+            .await
+            .expect("MCP fixture shutdown stalled")
+            .unwrap();
+        timeout(CONNECTOR_IO_TIMEOUT, server.shutdown())
+            .await
+            .expect("MCP HTTP fixture did not stop");
+        timeout(fixture_deadline(0, 0), harness.memory.clone().close())
+            .await
+            .expect("MCP fixture memory close stalled")
+            .unwrap();
         drop(harness);
-        let reopened = MemoryStore::open(options).await.unwrap();
-        let reopened_history =
-            serde_json::to_string(&reopened.history("conversation", 100).await.unwrap()).unwrap();
+        let reopened = timeout(fixture_deadline(0, 1), MemoryStore::open(options))
+            .await
+            .expect("MCP fixture memory reopen stalled")
+            .unwrap();
+        let rows = timeout(
+            fixture_deadline(0, 0),
+            reopened.history("conversation", 100),
+        )
+        .await
+        .expect("MCP fixture reopened history stalled")
+        .unwrap();
+        let reopened_history = serde_json::to_string(&rows).unwrap();
         assert!(!reopened_history.contains(COMMAND));
         assert!(!reopened_history.contains(SECRET));
         assert!(!reopened_history.contains(&endpoint));
         assert!(!reopened_history.contains("configured server unavailable"));
-        reopened.close().await.unwrap();
-        server.abort();
+        timeout(fixture_deadline(0, 0), reopened.close())
+            .await
+            .expect("MCP fixture final close stalled")
+            .unwrap();
     })
     .await
 }
