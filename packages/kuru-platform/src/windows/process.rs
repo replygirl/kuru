@@ -362,6 +362,7 @@ impl NativeSpawnSpec {
             job,
             id: process.dwProcessId,
             status: None,
+            fewest_members: usize::MAX,
             console: self.console,
             stdin,
             stdout,
@@ -377,6 +378,7 @@ pub struct NativeChild {
     job: Option<OwnedHandle>,
     id: u32,
     status: Option<ExitStatus>,
+    fewest_members: usize,
     console: Console,
     stdin: Option<Pipe>,
     stdout: Option<Pipe>,
@@ -428,6 +430,15 @@ impl NativeChild {
         Ok((self.id, self.process.try_clone()?))
     }
 
+    /// Compare on this retained child only. This reads the root status and
+    /// lowest active Job count already observed by try_wait.
+    pub fn cleanup_progress(&self) -> crate::CleanupProgress {
+        crate::CleanupProgress {
+            root_exited: self.status.is_some(),
+            fewest_members: self.fewest_members,
+        }
+    }
+
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.status.is_none() {
             if self.is_running()? {
@@ -440,10 +451,12 @@ impl NativeChild {
             }
             self.status = Some(ExitStatus::from_raw(code));
         }
-        if let Some(job) = &self.job
-            && job_accounting(job)?.ActiveProcesses != 0
-        {
-            return Ok(None);
+        if let Some(job) = &self.job {
+            let active = job_accounting(job)?.ActiveProcesses as usize;
+            self.fewest_members = self.fewest_members.min(active);
+            if active != 0 {
+                return Ok(None);
+            }
         }
         Ok(self.status)
     }

@@ -16,6 +16,8 @@ use std::{
     time::Duration,
 };
 
+#[path = "support/batch_wave.rs"]
+mod batch_wave;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/notice_https.rs"]
@@ -263,6 +265,68 @@ impl Sandbox {
         );
         Ok(String::from_utf8(output.stdout)?)
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation()
+-> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let cache = std::path::absolute(kuru_memory::test_support::warmed_cache_dir().await?)?;
+    let sandbox = Sandbox::with_cache(&cache)?;
+    let outcome = (|| {
+        let mut environment = sandbox.environment.clone();
+        environment.insert("KURU_REDUCED_MOTION".into(), "1".into());
+        // The child opens its temporary store without reading the CLI config.
+        // Keep the shared template out of the sandbox's isolated TEMP.
+        environment.insert(
+            "KURU_DOLT_CACHE".into(),
+            cache
+                .to_str()
+                .context("non-Unicode test cache path")?
+                .into(),
+        );
+        // Use the ordinary supervisor snapshot only when the parent does.
+        if let Ok(value) = std::env::var("KURU_TEST_SUPERVISOR_PREPARED") {
+            environment.insert("KURU_TEST_SUPERVISOR_PREPARED".into(), value);
+        }
+        for (cols, single) in [(80, false), (120, true)] {
+            let mut terminal = Terminal::spawn(
+                &sandbox.root.join(format!("batch-wave-{cols}")),
+                json!({"mode":"app","binary":std::env::current_exe()?,"args":batch_wave::CHILD,
+                    "environment":environment,"cwd":sandbox.project}),
+                30,
+                cols,
+            )?;
+            terminal.frame_text(&["enter send"], sandbox.startup)?;
+            terminal.send(b"start the wave\r")?;
+            terminal.frame_text(
+                &[
+                    "web_fetch",
+                    "Pending",
+                    "file_read",
+                    "Complete",
+                    "F8 stop read",
+                ],
+                READY,
+            )?;
+            if single {
+                terminal.send(b"\x1b[17~\x1b[19~")?;
+                terminal.frame_text(&["WAVE_CONTINUED", "Cancelled", "enter send"], READY)?;
+            } else {
+                terminal.send(b"\x1b")?;
+                terminal.frame_text(&["Cancelled", "Complete", "enter send"], READY)?;
+            }
+            batch_wave::check(&terminal.screen(), single)?;
+            terminal.send(b"/quit\r")?;
+            ensure!(terminal.finish(EXIT)?["status"] == 0);
+        }
+        ensure!(
+            !sandbox.root.join("tmp/kuru-dolt-test-cache").try_exists()?,
+            "batch child created a second Dolt cache under TEMP"
+        );
+        Ok(())
+    })();
+    sandbox.release(outcome)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -803,8 +867,14 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
                 .any(|row| row["id"] == source && row["label"] == "NATIVE-LABEL")
         );
 
-        submit(&mut terminal, &format!("/session-boundaries {source}"))?;
-        terminal.text(&["Settled boundaries"], READY)?;
+        submit(&mut terminal, "/resume")?;
+        terminal.text(&["Sessions", "NATIVE-LABEL"], READY)?;
+        terminal.committed_key(KeyCode::Char('f'), KeyModifiers::CONTROL)?;
+        terminal.text(&["Settled boundaries", "NATIVE-SESSION-ORIGIN"], READY)?;
+        terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
+        terminal.frame_text(&["Fork name"], READY)?;
+        terminal.committed_text("Native fork")?;
+        terminal.frame_text(&["Native fork", "Fork name"], READY)?;
         terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
         terminal.frame_text(
             &[
@@ -825,6 +895,7 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             })
             .context("native fork is missing from CLI catalog")?;
         ensure!(child["fork_provenance"]["source_node_id"] == source_node);
+        ensure!(child["label"] == "Native fork");
         let child_id = child["id"]
             .as_str()
             .context("native child ID missing")?
@@ -866,8 +937,15 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
         terminal.text(&["Sessions", "NATIVE-LABEL"], READY)?;
         terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
         terminal.frame_text(&["enter send"], READY)?;
-        submit(&mut terminal, &format!("/resume {source}"))?;
-        terminal.frame_text(&["NATIVE-SESSION-ORIGIN", "enter send"], READY)?;
+        submit(&mut terminal, "/resume")?;
+        terminal.text(&["Sessions", "Native fork"], READY)?;
+        terminal.committed_text("NATIVE-LABEL")?;
+        terminal.text(&["Sessions", "/ NATIVE-LABEL"], READY)?;
+        terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
+        terminal.frame_text(
+            &["NATIVE-SESSION-ORIGIN", "Resumed session", "enter send"],
+            READY,
+        )?;
         submit(&mut terminal, "/status")?;
         terminal.frame_text(&[&format!("Session: {source}"), "enter send"], READY)?;
         submit(&mut terminal, "/export native-session-export.md")?;

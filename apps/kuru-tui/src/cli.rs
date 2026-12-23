@@ -149,6 +149,7 @@ pub enum Command {
         #[arg(long, conflicts_with = "device")]
         no_browser: bool,
     },
+    /// Request revocation of Kuru's ChatGPT grant and sign out locally.
     Logout,
     /// Show authentication status without displaying tokens.
     Auth,
@@ -157,6 +158,9 @@ pub enum Command {
         /// Emit the fixed diagnostic report as JSON.
         #[arg(long)]
         json: bool,
+        /// Also check the selected model catalog and host update without refreshing credentials.
+        #[arg(long)]
+        online: bool,
     },
     /// Check the fixed ChatGPT subscription route without opening workspace tools or memory.
     Canary {
@@ -453,8 +457,9 @@ pub enum SessionCommand {
         node: String,
         #[arg(long)]
         child_id: Option<String>,
-        #[arg(long, default_value = "Fork")]
-        label: String,
+        /// Name the new session. Defaults to a label identifying the source.
+        #[arg(long)]
+        label: Option<String>,
     },
     /// Export one session's public transcript without private memory.
     Export {
@@ -531,7 +536,7 @@ pub fn canary_exit_code(error: &anyhow::Error) -> Option<i32> {
 pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::doctor::DoctorExit>()
-        .map(|exit| exit.0)
+        .map(|exit| i32::from(*exit))
 }
 
 /// Retention controls referenced by the first-run memory disclosure.
@@ -966,8 +971,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(command @ (Command::Completions { .. } | Command::Man)) = &cli.command {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
     }
-    if let Some(Command::Doctor { json }) = &cli.command {
-        return crate::doctor::run_from_cli(&cli, *json).await;
+    if let Some(Command::Doctor { json, online }) = &cli.command {
+        let signal = online.then(|| {
+            invocation_signal
+                .take()
+                .unwrap_or_else(|| Box::pin(ctrl_c_cancellation()))
+        });
+        return crate::doctor::run_from_cli(&cli, *json, signal).await;
     }
     if let Some(Command::Update {
         version,
@@ -1586,13 +1596,14 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let child_id = child_id
                             .clone()
                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        let label = label.clone().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| kuru_runtime::SessionSummary::default_fork_label(&source));
                         memory
                             .fork_session(
                                 &source.session_id,
                                 source.lifecycle_generation,
                                 node,
                                 &child_id,
-                                label,
+                                &label,
                             )
                             .await?
                     }

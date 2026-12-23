@@ -12,6 +12,7 @@ mod mcp;
 mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;
+mod native_cleanup;
 pub mod permissions;
 #[cfg(windows)]
 mod process;
@@ -34,7 +35,7 @@ mod windows_shell;
 mod test_support;
 
 pub use a2a::a2a_send;
-pub use auth::{AuthManager, AuthStatus, BrowserLogin, DeviceLogin};
+pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{
     CheckpointDiff, CheckpointDiffReader, CheckpointState, CheckpointStore, CheckpointSummary,
@@ -64,11 +65,12 @@ pub use permissions::{
     PermissionOutcome, PermissionService, PersistentGrant,
 };
 pub use providers::{
-    COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, ContextPrefixEstimate,
-    DemoProvider, Provider, ProviderEvent, ProviderFailureKind, ProviderReasoningSummary,
-    ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
-    discover_subscription_models, largest_fitting_context_prefix, provider,
-    provider_for_private_state, subscription_canary, subscription_canary_with_auth,
+    COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
+    ContextPrefixEstimate, DemoProvider, Provider, ProviderEvent, ProviderFailureKind,
+    ProviderReasoningSummary, ProviderSink, ResponsesProvider, TextDeltaSource, collect_completion,
+    discover_subscription_models, largest_fitting_context_prefix, observe_responses_catalog,
+    observe_subscription_catalog, provider, provider_for_private_state, subscription_canary,
+    subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{
@@ -84,8 +86,8 @@ pub use tool_output::is_permission_denied;
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;
 pub use tools::{
-    ActorToolOutcome, ParallelReadAdmission, ParallelReadCancellation, PreparedRead, ToolCatalog,
-    ToolHost, ToolInvocationContext,
+    ActorToolOutcome, ParallelReadAdmission, ParallelReadCancellation, ParallelReadCancelled,
+    PreparedRead, ToolCatalog, ToolHost, ToolInvocationContext,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.

@@ -22,6 +22,9 @@ const CACHE_LIMIT: usize = 4096;
 const MANIFEST_LIMIT: usize = 64 * 1024;
 const INTERVAL: u64 = 24 * 60 * 60;
 const FUTURE_SKEW: u64 = 5 * 60;
+// Detect an unavailable connection or a silent read. Streaming a manifest
+// inside the byte limit may take any number of successful reads.
+const READ_IDLE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -244,11 +247,11 @@ fn validate_url(url: &Url) -> Result<()> {
     Ok(())
 }
 
-fn client() -> Result<reqwest::Client> {
-    let builder = reqwest::Client::builder()
-        .https_only(true)
+fn transport() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(5))
+        .read_timeout(READ_IDLE)
+        .retry(reqwest::retry::never())
         .user_agent("kuru-update-notice")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5
@@ -262,7 +265,11 @@ fn client() -> Result<reqwest::Client> {
             } else {
                 attempt.follow()
             }
-        }));
+        }))
+}
+
+fn client() -> Result<reqwest::Client> {
+    let builder = transport().https_only(true);
     #[cfg(feature = "test-support")]
     let builder = if let Some(path) = std::env::var_os("KURU_TEST_UPDATE_NOTICE_CA_PEM") {
         let mut pem = Vec::new();
@@ -303,6 +310,56 @@ async fn fetch(target: &str) -> std::result::Result<String, Failure> {
     latest_version(&bytes, target).map_err(|_| Failure::Malformed)
 }
 
+/// Explicit diagnostics share the host manifest and ownership hint, never
+/// the interactive preference, cache or installation path.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ReleaseCheck {
+    Current { latest: String },
+    Available { latest: String, command: String },
+    Unreachable,
+    Malformed,
+}
+
+fn manager_hint() -> Result<Option<&'static str>> {
+    #[cfg(unix)]
+    return Ok(crate::ownership::resolved_manager(
+        &std::env::current_exe()?,
+        &crate::ownership::OwnershipEnv::capture(),
+    )?
+    .map(crate::ownership::Manager::update_hint));
+    #[cfg(not(unix))]
+    Ok(None)
+}
+
+fn compare(running: &str, latest: String, manager: Option<&str>) -> ReleaseCheck {
+    match (numbers(running), stable(&latest)) {
+        (Ok(installed), Ok(available)) if available > installed => {
+            // Show no network address in diagnostics. The ordinary updater
+            // accepts KURU_RELEASE_BASE or an explicit release directory.
+            let command = manager.map(str::to_owned).unwrap_or_else(|| {
+                format!("kuru update --version {latest} --release-base RELEASE_BASE")
+            });
+            ReleaseCheck::Available { latest, command }
+        }
+        (Ok(_), Ok(_)) => ReleaseCheck::Current { latest },
+        _ => ReleaseCheck::Malformed,
+    }
+}
+
+pub async fn check_release(running: &str) -> ReleaseCheck {
+    let Ok(target) = archive::host_target() else {
+        return ReleaseCheck::Malformed;
+    };
+    match fetch(target).await {
+        Ok(latest) => match tokio::task::spawn_blocking(manager_hint).await {
+            Ok(Ok(manager)) => compare(running, latest, manager),
+            _ => ReleaseCheck::Unreachable,
+        },
+        Err(Failure::Malformed) => ReleaseCheck::Malformed,
+        Err(Failure::Http | Failure::Offline) => ReleaseCheck::Unreachable,
+    }
+}
+
 fn publish(result: &Mutex<Option<String>>, advice: Option<String>) {
     if let Ok(mut slot) = result.try_lock() {
         *slot = advice;
@@ -321,20 +378,7 @@ impl Session {
         let result = Arc::new(Mutex::new(None));
         let output = result.clone();
         let task = tokio::spawn(async move {
-            #[cfg(unix)]
-            let manager_hint = std::env::current_exe()
-                .ok()
-                .and_then(|path| {
-                    crate::ownership::resolved_manager(
-                        &path,
-                        &crate::ownership::OwnershipEnv::capture(),
-                    )
-                    .ok()
-                    .flatten()
-                })
-                .map(crate::ownership::Manager::update_hint);
-            #[cfg(not(unix))]
-            let manager_hint = None;
+            let manager_hint = manager_hint().ok().flatten();
             let Some(now) = clock() else {
                 return;
             };
@@ -403,6 +447,75 @@ mod tests {
     use super::*;
 
     const TARGET: &str = "aarch64-apple-darwin";
+
+    #[test]
+    fn explicit_advice_uses_only_versions_and_the_owning_command() {
+        for hint in [
+            None,
+            Some("brew upgrade kuru"),
+            Some("mise upgrade github:replygirl/kuru"),
+        ] {
+            assert_eq!(
+                compare("0.9.0", "0.10.0".into(), hint),
+                ReleaseCheck::Available {
+                    latest: "0.10.0".into(),
+                    command: hint
+                        .unwrap_or("kuru update --version 0.10.0 --release-base RELEASE_BASE")
+                        .into(),
+                }
+            );
+        }
+        assert_eq!(
+            compare("0.10.0", "0.9.0".into(), None),
+            ReleaseCheck::Current {
+                latest: "0.9.0".into()
+            }
+        );
+        assert_eq!(
+            compare("0.9.0", "0.10.0-invalid".into(), None),
+            ReleaseCheck::Malformed
+        );
+    }
+
+    #[tokio::test]
+    async fn manifest_transport_allows_progress_beyond_one_silence_interval() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let client = transport().no_proxy().build()?;
+        let serve = async {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request = [0; 2048];
+            ensure!(stream.read(&mut request).await? > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
+                .await?;
+            Ok::<_, anyhow::Error>(stream)
+        };
+        let (response, stream) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(client.get(url).send(), serve)
+        })
+        .await?;
+        let (mut response, mut stream) = (response?, stream?);
+        tokio::time::pause();
+        for byte in b"abc" {
+            tokio::time::advance(READ_IDLE / 2).await;
+            // Real socket delivery must run before the clock jumps again.
+            tokio::time::resume();
+            stream.write_all(&[*byte]).await?;
+            let received = tokio::time::timeout(READ_IDLE, response.chunk()).await??;
+            assert_eq!(received.unwrap().as_ref(), &[*byte]);
+            tokio::time::pause();
+        }
+        assert!(
+            tokio::time::timeout(READ_IDLE * 2, response.chunk())
+                .await?
+                .unwrap_err()
+                .is_timeout()
+        );
+        Ok(())
+    }
+
     fn manifest(version: &str) -> Vec<u8> {
         format!("{}  kuru-{version}-{TARGET}.tar.gz\n", "a".repeat(64)).into_bytes()
     }

@@ -16,7 +16,7 @@ use reqwest::header::{CONTENT_TYPE, LOCATION};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt},
     net::{TcpListener, TcpStream},
     time::Instant,
 };
@@ -34,8 +34,11 @@ const MAX_REDIRECTS: usize = 4;
 const MAX_CHALLENGE_BYTES: usize = 16 * 1024;
 const MAX_CALLBACK_BYTES: usize = 8 * 1024;
 const MAX_CALLBACK_CODE_BYTES: usize = 4 * 1024;
+// Detect a silent loopback peer between reads or writes.
 const CALLBACK_IO_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+// One-use state expires after the authorization URL is ready. Until state,
+// code and issuer validate, a connected peer has no authority to extend it.
+pub(crate) const STATE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UrlPolicy {
@@ -692,6 +695,7 @@ impl TokenResponse {
             raw.token_type.eq_ignore_ascii_case("bearer"),
             "OAuth token type must be Bearer"
         );
+        // Credential metadata validation only. This ceiling does not time a request.
         ensure!(
             raw.expires_in
                 .is_none_or(|seconds| seconds > 0 && seconds <= 31_536_000),
@@ -731,8 +735,8 @@ pub(crate) struct DeviceAuthorizationResponse {
     pub(crate) user_code: SecretText,
     pub(crate) verification_uri: CheckedUrl,
     pub(crate) verification_uri_complete: Option<CheckedUrl>,
-    pub(crate) expires_in: u64,
-    pub(crate) interval: u64,
+    expires_at: Instant,
+    interval: Duration,
 }
 
 impl fmt::Debug for DeviceAuthorizationResponse {
@@ -743,7 +747,7 @@ impl fmt::Debug for DeviceAuthorizationResponse {
             .field("user_code", &"[REDACTED]")
             .field("verification_uri", &self.verification_uri)
             .field("verification_uri_complete", &self.verification_uri_complete)
-            .field("expires_in", &self.expires_in)
+            .field("expires_at", &self.expires_at)
             .field("interval", &self.interval)
             .finish()
     }
@@ -756,15 +760,14 @@ impl DeviceAuthorizationResponse {
             !raw.user_code.is_empty() && raw.user_code.len() <= MAX_USER_CODE_BYTES,
             "OAuth user code exceeds its bound"
         );
-        ensure!(
-            raw.expires_in > 0 && raw.expires_in <= 3_600,
-            "OAuth device-code lifetime exceeds its bound"
-        );
-        let interval = raw.interval.unwrap_or(5);
-        ensure!(
-            (1..=60).contains(&interval),
-            "OAuth device polling interval exceeds its bound"
-        );
+        ensure!(raw.expires_in > 0, "OAuth device-code lifetime is zero");
+        // Presentation and user delay consume the same issuer grant.
+        let expires_at = Instant::now()
+            .checked_add(Duration::from_secs(raw.expires_in))
+            .context("OAuth device-code lifetime exceeds its bound")?;
+        // RFC 8628 defines the default pacing when the issuer omits it.
+        let interval = Duration::from_secs(raw.interval.unwrap_or(5));
+        ensure!(!interval.is_zero(), "OAuth device polling interval is zero");
         Ok(Self {
             device_code: SecretText::new("device code", raw.device_code)?,
             user_code: SecretText::new("user code", raw.user_code)?,
@@ -774,7 +777,7 @@ impl DeviceAuthorizationResponse {
                 .as_deref()
                 .map(|value| CheckedUrl::parse(value, policy))
                 .transpose()?,
-            expires_in: raw.expires_in,
+            expires_at,
             interval,
         })
     }
@@ -961,15 +964,17 @@ where
     C: Future<Output = Result<()>>,
 {
     tokio::pin!(cancellation);
-    let deadline = Instant::now() + Duration::from_secs(device.expires_in);
-    let mut interval = Duration::from_secs(device.interval);
+    let deadline = device.expires_at;
+    let mut interval = device.interval;
     loop {
+        let next = Instant::now().checked_add(interval).unwrap_or(deadline);
         tokio::select! {
-            _ = tokio::time::sleep_until((Instant::now() + interval).min(deadline)) => {}
+            biased;
             cancelled = &mut cancellation => {
                 cancelled?;
                 anyhow::bail!("MCP OAuth login cancelled");
             }
+            _ = tokio::time::sleep_until(next.min(deadline)) => {}
         }
         ensure!(
             Instant::now() < deadline,
@@ -1003,13 +1008,10 @@ where
         match error.code() {
             "authorization_pending" => {}
             "slow_down" => {
+                // RFC 8628 adds five seconds to this and every later interval.
                 interval = interval
                     .checked_add(Duration::from_secs(5))
                     .context("MCP OAuth device polling interval overflowed")?;
-                ensure!(
-                    interval <= Duration::from_secs(60),
-                    "MCP OAuth device polling interval exceeds its bound"
-                );
             }
             "access_denied" => anyhow::bail!("MCP OAuth device authorization was declined"),
             "expired_token" => anyhow::bail!("MCP OAuth device authorization expired"),
@@ -1195,7 +1197,7 @@ pub(crate) struct AuthorizationCodePreparation {
     resource: CheckedUrl,
     scopes: Option<ScopeSet>,
     policy: UrlPolicy,
-    deadline: Instant,
+    state_lifetime: Duration,
 }
 
 pub(crate) struct AuthorizationCodeLogin {
@@ -1255,13 +1257,28 @@ impl AuthorizationCodeLogin {
     }
 
     pub(crate) async fn finish(self) -> Result<AuthorizationCode> {
-        tokio::time::timeout_at(self.deadline, self.accept_callback())
+        let (mut socket, code) = tokio::time::timeout_at(self.deadline, self.accept_callback())
             .await
-            .context("MCP OAuth browser login expired")?
+            .context("MCP OAuth browser login expired")??;
+        // A ready read can win against a timer on the same poll.
+        ensure!(
+            Instant::now() < self.deadline,
+            "MCP OAuth browser login expired"
+        );
+        reply_callback(&mut socket, 200, "Authorization received; return to Kuru.").await;
+        Ok(AuthorizationCode {
+            code: SecretText::new("authorization code", code)?,
+            verifier: SecretText::new("PKCE verifier", self.verifier)?,
+            redirect_uri: self.redirect_uri,
+        })
     }
 
-    async fn accept_callback(self) -> Result<AuthorizationCode> {
+    async fn accept_callback(&self) -> Result<(TcpStream, String)> {
         loop {
+            ensure!(
+                Instant::now() < self.deadline,
+                "MCP OAuth browser login expired"
+            );
             let (mut socket, peer) = self
                 .listener
                 .accept()
@@ -1271,18 +1288,15 @@ impl AuthorizationCodeLogin {
                 peer.ip().is_loopback(),
                 "OAuth callback peer is not loopback"
             );
-            let callback = tokio::time::timeout(
-                CALLBACK_IO_TIMEOUT,
-                read_authorization_callback(
-                    &mut socket,
-                    self.listener.local_addr()?.port(),
-                    &self.state,
-                ),
+            let callback = read_authorization_callback(
+                &mut socket,
+                self.listener.local_addr()?.port(),
+                &self.state,
             )
             .await;
             let callback = match callback {
-                Ok(Ok(callback)) => callback,
-                _ => {
+                Ok(callback) => callback,
+                Err(_) => {
                     reply_callback(&mut socket, 400, "Invalid authorization callback.").await;
                     continue;
                 }
@@ -1301,12 +1315,7 @@ impl AuthorizationCodeLogin {
                 return Err(error);
             }
             let code = callback.code.context("authorization callback lacks code")?;
-            reply_callback(&mut socket, 200, "Authorization received; return to Kuru.").await;
-            return Ok(AuthorizationCode {
-                code: SecretText::new("authorization code", code)?,
-                verifier: SecretText::new("PKCE verifier", self.verifier)?,
-                redirect_uri: self.redirect_uri,
-            });
+            return Ok((socket, code));
         }
     }
 }
@@ -1324,7 +1333,7 @@ impl AuthorizationCodePreparation {
             "authorization server does not support PKCE S256"
         );
         ensure!(
-            !timeout.is_zero() && timeout <= MAX_LOGIN_TIMEOUT,
+            !timeout.is_zero() && timeout <= STATE_LIFETIME,
             "OAuth login timeout exceeds its bound"
         );
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -1347,7 +1356,7 @@ impl AuthorizationCodePreparation {
             resource: resource.clone(),
             scopes: scopes.cloned(),
             policy,
-            deadline: Instant::now() + timeout,
+            state_lifetime: timeout,
         })
     }
 
@@ -1385,7 +1394,7 @@ impl AuthorizationCodePreparation {
             issuer: self.issuer,
             issuer_parameter_supported: self.issuer_parameter_supported,
             policy: self.policy,
-            deadline: self.deadline,
+            deadline: Instant::now() + self.state_lifetime,
         })
     }
 }
@@ -1397,14 +1406,14 @@ struct AuthorizationCallback {
 }
 
 async fn read_authorization_callback(
-    socket: &mut TcpStream,
+    socket: &mut (impl AsyncRead + Unpin),
     port: u16,
     expected_state: &str,
 ) -> Result<AuthorizationCallback> {
     let mut bytes = Vec::new();
     loop {
         let mut chunk = [0_u8; 1024];
-        let count = socket.read(&mut chunk).await?;
+        let count = tokio::time::timeout(CALLBACK_IO_TIMEOUT, socket.read(&mut chunk)).await??;
         ensure!(count > 0, "incomplete OAuth callback request");
         ensure!(
             bytes.len() + count <= MAX_CALLBACK_BYTES,
@@ -1503,7 +1512,7 @@ async fn reply_callback(socket: &mut TcpStream, status: u16, text: &str) {
         "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{text}",
         text.len()
     );
-    let _ = tokio::time::timeout(CALLBACK_IO_TIMEOUT, socket.write_all(response.as_bytes())).await;
+    let _ = crate::http::write_frame(socket, response.as_bytes(), CALLBACK_IO_TIMEOUT).await;
 }
 
 fn random_secret(bytes: usize) -> Result<String> {
@@ -1606,7 +1615,7 @@ mod tests {
         routing::{any, get, post},
     };
     use serde_json::json;
-    use tokio::sync::Mutex;
+    use tokio::{io::AsyncWriteExt, sync::Mutex};
 
     use super::*;
 
@@ -1754,6 +1763,98 @@ mod tests {
         }));
         drop(requests);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn registration_does_not_spend_callback_wait_and_rejection_cannot_restart_it() {
+        use crate::test_support::advance_gap;
+        let wait = Duration::from_secs(12);
+        let preparation = AuthorizationCodePreparation::bind(
+            &authorization_metadata("http://127.0.0.1:4200"),
+            &loopback("http://127.0.0.1:4100/mcp"),
+            None,
+            wait,
+            UrlPolicy::LoopbackFixture,
+        )
+        .await
+        .unwrap();
+        advance_gap(wait * 2).await;
+        let login = preparation.authorize("client-one").unwrap();
+        let redirect = login.redirect_uri().to_owned();
+        let deadline = login.deadline;
+        let finish = tokio::spawn(login.finish());
+        advance_gap(wait / 2).await;
+        let rejected = callback(&redirect, "state=wrong&code=ignored").await;
+        assert!(rejected.starts_with("HTTP/1.1 400"));
+        tokio::time::pause();
+        let error = finish.await.unwrap().err().unwrap();
+        assert!(error.to_string().contains("expired"));
+        assert!(Instant::now() >= deadline);
+        assert!(Instant::now() < deadline + wait / 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connected_callback_cannot_validate_state_after_expiry() {
+        let lifetime = Duration::from_secs(10);
+        let metadata = authorization_metadata("http://127.0.0.1:4200");
+        let login = AuthorizationCodeLogin::bind(
+            &metadata,
+            "client-one",
+            &loopback("http://127.0.0.1:4100/mcp"),
+            None,
+            lifetime,
+            UrlPolicy::LoopbackFixture,
+        )
+        .await
+        .unwrap();
+        let addr = login.listener.local_addr().unwrap();
+        let suffix = format!(
+            "{}&iss={} HTTP/1.1\r\nHost: {addr}\r\n\r\n",
+            login.state,
+            url::form_urlencoded::byte_serialize(metadata.issuer.as_str().as_bytes())
+                .collect::<String>()
+        );
+        tokio::time::advance(lifetime - Duration::from_secs(1)).await;
+        let mut peer = TcpStream::connect(addr).await.unwrap();
+        peer.write_all(b"GET /oauth/callback?code=late&state=")
+            .await
+            .unwrap();
+        let finish = login.finish();
+        tokio::pin!(finish);
+        assert!(futures::poll!(&mut finish).is_pending());
+        // Stay inside the peer's idle interval, but outlive the original state.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        peer.write_all(suffix.as_bytes()).await.unwrap();
+        let error = finish.await.err().unwrap();
+        assert!(error.to_string().contains("expired"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn callback_reads_allow_progress_and_reject_silence() {
+        use tokio::time::advance;
+        let (mut socket, mut peer) = tokio::io::duplex(256);
+        let gap = CALLBACK_IO_TIMEOUT * 3 / 4;
+        {
+            let read = read_authorization_callback(&mut socket, 4100, "expected");
+            tokio::pin!(read);
+            assert!(futures::poll!(&mut read).is_pending());
+            advance(gap).await;
+            peer.write_all(b"GET /oauth/callback?code=granted&state=expected HTTP/1.1\r\n")
+                .await
+                .unwrap();
+            assert!(futures::poll!(&mut read).is_pending());
+            advance(gap).await;
+            peer.write_all(b"Host: 127.0.0.1:4100\r\n\r\n")
+                .await
+                .unwrap();
+            assert_eq!(read.await.unwrap().code.as_deref(), Some("granted"));
+        }
+        peer.write_all(b"GET ").await.unwrap();
+        let error = read_authorization_callback(&mut socket, 4100, "expected")
+            .await
+            .err()
+            .unwrap();
+        assert!(error.is::<tokio::time::error::Elapsed>());
     }
 
     #[tokio::test]
@@ -2045,11 +2146,17 @@ mod tests {
         assert_eq!(token.access_token.expose(), secret);
         assert!(TokenResponse::parse(&vec![b' '; MAX_OAUTH_DOCUMENT_BYTES + 1]).is_err());
         assert!(TokenResponse::parse(br#"{"access_token":"x","token_type":"mac"}"#).is_err());
-        assert!(DeviceAuthorizationResponse::parse(
-            br#"{"device_code":"x","user_code":"x","verification_uri":"https://example.com","expires_in":3601}"#,
-            UrlPolicy::Https
-        )
-        .is_err());
+        for (expires_in, interval) in [(0, 1), (u64::MAX, 1), (300, 0)] {
+            let response = json!({"device_code":"x","user_code":"x",
+                "verification_uri":"https://example.com","expires_in":expires_in,"interval":interval});
+            assert!(
+                DeviceAuthorizationResponse::parse(
+                    response.to_string().as_bytes(),
+                    UrlPolicy::Https
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -2345,7 +2452,7 @@ mod tests {
         task.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn device_polling_honors_pending_slow_down_denial_expiry_and_cancellation() {
         let replies: Arc<Mutex<VecDeque<(StatusCode, serde_json::Value)>>> = Arc::new(Mutex::new(
             vec![
@@ -2403,6 +2510,7 @@ mod tests {
         let resource = loopback(&format!("{base}/mcp"));
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .pool_idle_timeout(None)
             .build()
             .unwrap();
         let device = DeviceAuthorizationResponse::parse(
@@ -2410,8 +2518,8 @@ mod tests {
                 "device_code": "synthetic-device-code",
                 "user_code": "ABCD-EFGH",
                 "verification_uri": format!("{base}/verify"),
-                "expires_in": 30,
-                "interval": 1
+                "expires_in": 3601,
+                "interval": 60
             }))
             .unwrap(),
             UrlPolicy::LoopbackFixture,
@@ -2435,13 +2543,13 @@ mod tests {
             requests_after_success[1]
                 .0
                 .duration_since(requests_after_success[0].0)
-                >= Duration::from_secs(1)
+                >= Duration::from_secs(60)
         );
         assert!(
             requests_after_success[2]
                 .0
                 .duration_since(requests_after_success[1].0)
-                >= Duration::from_secs(6)
+                >= Duration::from_secs(65)
         );
         assert!(requests_after_success.iter().all(|(_, body)| {
             body.contains("device_code=synthetic-device-code") && body.contains("resource=")
@@ -2483,6 +2591,20 @@ mod tests {
         .await
         .unwrap_err();
         assert!(cancelled.to_string().contains("cancelled"));
+        assert_eq!(requests.lock().await.len(), before_cancel);
+
+        tokio::time::advance(Duration::from_secs(3601)).await;
+        let expired = finish_device_authorization(
+            &client,
+            &metadata,
+            "native-client",
+            None,
+            &resource,
+            &device,
+        )
+        .await
+        .unwrap_err();
+        assert!(expired.to_string().contains("expired"));
         assert_eq!(requests.lock().await.len(), before_cancel);
 
         let mut unsupported = metadata.clone();

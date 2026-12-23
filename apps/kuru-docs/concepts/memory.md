@@ -12,6 +12,9 @@ The runtime schedules those calls and enforces limits on rounds, tools, and conc
 | Part memory         | A part's private history          | That part                                    |
 | Relationship memory | The history of a particular group | That relationship and its authorized members |
 
+If Kuru cannot open a store, [look up the memory symptom](../guide/troubleshooting#project-memory)
+before changing any files.
+
 Joining a relationship does not merge the members' private memories. One part's private history is not silently concatenated into another part's prompt.
 
 You can inspect identities with `/parts` and their stored conversation history
@@ -41,6 +44,11 @@ Histories persist across sessions within their project and framework scope. Proj
 Changing frameworks selects a different topology. It does not give the new pool unrestricted access to other identities' private histories. Jungian Collective memory is also project-scoped.
 
 ## Local storage
+
+Commands open on the same project can share its private memory service.
+When the last client disconnects, the service finishes any work it already
+accepted and shuts down with its Dolt engine. A later command can reopen the
+project and use the saved sessions.
 
 Kuru stores durable state in a separate Dolt database for each project:
 

@@ -127,7 +127,7 @@ pub async fn subscription_canary_with_auth_test_endpoint(
 }
 
 #[cfg(feature = "test-support")]
-fn is_numeric_loopback_endpoint(endpoint: &str) -> bool {
+pub(super) fn is_numeric_loopback_endpoint(endpoint: &str) -> bool {
     let Ok(url) = url::Url::parse(endpoint) else {
         return false;
     };

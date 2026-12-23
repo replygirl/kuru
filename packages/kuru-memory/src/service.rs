@@ -26,10 +26,10 @@ pub(crate) mod activity;
 pub(crate) mod rpc;
 pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, ServiceValue};
 
-pub const PROTOCOL_MAJOR: u16 = 1;
-// Exact-ref recovery and session-provenance calls require this owner version.
-// Older owners reject the new client before a mutating frame.
-pub const PROTOCOL_MINOR: u16 = 13;
+// Version 1 clients echoed any newer owner's minor in their hello. A
+// distinct major makes those binaries stop at their own discovery check.
+pub const PROTOCOL_MAJOR: u16 = 2;
+pub const PROTOCOL_MINOR: u16 = 1;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest single accept wait before the serve loop re-verifies its owner
@@ -232,6 +232,8 @@ fn parse_service_arguments(
         })
         .transpose()?
         .flatten();
+    // Older starters supplied this final argument. Validate it like the
+    // corresponding legacy configuration field, even though it is inert.
     let service_idle_timeout_secs = arguments
         .next()
         .map(|idle| {
@@ -625,6 +627,7 @@ impl ServiceAttachment {
         let stream = in_flight.complete();
         self.last_fault = match &response {
             rpc::ServiceResponse::Rejected(fault) => Some(fault.clone()),
+            rpc::ServiceResponse::OperationProgress(_) => bail!("incomplete memory service reply"),
             rpc::ServiceResponse::Success(_) => None,
         };
         self.stream = Some(stream);
@@ -1498,10 +1501,8 @@ pub(crate) async fn attach_existing(
     attach_existing_observed(options, project, &mut ProgressReporter::silent()).await
 }
 
-/// The owner's arguments. A starter token, when given, is the optional
-/// tenth argument; the owner then retires on its own only after an
-/// attachment presents it. Absent expected-instance and starter values use
-/// explicit dashes so the final optional idle interval is unambiguous.
+/// The owner waits for an authenticated attachment presenting its starter
+/// token. Dashes stand for an absent starter or expected store instance.
 fn service_arguments(
     options: &crate::store::OpenOptions,
     project: &Path,
@@ -1510,7 +1511,7 @@ fn service_arguments(
     fn path_or_dash(path: Option<&PathBuf>) -> OsString {
         path.map_or_else(|| OsString::from("-"), |path| path.as_os_str().to_owned())
     }
-    let mut arguments = vec![
+    vec![
         "--internal-memory-service".into(),
         project.as_os_str().to_owned(),
         options.data_dir.as_os_str().to_owned(),
@@ -1520,16 +1521,12 @@ fn service_arguments(
         path_or_dash(options.supervisor.as_ref()),
         if options.config.offline { "1" } else { "0" }.into(),
         options.config.startup_timeout_secs.to_string().into(),
-    ];
-    arguments.push(starter_token.map_or_else(|| "-".into(), |token| token.to_string().into()));
-    arguments.push(
+        starter_token.map_or_else(|| "-".into(), |token| token.to_string().into()),
         options
             .expected_instance
             .as_ref()
             .map_or_else(|| "-".into(), Into::into),
-    );
-    arguments.push(options.config.service_idle_timeout_secs.to_string().into());
-    arguments
+    ]
 }
 
 #[cfg(unix)]
@@ -1871,8 +1868,6 @@ pub(crate) struct ServeKnobs {
     pub(crate) first_attachment: Option<Duration>,
     /// Longest single accept wait before the owner lock is re-verified.
     pub(crate) recheck: Duration,
-    /// Retention after the last attachment task joins; zero retires immediately.
-    pub(crate) idle: Duration,
     #[cfg(test)]
     pub(crate) observer: Option<tokio::sync::mpsc::UnboundedSender<ServeEvent>>,
     #[cfg(test)]
@@ -1898,7 +1893,6 @@ impl ServeKnobs {
             admission: Admission::Never,
             first_attachment: None,
             recheck: OWNER_LOCK_RECHECK_INTERVAL,
-            idle: Duration::ZERO,
             observer: None,
             close_pause: None,
             dispatch_pause: None,
@@ -1990,7 +1984,6 @@ pub struct ServiceOwner {
     /// inside `close` while owner authority is still held.
     activity: Option<activity::Publisher>,
     startup_timeout: Duration,
-    idle_timeout: Duration,
     /// Taken after the endpoint record was published.
     published: tokio::time::Instant,
 }
@@ -2117,7 +2110,6 @@ impl ServiceOwner {
             starter_token: options.starter_token,
             activity,
             startup_timeout: Duration::from_secs(options.config.startup_timeout_secs),
-            idle_timeout: Duration::from_secs(options.config.service_idle_timeout_secs),
             published: tokio::time::Instant::now(),
         })
     }
@@ -2153,7 +2145,6 @@ impl ServiceOwner {
                 .map_or(Admission::AnyAttachment, Admission::Starter),
             first_attachment: Some(self.startup_timeout),
             recheck: OWNER_LOCK_RECHECK_INTERVAL,
-            idle: self.idle_timeout,
             #[cfg(test)]
             observer: None,
             #[cfg(test)]
@@ -2167,7 +2158,7 @@ impl ServiceOwner {
         }
     }
 
-    /// Run until the bounded idle interval after the last attachment settles.
+    /// After startup handoff, serve until the last attachment settles.
     /// Each connection has one generation-bound attachment; the
     /// store itself keeps reads concurrent and serializes short writes.
     pub async fn serve(self) -> Result<()> {
@@ -2221,7 +2212,6 @@ impl ServiceOwner {
         }
         // Absolute, so rejected or non-starter connections never restart it.
         let starter_deadline = knobs.first_attachment.map(|within| self.published + within);
-        let mut idle_deadline = None;
         #[cfg(test)]
         let mut was_empty = false;
         loop {
@@ -2247,26 +2237,19 @@ impl ServiceOwner {
                 if !std::mem::replace(&mut was_empty, true) {
                     knobs.emit(ServeEvent::EnteredEmpty { reached });
                 }
-                // Start only after every handler joins. Rechecks do not extend
-                // the interval; an attachment begins a fresh busy period.
-                let deadline = if reached {
-                    Some(
-                        *idle_deadline
-                            .get_or_insert_with(|| tokio::time::Instant::now() + knobs.idle),
-                    )
-                } else {
-                    starter_deadline
-                };
-                let accept_within = match deadline {
+                // A handler owns its accepted work even if its client has
+                // gone away. The last join ends service after the handoff.
+                if reached {
+                    break;
+                }
+                let accept_within = match starter_deadline {
                     Some(deadline) => {
                         let remaining =
                             deadline.saturating_duration_since(tokio::time::Instant::now());
                         if remaining.is_zero() {
-                            if !reached {
-                                tracing::warn!(
-                                    "memory service retiring: no starter attached within the startup timeout"
-                                );
-                            }
+                            tracing::warn!(
+                                "memory service retiring: no starter attached within the startup timeout"
+                            );
                             break;
                         }
                         remaining.min(knobs.recheck)
@@ -2293,7 +2276,6 @@ impl ServiceOwner {
                     () = retirement.notified() => continue,
                 }
             } else {
-                idle_deadline = None;
                 tokio::select! {
                     accepted = self.accept_once(knobs, knobs.recheck) => {
                         match accepted {
@@ -3428,7 +3410,9 @@ pub struct EndpointAuthority {
 impl EndpointAuthority {
     pub fn hello(&self) -> ClientHello {
         ClientHello {
-            version: self.version,
+            // Discovery describes the owner. Only the client can say which
+            // service requests and replies it implements.
+            version: ProtocolVersion::CURRENT,
             project_path: self.project_path.clone(),
             project_scope: self.project_scope.clone(),
             history_scope: self.history_scope.clone(),
@@ -6050,10 +6034,9 @@ mod tests {
                 async |served| {
                     let _gate = crate::spawn_gate::spawning().await;
                     let owner = ServiceOwner::open(options.clone(), &project).await?;
-                    // Exercise immediate maintenance against the product's
-                    // thirty-second retention, not the never-reached fixture policy.
-                    let knobs = owner.knobs();
-                    served.serve_with(owner, knobs)?;
+                    // Hold the owner between connections so only explicit
+                    // maintenance can cause the retirement under test.
+                    served.serve(owner)?;
                     async {
                         let mut client = try_attach(&data, &scope, &project)
                             .await?
@@ -6109,7 +6092,7 @@ mod tests {
                         );
                         served
                             .reap(
-                                Duration::from_secs(5),
+                                crate::server::close_budget(),
                                 "retired owner did not finish reaping",
                             )
                             .await?;
@@ -6128,7 +6111,7 @@ mod tests {
                         .retire(
                             &options,
                             Some(maintenance_deadline(&options)),
-                            Duration::from_secs(5),
+                            crate::server::close_budget(),
                             "retired owner did not finish reaping",
                         )
                         .await
@@ -6195,8 +6178,7 @@ mod tests {
         use tokio::io::AsyncReadExt;
 
         crate::test_support::warm_runtime_cache().await?;
-        let (root, project, mut options, executable) = windows_service_fixture()?;
-        options.config.service_idle_timeout_secs = 0;
+        let (root, project, options, executable) = windows_service_fixture()?;
         let barrier = root.path().join("both-starters-go");
         let ready = [
             root.path().join("starter-one-ready"),
@@ -6755,6 +6737,69 @@ mod tests {
         ] {
             assert!(!rejection.diagnostic().contains("test-secret"));
         }
+    }
+
+    #[tokio::test]
+    async fn handshake_sends_local_protocol_even_when_owner_advertises_a_newer_minor() -> Result<()>
+    {
+        let (mut client, mut server) = duplex(4096);
+        let mut newer = authority();
+        newer.version.minor += 1;
+        let owner = async {
+            let hello: ClientHello =
+                read_frame(&mut server, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+            write_frame(
+                &mut server,
+                &HandshakeReply::Rejected {
+                    reason: HandshakeRejection::Protocol,
+                },
+                HANDSHAKE_LIMIT,
+                HANDSHAKE_TIMEOUT,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(hello)
+        };
+        let (result, observed) = tokio::join!(connect_handshake(&mut client, &newer), owner);
+        let hello = observed?;
+        assert_eq!(hello.version, ProtocolVersion::CURRENT);
+        assert_ne!(hello.version, newer.version);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            HandshakeRejection::Protocol.diagnostic()
+        );
+        drop(client);
+        assert_eq!(server.read(&mut [0]).await?, 0, "sent data after refusal");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handshake_excludes_the_protocol_generation_that_echoed_the_owner() -> Result<()> {
+        // Released clients first check the advertised major and would echo
+        // *any* newer minor in that generation. Keep that boundary explicit.
+        let current = authority();
+        assert_ne!(current.version.major, 1);
+        let mut legacy = current.clone();
+        legacy.version = ProtocolVersion {
+            major: 1,
+            minor: u16::MAX,
+        };
+        let mut hello = current.hello();
+        hello.version = legacy.version;
+        assert_eq!(current.verify(&hello), Err(HandshakeRejection::Protocol));
+        let (mut client, mut server) = duplex(4096);
+        let refusal = connect_handshake(&mut client, &legacy).await.unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            HandshakeRejection::Protocol.diagnostic()
+        );
+        assert!(!is_peer_closed(&refusal));
+        drop(client);
+        assert_eq!(
+            server.read(&mut [0]).await?,
+            0,
+            "sent a hello to an old owner"
+        );
+        Ok(())
     }
 
     #[tokio::test]
@@ -9726,134 +9771,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn idle_retention_reuses_owner_resets_after_detach_and_preserves_active_client()
-    -> Result<()> {
-        crate::test_support::warm_runtime_cache().await?;
-        let deadline = crate::test_support::FixtureDeadline::start(
-            crate::test_support::fixture_deadline(1, 0),
-            "retained owner interval fixture",
-        );
-        let root = crate::test_support::tempdir()?;
-        let (project, scope, data, options) = owner_fixture(root.path())?;
-        let idle = Duration::from_millis(400);
-        let outcome = deadline
-            .serve(
-                async |served| {
-                    let _gate = crate::spawn_gate::spawning().await;
-                    let owner = ServiceOwner::open(options.clone(), &project).await?;
-                    let authority = owner.authority().clone();
-                    let (mut knobs, mut events) = observed(Admission::AnyAttachment, None);
-                    knobs.idle = idle;
-                    knobs.recheck = Duration::from_millis(100);
-                    served.serve_with(owner, knobs)?;
-                    let mut client = attach_raw(&data, &scope, None).await?;
-                    expect_events(
-                        &mut events,
-                        &[
-                            ServeEvent::EnteredEmpty { reached: false },
-                            ServeEvent::AttachmentAccepted { active: 1 },
-                        ],
-                    )
-                    .await?;
-                    let active_since = tokio::time::Instant::now();
-                    // Existing owner events, rather than a fixture sleep, prove
-                    // actual service availability across its empty-interval bound.
-                    while active_since.elapsed() < idle {
-                        ensure!(
-                            events.recv().await == Some(ServeEvent::LockRechecked),
-                            "active owner ended during its retention interval"
-                        );
-                    }
-                    ensure!(
-                        matches!(
-                            rpc::request_attached(&mut client, &authority, ServiceCall::Revision)
-                                .await?,
-                            ServiceValue::Revision(_)
-                        ),
-                        "active retained owner could not answer"
-                    );
-                    drop(client);
-                    expect_events(
-                        &mut events,
-                        &[
-                            ServeEvent::AttachmentJoined { remaining: 0 },
-                            ServeEvent::EnteredEmpty { reached: true },
-                        ],
-                    )
-                    .await?;
-                    // Reattach during the empty interval. A stale deadline must
-                    // not retire this live attachment or its later empty period.
-                    ensure!(
-                        events.recv().await == Some(ServeEvent::LockRechecked),
-                        "empty retained owner stopped accepting"
-                    );
-                    let first_empty = tokio::time::Instant::now();
-                    let mut next = attach_raw(&data, &scope, None).await?;
-                    expect_events(&mut events, &[ServeEvent::AttachmentAccepted { active: 1 }])
-                        .await?;
-                    while first_empty.elapsed() < idle {
-                        ensure!(
-                            events.recv().await == Some(ServeEvent::LockRechecked),
-                            "reattached owner expired at its earlier deadline"
-                        );
-                    }
-                    ensure!(
-                        matches!(
-                            rpc::request_attached(&mut next, &authority, ServiceCall::Revision)
-                                .await?,
-                            ServiceValue::Revision(_)
-                        ),
-                        "reattachment did not reuse the checked owner"
-                    );
-                    let final_empty = tokio::time::Instant::now();
-                    drop(next);
-                    expect_events(
-                        &mut events,
-                        &[
-                            ServeEvent::AttachmentJoined { remaining: 0 },
-                            ServeEvent::EnteredEmpty { reached: true },
-                        ],
-                    )
-                    .await?;
-                    served
-                        .reap(
-                            crate::server::close_budget() + idle,
-                            "retained owner did not reap after its final interval",
-                        )
-                        .await?;
-                    ensure!(
-                        final_empty.elapsed() >= idle,
-                        "idle deadline was not reset after reattachment"
-                    );
-                    ensure!(
-                        EndpointRecord::read(&data, &scope)?.is_none(),
-                        "retired owner retained discovery"
-                    );
-                    ensure!(
-                        ServiceLock::try_acquire(&data, &scope, ServiceLockKind::Owner)?
-                            .map(ServiceLock::release)
-                            .transpose()?
-                            .is_some(),
-                        "reaped owner retained authority"
-                    );
-                    Ok(())
-                },
-                async |served| {
-                    served
-                        .retire(
-                            &options,
-                            Some(maintenance_deadline(&options)),
-                            crate::server::close_budget(),
-                            "retention fixture cleanup",
-                        )
-                        .await
-                },
-            )
-            .await;
-        root.release(outcome)
-    }
-
-    #[tokio::test]
     async fn idle_accept_deadlines_do_not_close_live_attachment() -> Result<()> {
         crate::test_support::warm_runtime_cache().await?;
         // Real lifecycles: one fresh service owner with a short lock recheck interval.
@@ -9991,7 +9908,6 @@ mod tests {
             options.config.cache_dir = Some(crate::store::test_cache());
             options.config.offline = true;
             let executable = crate::store::test_supervisor()?;
-            options.config.service_idle_timeout_secs = 0;
             options.supervisor = Some(executable.clone());
             let barrier = root.path().join("go");
             let ready_one = root.path().join("ready-one");
@@ -10132,7 +10048,6 @@ mod tests {
         options.config.cache_dir = Some(crate::store::test_cache());
         options.config.offline = true;
         options.supervisor = Some(crate::store::test_supervisor()?);
-        options.config.service_idle_timeout_secs = 0;
         Ok((project, scope, data, options))
     }
 
@@ -10216,14 +10131,17 @@ mod tests {
         let deadline = crate::test_support::fixture_deadline(1, 0);
         tokio::time::timeout(deadline, async {
             let root = tempfile::tempdir()?;
-            let (project, scope, data, options) = owner_fixture(root.path())?;
+            let (project, scope, data, mut options) = owner_fixture(root.path())?;
             let _gate = crate::spawn_gate::spawning().await;
             let token = uuid::Uuid::new_v4();
+            options.starter_token = Some(token);
+            options.config.service_idle_timeout_secs = 300;
             let owner = ServiceOwner::open(options.clone(), &project).await?;
-            // A starter deadline far beyond the fixture backstop: only the
-            // detach can end this owner in time.
-            let (knobs, mut events) =
-                observed(Admission::Starter(token), Some(Duration::from_secs(3600)));
+            // Observe the production handoff policy with the largest legacy
+            // value. The reached empty state must never re-enter accept.
+            let mut knobs = owner.knobs();
+            let (observer, mut events) = tokio::sync::mpsc::unbounded_channel();
+            knobs.observer = Some(observer);
             let served = tokio::spawn(owner.serve_with(knobs));
             let starter = attach_raw(&data, &scope, Some(token)).await?;
             expect_events(
@@ -10244,6 +10162,10 @@ mod tests {
             )
             .await?;
             served.await??;
+            ensure!(
+                events.recv().await.is_none(),
+                "the empty owner continued serving after final detach"
+            );
             ensure!(
                 EndpointRecord::read(&data, &scope)?.is_none(),
                 "retired owner kept its endpoint"
@@ -10406,6 +10328,8 @@ mod tests {
                 ],
             )
             .await?;
+            let owner_free = owner_lock_free(&options);
+            let lease_free = lifecycle_lease_free(&options);
             pause.release.notify_one();
             expect_events(
                 &mut events,
@@ -10416,6 +10340,14 @@ mod tests {
             )
             .await?;
             served.await??;
+            ensure!(
+                !owner_free? && !lease_free?,
+                "ownership lost before settlement"
+            );
+            ensure!(
+                owner_lock_free(&options)? && lifecycle_lease_free(&options)?,
+                "ownership retained after settlement"
+            );
             let ((), _gate) = crate::spawn_gate::excluding_spawns(gate, async {
                 let successor = ServiceOwner::open(options, &project).await?;
                 let window = successor
@@ -10444,9 +10376,9 @@ mod tests {
         let deadline = crate::test_support::fixture_deadline(1, 0);
         tokio::time::timeout(deadline, async {
             let root = tempfile::tempdir()?;
-            let (project, scope, data, _options) = owner_fixture(root.path())?;
+            let (project, scope, data, options) = owner_fixture(root.path())?;
             let _gate = crate::spawn_gate::spawning().await;
-            let owner = ServiceOwner::open(_options, &project).await?;
+            let owner = ServiceOwner::open(options.clone(), &project).await?;
             let authority = owner.authority().clone();
             let pause = Arc::new(rpc::DispatchPause::default());
             let (mut knobs, mut events) = observed(Admission::AnyAttachment, None);
@@ -10468,6 +10400,8 @@ mod tests {
                 ],
             )
             .await?;
+            let owner_free = owner_lock_free(&options);
+            let lease_free = lifecycle_lease_free(&options);
             pause.release.notify_one();
             expect_events(
                 &mut events,
@@ -10478,6 +10412,14 @@ mod tests {
             )
             .await?;
             served.await??;
+            ensure!(
+                !owner_free? && !lease_free?,
+                "ownership lost before settlement"
+            );
+            ensure!(
+                owner_lock_free(&options)? && lifecycle_lease_free(&options)?,
+                "ownership retained after settlement"
+            );
             Ok::<(), anyhow::Error>(())
         })
         .await
@@ -10605,6 +10547,16 @@ mod tests {
 
             // Connected but never accepted: the listener closes under it.
             let owner = ServiceOwner::open(options.clone(), &project).await?;
+            let session = "shutdown-race";
+            owner
+                .store
+                .create_session_catalog(session, kuru_core::Mode::Ifs, "before shutdown")
+                .await?;
+            let expected = owner
+                .store
+                .session_catalog_record(session)
+                .await?
+                .context("initial owner lost the session")?;
             let authority = owner.authority().clone();
             let pause = ClosePause::at(ClosePoint::BeforeListenerDrop);
             let (mut knobs, _events) = observed(Admission::AnyAttachment, None);
@@ -10651,7 +10603,7 @@ mod tests {
                     "the racing client did not hold the start election at {point:?}"
                 );
                 pause.release.notify_one();
-                let successor = racing
+                let mut successor = racing
                     .await
                     .with_context(|| format!("racing client failed at {point:?}"))?;
                 ensure!(
@@ -10659,6 +10611,18 @@ mod tests {
                     "the racing client reached the retiring generation at {point:?}"
                 );
                 served.await??;
+                let record = successor
+                    .call(ServiceCall::View {
+                        candidate: None,
+                        operation: Box::new(rpc::ViewOperation::SessionCatalogRecord {
+                            session_id: session.into(),
+                        }),
+                    })
+                    .await?;
+                ensure!(
+                    matches!(record, ServiceValue::SessionCatalogRecord(Some(row)) if row == expected),
+                    "the racing client lost or changed the session at {point:?}"
+                );
                 drop(successor);
                 await_owner_release(&options).await?;
             }
@@ -11492,20 +11456,20 @@ mod tests {
                 .is_none()
         );
         let mut extra = with[1..].to_vec();
-        extra.push("x".into());
+        extra.extend([OsString::from("30"), "x".into()]);
         ensure!(parse_service_arguments(extra).is_err());
         let mut invalid = without[1..].to_vec();
         invalid[8] = "not-a-token".into();
         ensure!(parse_service_arguments(invalid).is_err());
-        // Legacy forms without idle or expected-instance arguments remain
-        // accepted; only absent values gain the documented default.
+        // A legacy idle field is still parsed if present. New starters omit it.
+        ensure!(without.len() == 11);
         for length in [8, 9, 10] {
             let parsed = parse_service_arguments(without[1..1 + length].to_vec())?.1;
             ensure!(parsed.config.service_idle_timeout_secs == 30);
         }
         for seconds in [0, 30, 300] {
             let mut idle = without[1..].to_vec();
-            idle[10] = seconds.to_string().into();
+            idle.push(seconds.to_string().into());
             ensure!(
                 parse_service_arguments(idle)?
                     .1
@@ -11516,7 +11480,7 @@ mod tests {
         }
         for value in ["301", "-1", "1.5", "bad"] {
             let mut idle = without[1..].to_vec();
-            idle[10] = value.into();
+            idle.push(value.into());
             ensure!(parse_service_arguments(idle).is_err());
         }
 

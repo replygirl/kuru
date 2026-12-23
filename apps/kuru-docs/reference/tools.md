@@ -18,13 +18,29 @@ Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 ## Tool cards
 
 In the terminal conversation, <kbd>F6</kbd> selects the next observed tool call
-and <kbd>F7</kbd> expands or collapses its card. Permission prompts, pickers and
+and <kbd>F7</kbd> expands or collapses its card. To stop one running parallel
+read, select its card and press <kbd>F8</kbd>. Its siblings and the turn
+continue. If the read already finished, it keeps its result. A stale selection
+or a serial call cannot stop another call. Permission prompts, pickers and
 prompt search keep their own key handling. <kbd>Page Up</kbd> and
 <kbd>Page Down</kbd> scroll expanded details without changing your draft.
 Calls keep their admitted order even when parallel results arrive out of order.
-The header distinguishes pending, complete, failed, denied, cancelled and
-interrupted calls. An interrupted call with no exact settlement says its
-outcome is unavailable; a partial preview does not prove success or no effects.
+The header shows each call's own outcome. A partial preview cannot establish
+whether an effect occurred.
+
+| Outcome          | What survives                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Complete         | The calling part keeps its result, including any file checkpoint ID.                                                 |
+| Failed or denied | The part keeps an error or refusal. Other eligible calls can continue.                                               |
+| Cancelled        | The call stopped. A continuing turn receives a cancellation result in the call's original position.                  |
+| Not started      | The turn ended before this proposal ran.                                                                             |
+| Outcome unknown  | Dispatch may have caused an effect. Check the file, process or remote service before requesting the operation again. |
+
+Stopping the whole turn with <kbd>Escape</kbd> leaves these receipts in the
+calling part's private history for that session. Its later requests can use
+them within normal context limits. The public conversation records the turn
+interruption without tool results. Kuru never automatically resends uncertain
+work. If exact settlement evidence is missing, the card says it is unavailable.
 
 External arguments and results pass through Kuru's credential projection and
 display bounds. Shell stdout and stderr have separate partial previews;
@@ -75,7 +91,7 @@ kuru --allow-write tool file_write \
 
 ## Web fetch authority
 
-`web_fetch` retrieves a UTF-8 document from a public HTTP(S) address only after the normal permission decision. It rejects URLs with credentials and rechecks every connection and redirect target, refusing loopback, private, link-local, multicast, unspecified, IPv4-mapped IPv6, carrier-grade NAT, and other special-purpose destinations. It follows at most five redirects, uses a 20-second operation deadline, accepts at most 2 MiB of response bytes, and returns at most 64 KiB. Its result records total `body_bytes`, retained `content_bytes`, `truncated`, and `untrusted: true`. Proxy, provider, and MCP credentials or headers are never forwarded.
+`web_fetch` retrieves a UTF-8 document from a public HTTP(S) address only after the normal permission decision. It rejects URLs with credentials and rechecks every connection and redirect target, refusing loopback, private, link-local, multicast, unspecified, IPv4-mapped IPv6, carrier-grade NAT, and other special-purpose destinations. It follows at most five redirects, accepts at most 2 MiB of response bytes, and returns at most 64 KiB. A DNS lookup or HTTP read can stall for 20 seconds and connection setup can stall for five seconds. A progressing response can take longer. Its result records total `body_bytes`, retained `content_bytes`, `truncated`, and `untrusted: true`. Proxy, provider, and MCP credentials or headers are never forwarded.
 
 Fetched text is untrusted tool data. It can inform the current response but cannot add instructions, change workspace trust, widen permissions, or authorize later tool calls. Kuru currently refuses compressed content rather than accepting an unbounded decompressor.
 
