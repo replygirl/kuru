@@ -192,12 +192,16 @@
         },
         "pre_turn": { "$ref": "#/$defs/hookList" },
         "post_turn": { "$ref": "#/$defs/hookList" },
-        "pre_tool": { "$ref": "#/$defs/hookList" },
-        "post_tool": { "$ref": "#/$defs/hookList" },
+        "pre_tool": { "$ref": "#/$defs/toolHookList" },
+        "post_tool": { "$ref": "#/$defs/toolHookList" },
         "speaker_selected": { "$ref": "#/$defs/hookList" }
       }
     },
     "hookList": {
+      "$ref": "#/$defs/toolHookList",
+      "items": { "not": { "required": ["matcher"] } }
+    },
+    "toolHookList": {
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/hookCommand" },
@@ -208,6 +212,15 @@
       "additionalProperties": false,
       "required": ["command"],
       "properties": {
+        "matcher": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tool"],
+          "properties": {
+            "tool": { "$ref": "#/$defs/toolGlob", "pattern": "\\S" },
+            "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
+          }
+        },
         "command": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "args": {
           "type": "array",
@@ -228,6 +241,12 @@
           "default": 65536
         }
       }
+    },
+    "toolGlob": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\[\\]\\{\\}\\u0000-\\u001F\\u007F-\\u009F]+$"
     },
     "permissionSelector": {
       "oneOf": [
@@ -314,23 +333,13 @@
         },
         "allow_tools": {
           "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "pattern": "^[^\\[\\]\\{\\}\\u0000-\\u001F\\u007F-\\u009F]+$"
-          },
+          "items": { "$ref": "#/$defs/toolGlob" },
           "maxItems": 128,
           "default": []
         },
         "deny_tools": {
           "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256,
-            "pattern": "^[^\\[\\]\\{\\}\\u0000-\\u001F\\u007F-\\u009F]+$"
-          },
+          "items": { "$ref": "#/$defs/toolGlob" },
           "maxItems": 128,
           "default": []
         },

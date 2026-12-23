@@ -2351,6 +2351,9 @@ fn real_pty_parallel_activity_tracks_each_same_name_call() -> Result<()> {
     let mut terminal = fixture("parallel-tool-activity")?;
     terminal.wait_composer_frame(&["activity · Calling file_read · 2 active"], READY_TIMEOUT)?;
     terminal.send(b"n")?;
+    // Both frames contain the tool name and a valid cursor trailer. Observe
+    // the count change before checking that the new frame has finished.
+    terminal.wait_text(&["activity · Calling file_read"], &["2 active"])?;
     terminal.wait_composer_frame(&["activity · Calling file_read"], READY_TIMEOUT)?;
     ensure!(
         !terminal.screen().contains("2 active"),
@@ -2637,6 +2640,63 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
         resumed.send(b"/quit\r")?;
         resumed.wait_exit(EXIT_TIMEOUT)?;
         resumed.assert_restored()
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_peer_named_user_keeps_its_reply_label_in_a_real_terminal() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let turn = sandbox
+            .command("demo")
+            .args(["run", "ORIGIN-FIXTURE", "--json"])
+            .output()?;
+        ensure!(
+            turn.status.success(),
+            "{}",
+            String::from_utf8_lossy(&turn.stderr)
+        );
+        let turn: Value = serde_json::from_slice(&turn.stdout)?;
+        let session = turn["session"].as_str().context("demo session missing")?;
+        let speaker = turn["speaker"].as_str().context("demo speaker missing")?;
+        // Recreate an identity persisted before screening. Change only the
+        // display name in the isolated fixture while no client owns the store.
+        let options = memory_options(&sandbox)?;
+        kuru_memory::test_support::await_managed_quiescence(&options).await?;
+        let memory = MemoryStore::open(options).await?;
+        let key = format!(
+            "{}/ifs/membership",
+            kuru_runtime::project_scope(&sandbox.project)?
+        );
+        let mut membership = memory.get(&key).await?.context("demo membership missing")?;
+        let part = membership["parts"]
+            .as_array_mut()
+            .context("demo roster missing")?
+            .iter_mut()
+            .find(|part| part["id"] == speaker)
+            .context("demo peer missing")?;
+        part["name"] = json!("user");
+        memory.put(&key, &membership).await?;
+        memory.close().await?;
+
+        let mut command = sandbox.command("demo");
+        command
+            .args(["--resume", session])
+            .env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 36, 110)?;
+        terminal.wait_composer_frame(
+            &["ORIGIN-FIXTURE", "◆ user", "● you", "enter send"],
+            sandbox.startup_timeout,
+        )?;
+        let screen = terminal.screen();
+        ensure!(
+            screen.matches("● you").count() == 1 && screen.matches("◆ user").count() == 1,
+            "{screen}"
+        );
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()
     })
     .await
 }
@@ -3103,6 +3163,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             post_turn: vec![HookCommand {
                 command: "/bin/sh".into(),
@@ -3113,6 +3174,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
@@ -3220,6 +3282,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             speaker_selected: vec![HookCommand {
                 command: "/bin/sh".into(),
@@ -3229,6 +3292,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                 ],
                 timeout_ms: 5_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
@@ -3341,6 +3405,7 @@ async fn hook_started_kuru_run_reaches_provider_without_reentering_hooks() -> Re
                 ],
                 timeout_ms: 15_000,
                 max_output_bytes: 64 * 1024,
+                matcher: None,
             }],
             ..LifecycleHooks::default()
         };
