@@ -19,6 +19,8 @@ use tokio::{
     sync::Notify,
 };
 
+mod logout;
+
 pub(super) fn jwt(account: &str, expiry: u64) -> String {
     format!(
         "e30.{}.c2ln",
@@ -769,7 +771,7 @@ async fn native_auth_refresh_rejection_and_account_change_never_retry_or_echo_to
             None,
         ),
     ] {
-        let fixture = Fixture::new(vec![reply]).await;
+        let fixture = Fixture::new(vec![reply, Reply::json(json!({}))]).await;
         fixture.seed().await;
         let old = fixture
             .manager
@@ -787,7 +789,19 @@ async fn native_auth_refresh_rejection_and_account_change_never_retry_or_echo_to
         assert!(fixture.manager.refresh_rejected(&old).await.is_err());
         assert!(!fixture.manager.status().await.unwrap().authenticated);
         assert_eq!(fixture.count(), 1);
-        fixture.manager.logout().await.unwrap();
+        assert_eq!(
+            fixture
+                .manager
+                .logout_with_cancel(std::future::pending())
+                .await
+                .unwrap(),
+            ChatGptRevocation::Unknown
+        );
+        assert_eq!(fixture.count(), 2);
+        assert_eq!(
+            fixture.state.requests.lock().unwrap()[1].path,
+            "/oauth/revoke"
+        );
         assert!(
             !String::from_utf8(fixture.bytes())
                 .unwrap()
@@ -1209,10 +1223,13 @@ async fn native_proxy_connect_is_counted_separately_from_token_posts() {
 #[tokio::test]
 async fn native_auth_logout_waits_for_owned_rotation_and_cannot_be_resurrected() {
     let gate = Arc::new(Notify::new());
-    let fixture = Fixture::new(vec![Reply {
-        gate: Some(gate.clone()),
-        ..Reply::json(tokens("account-one"))
-    }])
+    let fixture = Fixture::new(vec![
+        Reply {
+            gate: Some(gate.clone()),
+            ..Reply::json(tokens("account-one"))
+        },
+        Reply::json(json!({})),
+    ])
     .await;
     fixture.seed().await;
     let old = fixture
@@ -1225,13 +1242,36 @@ async fn native_auth_logout_waits_for_owned_rotation_and_cannot_be_resurrected()
     let refresh = tokio::spawn(async move { manager.refresh_rejected(&copy).await });
     fixture.arrived(1).await;
     let manager = fixture.manager.clone();
-    let logout = tokio::spawn(async move { manager.logout().await });
+    tokio::time::pause();
+    let logout =
+        tokio::spawn(async move { manager.logout_with_cancel(std::future::pending()).await });
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(fixture.count(), 1);
+    assert!(!logout.is_finished());
+    tokio::time::resume();
     gate.notify_one();
     refresh.await.unwrap().unwrap();
-    logout.await.unwrap().unwrap();
+    assert_eq!(
+        logout.await.unwrap().unwrap(),
+        ChatGptRevocation::Acknowledged
+    );
     assert!(!fixture.manager.status().await.unwrap().authenticated);
     assert!(fixture.manager.refresh_rejected(&old).await.is_err());
-    assert_eq!(fixture.count(), 1);
+    assert_eq!(fixture.count(), 2);
+    let requests = fixture.state.requests.lock().unwrap();
+    let revoke = &requests[1];
+    assert_eq!(revoke.path, "/oauth/revoke");
+    assert_eq!(revoke.method, Method::POST);
+    assert_eq!(revoke.headers["content-type"], "application/json");
+    assert!(!revoke.headers.contains_key("authorization"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&revoke.body).unwrap(),
+        json!({
+            "token":"synthetic-refresh",
+            "token_type_hint":"refresh_token",
+            "client_id":"app_EMoamEEZ73f0CkXaXp7hrann"
+        })
+    );
     assert!(
         !String::from_utf8(fixture.bytes())
             .unwrap()
@@ -1346,6 +1386,7 @@ async fn refresh_publication_reply_loss_and_read_failure_reconcile_exact_state()
 async fn native_auth_expiry_rotates_and_logout_fences_pending_browser_login() {
     let fixture = Fixture::new(vec![
         Reply::json(tokens("account-one")),
+        Reply::json(json!({})),
         Reply::json(tokens("account-one")),
     ])
     .await;
