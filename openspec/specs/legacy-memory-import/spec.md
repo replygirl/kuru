@@ -23,7 +23,7 @@ Kuru SHALL expose a provider-free, bounded, read-only inventory of project scope
 
 ### Requirement: Explicit source-selected legacy import
 
-`kuru memory import` SHALL select exactly one canonical destination project. It MAY default to the exact matching source scope; importing a different scope MUST require an explicit source selection from inventory and MUST record the source-to-target mapping in the durable activation receipt. Import MUST transform only the leading project scope of validated message namespaces and state keys, preserving order, content, and admitted state JSON exactly. For moved-project imports, an unrecognized state-key family, identity-bearing payload, transformed-key collision, row extending the source scope without its separator, or unproved source scope MUST refuse before activation. Same-scope import MUST retain existing compatibility. Automatic first-open import MUST continue skipping rows outside the exact canonical scope.
+Without `--all-projects`, `kuru memory import` SHALL select exactly one canonical destination project. It MAY default to the exact matching source scope; importing a different scope MUST require an explicit source selection from inventory and MUST record the source-to-target mapping in the durable activation receipt. Import MUST transform only the leading project scope of validated message namespaces and state keys, preserving order, content, and admitted state JSON exactly. For moved-project imports, an unrecognized state-key family, identity-bearing payload, transformed-key collision, row extending the source scope without its separator, or unproved source scope MUST refuse before activation. Same-scope import MUST retain existing compatibility. Automatic first-open import MUST continue skipping rows outside the exact canonical scope.
 
 Import MUST use the existing checked snapshot and schema activation path, retain the original source and a consistent committed snapshot, refuse active destinations and explicit purge suppression, and return only bounded result metadata (source scope, target scope, counts and activated revision), not private rows. A definite no-effect refusal MUST carry a typed refusal kind and MUST leave no new snapshot or candidate in `memory/legacy`.
 
@@ -78,3 +78,19 @@ Inventory and explicit import MUST open legacy SQLite read-only and preserve the
 #### Scenario: Long progressing backup
 - **WHEN** a large snapshot continues making progress beyond thirty seconds overall
 - **THEN** the copy continues; only a full no-progress interval may trigger the bounded stall refusal.
+
+### Requirement: All-project legacy import
+
+`kuru memory import --all-projects` SHALL require a complete bounded inventory before activating any project. It MUST use user-level memory settings under managed policy, bypass workspace discovery and reject simultaneous source remapping. It SHALL import only eligible scopes, each into its matching identity through independent checked admission, validation and receipt publication.
+
+#### Scenario: Mixed inventory
+- **WHEN** eligible, active, suppressed and unresolved scopes occur together
+- **THEN** the command reports each scope and the unresolved row count, imports each eligible project independently, and preserves every existing project, suppression, retained snapshot and original source.
+
+#### Scenario: Inventory fails
+- **WHEN** the source is invalid or exceeds an inventory bound
+- **THEN** the command refuses before importing any scope and never returns a partial inventory.
+
+#### Scenario: One scope refuses or the person interrupts
+- **WHEN** a scope refuses or cancellation arrives during an owned import
+- **THEN** a refusal permits other eligible scopes to proceed, while interruption awaits settlement and marks pending scopes as unattempted. Repeating the command skips active projects and finishes the remainder.
