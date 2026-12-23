@@ -97,6 +97,7 @@ pub use tools::{
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+/// Abort a missing initial response or stalled bounded protocol read.
 pub(crate) const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Longest silence a streamed completion may hold between wire chunks before
 /// the stream fails; any chunk, including a frame Kuru does not forward,

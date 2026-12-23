@@ -115,7 +115,9 @@ pub(super) fn client(manager: &AuthManager) -> Result<Client> {
 
 fn client_builder(manager: &AuthManager) -> reqwest::ClientBuilder {
     let builder = Client::builder()
-        .timeout(manager.inner.http_timeout)
+        // Missing response headers and silence between body reads are
+        // independent waits. Connection acquisition has no progress signal.
+        .read_timeout(manager.inner.http_timeout)
         .connect_timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("Kuru/", env!("CARGO_PKG_VERSION")));
@@ -219,13 +221,13 @@ impl PreparedRefresh {
         let Some(request) = self.request.try_clone() else {
             return Err(RefreshFailure::PossiblyDispatched);
         };
-        let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            return Err(RefreshFailure::PossiblyDispatched);
-        };
-        match tokio::time::timeout(remaining, self.client.execute(request)).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) if error.is_connect() => Err(RefreshFailure::NotDispatched),
-            Ok(Err(_)) | Err(_) => Err(RefreshFailure::PossiblyDispatched),
+        if std::time::Instant::now() >= deadline {
+            return Err(RefreshFailure::NotDispatched);
+        }
+        match self.client.execute(request).await {
+            Ok(response) => Ok(response),
+            Err(error) if error.is_connect() => Err(RefreshFailure::NotDispatched),
+            Err(_) => Err(RefreshFailure::PossiblyDispatched),
         }
     }
 }

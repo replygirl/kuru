@@ -213,7 +213,10 @@ pub enum Command {
     /// Consolidate private memories and consider reversible membership changes.
     Dream,
     /// Cancel the background exit dream identified in a closing notice.
-    CancelDream { id: uuid::Uuid },
+    CancelDream {
+        /// Exact worker ID from the session's closing notice.
+        id: uuid::Uuid,
+    },
     /// Reverse a dream with a new revision that preserves later conversations.
     UndoDream,
     /// Invoke a workspace/MCP tool directly.
@@ -1631,8 +1634,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // lease until the owned supervisor has reaped Dolt.
     let mut memory_to_close = existing_memory.clone();
     let mut run_delivery = None;
-    let mut background = None;
     let mut metrics = None;
+    let mut background = None;
     let result = async {
         let preferences = if let Some(memory) = &existing_memory {
             Harness::load_preferences(memory, &cwd).await?
