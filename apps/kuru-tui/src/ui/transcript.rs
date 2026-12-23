@@ -93,9 +93,28 @@ impl Navigation {
     }
 }
 
+/// Derived once from the message role, before resolving a speaker's display name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Origin {
+    Person,
+    Reply,
+    Notice,
+}
+
+impl Origin {
+    fn from_role(role: &str) -> Self {
+        match role {
+            "user" => Self::Person,
+            "assistant" => Self::Reply,
+            _ => Self::Notice,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Item {
     pub(super) id: ItemId,
+    pub(super) origin: Origin,
     /// Replacing this owned text projection changes its layout identity even
     /// when the durable message ID stays the same (for example a hook rewrite).
     pub(super) projection: uuid::Uuid,
@@ -199,11 +218,17 @@ impl Transcript {
 
     fn push_item(&mut self, text: (String, String), speaker: Option<String>) {
         let anchor = self.persisted_tail();
+        let origin = if speaker.is_some() {
+            Origin::Reply
+        } else {
+            Origin::from_role(&text.0)
+        };
         self.append(
             text,
             Item {
                 projection: uuid::Uuid::new_v4(),
                 id: ItemId::Local(uuid::Uuid::new_v4()),
+                origin,
                 turn_key: None,
                 speaker,
                 local: true,
@@ -252,7 +277,10 @@ impl Transcript {
     }
 
     pub(super) fn bind_user(&mut self, session: &str, turn: &str, view: &str) {
-        if let Some(index) = self.text.iter().rposition(|text| text.0 == "user")
+        if let Some(index) = self
+            .items
+            .iter()
+            .rposition(|item| item.origin == Origin::Person)
             && let Ok(node) = kuru_memory::public_turn_node_id(session, turn)
         {
             self.items[index].id = ItemId::Turn {
@@ -545,6 +573,7 @@ impl Transcript {
                         Item {
                             projection: uuid::Uuid::new_v4(),
                             id: ItemId::Legacy(sequence),
+                            origin: Origin::from_role(&message.role),
                             turn_key: None,
                             speaker: None,
                             local: false,
@@ -594,6 +623,7 @@ impl Transcript {
                         node: record.node_id.clone(),
                         slot: MessageSlot::User,
                     },
+                    origin: Origin::Person,
                     turn_key: Some(key.clone()),
                     speaker: None,
                     local: false,
@@ -606,17 +636,28 @@ impl Transcript {
             // Only a real part or relationship id is a speaker to name. The
             // interruption marker projects as the kernel's own voice and a
             // record without a speaker stays `unknown`.
-            let (role, speaker) = match (message.role.as_str(), record.speaker_id.as_deref()) {
-                ("assistant", Some(id)) if id != INTERRUPTION_ROLE => {
-                    (label(id), Some(id.to_owned()))
-                }
-                ("assistant", Some(id)) => (id.to_owned(), None),
-                ("assistant", None) => ("unknown".to_owned(), None),
-                (role, _) => (role.to_owned(), None),
-            };
+            let body = message.text_projection();
+            let (text, speaker, origin) =
+                match (message.role.as_str(), record.speaker_id.as_deref()) {
+                    ("assistant", Some(INTERRUPTION_ROLE)) => (
+                        project_transcript_message(INTERRUPTION_ROLE, body),
+                        None,
+                        Origin::Notice,
+                    ),
+                    ("assistant", Some(id)) => {
+                        ((label(id), body), Some(id.to_owned()), Origin::Reply)
+                    }
+                    ("assistant", None) => (("unknown".to_owned(), body), None, Origin::Reply),
+                    (role, _) => (
+                        project_transcript_message(role, body),
+                        None,
+                        Origin::from_role(role),
+                    ),
+                };
             self.append(
-                project_transcript_message(&role, message.text_projection()),
+                text,
                 Item {
+                    origin,
                     projection: uuid::Uuid::new_v4(),
                     id: ItemId::Turn {
                         node: record.node_id.clone(),
@@ -1093,6 +1134,30 @@ mod tests {
             "speaker" => "Self".into(),
             other => other.chars().take(16).collect(),
         }
+    }
+
+    #[test]
+    fn display_names_cannot_change_binding_or_create_notices() {
+        let mut transcript = Transcript::from_page(page(1, None, true), &|_| "user".into());
+        assert_eq!(transcript.items[0].origin, Origin::Person);
+        assert_eq!(transcript.items[1].origin, Origin::Reply);
+        assert_eq!(transcript[1].0, "user");
+        transcript.relabel(&|_| "kuru".into());
+        assert_eq!(transcript.items[1].origin, Origin::Reply);
+        transcript.push(("user".into(), "prompt".into()));
+        transcript.push_speaker(("user".into(), "reply".into()), "peer");
+        transcript.bind_user("session", "2", "main");
+        assert!(matches!(
+            transcript.items[2].id,
+            ItemId::Turn {
+                slot: MessageSlot::User,
+                ..
+            }
+        ));
+        assert!(matches!(transcript.items[3].id, ItemId::Local(_)));
+        let transcript = Transcript::from_page(page(1, None, true), &|_| INTERRUPTION_ROLE.into());
+        assert_eq!(transcript[1].0, INTERRUPTION_ROLE);
+        assert_eq!(transcript.items[1].origin, Origin::Reply);
     }
 
     #[test]

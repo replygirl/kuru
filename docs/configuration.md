@@ -275,6 +275,7 @@ max_output_bytes = 65536
 
 [[hooks.pre_tool]]
 command = "/usr/local/bin/check-tool"
+matcher = { tool = "file_*" }
 
 [[hooks.post_tool]]
 command = "/usr/local/bin/record-tool"
@@ -285,6 +286,18 @@ command = "/usr/local/bin/check-speaker"
 [[hooks.post_turn]]
 command = "/usr/local/bin/record-turn"
 ```
+
+Only `pre_tool` and `post_tool` accept an optional `matcher`. Omit it for all
+tools, including MCP. A `tool` pattern alone matches non-MCP names such as
+`file_edit`, `remember`, `a2a_send`, or `dream_suggest`. Use
+`matcher = { alias = "repo", tool = "search_*" }` for original tool names on
+the exact configured MCP server `repo`. Kuru matches the whole name,
+case-sensitively, using the same `*` (zero or more characters) and `?`
+(one character) as MCP filters. Patterns must contain 1–256 characters
+including a non-whitespace character. Controls, brackets and braces are
+invalid. Unmatched entries start no process, consume no hook budget and
+produce no observation. Remaining entries keep their configured ordinals.
+Changing an effective repository matcher requires workspace review again.
 
 Each event accepts at most 16 commands. A command accepts at most 64 arguments;
 its timeout is 1–120,000 milliseconds and its stdout limit is 1–262,144 bytes.
@@ -376,7 +389,7 @@ A Kuru run started by an owned hook command keeps ordinary trust, admission,
 provider, and tool checks but suppresses lifecycle-hook dispatch for that nested
 process, preventing the hook chain from starting itself again. Owned hook
 launches mark their children with `KURU_INTERNAL_LIFECYCLE_HOOK_ORIGIN=1`. Any
-Kuru process that inherits that value reports each configured hook as a
+Kuru process that inherits that value reports each matching hook as a
 `suppressed` hook outcome at its lifecycle boundary and runs none of them. Do
 not export the variable in an ordinary shell.
 
