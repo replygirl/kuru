@@ -1350,12 +1350,19 @@ async fn replacement_login_rejects_old_provider_before_sending_pending_context()
         ])])
         .await;
         let (provider, manager, _directory) = subscription(&peer).await;
+        provider.check_local_identity().await.unwrap();
+        assert!(peer.requests.lock().await.is_empty());
         let mut input = request();
         provider.complete(input.clone()).await.unwrap();
         manager
             .seed_test_session("new-access", "new-refresh", account)
             .await
             .unwrap();
+        let changed = provider.check_local_identity().await.unwrap_err();
+        assert!(
+            changed.to_string().contains("session changed"),
+            "{changed:#}"
+        );
         let replacement = native_catalog_provider(&manager).await.unwrap();
         assert_ne!(provider.login_binding(), replacement.login_binding());
         input

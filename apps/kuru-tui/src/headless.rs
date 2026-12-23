@@ -64,13 +64,15 @@ pub(crate) fn compose_input(
         );
     }
     let piped = String::from_utf8(piped).context("stdin must be UTF-8")?;
+    // The literal-data label is not user input.
+    let blank = argv.is_none_or(|text| text.trim().is_empty()) && piped.trim().is_empty();
     let prompt = match (argv, piped.is_empty()) {
         (Some(argv), true) => argv.to_owned(),
         (Some(argv), false) => format!("{argv}{PIPE_LABEL}{piped}"),
         (None, _) => piped,
     };
     ensure!(
-        !prompt.trim().is_empty() && prompt.len() <= INPUT_LIMIT,
+        !blank && prompt.len() <= INPUT_LIMIT,
         "prompt must contain 1–131072 bytes; provide an argument or piped UTF-8 input"
     );
     Ok(prompt)
@@ -79,7 +81,16 @@ pub(crate) fn compose_input(
 /// This runs before any project authority. The ordinary thread is not a Tokio
 /// blocking task: interrupted stdin cannot hold runtime shutdown open.
 pub(crate) async fn read_input(argv: Option<String>) -> Result<(String, RunSignal)> {
+    #[cfg(unix)]
     let mut signal: RunSignal = Box::pin(crate::cli::ctrl_c_cancellation());
+    #[cfg(windows)]
+    let mut signal: RunSignal = Box::pin(async {
+        let mut process_group = tokio::signal::windows::ctrl_break()?;
+        tokio::select! {
+            interrupt = crate::cli::ctrl_c_cancellation() => interrupt,
+            _ = process_group.recv() => Ok(()),
+        }
+    });
     // Register the same signal future that remains in select. A ready signal
     // has already completed and must never be polled again.
     if let std::task::Poll::Ready(result) = futures::poll!(&mut signal) {
@@ -473,6 +484,7 @@ pub(crate) async fn drive(
     turn_id: &str,
     json: bool,
     format: Option<OutputFormat>,
+    stored: Option<Result<ControlledTurnOutput>>,
     mut signal: RunSignal,
 ) -> Result<Delivery> {
     let mut writer = OutputWriter::new()?;
@@ -503,7 +515,14 @@ pub(crate) async fn drive(
     }
     let mut events = harness.subscribe();
     let mut progress = harness.subscribe_progress();
-    let operation = harness.run_local_controlled(prompt, None, turn_id, &cancellation);
+    let operation = async {
+        if let Some(result) = stored {
+            return result;
+        }
+        harness
+            .run_local_controlled(prompt, None, turn_id, &cancellation)
+            .await
+    };
     tokio::pin!(operation);
     let mut output_error = None;
     let mut signalled = false;
@@ -790,6 +809,7 @@ mod tests {
         );
         assert!(compose_input(None, true, TerminalReader).is_err());
         assert!(compose_input(None, false, b" \n".as_slice()).is_err());
+        assert!(compose_input(Some(" "), false, b" \n".as_slice()).is_err());
         assert!(compose_input(None, false, [0xff].as_slice()).is_err());
         let exact = "x".repeat(INPUT_LIMIT);
         assert_eq!(

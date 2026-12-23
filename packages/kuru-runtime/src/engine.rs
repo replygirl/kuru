@@ -371,6 +371,56 @@ struct LastLocalSubmission {
 }
 
 impl TurnJournal {
+    // Journals predating public-turn storage could use IDs up to 256
+    // bytes. Preserve lookup by the exact digest, never dispatch such IDs.
+    fn validate_lookup_id(id: &str) -> Result<()> {
+        ensure!(
+            !id.is_empty() && id.len() <= 256,
+            "invalid turn journal lookup ID"
+        );
+        Ok(())
+    }
+
+    fn correlation(id: &str) -> String {
+        let mut digest = Sha256::new();
+        digest.update(b"kuru.turn-journal.v1\0");
+        digest.update(id.as_bytes());
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn key(scope: &str, session: &str, id: &str) -> String {
+        format!("{scope}/session/{session}/turn/{}", Self::correlation(id))
+    }
+
+    /// A stored result or refusal is final. Only a checked, undispatched
+    /// admission may return None and continue through ordinary turn setup.
+    fn retry(
+        &mut self,
+        session: &str,
+        id: &str,
+        prompt: &str,
+        target: Option<&str>,
+    ) -> Result<Option<TurnOutput>> {
+        self.validate(id)?;
+        if self.prompt != prompt || self.target.as_deref() != target {
+            return Err(TurnInputMismatch.into());
+        }
+        if let Some(output) = self.output.take() {
+            ensure!(output.session == session, "stored turn session mismatch");
+            return Ok(Some(project_turn_output(output)));
+        }
+        ensure!(
+            !self.possible_dispatch,
+            "turn may have reached external work; use a new turn ID"
+        );
+        kuru_memory::validate_public_turn_id(id)?;
+        Ok(None)
+    }
+
     fn validate(&self, id: &str) -> Result<()> {
         ensure!(
             matches!(self.format, 1 | 2),
@@ -748,6 +798,7 @@ struct ConstructorAuthority {
 /// discovery. Dropping it releases its dedicated presence and native barrier.
 pub struct HarnessAdmission {
     memory: MemoryStore,
+    history_scope: String,
     driver: SessionDriver,
     cwd: PathBuf,
     target: SessionDriverTarget,
@@ -757,6 +808,33 @@ impl HarnessAdmission {
     /// Compare the exact catalog target already selected under this driver.
     pub fn matches_session(&self, expected: &SessionCatalogRecord) -> bool {
         matches!(&self.target, SessionDriverTarget::Catalog(row) if row.as_ref() == expected)
+    }
+
+    /// Resolve an explicit, untargeted retry under the selected session claim
+    /// before model discovery. None never authorizes dispatch. A new or safely
+    /// resumable turn still requires ordinary model setup and turn admission.
+    pub async fn stored_local_turn(
+        &self,
+        prompt: &str,
+        id: &str,
+    ) -> Result<Option<ControlledTurnOutput>> {
+        let SessionDriverTarget::Catalog(catalog) = &self.target else {
+            return Ok(None);
+        };
+        TurnJournal::validate_lookup_id(id)?;
+        let session = &catalog.session_id;
+        let _hold = self.driver.invocation_hold_for_session(session)?;
+        let key = TurnJournal::key(&self.history_scope, session, id);
+        let Some(value) = self.memory.get(&key).await? else {
+            return Ok(None);
+        };
+        let mut journal = decode_turn_journal(value).context("stored turn journal is invalid")?;
+        Ok(journal
+            .retry(session, id, prompt, None)?
+            .map(|output| ControlledTurnOutput {
+                output,
+                reused: true,
+            }))
     }
 
     /// End setup that failed before construction; await the concrete presence
@@ -781,7 +859,7 @@ impl Harness {
         resume: Option<&str>,
     ) -> Result<HarnessAdmission> {
         let cwd = tokio::fs::canonicalize(cwd).await?;
-        memory.ensure_project_scope(&project_scope(&cwd)?)?;
+        let history_scope = memory.history_scope(&project_scope(&cwd)?)?.to_owned();
         let (memory, driver) = memory.bind_project_driver(&cwd).await?;
         let selection = async {
             let target = match resume {
@@ -815,6 +893,7 @@ impl Harness {
             };
         Ok(HarnessAdmission {
             memory,
+            history_scope,
             driver,
             cwd,
             target,
@@ -1914,12 +1993,7 @@ impl Harness {
     }
 
     fn turn_journal_key(&self, id: &str) -> String {
-        format!(
-            "{}/session/{}/turn/{}",
-            self.scope,
-            self.session.id,
-            self.turn_correlation(id)
-        )
+        TurnJournal::key(&self.scope, &self.session.id, id)
     }
 
     fn last_local_submission_key(&self) -> String {
@@ -1927,17 +2001,6 @@ impl Harness {
             "{}/session/{}/last-local-submission",
             self.scope, self.session.id
         )
-    }
-
-    fn turn_correlation(&self, id: &str) -> String {
-        let mut digest = Sha256::new();
-        digest.update(b"kuru.turn-journal.v1\0");
-        digest.update(id.as_bytes());
-        digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
     }
 
     fn actor_correlation(&self, id: &str) -> String {
@@ -1959,26 +2022,15 @@ impl Harness {
         remember_local: bool,
         cancellation: &CancellationToken,
     ) -> Result<TurnAdmission> {
-        ensure!(
-            !id.is_empty() && id.len() <= 256,
-            "turn ID must contain 1–256 bytes"
-        );
+        TurnJournal::validate_lookup_id(id)?;
         let key = self.turn_journal_key(id);
         if let Some(value) = self.memory.get(&key).await? {
             let expected_journal = value.clone();
             let mut journal =
                 decode_turn_journal(value).context("stored turn journal is invalid")?;
-            journal.validate(id)?;
-            if journal.prompt != prompt || journal.target.as_deref() != target {
-                return Err(TurnInputMismatch.into());
+            if let Some(output) = journal.retry(&self.session.id, id, prompt, target)? {
+                return Ok(TurnAdmission::Reuse(output));
             }
-            if let Some(output) = journal.output {
-                return Ok(TurnAdmission::Reuse(project_turn_output(output)));
-            }
-            ensure!(
-                !journal.possible_dispatch,
-                "turn may have reached external work; use a new turn ID"
-            );
             // A resumable historical entry becomes v2 before it can write a
             // newly completed output. Completed v1 journals return above.
             journal.format = 2;
@@ -2035,6 +2087,7 @@ impl Harness {
                 resolved_target,
             });
         }
+        kuru_memory::validate_public_turn_id(id)?;
         self.refresh_topology_for_turn().await?;
         let resolved_target = target.map(|value| self.resolve(value)).transpose()?;
         cancellation.check()?;
@@ -5052,7 +5105,7 @@ impl Harness {
         // Completed-turn reuse above neither dispatches nor invents new cards.
         let source_view = self.memory.selected_view_name().to_owned();
         self.tool_cards.begin(&self.session.id, &source_view);
-        let turn = self.turn_correlation(turn_id);
+        let turn = TurnJournal::correlation(turn_id);
         let span = tracing::info_span!(
             target: "kuru.runtime",
             "turn",
@@ -7401,8 +7454,70 @@ mod publication_tests {
                 .unwrap();
             assert!(provider.calls.load(Ordering::SeqCst) > sends);
             assert_eq!(second.history().await.unwrap().len(), 2);
+            let value = memory
+                .get(&first.turn_journal_key("shared-external-id"))
+                .await
+                .unwrap()
+                .unwrap();
+            // A pre-v7 journal could retain an ID longer than the current
+            // public-turn column. It can be read, never admitted as new work.
+            let legacy_id = "é".repeat(65);
+            let mut legacy = value.clone();
+            legacy["id"] = json!(legacy_id);
+            legacy["target"] = Value::Null;
+            let old_sends = provider.calls.load(Ordering::SeqCst);
+            assert!(
+                first
+                    .run_controlled("one durable request", None, &legacy_id, &cancellation)
+                    .await
+                    .is_err()
+            );
+            memory
+                .put(&first.turn_journal_key(&legacy_id), &legacy)
+                .await
+                .unwrap();
+            memory
+                .put(
+                    &first.last_local_submission_key(),
+                    &json!({
+                        "format":1, "id":legacy_id, "prompt":"one durable request", "target":null
+                    }),
+                )
+                .await
+                .unwrap();
+            let old = first.retry_last(&cancellation).await.unwrap();
+            assert!(old.reused);
+            assert_eq!(serde_json::to_string(&old.output).unwrap(), serialized);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), old_sends);
+
+            let wrong_session = decode_turn_journal(value)
+                .unwrap()
+                .retry(
+                    &second.session.id,
+                    "shared-external-id",
+                    "one durable request",
+                    Some(&target),
+                )
+                .unwrap_err();
+            assert!(
+                wrong_session
+                    .to_string()
+                    .contains("stored turn session mismatch")
+            );
+
             first.shutdown(false).await.unwrap();
             second.shutdown(false).await.unwrap();
+            let admission =
+                Harness::admit_session(memory.clone(), project.path(), Some(&first.session.id))
+                    .await
+                    .unwrap();
+            // A headless retry cannot claim an earlier targeted turn.
+            let error = admission
+                .stored_local_turn("one durable request", "shared-external-id")
+                .await
+                .unwrap_err();
+            assert!(error.is::<TurnInputMismatch>());
+            admission.close().await.unwrap();
             memory.close().await.unwrap();
         })
         .await

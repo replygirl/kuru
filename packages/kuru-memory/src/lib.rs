@@ -47,7 +47,7 @@ pub use store::{
     SessionModeCheckpoint, SessionSourceSnapshot, SessionTurnCheckpoint, SessionTurnRefusal,
     SessionTurnRejected, StorageRecord, StoredNote, UsageLedgerStateChanged, UsageProof,
     context_summary_id, public_turn_continuation_node_id, public_turn_legacy_continuation_node_id,
-    public_turn_node_id,
+    public_turn_node_id, validate_public_turn_id,
 };
 pub use store::{
     MAX_STATE_BATCH_BYTES, MAX_STATE_BATCH_KEYS, StateExpectation, StateReadCursor, StateReadPage,

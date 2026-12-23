@@ -299,6 +299,19 @@ resume, but preserves its ID, transcript and revision history for restoration.
 No session command deletes project memory. A fresh process asks again for
 session-only tool grants.
 
+For `kuru run`, provide a nonblank argument, piped UTF-8 or both. With both
+sources Kuru inserts `\n\nPiped input (literal data):\n` between them. The
+128 KiB limit includes this separator. Use `--json` for the final object
+or `--output-format stream-json` for versioned JSON lines. An exact retry
+can change the output format. Select the original session with `--resume`
+or, if it is still the latest, `--continue`. Use the same `--turn-id`
+(1–128 UTF-8 bytes, nonblank, no controls) and the exact original input.
+Kuru checks local access and credentials, returns a completed result without
+provider requests, tool execution or exit dreaming, and refuses to replay
+possibly dispatched work. If a historical ID exceeds that limit, inspect
+session history. Shortening an ID can create a new request.
+See the [exit status table](../apps/kuru-docs/reference/commands.md#headless-input-and-output).
+
 Each public turn has a durable boundary ID. `kuru sessions` reports the latest
 settled `head_node_id`. Open `/resume` or `/sessions`, filter by ID or label,
 then press Ctrl+F on a session to see public words and the speaker at each

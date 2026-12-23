@@ -40,6 +40,8 @@ use tokio::sync::watch;
 mod batch_wave;
 #[path = "support/exit_dream.rs"]
 mod exit_dream;
+#[path = "support/headless.rs"]
+mod headless;
 #[path = "support/highlight.rs"]
 mod highlight;
 #[path = "support/markdown.rs"]
@@ -376,17 +378,11 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             release.send_replace(false);
             hold_models.store(case == "setup-models", Ordering::SeqCst);
             let requests_before_case = requests.load(Ordering::SeqCst);
-            let mut command = sandbox.command("responses");
-            if case == "exit-dream" {
-                // Restore the product default; Sandbox normally disables it.
-                let args = command.get_args().filter(|arg| *arg != "--no-dream").map(std::ffi::OsStr::to_os_string).collect::<Vec<_>>();
-                let mut with_dream = Command::new(command.get_program());
-                with_dream.args(args);
-                for (key, value) in command.get_envs() {
-                    if let Some(value) = value { with_dream.env(key,value); } else { with_dream.env_remove(key); }
-                }
-                command = with_dream;
-            }
+            let mut command = if case == "exit-dream" {
+                sandbox.with_default_dream("responses")
+            } else {
+                sandbox.command("responses")
+            };
             if case == "held-output" {
                 command.arg("--debug");
             }
@@ -545,111 +541,13 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             retry.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture")
                 .args(["--resume",session.as_deref().context("session absent")?,"run",case,"--turn-id",case,"--json"]);
             let output = headless_piped_output(retry,Vec::new(),sandbox.startup_timeout+EXIT_TIMEOUT).await?;
-            ensure!(output.status.success(),"retry {case}: {}",String::from_utf8_lossy(&output.stderr));
+            ensure!(output.status.code() == Some(0),"retry {case}: {}",String::from_utf8_lossy(&output.stderr));
+            for stream in [&output.stdout,&output.stderr] {
+                ensure!(!String::from_utf8_lossy(stream).contains("PRIVATE_HEADLESS_PEER_SENTINEL"));
+            }
             let result: Value = serde_json::from_slice(&output.stdout)?;
             ensure!(result["text"] == answer && requests.load(Ordering::SeqCst) == before_retry,"retry replayed {case}");
         }
-        Ok(())
-    }).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn headless_http_stream_keeps_tool_effects_private_and_denial_nonfatal() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let mode = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route("/v1/models",get(||async{Json(json!({"data":[{"id":"fixture"}]}))}))
-            .route("/v1/responses",post({
-                let mode = mode.clone(); let requests = requests.clone();
-                move |Json(request):Json<Value>| {
-                    let mode = mode.clone(); let requests = requests.clone();
-                    async move {
-                        requests.lock().unwrap().push(request.clone());
-                        let speaking = request["instructions"].as_str().is_some_and(|value|value.contains("Phase: speak and act"));
-                        let followup = request["input"].as_array().is_some_and(|input|input.iter().any(|item|item["type"]=="function_call_output"));
-                        if speaking && followup && mode.load(Ordering::SeqCst)==2 {
-                            return (axum::http::StatusCode::SERVICE_UNAVAILABLE,"PRIVATE_PROVIDER_ERROR_SENTINEL").into_response();
-                        }
-                        let output = if speaking && !followup {
-                            json!([{"type":"function_call","call_id":"headless-effect","name":"file_write",
-                                "arguments":json!({"path":"effect.txt","content":"PRIVATE_TOOL_BODY_SENTINEL"}).to_string()}])
-                        } else if speaking && followup {
-                            json!([
-                                {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}],"encrypted_content":"PRIVATE_COGNITIVE_SENTINEL"},
-                                {"id":"message","type":"message","content":[{"type":"output_text","text":"PUBLIC_HTTP_ANSWER"}]}
-                            ])
-                        } else {
-                            json!([{"type":"message","content":[{"type":"output_text","text":
-                                if speaking {"PUBLIC_HTTP_ANSWER"} else {"PRIVATE_COGNITIVE_SENTINEL"}}]}])
-                        };
-                        let completed = format!("data: {}\n\n",json!({"type":"response.completed","response":{
-                            "id":"headless-http","status":"completed","output":output,
-                            "usage":{"input_tokens":8,"output_tokens":8}}}));
-                        if speaking && followup {
-                            let initial = format!("data: {}\n\ndata: {}\n\n",
-                                json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning","output_index":0,"summary_index":0,"delta":"PRIVATE_REASONING_SENTINEL"}),
-                                json!({"type":"response.output_text.delta","item_id":"message","output_index":1,"content_index":0,"delta":"PUBLIC_HTTP_ANSWER"}));
-                            return ([(CONTENT_TYPE,"text/event-stream")],Body::from_stream(stream::iter([
-                                Ok::<_,io::Error>(initial),Ok(completed)
-                            ]))).into_response();
-                        }
-                        ([(CONTENT_TYPE,"text/event-stream")],completed).into_response()
-                    }
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let _server = Server(tokio::spawn(async move{axum::serve(listener,app).await.unwrap()}));
-        for case in 0..3 {
-            mode.store(case,Ordering::SeqCst);
-            let sandbox = Sandbox::warmed().await?;
-            let config = sandbox.root.path().join("headless-http.toml");
-            std::fs::write(&config,format!("api_base='http://{address}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n"))?;
-            let mut command = sandbox.command("responses");
-            command.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture");
-            if case!=1 {command.arg("--allow-write");}
-            command.args(["run","EXACT_ARGV_HTTP","--turn-id","headless-http","--output-format","stream-json"]);
-            let before = requests.lock().unwrap().len();
-            let output = headless_piped_output(command,b"PIPE_LITERAL_HTTP".to_vec(),sandbox.startup_timeout+EXIT_TIMEOUT).await?;
-            ensure!(output.status.code()==Some(if case==2 {1}else{0}),"HTTP case{case}: {}",String::from_utf8_lossy(&output.stderr));
-            let text = std::str::from_utf8(&output.stdout)?;
-            for private in ["PRIVATE_TOOL_BODY_SENTINEL","PRIVATE_COGNITIVE_SENTINEL","PRIVATE_REASONING_SENTINEL","PRIVATE_PROVIDER_ERROR_SENTINEL"] {
-                ensure!(!text.contains(private),"public stream disclosed {private}");
-            }
-            let records = text.lines().map(serde_json::from_str::<Value>).collect::<std::result::Result<Vec<_>,_>>()?;
-            ensure!(records.iter().all(|record|record["version"]==1 && ["started","status","snapshot","gap","terminal"].contains(&record["kind"].as_str().unwrap_or(""))));
-            ensure!(records.windows(2).all(|pair|pair[0]["seq"].as_u64()<pair[1]["seq"].as_u64()));
-            ensure!(records.iter().filter(|record|record["kind"]=="terminal").count()==1);
-            let terminal = records.last().context("HTTP terminal absent")?;
-            ensure!(terminal["detail"]["status"]==if case==2 {"failed"}else{"completed"});
-            if case!=2 {ensure!(terminal["detail"]["answer"]=="PUBLIC_HTTP_ANSWER");}
-            if case==1 {ensure!(!sandbox.project.join("effect.txt").exists(),"denied write took effect");}
-            else {ensure!(std::fs::read(sandbox.project.join("effect.txt"))?==b"PRIVATE_TOOL_BODY_SENTINEL");}
-            {
-                let captured = requests.lock().unwrap();
-                ensure!(captured[before..].iter().any(|request| request.to_string().contains("EXACT_ARGV_HTTP\\n\\nPiped input (literal data):\\nPIPE_LITERAL_HTTP")),"HTTP omitted exact composed prompt");
-            }
-            if case==0 {
-                let before_retry = requests.lock().unwrap().len();
-                let mut retry = sandbox.command("responses");
-                retry.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture")
-                    .args(["--allow-write","--resume",terminal["detail"]["session"].as_str().context("HTTP session absent")?,
-                        "run","EXACT_ARGV_HTTP","--turn-id","headless-http","--json"]);
-                let retried = headless_piped_output(retry,b"PIPE_LITERAL_HTTP".to_vec(),sandbox.startup_timeout+EXIT_TIMEOUT).await?;
-                ensure!(retried.status.success(),"HTTP retry: {}",String::from_utf8_lossy(&retried.stderr));
-                let final_json:Value=serde_json::from_slice(&retried.stdout)?;
-                ensure!(final_json["text"]=="PUBLIC_HTTP_ANSWER" && final_json.get("version").is_none() && final_json["events"].is_array());
-                ensure!(requests.lock().unwrap().len()==before_retry && std::fs::read(sandbox.project.join("effect.txt"))?==b"PRIVATE_TOOL_BODY_SENTINEL");
-            }
-        }
-        let untrusted = Sandbox::warmed().await?;
-        std::fs::create_dir(untrusted.project.join(".kuru"))?;
-        std::fs::write(untrusted.project.join(".kuru/config.toml"),"allow_shell=true\n")?;
-        let mut command = untrusted.command("demo");
-        command.args(["run","workspace denied","--json"]);
-        let output = headless_piped_output(command,Vec::new(),untrusted.startup_timeout+EXIT_TIMEOUT).await?;
-        ensure!(output.status.code()==Some(3) && output.stdout.is_empty() && !untrusted.data.exists(),"trust refusal: {}",String::from_utf8_lossy(&output.stderr));
         Ok(())
     }).await
 }
@@ -863,126 +761,6 @@ async fn headless_piped_output(
         stdout,
         stderr,
     })
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn headless_piped_input_retry_and_pre_authority_rejection_are_exact() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let sandbox = Sandbox::warmed().await?;
-        let allowance = sandbox.startup_timeout + EXIT_TIMEOUT;
-        let mut command = sandbox.command("demo");
-        command.args([
-            "run",
-            "summarize",
-            "--turn-id",
-            "headless-exact",
-            "--output-format",
-            "stream-json",
-        ]);
-        let output = headless_piped_output(command, b"PIPE_FACT_ALPHA".to_vec(), allowance).await?;
-        ensure!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let records: Vec<Value> = std::str::from_utf8(&output.stdout)?
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<std::result::Result<_, _>>()?;
-        ensure!(
-            records
-                .iter()
-                .filter(|record| record["kind"] == "terminal")
-                .count()
-                == 1
-        );
-        ensure!(
-            records
-                .windows(2)
-                .all(|pair| pair[0]["seq"].as_u64() < pair[1]["seq"].as_u64())
-        );
-        let terminal = records.last().context("terminal missing")?;
-        ensure!(terminal["kind"] == "terminal" && terminal["detail"]["status"] == "completed");
-        let session = terminal["detail"]["session"]
-            .as_str()
-            .context("session missing")?;
-        for (input, expected, reused) in [
-            (b"PIPE_FACT_ALPHA".as_slice(), 0, true),
-            (b"PIPE_FACT_BETA".as_slice(), 2, false),
-        ] {
-            let mut command = sandbox.command("demo");
-            command.args([
-                "--resume",
-                session,
-                "run",
-                "summarize",
-                "--turn-id",
-                "headless-exact",
-                "--output-format",
-                "stream-json",
-            ]);
-            let output = headless_piped_output(command, input.to_vec(), allowance).await?;
-            ensure!(
-                output.status.code() == Some(expected),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let records: Vec<Value> = std::str::from_utf8(&output.stdout)?
-                .lines()
-                .map(serde_json::from_str)
-                .collect::<std::result::Result<_, _>>()?;
-            let terminal = records.last().context("retry terminal missing")?;
-            if reused {
-                ensure!(terminal["detail"]["reused"] == true);
-            } else {
-                ensure!(terminal["detail"]["status"] == "rejected");
-            }
-        }
-        for (argv, input, expected) in [
-            (Some("ARGUMENT_BYTES"), Vec::new(), "ARGUMENT_BYTES"),
-            (None, b"PIPE_ONLY_BYTES".to_vec(), "PIPE_ONLY_BYTES"),
-        ] {
-            let mut command = sandbox.command("demo");
-            command.arg("run");
-            if let Some(argv) = argv {
-                command.arg(argv);
-            }
-            command.arg("--json");
-            let output = headless_piped_output(command, input, allowance).await?;
-            ensure!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let result: Value = serde_json::from_slice(&output.stdout)?;
-            ensure!(
-                result["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(expected))
-            );
-            ensure!(result.get("version").is_none() && result["events"].is_array());
-        }
-        let rejected = Sandbox::warmed().await?;
-        // Invalid configuration would fail if the input boundary were late.
-        let invalid = rejected.root.path().join("invalid.toml");
-        std::fs::write(&invalid, "[")?;
-        for input in [Vec::new(), vec![0xff], vec![b'x'; 131_073]] {
-            let mut command = rejected.command("demo");
-            command
-                .arg("--config")
-                .arg(&invalid)
-                .args(["run", "--output-format", "stream-json"]);
-            let output = headless_piped_output(command, input, allowance).await?;
-            ensure!(
-                output.status.code() == Some(2),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            ensure!(output.stdout.is_empty() && !rejected.data.exists());
-        }
-        Ok(())
-    })
-    .await
 }
 
 #[test]
@@ -1508,13 +1286,19 @@ impl Sandbox {
     }
 
     fn command(&self, provider: &str) -> Command {
+        let mut command = self.with_default_dream(provider);
+        command.arg("--no-dream");
+        command
+    }
+
+    fn with_default_dream(&self, provider: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
         command
             .arg("-C")
             .arg(&self.project)
             .arg("--data-dir")
             .arg(&self.data)
-            .args(["--provider", provider, "--no-dream"])
+            .args(["--provider", provider])
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             // A failing test shows the stderr of every owner this elects.
             .env(
