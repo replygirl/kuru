@@ -1194,7 +1194,7 @@ impl McpHosts {
         name: &str,
         arguments: Value,
     ) -> std::result::Result<McpExecution, McpCallFailure> {
-        self.execute_held(name, arguments, None).await
+        self.execute_held(name, arguments, None, None).await
     }
 
     pub(crate) async fn execute_held(
@@ -1202,6 +1202,7 @@ impl McpHosts {
         name: &str,
         arguments: Value,
         hold: Option<crate::InvocationHold>,
+        effect: Option<&AtomicBool>,
     ) -> std::result::Result<McpExecution, McpCallFailure> {
         let route = self.routes.read().await.get(name).cloned();
         let (alias, original) = route.ok_or_else(|| {
@@ -1229,6 +1230,9 @@ impl McpHosts {
             return Err(McpCallFailure::call(&alias));
         }
         let mut disable = DisableOnDrop::new(&client.available);
+        if let Some(effect) = effect {
+            effect.store(true, Ordering::Release);
+        }
         let result = match &hold {
             Some(hold) => {
                 client
@@ -1240,6 +1244,9 @@ impl McpHosts {
         let result = match result {
             Ok(result) => {
                 disable.disarm();
+                if let Some(effect) = effect {
+                    effect.store(false, Ordering::Release);
+                }
                 result
             }
             Err(error) if error.is::<ExpiredSession>() => {
