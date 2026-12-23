@@ -47,39 +47,46 @@ platform for the full maintainer gate.
 
 ## Change checks
 
-On pull requests the required `ci-gate` runs on Ubuntu against GitHub's proposed
-merge. It verifies the checkout and the PR head, then compares the merge
-tree to its first parent. For a stack, GitHub constructs this parent by
-merging the preceding PRs into the target branch. The diff includes conflict
-resolutions and deletions. Both sides of a move select their own packages.
-Inspect the plan with
-`bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`
-in the merge checkout. The script prints task names without running them.
+For a pull request, the plan verifies GitHub's proposed merge and the submitted
+head, then compares the merge tree to its first parent. For a stack, GitHub
+constructs this parent by merging the preceding PRs into the target branch.
+The diff includes conflict resolutions and deletions. Both sides of a move
+select their own packages. Inspect the tasks and runners in a merge checkout
+with `bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`.
 
-Every PR checks Cospec and generated files. Rust and TOML edits select code
-formatting. Public docs select the site build and link checks. Workflow and
-script edits select repository tooling and delivery tests. Each changed Rust
-package runs all-target Clippy. For Rust-only changes,
-`packages/kuru-delivery/support/pr-tests.sh` gives the ordinary package task
-libtest filters for edited unit and integration tests. It recognizes simple
-`#[test]` and `#[tokio::test]` functions in Git's expanded diff. Filters use
-substring matching, so related names can run together. This is a heuristic
-for directly edited tests. It cannot infer every caller of changed code.
+Ubuntu checks Cospec and generated files on every PR. Rust and TOML edits
+select code formatting. Public docs select the site build and link checks.
+Workflow and script edits select repository tooling and delivery tests.
+Each changed Rust package runs all-target Clippy. Rust changes and native
+build inputs also run the selected tests on macOS and Windows in parallel
+with Linux. Even shared tests can encounter host-specific paths and process
+behavior. The required `ci-gate` checks the plan and every scheduled host.
 
-The full package runs for delivery, removals, build scripts, non-Rust inputs,
-fixture executables, more than 128 filters or no recognized or runnable test.
-A failure stops the job. Shared Cargo inputs and the Rust toolchain select all
-packages and their full suites. Native secret-store tests run in an isolated D-Bus session. The
-separate PR title check and path-filtered engine reproducibility job still run.
+For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
+filters to the ordinary package task. The selector identifies edited
+`#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
+looks for unchanged tests that call edited functions, including calls
+through helpers, and references to changed type and constant declarations.
+Selection uses source names within one package. It cannot resolve every
+macro, dynamic dispatch, overloaded method, generated test or external
+caller. Libtest substring matching may include related names. Review the
+filters printed in the job log when changing a shared API.
 
-Package selection cannot prove that unchanged callers still work. Exercise
-affected callers locally when changing a shared API. For pre-merge platform
-evidence or a new open-time baseline, run the full CI workflow manually on
-the branch. It has no publication step.
+Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
+use the full package. The same applies when the selector finds more than 128
+names, finds none, or observes no passing test on that host. A failed test
+fails the job immediately. Shared Cargo inputs and the Rust toolchain select
+all packages. Ubuntu secret-store tests run in an isolated D-Bus session.
+The separate PR title check and path-filtered engine reproducibility job
+still run.
+
+For the complete pre-merge platform suite or a new open-time baseline,
+run the full CI workflow manually on the branch. It has no publication step.
 
 ## Full CI
 
-Each push to `main` supersedes the preceding full run. Merge groups also run
+Each push to `main` supersedes the preceding full run. Cancellation stops
+pending aggregation jobs. A failed partition on a live run still fails the gate. Merge groups also run
 the complete suite. CI runs format, lint, Windows-target lint, typecheck, repository/workflow
 tooling, cospec validation, managed-file checks and documentation as separate
 Ubuntu jobs. Native coverage

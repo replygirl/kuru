@@ -23,43 +23,29 @@ full_if_changed "$base" "$head" -- Cargo.toml Cargo.lock .cargo rust-toolchain.t
 full_if_changed "$base" "$head" -- "$project/build.rs" "$project/tests/fixtures"
 full_if_changed --diff-filter=D "$base" "$head" -- "$project"
 
-# Git expands each hunk to the enclosing function or module. Track actual
-# edits inside rustfmt's test functions, ignoring unchanged context tests.
-# No match (including a helper-only edit) means the normal package suite.
-names=$(git diff --no-ext-diff --no-textconv --no-color --no-renames -W -U4 \
-    "$base" "$head" -- "$project/*.rs" | awk '
-    /^(@@|diff --git)/ { test = dirty = 0; name = ""; next }
-    !/^[+ -]/ { next }
-    {
-        line = substr($0, 2)
-        if (line ~ /^ *#\[(tokio::)?test(\(|\])/) {
-            test = 1; name = ""; dirty = 0
-        }
-        if (!test) next
-        if (/^[+-]/) dirty = 1
-        if (/^-/) next
-        if (!name && line ~ /^ *(async +)?fn +[a-zA-Z_][a-zA-Z0-9_]* *\(/) {
-            indent = match(line, /[^ ]/) - 1
-            name = line
-            sub(/^ *(async +)?fn +/, "", name)
-            sub(/ *\(.*/, "", name)
-        }
-        if (name && dirty) { print name; test = 0 }
-        if (name && line ~ /^ *}/ && match(line, /}/) - 1 == indent) test = 0
-    }' | sort -u)
-if [[ -z $names ]]; then exec mise run "$task"; fi
+# Keep pathnames out of the parser. Read the proposed tree, never ambient
+# worktree contents. Nonzero Git and awk errors must stop the gate.
+scratch=$(mktemp -d)
+trap 'rm -f "$scratch/diff" "$scratch/source" "$scratch/output"; rmdir "$scratch"' EXIT
+git diff --no-ext-diff --no-textconv --no-color --no-renames -W -U4 \
+    "$base" "$head" -- "$project/*.rs" > "$scratch/diff"
+git grep -h --no-color --no-textconv -e '' "$head" -- "$project/*.rs" > "$scratch/source" || {
+    status=$?
+    if (( status != 1 )); then exit "$status"; fi
+}
+names=$(awk -f "$(dirname "$0")/pr-impact.awk" "$scratch/diff" "$scratch/source" | sort -u)
+if [[ -z $names ]]; then mise run "$task"; exit; fi
 filters=()
 while IFS= read -r name; do
     [[ $name =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || exit 2
     filters+=("$name")
 done <<< "$names"
-if (( ${#filters[@]} > 128 )); then exec mise run "$task"; fi
+if (( ${#filters[@]} > 128 )); then mise run "$task"; exit; fi
 
 # An ignored or platform-specific case may be absent on Ubuntu. Require
 # observed execution. pipefail propagates a test failure before any fallback.
 printf 'Testing %s with filters %s\n' "$project" "${filters[*]}"
-output=$(mktemp)
-trap 'rm -f "$output"' EXIT
+output="$scratch/output"
 mise run "$task" -- -- "${filters[@]}" 2>&1 | tee "$output"
 if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$output"; then
     echo 'No runnable test matched. Running the full package.'

@@ -1419,11 +1419,14 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         "{result}"
     );
     assert!(!result.contains("bogus"));
+    assert!(result.starts_with("hosts=[\"ubuntu-latest\"]\n"));
     assert!(plan("missing", &docs).await.is_empty());
 
     fs::remove_file(original).unwrap();
     let deletion = tree().await;
     let result = plan(&docs, &deletion).await;
+    let native = "hosts=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]\n";
+    assert!(result.starts_with(native), "{result}");
     assert!(
         result.ends_with("tests=//packages/kuru-core:test\n"),
         "{result}"
@@ -1436,10 +1439,11 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     repo.write("Cargo.lock", "shared");
     let shared = tree().await;
     assert!(plan(&moved, &shared).await.ends_with(both));
+    assert!(plan(&moved, &shared).await.starts_with(native));
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
-        "tools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
+        "hosts=[\"ubuntu-latest\"]\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
     );
 }
 
@@ -1522,4 +1526,53 @@ esac
     let shared = tree().await;
     assert_eq!(select(&base, &shared, "ok", 0).await, [full]);
     assert!(select("bad-revision", &shared, "ok", 128).await.is_empty());
+
+    // A Windows-only fixture helper can change alongside an unrelated
+    // test. The existing native case calls it through another function.
+    let host = "packages/kuru-core/tests/support/host.rs";
+    let native = "packages/kuru-core/tests/native.rs";
+    repo.write(
+        host,
+        "impl Host {\n    pub fn committed(&self) {\n        send(1);\n    }\n}\n",
+    );
+    repo.write(
+        native,
+        r#"#![cfg(windows)]
+fn submit(host: &Host) {
+    host.committed();
+}
+#[test]
+fn unrelated() {
+    check(0);
+}
+#[tokio::test]
+async fn existing_native() {
+    // A closure ending on a call must not close the outer test.
+    let _callback = || { run() };
+    submit(&host());
+}
+#[test]
+fn adjacent() {
+    check(1);
+}
+"#,
+    );
+    let before = tree().await;
+    repo.write(
+        host,
+        "impl Host {\n    pub fn committed(&self) {\n        send(2);\n    }\n}\n",
+    );
+    let helper_only = tree().await;
+    repo.write(source, old);
+    let mixed = tree().await;
+    // A subsequent worktree edit must not change either selection.
+    repo.write(native, "");
+    assert_eq!(
+        select(&before, &helper_only, "ok", 0).await,
+        [format!("{full} -- -- existing_native")]
+    );
+    assert_eq!(
+        select(&before, &mixed, "ok", 0).await,
+        [format!("{full} -- -- changed existing_native")]
+    );
 }
