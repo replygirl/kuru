@@ -312,7 +312,12 @@ inherited environment and explicit configuration overrides.
 Kuru writes one JSON object followed by a newline to each lifecycle hook's
 stdin, then closes stdin. The version-1 request has `format`, `event`,
 `invocation_id`, `actor`, optional `turn_id`, optional `call_id`, and `payload`.
-Identifiers are opaque correlation values. The payload is limited to the event:
+Identifiers are opaque correlation values. Absent turn and call IDs are
+`null`. For a tool from the offered MCP catalog a top-level
+`"mcp": { "kind": "mcp", "alias": "repo", "tool": "search_files" }`
+identifies the server and original name for both tool events. Other requests
+omit `mcp`. A matcher selects on that identity or the non-MCP tool name
+before any launch, budget charge or observation. The event payloads are
 
 - `pre_turn`: `{ "input": string }`
 - `pre_tool`: `{ "name": string, "arguments": object }`
@@ -333,8 +338,9 @@ and forks. A retry that is no longer rewritten projects its original input.
 The user-facing transcript and session export keep the original; see
 [lifecycle hooks](configuration.md#lifecycle-hooks).
 A `pre_tool` rewrite value is `{ "name": string, "arguments": object }`, where
-`name` must repeat the proposed tool name exactly. Only `arguments` may change;
-a different `name` is an invalid response.
+`name` must repeat the proposed tool name exactly, including the `mcp_…`
+provider name for MCP calls. Only `arguments` may change. Keep `mcp` outside
+the rewrite value. A different `name` is an invalid response.
 
 The command must write exactly one JSON response and no trailing value. Pre
 events accept `{ "decision": "allow" }`,
