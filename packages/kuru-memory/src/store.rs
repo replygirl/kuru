@@ -185,6 +185,8 @@ pub struct OpenOptions {
     /// Recovery of an existing client must never initialize a replacement
     /// store. Checked while holding the stable startup lock, before creation.
     pub(crate) expected_instance: Option<String>,
+    /// Optional readers skip projects under election or maintenance.
+    pub(crate) skip_busy: bool,
     /// Validate the released schema as found. This mode is private to
     /// inspection and backup of an earlier, separate worktree store.
     preserve_schema: bool,
@@ -287,6 +289,7 @@ impl OpenOptions {
             legacy_close_pause: None,
             starter_token: None,
             expected_instance: None,
+            skip_busy: false,
             preserve_schema: false,
             #[cfg(test)]
             migration_hooks: None,
@@ -1804,6 +1807,50 @@ pub enum ProjectStructure {
     Unverified,
 }
 
+/// Public diagnostics for optional reads. They never include connection
+/// strings, transport errors or text supplied by a different project.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InspectionFailure {
+    Busy,
+    NeedsUpgrade {
+        schema: MemorySchema,
+        found: i32,
+        current: i32,
+    },
+    NewerSchema,
+    Damaged,
+    Changed,
+    Unavailable,
+}
+
+impl std::fmt::Display for InspectionFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("memory is busy or under maintenance"),
+            Self::NeedsUpgrade {
+                schema,
+                found,
+                current,
+            } => {
+                let name = match schema {
+                    MemorySchema::Project => "memory",
+                    MemorySchema::Usage => "usage branch",
+                };
+                write!(
+                    f,
+                    "{name} schema version {found} requires writable upgrade to {current}"
+                )
+            }
+            Self::NewerSchema => f.write_str("memory requires a newer Kuru"),
+            Self::Damaged => f.write_str("memory metadata is damaged or unreadable"),
+            Self::Changed => f.write_str("project or store identity changed"),
+            Self::Unavailable => f.write_str("could not read the existing store safely"),
+        }
+    }
+}
+
+impl std::error::Error for InspectionFailure {}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Activation {
@@ -2275,14 +2322,22 @@ impl MemoryStore {
         let name = directory.file_name().context("project store has no name")?;
         // blocking-review: Keep the lock name and directory identity together. Waiting for ownership yields.
         let lock = lock_directory.lock_file(name)?;
-        let mut lock = Some(
+        let mut lock = Some(if options.skip_busy {
+            match lock.try_lock() {
+                Ok(()) => lock,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(InspectionFailure::Busy.into());
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
             acquire_lock_reporting(
                 lock,
                 Duration::from_secs(options.config.startup_timeout_secs),
                 progress,
             )
-            .await?,
-        );
+            .await?
+        });
         lock_directory.verify(name, lock.as_ref().expect("startup lock"))?;
         open_timeline::stamp(open_timeline::Event::StartupLock);
         purge::ensure_open_allowed(&options.data_dir, &options.project_scope)?;
@@ -2488,10 +2543,11 @@ impl MemoryStore {
         progress.milestone(open_timeline::Event::VersionRead);
         let needs_upgrade = !options.preserve_schema && found < migrations::CURRENT_VERSION;
         if options.read_only && needs_upgrade {
-            let error = anyhow::anyhow!(
-                "memory schema version {found} requires writable upgrade to {}",
-                migrations::CURRENT_VERSION
-            );
+            let error = anyhow::Error::new(InspectionFailure::NeedsUpgrade {
+                schema: MemorySchema::Project,
+                found,
+                current: migrations::CURRENT_VERSION,
+            });
             server.mark_open_failing(&error);
             let lock: File = server.close_installed_guard().await?;
             drop(lock);

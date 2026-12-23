@@ -628,11 +628,20 @@ Memory and chat do not expire automatically.
   kuru memory history --limit 5                    List the five latest revisions
 
   kuru memory notes ID                             Read one peer or relationship's notes
+  kuru memory parents                              Inspect parent directories
+  kuru memory parents stop                         Stop discovery above this directory
+  kuru memory parents allow                        Allow discovery above this directory
   kuru memory export --format json --output PATH   Export every record from one snapshot
   kuru memory edit ID --note SEQUENCE --text TEXT  Correct one note and retain the original
   kuru memory edits ID --note SEQUENCE             Inspect prior wording and authors
   kuru memory forget ID --note SEQUENCE            Remove one active note and retain history
   kuru memory purge --help                         Review whole-project removal";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum ParentChoice {
+    Stop,
+    Allow,
+}
 
 #[derive(Debug, Subcommand)]
 pub enum MemoryCommand {
@@ -649,6 +658,12 @@ pub enum MemoryCommand {
     },
     /// Show the active project, engine version and revision.
     Status,
+    /// Inspect parent stores, or stop or allow discovery above this directory.
+    Parents {
+        /// Stop or allow discovery above this directory, or omit to inspect parent stores.
+        #[arg(value_enum)]
+        choice: Option<ParentChoice>,
+    },
     /// Preserve one native dataset image, including history and retained refs.
     Backup {
         /// New directory for the complete private backup.
@@ -1159,6 +1174,24 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             .map_err(|error| data_directory_error(&requested_data, error))?,
     );
     let data = exclusion.path().to_path_buf();
+
+    // The private directory choice must remain available even in a workspace
+    // whose configuration or configured runtime cannot be used.
+    if let Some(Command::Memory {
+        separate_store,
+        command: MemoryCommand::Parents { choice },
+    }) = &cli.command
+    {
+        ensure!(
+            separate_store.is_none(),
+            "parent inspection uses the shared project"
+        );
+        let report = crate::parents::inspect(root, exclusion, *choice).await?;
+        return tokio::task::spawn_blocking(move || {
+            write_stdout_ignoring_broken_pipe(format!("{report}\n").as_bytes())
+        })
+        .await?;
+    }
 
     // Inventory is a fixed, non-provisioning inspection. It must not parse or
     // activate automatic workspace configuration to list old scopes.
@@ -1796,15 +1829,15 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
             Some(Command::Memory { command, .. }) => {
                 report_project(&project).await?;
-                if matches!(command, MemoryCommand::Inventory | MemoryCommand::Import { .. }) {
-                    unreachable!("legacy inventory/import returned before ordinary memory open")
+                if matches!(command, MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. }) {
+                    unreachable!("independent memory command returned before ordinary memory open")
                 }
                 let memory = existing_memory
                     .as_ref()
                     .context("this project has no memory yet; start a conversation first")?;
                 match command {
-                    MemoryCommand::Inventory | MemoryCommand::Import { .. } => {
-                        unreachable!("legacy inventory/import returned before ordinary memory open")
+                    MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. } => {
+                        unreachable!("independent memory command returned before ordinary memory open")
                     }
                     MemoryCommand::Backup { target } => {
                         let cancellation = kuru_memory::BackupCancellation::default();
@@ -2447,6 +2480,10 @@ fn command_claim_categories(
 ) -> std::collections::BTreeSet<AuthorityClaimCategory> {
     use AuthorityClaimCategory as Category;
     let categories: &[Category] = match command {
+        Some(Command::Memory {
+            command: MemoryCommand::Parents { .. },
+            ..
+        }) => &[],
         Some(Command::Auth) => &[Category::ResponsesRoute],
         Some(Command::Sessions { .. } | Command::Memory { .. } | Command::UndoDream) => {
             &[Category::MemoryDoltBinary, Category::MemoryCacheDir]

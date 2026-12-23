@@ -2148,6 +2148,66 @@ fn one_sided_worktree_warns_before_opening_independent_memory() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn parent_inspection_skips_empty_stores_and_unrelated_repository_authority()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        let mut env = Sandbox::warmed().await;
+        let show = ["memory", "parents"];
+        assert!(env.success(&show).contains("No parent stores"));
+        assert!(!env.data.exists());
+        let parent = env.project.canonicalize()?;
+        let scope = kuru_runtime::project_scope(&parent)?;
+        env.success(&["run", "PRIVATE_PARENT_TRANSCRIPT"]);
+        let options = kuru_memory::test_support::open_options(env.data.clone(), scope)?;
+        kuru_memory::test_support::await_managed_quiescence(&options).await?;
+        let before: Value = serde_json::from_str(&env.success(&["memory", "status"]))?;
+        let middle = parent.join("empty middle");
+        let child = middle.join("child");
+        std::fs::create_dir_all(child.join(".kuru"))?;
+        let poison = child.join(".kuru/config.toml");
+        std::fs::write(
+            &poison,
+            "[memory]\nstop_parents = true\ndolt_binary = '/never-run'\n",
+        )?;
+        std::fs::write(
+            child.join("AGENTS.md"),
+            "DO_NOT_LOAD_REPOSITORY_INSTRUCTIONS",
+        )?;
+        env.project = child.clone();
+        let observed = env.success(&show);
+        assert!(
+            observed.contains(&format!("{parent:?} · readable")),
+            "{observed}"
+        );
+        assert!(!observed.contains("PRIVATE_PARENT_TRANSCRIPT"));
+        assert!(!observed.contains("DO_NOT_LOAD_REPOSITORY_INSTRUCTIONS"));
+        assert!(!observed.contains("empty middle"));
+        std::fs::write(&poison, "invalid config [")?;
+        assert_eq!(env.success(&show), observed);
+        env.project = middle.clone();
+        let stop = env.success(&["memory", "parents", "stop"]);
+        assert!(stop.contains(&format!("Stopped at {middle:?}")));
+        env.project = child.clone();
+        assert_eq!(env.success(&show), stop);
+        env.project = middle.clone();
+        env.success(&["memory", "parents", "allow"]);
+        env.project = child.clone();
+        assert_eq!(env.success(&show), observed);
+        for path in [&middle, &child] {
+            assert!(!kuru_memory::MemoryStore::exists(
+                &env.data,
+                &kuru_runtime::project_scope(path)?
+            )?);
+        }
+        env.project = parent;
+        let after: Value = serde_json::from_str(&env.success(&["memory", "status"]))?;
+        assert_eq!(before["revision"], after["revision"]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn separate_worktree_store_requires_a_name_and_survives_shared_conversations()
 -> anyhow::Result<()> {
     kuru_memory::test_support::closing(async {
