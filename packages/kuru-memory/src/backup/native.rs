@@ -118,6 +118,7 @@ impl ImageStage {
     /// The stopped-stage seal is checked against the retained directory;
     /// another path's lease never authorizes removal of this stage.
     pub(super) async fn discard(self: Arc<Self>) -> Result<()> {
+        // blocking-review: Bind the quiescence request to this exact validation stage.
         self.directory.revalidate()?;
         let seal = crate::server::Server::quiescence_at(
             self.directory.path(),
@@ -129,9 +130,11 @@ impl ImageStage {
             seal.directory.identity() == self.directory.identity(),
             "native validation cleanup selected a different directory"
         );
+        // blocking-review: Check identity again after acquiring the stopped-stage seal.
         self.directory.revalidate()?;
         drop(self);
         // The exact seal still excludes a new owner through native removal.
+        // blocking-review: Consume the exact lifecycle seal through removal before returning cleanup.
         seal.remove_tree()
             .context("remove settled private validation stage")?;
         Ok(())
@@ -268,6 +271,7 @@ impl ImageStage {
                                     // nothing about the retained stage child.
                                     // Keep its directory and maintenance owned
                                     // until the exact original lease proves reap.
+                                    // blocking-review: The native worker must match the reap seal to its own stage.
                                     let exact = seal.directory.identity()
                                         == stage.directory.identity()
                                         && stage.directory.revalidate().is_ok();
@@ -281,6 +285,7 @@ impl ImageStage {
                             }
                         }
                         drop(server);
+                        // blocking-review: The native worker pins the stopped name before checking the dataset.
                         stage.directory.revalidate()?;
                         ensure!(preparing ||
                             super::pinned_nbs_root(
@@ -289,6 +294,7 @@ impl ImageStage {
                             )? == restored_root,
                             "read-only native image validation changed its captured dataset root"
                         );
+                        // blocking-review: The native worker rechecks the stage before returning its result.
                         stage.directory.revalidate()?;
                         match (inspected, closing) {
                             (Ok(value), Ok(())) => Ok(value),
@@ -452,6 +458,7 @@ async fn run_owned(
         !reply.is_closed() && !cancelled.is_cancelled(),
         "native image caller left before launch"
     );
+    // blocking-review: The native worker checks its stage immediately before launch.
     stage.directory.revalidate()?;
     let (cwd, arguments) = match step {
         Step::Restore(url) => (
@@ -511,6 +518,7 @@ async fn run_owned(
         status.success(),
         "native Dolt rejected the image operation ({status})"
     );
+    // blocking-review: The native worker verifies its stage again after observing exit.
     stage.directory.revalidate()?;
     Ok(())
 }

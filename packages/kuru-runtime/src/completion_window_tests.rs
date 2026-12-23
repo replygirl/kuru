@@ -210,9 +210,8 @@ impl Provider for DeferredRetry {
 
 #[tokio::test(start_paused = true)]
 async fn server_pacing_excludes_only_the_scheduled_delay_and_cancellation_stops_replay() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     kuru_memory::test_support::closing(async {
+        use std::sync::atomic::{AtomicBool, Ordering};
         for call in CALLS {
             let mut provider = DeferredRetry {
                 replayed: AtomicBool::new(false),

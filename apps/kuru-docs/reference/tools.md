@@ -18,13 +18,29 @@ Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 ## Tool cards
 
 In the terminal conversation, <kbd>F6</kbd> selects the next observed tool call
-and <kbd>F7</kbd> expands or collapses its card. Permission prompts, pickers and
+and <kbd>F7</kbd> expands or collapses its card. To stop one running parallel
+read, select its card and press <kbd>F8</kbd>. Its siblings and the turn
+continue. If the read already finished, it keeps its result. A stale selection
+or a serial call cannot stop another call. Permission prompts, pickers and
 prompt search keep their own key handling. <kbd>Page Up</kbd> and
 <kbd>Page Down</kbd> scroll expanded details without changing your draft.
 Calls keep their admitted order even when parallel results arrive out of order.
-The header distinguishes pending, complete, failed, denied, cancelled and
-interrupted calls. An interrupted call with no exact settlement says its
-outcome is unavailable; a partial preview does not prove success or no effects.
+The header shows each call's own outcome. A partial preview cannot establish
+whether an effect occurred.
+
+| Outcome          | What survives                                                                                                        |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Complete         | The calling part keeps its result, including any file checkpoint ID.                                                 |
+| Failed or denied | The part keeps an error or refusal. Other eligible calls can continue.                                               |
+| Cancelled        | The call stopped. A continuing turn receives a cancellation result in the call's original position.                  |
+| Not started      | The turn ended before this proposal ran.                                                                             |
+| Outcome unknown  | Dispatch may have caused an effect. Check the file, process or remote service before requesting the operation again. |
+
+Stopping the whole turn with <kbd>Escape</kbd> leaves these receipts in the
+calling part's private history for that session. Its later requests can use
+them within normal context limits. The public conversation records the turn
+interruption without tool results. Kuru never automatically resends uncertain
+work. If exact settlement evidence is missing, the card says it is unavailable.
 
 External arguments and results pass through Kuru's credential projection and
 display bounds. Shell stdout and stderr have separate partial previews;
@@ -45,6 +61,58 @@ unavailable. Resume, historical replay and completed-turn retries cannot
 recreate missing tool bodies or admission order; they do not rerun tools to
 populate cards. The saved public conversation and private actor memories are
 unchanged by these display limits.
+
+## What a part receives
+
+Each result or error gets **up to 8,192 bytes** after credential redaction.
+This counts UTF-8 bytes in the JSON-escaped result string, excluding its outer
+quotes. File, search, shell, web, MCP, skill, cognitive and peer tools share
+the rule. Direct `kuru tool` output stops after producer capture and redaction.
+
+| Producer             | Limit before the part's allowance                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| Plain `file_read`    | 2 MiB excerpt, with the beginning and end                                                                       |
+| Paged `file_read`    | Files up to 2 MiB and 100,000 lines, at most 10,000 lines per page                                              |
+| `file_list`          | 10,000 entries                                                                                                  |
+| `grep` and `glob`    | 10,000 candidates, 2 MiB per file, 8 KiB per matched line, 2,000 matches                                        |
+| `shell`              | 2 MiB each for stdout and stderr, independently. Operational failures include at most 4 KiB of completed stderr |
+| `web_fetch`          | 2 MiB response, 64 KiB of redacted content from both ends                                                       |
+| MCP and external A2A | 2 MiB per protocol record or response. Oversize records fail                                                    |
+| Local peers          | 32 KiB per sent message. A direct consultation reply shares the calling tool's result                           |
+
+When a part proposes several calls together, Kuru first reserves space for
+required input, call IDs and the model's output. It allows one byte per
+remaining token with a tokenizer estimate, or two with the byte estimator.
+All calls divide that space equally, including calls that run in parallel.
+A 256-byte minimum leaves room for status and cursors. The provider request
+still has to fit its context window.
+
+Text cuts retain both ends and report the omitted byte count. JSON stays
+readable and reports `omitted_bytes`. Shell results keep `success` and
+`exit_code`. A shortened directory listing puts its names in `entries`.
+For line pages, `next_offset` starts at the first line the part did not
+receive. If a single line cannot fit, the page returns empty text and the
+same offset, with a `result_id` for byte paging.
+
+### Reading omitted output
+
+When a result includes a `result_id`, the calling part can ask
+`tool_result_read` for another page without running the original tool again.
+It takes the ID and optional `offset` and `limit`. These count **bytes** of the
+redacted capture, starting at 1, with a default limit of 8,192 bytes. Follow
+the returned `next_offset` until it is null. Pages keep UTF-8 characters and
+redaction markers whole. For structured results the pages contain chunks of
+the JSON text. For a single oversized file line they contain the selected
+file text. Bytes lost at producer capture cannot be recovered.
+
+Recovery uses temporary memory in the open session, up to 256 captures and
+32 MiB in total. The oldest captures expire first. Switching sessions or
+closing Kuru clears them. The ID grants no access to another part or session.
+Each read counts as a tool call. The part sees the page in its current
+request. The post-tool hook and private history receive only its cursor and
+size metadata. For ordinary calls they receive the bounded result. The whole
+hook request must fit 256 KiB, and later requests can omit older history or
+use its summary. Tool results stay out of the public transcript.
 
 ## Built-in tools
 
@@ -75,7 +143,7 @@ kuru --allow-write tool file_write \
 
 ## Web fetch authority
 
-`web_fetch` retrieves a UTF-8 document from a public HTTP(S) address only after the normal permission decision. It rejects URLs with credentials and rechecks every connection and redirect target, refusing loopback, private, link-local, multicast, unspecified, IPv4-mapped IPv6, carrier-grade NAT, and other special-purpose destinations. It follows at most five redirects, uses a 20-second operation deadline, accepts at most 2 MiB of response bytes, and returns at most 64 KiB. Its result records total `body_bytes`, retained `content_bytes`, `truncated`, and `untrusted: true`. Proxy, provider, and MCP credentials or headers are never forwarded.
+`web_fetch` retrieves a UTF-8 document from a public HTTP(S) address only after the normal permission decision. It rejects URLs with credentials and rechecks every connection and redirect target, refusing loopback, private, link-local, multicast, unspecified, IPv4-mapped IPv6, carrier-grade NAT, and other special-purpose destinations. It follows at most five redirects, accepts at most 2 MiB of response bytes, and captures up to 64 KiB of redacted content before the [part's allowance](#what-a-part-receives). A DNS lookup or HTTP read can stall for 20 seconds and connection setup can stall for five seconds. A progressing response can take longer. Its result records total `body_bytes`, delivered `content_bytes`, `truncated`, and `untrusted: true`. Proxy, provider, and MCP credentials or headers are never forwarded.
 
 Fetched text is untrusted tool data. It can inform the current response but cannot add instructions, change workspace trust, widen permissions, or authorize later tool calls. Kuru currently refuses compressed content rather than accepting an unbounded decompressor.
 

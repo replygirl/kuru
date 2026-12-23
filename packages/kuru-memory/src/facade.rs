@@ -1734,6 +1734,7 @@ impl MemoryStore {
             // Keep this checked directory identity alive while the service
             // closes, so a later quiescence observation cannot bind to a
             // replacement at the same path.
+            // blocking-review: Pin the migration directory before closing its owner for quiescence.
             let checked_directory = crate::files::directory(&quiescence_store).ok();
             #[cfg(test)]
             if let Some(pause) = open_pause {
@@ -4305,7 +4306,14 @@ mod tests {
                                 && catalog_page.records.as_slice() == [catalog.clone()],
                             "managed catalog projection changed its pinned main coordinates"
                         );
-                        let main_page = memory
+                        let sibling = MemoryStore::open_managed_observed(
+                            options.clone(), project.clone(), std::env::current_exe()?
+                        ).1.await?;
+                        sibling.create_session("also-present", kuru_core::Mode::Ifs, "original").await?;
+                        let cut = memory.begin_state_read_cut().await?;
+                        let catalog_first = cut.session_catalog_page(None, None, 1).await?;
+                        ensure!(catalog_first.records[0].session_id == "also-present");
+                        let main_page = cut
                             .public_transcript_page("managed-session", None, 128)
                             .await?;
                         ensure!(
@@ -4315,10 +4323,21 @@ mod tests {
                             "managed main transcript projection changed its newest public turn"
                         );
                         let revision = main_page.revision.clone();
+                        sibling.create_session("newer", kuru_core::Mode::Ifs, "written mid-page").await?;
+                        sibling.rename_session("also-present", 0, "updated").await?;
+                        ensure!(cut.session_catalog_record("also-present").await?.unwrap().label == "original");
+                        let catalog_last = cut.session_catalog_page(None, catalog_first.next.as_ref(), 1).await?;
+                        ensure!(catalog_last.records == [catalog.clone()] && catalog_last.next.is_none());
+                        ensure!(catalog_last.revision == revision && catalog_last.total_rows == 2);
+                        let fresh = memory.begin_state_read_cut().await?;
+                        ensure!(fresh.public_transcript_page("managed-session", main_page.next.as_ref(), 128).await.is_err());
+                        fresh.close().await?;
+                        ensure!(fresh.session_catalog_record("newer").await.is_err());
+                        sibling.close().await?;
                         let mut cursor = main_page.next.clone();
                         let mut rows = main_page.records.len();
                         while let Some(current) = cursor {
-                            let page = memory
+                            let page = cut
                                 .public_transcript_page("managed-session", Some(&current), 128)
                                 .await?;
                             ensure!(
@@ -4331,6 +4350,8 @@ mod tests {
                             cursor = page.next;
                         }
                         ensure!(rows == 1025, "managed transcript paging omitted or repeated rows");
+                        cut.close().await?;
+                        ensure!(memory.session_catalog_record("also-present").await?.unwrap().label == "updated");
 
                         let candidate = memory.begin_candidate("public transcript candidate").await?;
                         let candidate_page = candidate

@@ -365,7 +365,7 @@ jobs:
           key: ${{ steps.seed.outputs.cache-primary-key }}
 
   merge:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: shard
     # Every OS merges on Ubuntu: the partitions already exported their LCOV
     # and self-checked line exports against their own instrumented
@@ -599,7 +599,7 @@ jobs:
         run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock Cargo.lock
 
   native-gate:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [shard, merge, install]
     name: Require native coverage and installation checks
     runs-on: ubuntu-latest

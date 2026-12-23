@@ -57,6 +57,7 @@ enum Condition {
     NotInitialized,
     ActivationInvalid,
     LiveOwnerChecked,
+    NewerMemorySchema,
     ColdHealthUnchecked,
     InspectionUnavailable,
     PayloadConsistent,
@@ -76,6 +77,7 @@ enum Action {
     ConsultTroubleshooting,
     RetryInspection,
     ReinstallKuru,
+    UpgradeKuru,
     CheckInvocation,
 }
 
@@ -85,6 +87,8 @@ struct Finding {
     state: State,
     condition: Condition,
     action: Action,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    versions: Option<kuru_memory::NewerMemorySchema>,
 }
 
 impl Finding {
@@ -94,6 +98,7 @@ impl Finding {
             state,
             condition,
             action,
+            versions: None,
         }
     }
 }
@@ -127,6 +132,14 @@ impl Report {
         } else {
             println!("Kuru doctor (schema {})", self.schema_version);
             for check in &self.checks {
+                if let Some(versions) = check.versions {
+                    println!(
+                        "{}: {} — {versions}",
+                        human_id(check.id),
+                        human_state(check.state)
+                    );
+                    continue;
+                }
                 println!(
                     "{}: {} — {}. {}",
                     human_id(check.id),
@@ -192,6 +205,7 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::NotInitialized => "project memory has not been activated",
         Condition::ActivationInvalid => "project activation metadata is invalid",
         Condition::LiveOwnerChecked => "an existing memory owner answered a read-only check",
+        Condition::NewerMemorySchema => "project memory needs a newer Kuru",
         Condition::ColdHealthUnchecked => {
             "project metadata is valid; cold database health was not checked"
         }
@@ -221,6 +235,7 @@ fn human_action(value: Action) -> &'static str {
             "Retry the local check after resolving the reported access issue."
         }
         Action::ReinstallKuru => "Reinstall Kuru from a verified release.",
+        Action::UpgradeKuru => "Open this memory with a newer Kuru.",
         Action::CheckInvocation => {
             "Check `-C`, `--data-dir`, and the local data-directory environment."
         }
@@ -243,6 +258,7 @@ pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
         Ok(paths) => paths,
         Err(_) => return invocation_failure(json),
     };
+    // blocking-review: Standalone inspection binds its workspace before capturing configuration.
     let root = match Directory::open(
         &cwd,
         kuru_platform::fs::Privacy::Inherited,
@@ -251,11 +267,12 @@ pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
         Ok(root) => root,
         Err(_) => return invocation_failure(json),
     };
+    // blocking-review: Capture the state exclusion with the inspected root before any checks.
     let exclusion = match DirectoryExclusion::new(&data) {
         Ok(exclusion) => Arc::new(exclusion),
         Err(_) => return invocation_failure(json),
     };
-    run(cli, user.as_deref(), &root, exclusion, json).await
+    run(cli, user.as_deref(), &Arc::new(root), exclusion, json).await
 }
 
 fn invocation_failure(json: bool) -> Result<()> {
@@ -276,7 +293,7 @@ fn invocation_failure(json: bool) -> Result<()> {
 async fn run(
     cli: &Cli,
     user: Option<&Path>,
-    root: &Directory,
+    root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     json: bool,
 ) -> Result<()> {
@@ -285,6 +302,7 @@ async fn run(
     match captured {
         Ok((snapshot, chatgpt_selected)) => {
             checks.push(chatgpt_subscription(exclusion.clone(), chatgpt_selected).await);
+            // blocking-review: Reject a replaced root before reporting the results of this inspection.
             if root.revalidate().is_err() {
                 checks.push(Finding::new(
                     CheckId::Configuration,
@@ -394,10 +412,10 @@ enum ConfigurationFailure {
 async fn capture_configuration(
     cli: &Cli,
     user: Option<&Path>,
-    root: &Directory,
+    root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
 ) -> std::result::Result<(ConfigSnapshot, bool), ConfigurationFailure> {
-    let local = cli::discovered_local(root, Some(&exclusion))
+    let local = cli::discovered_local(root, &exclusion)
         .await
         .map_err(|_| ConfigurationFailure::Unreadable)?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(std::path::PathBuf::from);
@@ -608,6 +626,7 @@ async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool
 async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
     let id = CheckId::Memory;
     let data = exclusion.path();
+    // blocking-review: Confirm the excluded state identity before inspecting its project.
     if !matches!(exclusion.excludes_path(data), Ok(true)) {
         return Finding::new(
             id,
@@ -691,11 +710,22 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Condition::ColdHealthUnchecked,
             Action::OpenProjectNormally,
         ),
-        Err(_) => Finding::new(
-            id,
-            State::Unverified,
-            Condition::InspectionUnavailable,
-            Action::RetryInspection,
-        ),
+        Err(error) => match error.downcast_ref::<kuru_memory::NewerMemorySchema>() {
+            Some(&versions) => Finding {
+                versions: Some(versions),
+                ..Finding::new(
+                    id,
+                    State::Problem,
+                    Condition::NewerMemorySchema,
+                    Action::UpgradeKuru,
+                )
+            },
+            None => Finding::new(
+                id,
+                State::Unverified,
+                Condition::InspectionUnavailable,
+                Action::RetryInspection,
+            ),
+        },
     }
 }

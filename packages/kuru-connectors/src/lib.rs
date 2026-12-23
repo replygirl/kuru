@@ -12,6 +12,7 @@ mod mcp;
 mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;
+mod native_cleanup;
 pub mod permissions;
 #[cfg(windows)]
 mod process;
@@ -23,6 +24,7 @@ mod shell_diagnostic;
 #[cfg(any(test, feature = "test-support"))]
 pub mod shell_warmup;
 mod tool_output;
+mod tool_result;
 mod tools;
 #[cfg(unix)]
 mod unix_shell;
@@ -81,11 +83,13 @@ pub use shell_diagnostic::{
     MAX_SHELL_PREVIEW_BYTES, ShellPreview, ShellPreviewSnapshot, ShellProgress, ShellStream,
 };
 pub use tool_output::is_permission_denied;
+pub use tool_result::{ProjectedToolResult, RETAINED_TOOL_BYTES, ToolResultBudget};
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;
 pub use tools::{
-    ActorToolOutcome, ParallelReadAdmission, ParallelReadCancellation, PreparedRead, ToolCatalog,
-    ToolHost, ToolInvocationContext,
+    ActorToolOutcome, MentionListing, MentionSource, ParallelReadAdmission,
+    ParallelReadCancellation, ParallelReadCancelled, PreparedRead, ToolCatalog, ToolHost,
+    ToolInvocationContext,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.

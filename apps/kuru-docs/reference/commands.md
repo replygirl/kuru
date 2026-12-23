@@ -6,7 +6,11 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 
 | Key                                              | Action                                                                           |
 | ------------------------------------------------ | -------------------------------------------------------------------------------- |
-| <kbd>Enter</kbd>                                 | Send the input or select the highlighted picker item                             |
+| <kbd>Enter</kbd> (↵)                             | Send while idle, queue while busy or accept a selection                          |
+| <kbd>F9</kbd> during work                        | Queue the draft                                                                  |
+| <kbd>Alt</kbd>+<kbd>J</kbd> / <kbd>K</kbd>       | Select the next / previous queued entry                                          |
+| <kbd>Alt</kbd>+<kbd>D</kbd>                      | Discard the selected entry                                                       |
+| <kbd>Alt</kbd>+<kbd>E</kbd>                      | Return the selected entry to the composer for editing                            |
 | <kbd>Alt</kbd>+<kbd>Enter</kbd>                  | Insert a newline                                                                 |
 | <kbd>Left</kbd> / <kbd>Right</kbd>               | Move one displayed character (grapheme)                                          |
 | <kbd>Up</kbd> / <kbd>Down</kbd>                  | Move vertically; at the first/last line, browse this session's submitted prompts |
@@ -16,28 +20,65 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> on a paste chip     | Remove exactly the pasted text                                                   |
 | <kbd>F6</kbd>                                    | Select the next tool card observed in this session                               |
 | <kbd>F7</kbd>                                    | Expand or collapse the selected tool card                                        |
+| <kbd>F8</kbd>                                    | Stop the selected running parallel read and let the rest of the turn continue    |
 | <kbd>F2</kbd>                                    | Choose a model                                                                   |
 | <kbd>F3</kbd>                                    | Choose reasoning effort                                                          |
 | <kbd>F4</kbd>                                    | Choose a framework                                                               |
 | Type or paste in a picker                        | Filter its choices                                                               |
-| <kbd>Escape</kbd>                                | Close a picker or cancel active work                                             |
+| <kbd>Escape</kbd>                                | Close suggestions or a picker, then cancel active work                           |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd>                     | Cancel work; quit while idle                                                     |
 | <kbd>Page Up</kbd> / <kbd>Page Down</kbd>        | Read older/newer public transcript pages; return to the tail at the newest edge  |
 | Mouse wheel                                      | Scroll the public transcript (enabled by default)                                |
 | <kbd>Ctrl</kbd>+<kbd>F</kbd>                     | Find literal, case-sensitive text in the saved public transcript                 |
 | <kbd>Enter</kbd> / <kbd>Escape</kbd> in find     | Visit the next match / restore the previous reading position                     |
-| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Cycle matching slash-command names before the first argument                     |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd> | Fill and cycle command names or local argument values                            |
 
 Prompt history is bounded and held only in memory for the current run. It is
 separate from durable conversation history and is grouped by session. Pasted
 text larger than 512 bytes or containing at least three line breaks appears as
 a compact chip; expand it to inspect the text or remove the exact pasted span.
-The composer accepts at most 128 KiB of draft text. An oversized paste is
+The draft and queued text share 128 KiB, including the line breaks needed
+when messages return to the composer. An oversized paste is
 rejected in full, leaving the draft unchanged.
 
 Paste chips and whole-block rejection require bracketed-paste events, currently
 received on Unix. Windows receives console keystrokes and cannot identify an
 atomic paste block; review multiline input before sending it.
+
+## Mention a path
+
+Type `@` at the beginning of the draft or after whitespace. Try `@rvbk` to
+find `src/river_bank.rs`. Use the arrow keys to choose a file or directory.
+<kbd>Enter</kbd> or <kbd>Tab</kbd> replaces the query with the relative path.
+Directories end with a slash. Names containing spaces, quotes or non-ASCII
+characters appear in double quotes. <kbd>Escape</kbd> keeps your literal
+text, even during a turn. Bracketed paste stays literal. On Windows a pasted
+`@` can open the picker because the console delivers it as a keystroke.
+
+Hidden entries are included. <kbd>F10</kbd> toggles ignored names. Links,
+private state, protected names and explicit read or list denials stay hidden.
+The picker flags incomplete results. Reopen it for a fresh scan.
+An ask rule allows the name to appear without granting access. Your message
+includes just the path. Reading the file still requires a separate tool call.
+
+## Work with waiting input
+
+During a turn, compaction or dream, the queue shows numbered previews.
+Taking back a message puts it ahead of existing text. A command needs an
+empty composer. Submit an edit again to place it last. Queue controls
+pause while an instruction or permission prompt awaits an answer.
+
+- `/help`, `/status`, `/config`, `/parts`, `/cost` and `/quit` run immediately.
+  The roster and usage reflect the last settled state.
+- Session commands and pickers are refused while busy. The draft stays editable.
+- Other commands and custom prompts wait alongside messages. A queued
+  `/model`, `/mode` or `/effort` with a value affects only the entries after it.
+
+After each result, including a limited answer, Kuru submits the next entry
+with its own permission and instruction checks. Cancellation, failure,
+switching sessions or opening a picker puts waiting messages back in order
+before the current draft and lists withdrawn commands separately. The queue
+is temporary. Quitting reports the unsent count and drops those entries.
 
 ## Read the conversation
 
@@ -62,38 +103,38 @@ stack and displays a sanitized session suffix. Other terminals keep their title.
 
 ## Slash commands
 
-| Command                                      | Action                                                                                   |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `/help`                                      | Show terminal help                                                                       |
-| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                        |
-| `/new`                                       | Start another session using current shared project memory                                |
-| `/sessions`                                  | Open the session picker for resume, rename, remove, restore and fork                     |
-| `/resume SESSION_ID`                         | Resume one exact active session                                                          |
-| `/export [PATH]`                             | Export this public session as Markdown                                                   |
-| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally  |
-| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally |
-| `/compact [ID]`                              | Compact retained context for one or all active identities                                |
-| `/parts`                                     | Inspect active parts and relationships                                                   |
-| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                      |
-| `/model MODEL_ID`                            | Select a model and its advertised default effort                                         |
-| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                        |
-| `/focus NAME_OR_ID`                          | Select a speaking identity                                                               |
-| `/focus auto`                                | Return to contextual speaker selection                                                   |
-| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                         |
-| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                      |
-| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                     |
-| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                   |
-| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                 |
-| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                         |
-| `/retry`                                     | Safely retry the last durably retained local submission                                  |
-| `/cost`                                      | Show this session's reported usage and estimated API cost                                |
-| `/permissions`                               | Inspect session and saved tool grants                                                    |
-| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                 |
-| `/memory-status`                             | Inspect the project's memory store and current revision                                  |
-| `/memory-history`                            | List committed memory revisions                                                          |
-| `/dream`                                     | Run bounded consolidation                                                                |
-| `/undo-dream`                                | Restore the previous accepted topology change                                            |
-| `/quit`                                      | End the session                                                                          |
+| Command                                      | Action                                                                                                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `/help`                                      | Show terminal help                                                                                               |
+| `/clear`                                     | Clear the visible conversation; keep stored turns and the session                                                |
+| `/new`                                       | Start another session using current shared project memory                                                        |
+| `/resume`, `/sessions`                       | Open the [session picker](../concepts/sessions.md). Press ↵ to resume or Ctrl+F to choose a turn and name a fork |
+| `/resume SESSION_ID`                         | Resume one exact active session                                                                                  |
+| `/export PATH`                               | Export this public session as Markdown                                                                           |
+| `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
+| `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
+| `/compact [ID]`                              | Compact retained context for one or all active identities                                                        |
+| `/parts`                                     | Inspect active parts and relationships                                                                           |
+| `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                              |
+| `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                 |
+| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                |
+| `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                       |
+| `/focus auto`                                | Return to contextual speaker selection                                                                           |
+| `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                 |
+| `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                              |
+| `/notes NAME_OR_ID`                          | Inspect an identity's separate bounded durable notes                                                             |
+| `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                           |
+| `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                         |
+| `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                 |
+| `/retry`                                     | Safely retry the last durably retained local submission                                                          |
+| `/cost`                                      | Show this session's reported usage and estimated API cost                                                        |
+| `/permissions`                               | Inspect session and saved tool grants                                                                            |
+| `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                         |
+| `/memory-status`                             | Inspect the project's memory store and current revision                                                          |
+| `/memory-history`                            | List committed memory revisions                                                                                  |
+| `/dream`                                     | Run bounded consolidation                                                                                        |
+| `/undo-dream`                                | Restore the previous accepted topology change                                                                    |
+| `/quit`                                      | End the session                                                                                                  |
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 
@@ -103,7 +144,19 @@ Model, effort, and framework selections made here are [saved for the project](./
 
 Ctrl-C cancels an active headless run and waits for its operation and memory cleanup. Confirmed compaction notices remain on stderr. Plain/final JSON output begins after a completed turn; opt-in stream JSON can already contain public progress. Interrupting output never undoes a completed turn.
 
-Tab completes only the leading command name and leaves its arguments unchanged. `/clear` affects only the current terminal view: stored conversation, usage, and session identity remain available, including after resume. `/status` uses the local session snapshot, includes the escaped memory directory, and makes no provider request. Local output such as `/help` stays where it appeared as later turns complete.
+Type `/` to see commands, usage and descriptions. Search ignores case and
+hyphens. Exact names come first, then prefixes, later words in names and words
+in descriptions. During work, each command shows whether it runs now, queues
+or is refused. Browsing and filling suggestions use only local information.
+
+Up and Down move the highlight. Tab completes just the command name. Enter
+runs the selected command or waits for missing arguments. Description matches
+start unselected. To quit, remove or reverse stored work, move onto the command
+or type its full name. After a space, Tab or Enter on a value you highlighted
+fills just that argument. Without a selection Enter submits your draft as
+written. Escape closes the list without editing or cancelling.
+
+`/clear` clears this terminal view. Stored conversation, usage and session identity remain available after resume. `/status` uses the local session snapshot, includes the escaped memory directory, and makes no provider request. Local output such as `/help` stays where it appeared as later turns complete.
 
 Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/NAME.md` under Kuru's user configuration directory. A file needs YAML `name` and `description` frontmatter followed by a nonempty Markdown prompt. `/NAME` sends the captured prompt as a normal turn; optional arguments are separately labeled literal text. It never runs a shell command. Built-in names win collisions, followed by project and user entries. After workspace trust, `/help` and Tab show only effective commands. Project entries join the complete base authority manifest; see [skills and custom prompts](./configuration#skills-and-custom-prompts).
 
@@ -131,7 +184,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru sessions rename ID LABEL`                                | Change one session's label                                                                                                  |
 | `kuru sessions remove ID`                                      | Reversibly remove a session from ordinary listing and resume                                                                |
 | `kuru sessions restore ID`                                     | Restore one removed session with its identity and transcript                                                                |
-| `kuru sessions fork ID SETTLED_NODE_ID`                        | Fork the public prefix through one settled boundary, sharing current project memory                                         |
+| `kuru sessions fork ID SETTLED_NODE_ID [--label NAME]`         | Fork the public prefix and share current project memory. Without a name, the label identifies the source                    |
 | `kuru sessions export ID --format jsonl --output PATH`         | Export one public transcript as chronological JSONL; Markdown is also supported                                             |
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                            |
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
@@ -176,6 +229,12 @@ doctor only queries an already-published owner through a bounded read-only
 connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
 codes.
 
+Commands that encounter a newer project or usage schema stop with
+`newer_memory_schema`. Keep the store as it is and open it with a newer Kuru.
+For a running memory service with a newer project schema, `kuru doctor --json`
+reports that condition on the memory check, the action `upgrade_kuru` and
+`versions` with `schema`, `found` and `supported`. Doctor exits with code 3.
+
 ## Headless input and output
 
 `kuru run` executes one turn. It does not start a batch loop or a control server.
@@ -191,7 +250,15 @@ printf 'literal source text' | kuru run 'Summarize this source' --json
 printf 'Explain this text' | kuru run --output-format stream-json
 ```
 
-`--json` keeps the final `TurnOutput` object. `--output-format stream-json` is
+On success, `--json` returns the final `TurnOutput` object. Its events include
+each tool's settled outcome. If a batch fails or is interrupted before an
+answer is committed, Kuru attempts to write a report with `status`,
+`settlement` and a `tools` array. Entries contain `actor`, `call_id`, `name`
+and `outcome` only. Outcomes are `ok`, `error`, `denied`, `cancelled`,
+`not_started` or `unknown`. Check the exit code before reading the answer.
+An unknown effect needs inspection before another attempt.
+
+`--output-format stream-json` is
 mutually exclusive with it and writes JSONL envelopes with `version: 1`,
 increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 
@@ -210,8 +277,8 @@ in the turn trace. See [worker recovery and limits](configuration.md#budgets-and
 
 Records are bounded to 256 KiB; stream answer text is bounded to 32 KiB and
 reports truncation. Private summaries, peer messages, tool bodies and raw errors
-are excluded. These stream caps do not truncate final `--json`, which keeps the
-existing complete TurnOutput object and existing turn/provider limits. A signal
+are excluded. These stream caps do not truncate successful `--json` output,
+which keeps the complete TurnOutput object and existing turn/provider limits. A signal
 during the configured exit dream cancels that same shutdown and awaits cleanup;
 it does not cancel an already completed turn. Debug information, hook reports, confirmed compaction notices and
 errors remain on stderr. Progress gaps do not report an exact number of lost

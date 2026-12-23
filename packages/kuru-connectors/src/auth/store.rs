@@ -193,6 +193,7 @@ impl Store {
         let Some(directory) = self.directory(create)? else {
             return Ok(None);
         };
+        // blocking-review: Lease opening runs on the refresh owner or in standalone login and logout. Contention yields below.
         let lock = directory
             .lock_file(OsStr::new(LOCK))
             .context("open private authentication lease")?;

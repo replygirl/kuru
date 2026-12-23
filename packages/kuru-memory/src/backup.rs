@@ -129,6 +129,7 @@ impl CheckedBackup {
             serde_json::from_slice(&bytes).context("decode Kuru backup manifest")?;
         manifest.verify_image(&directory.path().join("image"))?;
         directory.revalidate()?;
+        crate::store::check_project_version(manifest.schema_version)?;
         let manifest_sha256 = Sha256::digest(bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -211,12 +212,16 @@ pub(crate) async fn prepare_from_owner(
     cancellation: &BackupCancellation,
 ) -> Result<PreparedBackup> {
     ensure!(target.is_absolute(), "backup destination must be absolute");
+    // blocking-review: Retain the destination parent from validation through private staging.
     let parent = crate::files::parent(target, Privacy::Inherited, NameRetention::Movable)?;
+    // blocking-review: Bind the backup exclusion to the currently admitted live store.
     let live = crate::files::directory(&store.status().await?.directory)?;
+    // blocking-review: Refuse overlap on the retained pair before creating any stage.
     ensure!(
         !parent.is_within(&live)?,
         "backup destination cannot be inside the live memory directory"
     );
+    // blocking-review: Check for a pre-existing target at staging admission. Final publication is exclusive.
     ensure!(
         matches!(fs::symlink_metadata(target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
         "backup destination already exists or cannot be checked"
@@ -226,7 +231,9 @@ pub(crate) async fn prepare_from_owner(
         "backup cancelled before staging"
     );
     let name = format!("kuru-backup-stage-{}", uuid::Uuid::new_v4());
+    // blocking-review: Keep the new private stage under the checked parent from creation.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
+    // blocking-review: Bind the empty image to that stage before starting the native copy.
     let image = directory.create_private_directory(OsStr::new("image"))?;
     let path = directory.path().to_owned();
     let prepared = async {
@@ -239,7 +246,9 @@ pub(crate) async fn prepare_from_owner(
             cancellation,
         )
         .await?;
+        // blocking-review: Recheck the copied stage before passing any path to the inspector.
         directory.revalidate()?;
+        // blocking-review: Recheck the exact image in that stage before native inspection.
         image.revalidate()?;
         let inspected = inspect_image(
             store.image_runtime(),
@@ -249,31 +258,59 @@ pub(crate) async fn prepare_from_owner(
             cancellation,
         )
         .await?;
-        let manifest = BackupManifest::new(
-            source,
-            inspected.schema_version,
-            inspected.refs,
-            image.path(),
-        )?;
-        manifest.write(&directory.path().join("backup.json"))?;
-        manifest.verify_image(image.path())?;
-        ensure!(
-            BackupManifest::read(&directory.path().join("backup.json"))? == manifest,
-            "completed backup metadata changed before publication"
-        );
-        ensure!(
-            !cancellation.is_cancelled(),
-            "backup cancelled before publication"
-        );
-        directory.revalidate()?;
-        Ok(PreparedBackup {
-            directory,
-            target: target.to_owned(),
-            manifest,
+        let target = target.to_owned();
+        metadata_worker(cancellation, move || {
+            directory.revalidate()?;
+            image.revalidate()?;
+            let manifest = BackupManifest::new(
+                source,
+                inspected.schema_version,
+                inspected.refs,
+                image.path(),
+            )?;
+            manifest.write(&directory.path().join("backup.json"))?;
+            manifest.verify_image(image.path())?;
+            ensure!(
+                BackupManifest::read(&directory.path().join("backup.json"))? == manifest,
+                "completed backup metadata changed before publication"
+            );
+            image.revalidate()?;
+            directory.revalidate()?;
+            Ok(PreparedBackup {
+                directory,
+                target,
+                manifest,
+            })
         })
+        .await
     }
     .await;
     prepared.with_context(|| format!("unpublished private backup retained at {path:?}"))
+}
+
+/// The service may still be serving another session. Hash the captured image
+/// independently and keep its exact handles through cancellation. Reuse the
+/// native owner's drop guard so even caller loss joins the accepted work.
+async fn metadata_worker<T: Send + 'static>(
+    cancellation: &BackupCancellation,
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("kuru-backup-metadata".into())
+        .spawn(move || {
+            let _ = reply.send(work());
+        })
+        .context("start backup metadata worker")?;
+    let mut worker = native::WorkerGuard::new(thread, cancellation.clone());
+    let outcome = result.await.context("backup metadata worker stopped");
+    worker.join();
+    let prepared = outcome??;
+    ensure!(
+        !cancellation.is_cancelled(),
+        "backup cancelled before publication"
+    );
+    Ok(prepared)
 }
 
 async fn inspect_image(
@@ -284,6 +321,7 @@ async fn inspect_image(
     cancellation: &BackupCancellation,
 ) -> Result<crate::store::backup_validation::Inspection> {
     let name = format!("kuru-backup-validation-{}", uuid::Uuid::new_v4());
+    // blocking-review: Bind the validation directory directly to its native cleanup owner.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
     let path = directory.path().to_owned();
     let stage = native::ImageStage::new(directory, runtime.binary, runtime.lifecycle_root, None)?;
@@ -314,6 +352,7 @@ pub(crate) async fn verify(
         "backup verification cancelled before launch"
     );
     let runtime = image_runtime(options).await?;
+    // blocking-review: Standalone verification pins a private parent before validation launch.
     let parent =
         crate::files::ensure_private_directory(&options.data_dir.join("backup-validation"))?;
     let inspected = inspect_image(
@@ -372,6 +411,7 @@ pub(crate) async fn restore(
         "restoring to another canonical project requires --remap-project"
     );
     let target = crate::store::project_directory(&options.data_dir, &options.project_scope)?;
+    // blocking-review: Refuse occupied targets before admitting exclusive restore maintenance.
     ensure!(
         matches!(fs::symlink_metadata(&target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
         "restore target already exists or cannot be checked"
@@ -384,6 +424,7 @@ pub(crate) async fn restore(
     // The one permit owns native maintenance, owner/startup coordination and
     // all stage work. No nested project-exclusive permit is acquired.
     let runtime = image_runtime(&options).await?;
+    // blocking-review: Hold the restore permit while binding a private parent for the new stage.
     let parent = crate::files::ensure_private_directory(
         target.parent().context("restore target has no parent")?,
     )?;
@@ -395,6 +436,7 @@ pub(crate) async fn restore(
             .to_string_lossy(),
         uuid::Uuid::new_v4()
     );
+    // blocking-review: Transfer the new stage directly to its maintenance owner.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
     let retained_path = directory.path().to_owned();
     let stage = native::ImageStage::new(
@@ -405,6 +447,7 @@ pub(crate) async fn restore(
     )?;
     let outcome = async {
         stage.restore(checked.image_path(), cancellation).await?;
+        // blocking-review: Match the restore handle to its name before reading the native dataset root.
         stage.directory.revalidate()?;
         ensure!(
             pinned_nbs_root(
@@ -457,6 +500,7 @@ pub(crate) async fn restore(
             crate::server::close_budget(),
         )
         .await?;
+        // blocking-review: Check the stopped stage against its seal immediately before publication.
         stage.directory.revalidate()?;
         ensure!(
             seal.directory.identity() == stage.directory.identity(),
@@ -1006,6 +1050,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_metadata_work_joins_the_held_inventory() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let root = tempfile::tempdir()?;
+            let image = Directory::ensure_private(&root.path().join("image"))?;
+            fs::write(image.path().join("chunk"), b"retained bytes")?;
+            let cancellation = BackupCancellation::default();
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (done, completed) = tokio::sync::oneshot::channel();
+            let (release, released) = std::sync::mpsc::channel();
+            let operation = metadata_worker(&cancellation, move || {
+                let _ = entered.send(());
+                released.recv_timeout(crate::test_budgets::QUERY_TIMEOUT)?;
+                let (_, entries) = inventory(image.path())?;
+                image.revalidate()?;
+                let _ = done.send(entries.len());
+                Ok(())
+            });
+            tokio::pin!(operation);
+            tokio::select! {
+                outcome = &mut operation => anyhow::bail!("inventory escaped the hold: {outcome:?}"),
+                reached = tokio::time::timeout(crate::test_budgets::QUERY_TIMEOUT, started) => reached??,
+            }
+            cancellation.cancel();
+            assert!(futures::poll!(&mut operation).is_pending());
+            release.send(())?;
+            assert!(operation.await.unwrap_err().to_string().contains("cancelled"));
+            assert_eq!(completed.await?, 1);
+            Ok(())
+        }).await
+    }
+
+    #[tokio::test]
     async fn dropped_native_restore_retains_maintenance_until_owned_cleanup() -> Result<()> {
         kuru_memory::test_support::closing(async {
             let root = crate::test_support::tempdir()?;
@@ -1439,6 +1515,91 @@ mod tests {
                 (Err(error), Err(cleanup)) => Err(error.context(format!("offline restore cleanup also failed: {cleanup:#}"))),
             })
         }).await
+    }
+
+    // An older application cannot export a newer store. Capture its native
+    // image directly and measure the real heads and working roots instead.
+    async fn newer_image(
+        fixture: &crate::test_support::NewerStore,
+        project: &Path,
+        image: &Path,
+        cancel: &BackupCancellation,
+    ) -> Result<BackupManifest> {
+        let server = fixture.open_raw(false).await?;
+        let result = async {
+            let scope = crate::service::canonical_project_scope(project)?;
+            let (origin_instance, origin_scope) = server.sql_origin();
+            let source = BackupSource {
+                project_path: crate::service::project_path_bytes(project),
+                storage_scope: scope.clone(),
+                history_scope: scope,
+                store_instance: server.instance().into(),
+                sql_origin_instance: origin_instance.into(),
+                sql_origin_scope: origin_scope.into(),
+            };
+            let refs =
+                crate::store::backup_validation::fixture_refs(&server, &fixture.before).await?;
+            let main = server.pool("main").await?;
+            let version = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
+                .fetch_one(main.as_ref())
+                .await?;
+            capture::copy(server.backup_connection()?, image.to_owned(), cancel).await?;
+            BackupManifest::new(source, version, refs, image)
+        }
+        .await;
+        let closed = server.close().await;
+        let manifest = result?;
+        closed?;
+        Ok(manifest)
+    }
+
+    #[tokio::test]
+    async fn newer_backup_refuses_before_publishing_target() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            use crate::{MemorySchema, NewerMemorySchema, test_support::NewerStore};
+            for schema in [MemorySchema::Project, MemorySchema::Usage] {
+                let root = crate::test_support::tempdir()?;
+                let parent = crate::files::directory(root.path())?;
+                let project = parent.create_private_directory(OsStr::new("source"))?;
+                let target = parent.create_private_directory(OsStr::new("target"))?;
+                // Windows canonicalization also supplies the verbatim path
+                // prefix used in the service's byte-for-byte project scope.
+                let source_path = project.path().canonicalize()?;
+                let target_path = target.path().canonicalize()?;
+                let backup = parent.create_private_directory(OsStr::new("backup"))?;
+                let image = backup.create_private_directory(OsStr::new("image"))?;
+                let mut options = crate::test_support::warmed_open_options(
+                    root.path().join("state"),
+                    crate::service::canonical_project_scope(&source_path)?,
+                )
+                .await?;
+                let fixture = NewerStore::commit(options.clone(), schema).await?;
+                let cancel = BackupCancellation::default();
+                let manifest = newer_image(&fixture, &source_path, image.path(), &cancel).await?;
+                manifest.write(&backup.path().join("backup.json"))?;
+                options.project_scope = crate::service::canonical_project_scope(&target_path)?;
+                let error = restore(options.clone(), &target_path, backup.path(), true, &cancel)
+                    .await
+                    .err()
+                    .context("restored a newer schema")?;
+                assert_eq!(
+                    error.downcast_ref::<NewerMemorySchema>(),
+                    Some(&NewerMemorySchema {
+                        schema,
+                        found: fixture.supported + 1,
+                        supported: fixture.supported,
+                    }),
+                    "{error:#}"
+                );
+                assert!(!crate::store::MemoryStore::exists(
+                    &options.data_dir,
+                    &options.project_scope,
+                )?);
+                manifest.verify_image(image.path())?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]

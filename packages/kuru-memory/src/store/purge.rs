@@ -66,8 +66,10 @@ impl MemoryStore {
         let name = project.file_name().context("project store has no name")?;
         let locks = memory.join("locks");
         private_dir(&locks)?;
+        // blocking-review: Pin the project lock parent before exclusive purge admission.
         let lock_directory =
             files::open_directory(&locks, Privacy::OwnerOnly, NameRetention::Pinned)?;
+        // blocking-review: Open the exact startup lock under its pinned parent and yield while contended.
         let startup_lock = acquire_lock(
             lock_directory.lock_file(name)?,
             Duration::from_secs(options.config.startup_timeout_secs),
@@ -182,6 +184,7 @@ async fn complete_pending(
                     lease.directory.identity().to_bytes() == target.identity,
                     "moved purge target identity changed"
                 );
+                // blocking-review: Consume the checked quarantine lease before recording purge progress.
                 lease.remove_tree().with_context(|| {
                     format!("remove quarantined managed project tree: {destination:?}")
                 })?;
@@ -189,6 +192,7 @@ async fn complete_pending(
             }
             PurgeLease::Quarantine { target, lease } => {
                 let destination = quarantine.join(&target.quarantine_name);
+                // blocking-review: Finish interrupted removal under its recovered lease before clearing intent.
                 lease.remove_tree().with_context(|| {
                     format!("remove quarantined managed project tree: {destination:?}")
                 })?;

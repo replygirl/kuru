@@ -289,6 +289,12 @@ integer. Offset zero, a limit outside 1–10,000, an out-of-range page, binary
 text, more than 100,000 lines, or a file over 2 MiB fails without returning
 partial page metadata.
 
+`web_fetch` checks and pins public destinations again on every redirect, up
+to five hops. DNS lookup and each HTTP read can be silent for 20 seconds.
+Connection setup can stall for five seconds. A progressing response can take
+longer, within the 2 MiB response limit. Kuru returns up to 64 KiB of text
+marked as untrusted.
+
 When one provider response proposes several independent, already-authorized
 `file_read`, `file_list`, `grep`, `glob`, or `web_fetch` calls, Kuru may run a
 bounded group concurrently. It still evaluates each call's exact permission and
@@ -299,6 +305,15 @@ handled on the ordinary foreground path before later calls proceed. Writes,
 shell, MCP, skill activation, cognition and unknown tools remain serial. A
 permission, target, workspace or instruction change detected before a read
 returns a refusal/replan result rather than exposing data under stale authority.
+
+Each proposed call has one bounded receipt in the calling part's private
+session history. A failed or denied call retains its error, and a completed
+write retains its checkpoint ID even when the turn is interrupted. A stopped
+read returns a cancellation in its original place in a continuing batch.
+Turn interruption stops further admission and drains active work. Settled
+events distinguish `cancelled`, `not_started` and `unknown`. For example, an
+interrupted shell or MCP request may have changed external state before
+cleanup. Kuru never automatically repeats an uncertain effect.
 
 If a built-in shell cannot complete its normal capture or cleanup path, Kuru
 returns one fixed operational category and a 4 KiB credential-projected stderr
@@ -334,6 +349,50 @@ initializes the shipped `Microsoft.PowerShell.Management` and
 `Microsoft.PowerShell.Utility` modules from `$PSHOME`; ordinary module
 autoloading remains available. Configured stdio MCP servers keep their own
 inherited environment and explicit configuration overrides.
+
+### Result sizing and private recovery
+
+Producer bounds apply before the part's result allowance. Plain file reads and
+each shell stream keep independent 2 MiB redacted excerpts. Web fetch accepts
+up to 2 MiB and captures up to 64 KiB of redacted UTF-8, preserving both ends.
+The 10,000-entry listing, search and file page bounds above still apply.
+Exceeding the 2 MiB MCP record or A2A response limit fails the call. A direct
+`kuru tool` invocation uses the producer result.
+
+The runtime gives every built-in, cognitive, peer, skill and MCP result or
+error up to 8,192 UTF-8 bytes in its JSON-escaped output string, excluding the
+outer quotes. Direct consultation replies stay inside `peer_send`. Before
+dispatching a batch, Kuru estimates the mandatory continuation using empty
+results for every proposed ID. It subtracts the mandatory input and output
+reserve from the model window and divides the remainder among all calls,
+using two bytes per remaining token for byte-estimated requests and one for
+tokenizer estimates. The minimum allowance of 256 bytes fits essential
+metadata. Normal preflight still rejects an impossible mandatory request.
+
+Plain text cuts use `[truncated]` and a count of omitted projected bytes.
+Structured cuts keep valid JSON, status, exit and cursor fields, and add
+`omitted_bytes`. Short listings place filenames under `entries`. MCP
+application errors carry `isError: true` and the server's projected `content`.
+Paged `file_read` keeps only complete lines and computes `next_offset` and
+`omitted_lines` from delivery. If even the first line cannot fit, byte
+recovery is available and the line cursor stays put.
+
+The actor-only `tool_result_read` takes a `result_id` from a cut, an optional
+one-based UTF-8 byte `offset` (default 1) and optional `limit` (1–8,192,
+default 8,192). It returns `text`, `offset`, `total_bytes`, `next_offset` (null
+at EOF) and trailing `omitted_bytes`. Follow that cursor to avoid splitting a
+character or redaction marker. The source is the producer's projected text
+or serialized JSON, or the selected file text for an oversized line.
+Recovery never dispatches the source tool or restores pre-redaction bytes.
+
+Kuru keeps at most 256 captures and 32 MiB of projected payload in memory.
+Oldest-first eviction, session selection and shutdown can make a reference
+unavailable. Lookup also checks the exact private actor namespace and session.
+The current continuation alone receives a recovered page's text. Private
+history and post hooks receive metadata for that read and the ordinary bounded
+receipt for other calls. The complete hook request must fit 256 KiB. Later
+requests use the usual context window, history and compaction rules. The
+public transcript never includes these receipts or retained captures.
 
 ## Lifecycle hook protocol
 
@@ -437,13 +496,43 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+Shutdown stops new MCP work and closes aliases concurrently. Waiting for an
+alias or worker to accept closure can stall for 60 seconds. Once accepted,
+Kuru follows the HTTP session close or native owner through settlement.
+Normal [stdio shutdown](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#shutdown)
+starts by closing input. Kuru gives the peer 300 ms of inactivity to exit
+before starting owned termination. Native cleanup reports a stall after
+five seconds without progress toward tree absence. After confirmed exit,
+one second of silence stops a remaining stderr drain. At most 8 KiB of new
+diagnostic data can renew a close. If Kuru reports unconfirmed cleanup,
+the independent worker retains the process until it can verify settlement.
+
+For [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+an empty SSE event can prime the response. If the stream breaks or closes before
+the answer, Kuru waits the server's `retry` interval in milliseconds, then sends
+a GET to the same endpoint with the last complete event's `Last-Event-ID`,
+authorization, static headers, session ID and negotiated version. Kuru never
+redirects the request or repeats the original POST. A missing cursor, three
+consecutive GETs without cursor progress, cancellation or the shared 2 MiB
+response limit ends recovery. Resuming only reads the outstanding response.
+
+HTTP 404 on a request carrying a session ID retires that session. Kuru tries
+one new initialization without the expired ID and restarts discovery at page
+one. Only the complete, validated and filtered catalog restores routes. An
+expired tool call reports failure even when renewal succeeds. Check the effect
+before deciding whether to try it again.
+
 Each tool receives a stable namespaced identifier derived from the configured
 server alias and original tool name. Its description retains both names. This
 prevents collisions with built-ins and between servers. A server must advertise
-tools capability and valid input schemas. Calls are bounded to 60 seconds and
-2 MiB; pagination is bounded and repeated cursors are rejected. Tool mutations
-are not retried automatically after transport failure. Discovery validates and
-publishes each configured alias separately, so one failed server does not hide
+tools capability and valid input schemas. Kuru detects 60 seconds of silence
+on each HTTP read or stdio read, write or flush. HTTP connection setup has
+its own 10-second stall limit. A progressing call can last longer. The 2 MiB
+protocol limit still applies, and each stdio request admits at most 1,024
+notifications and server requests combined. Pagination is bounded and repeated
+cursors are rejected. Tool mutations are not retried automatically after
+transport failure. Discovery validates and publishes each configured alias
+separately, so one failed server does not hide
 built-in tools or tools from healthy servers. Failed aliases report fixed status
 and their prior routes dispatch nothing. A later explicit discovery can recover
 an alias after its complete catalog validates.
@@ -455,6 +544,24 @@ negotiated transport without claiming full 2026 stateless-wire support. It
 validates protected-resource and authorization-server discovery, resource
 binding, PKCE, state, RFC 9207 issuer responses, challenge-authoritative scopes,
 configured/CIMD/DCR client registration and advertised device flow.
+
+Browser login requires the callback state, code and issuer to validate within
+ten minutes of the URL becoming ready. Connecting early or sending partial
+data cannot extend authorization. Each read or write on an accepted
+loopback connection can stall for five seconds. Device login counts the
+issuer's lifetime from receipt of the grant, including time spent showing
+the code. Kuru follows the [device polling interval](https://www.rfc-editor.org/rfc/rfc8628#section-3.5)
+and adds five seconds on every `slow_down` response, even beyond a minute.
+If the alias credential lock stays busy for 30 seconds, the waiting operation
+reports contention and leaves the owner alone.
+
+For `client_metadata_url`, the operator hosts a public HTTPS document at a
+non-root path. It lists `client_name`, the exact configured URL as `client_id`
+and `redirect_uris` including `http://127.0.0.1/oauth/callback`. The issuer must
+accept Kuru's per-login loopback port. Kuru keeps that exact client ID through
+login, refresh and revocation. If the issuer does not advertise
+`client_id_metadata_document_supported`, login stops before authorization
+without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
 Refresh rotates the stored generation before use. An invalid-token discovery may
@@ -471,6 +578,8 @@ use `messageId`, `contextId`, `ROLE_USER` and text parts. Responses contain eith
 a message or a task; terminal task text is extracted from status messages and
 artifacts. The adapter sends `A2A-Version: 1.0`. Protocol errors, malformed
 responses, response-size excess and timeouts become observable call errors.
+Outbound HTTP detects stalled setup after ten seconds and a stalled read
+after 60 seconds. Each new response frame renews the read window.
 
 For inbound messages, `messageId` is the durable turn ID within the current
 project session. Repeating the same ID and exact request returns the stored answer
