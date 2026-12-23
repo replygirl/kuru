@@ -529,6 +529,22 @@ pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
                 "snapshot": HANDLE, "prefix": "prefix/", "after": [1],
             }))?),
         },
+        ServiceCall::StateReadCutCatalog {
+            handle: HANDLE,
+            lifecycle_state: Some(crate::SessionLifecycleState::Active),
+            cursor: None,
+            limit: 16,
+        },
+        ServiceCall::StateReadCutSession {
+            handle: HANDLE,
+            session_id: "session".into(),
+        },
+        ServiceCall::StateReadCutTranscript {
+            handle: HANDLE,
+            session_id: "session".into(),
+            cursor: None,
+            limit: 64,
+        },
         ServiceCall::CloseStateReadCut { handle: HANDLE },
         ServiceCall::Backup {
             target: "private-backup".into(),
@@ -615,6 +631,9 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("begin_state_read_cut", false, None),
     ("state_read_cut_get", false, None),
     ("state_read_cut_page", false, None),
+    ("state_read_cut_catalog", false, None),
+    ("state_read_cut_session", false, None),
+    ("state_read_cut_transcript", false, None),
     ("close_state_read_cut", false, None),
     ("backup", true, None),
     ("view.append", true, Some("view.append")),

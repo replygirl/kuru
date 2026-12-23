@@ -26,10 +26,10 @@ pub(crate) mod activity;
 pub(crate) mod rpc;
 pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, ServiceValue};
 
-pub const PROTOCOL_MAJOR: u16 = 1;
-// Exact-ref recovery and session-provenance calls require this owner version.
-// Older owners reject the new client before a mutating frame.
-pub const PROTOCOL_MINOR: u16 = 13;
+// Version 1 clients echoed any newer owner's minor in their hello. A
+// distinct major makes those binaries stop at their own discovery check.
+pub const PROTOCOL_MAJOR: u16 = 2;
+pub const PROTOCOL_MINOR: u16 = 1;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest single accept wait before the serve loop re-verifies its owner
@@ -627,6 +627,7 @@ impl ServiceAttachment {
         let stream = in_flight.complete();
         self.last_fault = match &response {
             rpc::ServiceResponse::Rejected(fault) => Some(fault.clone()),
+            rpc::ServiceResponse::OperationProgress(_) => bail!("incomplete memory service reply"),
             rpc::ServiceResponse::Success(_) => None,
         };
         self.stream = Some(stream);
@@ -2117,6 +2118,14 @@ impl ServiceOwner {
         &self.record.authority
     }
 
+    /// Publish a real isolated endpoint with the next project schema. Keep
+    /// discovery and handshake in agreement without editing the database.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn advertise_newer_schema_for_test(&mut self) -> Result<()> {
+        self.record.authority.schema_version += 1;
+        self.record.publish(&self.data_dir, &self.lock)
+    }
+
     #[cfg(test)]
     pub(crate) fn inspection_store_for_test(&self) -> crate::store::MemoryStore {
         self.store.clone()
@@ -3401,7 +3410,9 @@ pub struct EndpointAuthority {
 impl EndpointAuthority {
     pub fn hello(&self) -> ClientHello {
         ClientHello {
-            version: self.version,
+            // Discovery describes the owner. Only the client can say which
+            // service requests and replies it implements.
+            version: ProtocolVersion::CURRENT,
             project_path: self.project_path.clone(),
             project_scope: self.project_scope.clone(),
             history_scope: self.history_scope.clone(),
@@ -3551,7 +3562,7 @@ async fn connect_handshake_identified<S: AsyncRead + AsyncWrite + Unpin>(
             && version.minor >= authority.version.minor
             && service_generation == authority.service_generation =>
         {
-            Ok(())
+            crate::store::check_project_version(authority.schema_version)
         }
         HandshakeReply::Accepted { .. } => {
             bail!("memory service accepted an incompatible generation or protocol")
@@ -6726,6 +6737,69 @@ mod tests {
         ] {
             assert!(!rejection.diagnostic().contains("test-secret"));
         }
+    }
+
+    #[tokio::test]
+    async fn handshake_sends_local_protocol_even_when_owner_advertises_a_newer_minor() -> Result<()>
+    {
+        let (mut client, mut server) = duplex(4096);
+        let mut newer = authority();
+        newer.version.minor += 1;
+        let owner = async {
+            let hello: ClientHello =
+                read_frame(&mut server, HANDSHAKE_LIMIT, HANDSHAKE_TIMEOUT).await?;
+            write_frame(
+                &mut server,
+                &HandshakeReply::Rejected {
+                    reason: HandshakeRejection::Protocol,
+                },
+                HANDSHAKE_LIMIT,
+                HANDSHAKE_TIMEOUT,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(hello)
+        };
+        let (result, observed) = tokio::join!(connect_handshake(&mut client, &newer), owner);
+        let hello = observed?;
+        assert_eq!(hello.version, ProtocolVersion::CURRENT);
+        assert_ne!(hello.version, newer.version);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            HandshakeRejection::Protocol.diagnostic()
+        );
+        drop(client);
+        assert_eq!(server.read(&mut [0]).await?, 0, "sent data after refusal");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handshake_excludes_the_protocol_generation_that_echoed_the_owner() -> Result<()> {
+        // Released clients first check the advertised major and would echo
+        // *any* newer minor in that generation. Keep that boundary explicit.
+        let current = authority();
+        assert_ne!(current.version.major, 1);
+        let mut legacy = current.clone();
+        legacy.version = ProtocolVersion {
+            major: 1,
+            minor: u16::MAX,
+        };
+        let mut hello = current.hello();
+        hello.version = legacy.version;
+        assert_eq!(current.verify(&hello), Err(HandshakeRejection::Protocol));
+        let (mut client, mut server) = duplex(4096);
+        let refusal = connect_handshake(&mut client, &legacy).await.unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            HandshakeRejection::Protocol.diagnostic()
+        );
+        assert!(!is_peer_closed(&refusal));
+        drop(client);
+        assert_eq!(
+            server.read(&mut [0]).await?,
+            0,
+            "sent a hello to an old owner"
+        );
+        Ok(())
     }
 
     #[tokio::test]

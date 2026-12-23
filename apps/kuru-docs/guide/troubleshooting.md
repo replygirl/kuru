@@ -24,6 +24,13 @@ The report does not establish provider availability, API-key validity, cold data
 
 ## Common results
 
+If you see `newer_memory_schema`, open the same project with a newer Kuru.
+Keep its files and backups intact. The message names the project or usage
+schema and compares the stored version with the highest version this executable
+supports. Kuru leaves the store unchanged. Doctor can detect a newer project
+version when it reaches a running memory service. It leaves a closed database
+unopened.
+
 | Result                                                                      | Safe next step                                                                                                                                                                             |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | ChatGPT subscription is signed out while `codex` is selected                | Run `kuru login`, or use the documented device sign-in flow.                                                                                                                               |
