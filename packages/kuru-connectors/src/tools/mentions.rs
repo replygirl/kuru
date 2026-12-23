@@ -40,12 +40,13 @@ impl MentionSource {
     }
 
     fn relative(&self, entry: &DirEntry) -> Option<String> {
-        let path = entry.path().strip_prefix(&self.0.root).ok()?.to_str()?;
+        let path = entry.path().strip_prefix(self.0.root()).ok()?.to_str()?;
         Some(path.replace(std::path::MAIN_SEPARATOR, "/"))
     }
 
     fn permitted(&self, path: &str) -> bool {
         self.0
+            .files
             .validated_permission_target(path, false)
             .is_ok_and(|target| !self.0.permissions.hides_name(&target))
     }
@@ -69,7 +70,7 @@ impl MentionSource {
             return Ok(result);
         }
 
-        let mut walker = project_walker(self.0.root.clone(), true, include_ignored);
+        let mut walker = project_walker(self.0.root().to_owned(), true, include_ignored);
         // Prune denied directories before descent, even when a descendant's
         // own spelling would not independently match the restrictive rule.
         let pruned = Arc::new(AtomicUsize::new(0));

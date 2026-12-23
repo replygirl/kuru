@@ -145,6 +145,67 @@ async fn stopping_one_read_preserves_siblings_and_ordered_continuation() {
 }
 
 #[tokio::test]
+async fn cancellation_settles_an_issued_write_before_interrupting_its_batch() {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir().unwrap();
+        let private = tempfile::tempdir().unwrap();
+        let path = project.path().canonicalize().unwrap();
+        let gate = ParallelReadTestGate::new(1);
+        let _release = ReleaseGateOnDrop(gate.clone());
+        let config = Config { allow_write: true, ..config() };
+        let root = Arc::new(Directory::open(&path, Privacy::Inherited, NameRetention::Pinned).unwrap());
+        let tools = ToolHost::with_retained_root(root.clone(), &config)
+            .unwrap()
+            .with_checkpoint_store(Arc::new(
+                CheckpointStore::new(&private.path().join("checkpoints"), root).unwrap(),
+            ))
+            .unwrap()
+            .with_file_change_test_gate(gate.clone());
+        let provider = proposing_once(vec![
+            call("issued", "file_write", json!({"path":"saved","content":"new text"})),
+            call("later", "file_delete", json!({"path":"saved"})),
+        ]);
+        let memory = MemoryStore::temporary().await.unwrap();
+        let mut harness = Harness::with_tool_host(config, &path, memory.clone(), provider, None, tools)
+            .await.unwrap();
+        let target = harness.topology.parts[0].id.clone();
+        let feed = harness.tool_card_feed();
+        let cancellation = CancellationToken::new();
+        let mut events = harness.subscribe();
+        {
+            let turn = harness.run_controlled("change", Some(&target), "during-write", &cancellation);
+            tokio::pin!(turn);
+            tokio::select! {
+                entered = tokio::time::timeout(turn_admission_deadline(), gate.wait_until_entered()) =>
+                    entered.expect("issued file change did not reach its worker"),
+                result = &mut turn => panic!("turn settled before checked write: {result:?}"),
+            }
+            cancellation.cancel();
+            assert!(futures::poll!(&mut turn).is_pending());
+            assert_eq!(feed.snapshot().0[0].state, ToolCardState::Pending);
+            assert!(!path.join("saved").exists());
+            gate.release();
+            let result = tokio::time::timeout(TURN_BUDGET, turn).await.expect("turn failed to drain");
+            assert!(crate::turn_was_cancelled(&result.unwrap_err()));
+        }
+        assert_eq!(next_settlement(&mut events).await, ("issued".into(), ToolOutcome::Ok));
+        assert_eq!(next_settlement(&mut events).await, ("later".into(), ToolOutcome::NotStarted));
+        let id = gate.entered_contexts()[0].1.file_checkpoint_id().unwrap();
+        let checkpoint = harness.file_checkpoint(&id).await.unwrap().unwrap();
+        assert_eq!(checkpoint.path, "saved");
+        assert_eq!(checkpoint.state, CheckpointState::Applied);
+        assert_eq!(std::fs::read_to_string(path.join("saved")).unwrap(), "new text");
+        let stored = receipts(&harness.memory_for(&target).await.unwrap());
+        assert!(stored[0]["output"].as_str().unwrap().contains(&id));
+        assert!(stored[1]["output"].as_str().unwrap().contains("not started"));
+        harness.shutdown(false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(path.join("saved")).unwrap(), "new text");
+        memory.close().await.unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
 async fn interrupted_batch_keeps_write_and_read_results_private_and_marks_the_rest() {
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
@@ -232,7 +293,12 @@ async fn interrupted_batch_keeps_write_and_read_results_private_and_marks_the_re
         assert_eq!(cards.len(), 4);
         let checkpoint = cards[0].checkpoint_id.as_deref().unwrap();
         assert_eq!(
-            harness.file_checkpoint(checkpoint).unwrap().unwrap().state,
+            harness
+                .file_checkpoint(checkpoint)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
             CheckpointState::Applied
         );
         assert_eq!(cards[1].state, ToolCardState::Settled(ToolOutcome::Ok));

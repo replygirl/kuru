@@ -2513,9 +2513,36 @@ fn windows_only_rust_is_linted_by_a_required_static_job() {
     // The root task aggregates package-owned tasks, and every package with
     // Windows-only Rust owns one for the MSVC target with warnings denied.
     let mise = fs::read_to_string(root.join("mise.toml")).unwrap();
-    assert!(mise.contains(
-        "[tasks.\"lint:windows\"]\ndescription = \"Lint Windows-only Rust for x86_64-pc-windows-msvc in every package that owns the task\"\ndepends = [\"//apps/kuru-tui:lint:windows\", \"//packages/*:lint:windows\"]\n"
-    ));
+    let manifest: toml::Value = toml::from_str(&mise).unwrap();
+    let dependencies = |task: &str| {
+        manifest["tasks"][task]["depends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let check = "//packages/kuru-delivery:check:repo";
+    assert_eq!(
+        manifest["tasks"]["lint:windows"]["description"].as_str(),
+        Some(
+            "Lint Windows-only Rust for x86_64-pc-windows-msvc in every package that owns the task"
+        )
+    );
+    assert_eq!(
+        dependencies("lint:windows"),
+        [
+            "//apps/kuru-tui:lint:windows",
+            "//packages/*:lint:windows",
+            check
+        ]
+    );
+    for task in ["lint:rust", "lint:tooling"] {
+        assert!(
+            dependencies(task).contains(&check),
+            "{task} must check blocking calls"
+        );
+    }
     for member in ["apps/kuru-tui"].into_iter().map(str::to_owned).chain(
         WORKSPACE_PACKAGES
             .iter()
