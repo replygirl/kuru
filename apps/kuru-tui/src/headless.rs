@@ -575,6 +575,31 @@ impl Delivery {
         harness: &mut Harness,
         sender: Option<crate::exit_dream::Sender>,
     ) -> Result<()> {
+        // A failed batch has no answer to serialize. Submit only public
+        // settlement metadata to the existing stdout worker while owned
+        // cleanup proceeds. A signal never waits on a blocked destination.
+        if self.json
+            && let Err(error) = &self.result
+        {
+            let tools = harness
+                .settled_tools()
+                .map(|(actor, observation)| {
+                    json!({
+                        "actor": public_text(actor, 256).0,
+                        "call_id": public_text(&observation.call_id, 256).0,
+                        "name": public_text(&observation.name, 256).0,
+                        "outcome": observation.outcome,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !tools.is_empty() {
+                let (status, settlement, _) = classify(error);
+                let report = json!({"status":status,"settlement":settlement,"tools":tools});
+                if let Err(error) = self.writer.submit(format!("{report}\n").into_bytes()) {
+                    self.output_error.get_or_insert(error);
+                }
+            }
+        }
         let fresh = self.result.as_ref().is_ok_and(|result| !result.reused);
         let shutdown = crate::exit_dream::shutdown(harness, fresh, sender, &self.cancellation);
         tokio::pin!(shutdown);
