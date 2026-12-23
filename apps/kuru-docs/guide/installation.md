@@ -58,6 +58,8 @@ kuru --version
 
 The bootstrap installs the latest release into `~/.local/bin`. Add that directory to your shell configuration's `PATH` for future terminals. Installation uses Bash 3.2 or newer, curl, tar, gzip, and either `sha256sum` or `shasum`, plus standard system utilities; no Rust toolchain is required.
 
+Downloads can take longer than a minute. The installer allows 15 seconds to connect and stops a transfer if curl reports a rate below one byte per second for 60 seconds.
+
 To choose a version and destination:
 
 ```sh
@@ -88,6 +90,8 @@ kuru --version
 ```
 
 The default destination is `$env:LOCALAPPDATA\Programs\kuru\bin`. Add it to your user `PATH` for future terminals. Installation uses stock PowerShell/.NET facilities and needs no separately installed compiler, Dolt server or MSVC redistributable. It loads PowerShell's own Management and Utility modules directly from `$PSHOME`, so a fresh Windows profile does not search every installed module before the first stage.
+
+The PowerShell installer allows 15 seconds for a response and for each subsequent read. It waits for any trusted recovery helper to exit before continuing an interrupted update.
 
 To select a release and destination, download the script first:
 

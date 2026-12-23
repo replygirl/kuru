@@ -224,9 +224,11 @@ fetch() {
   local kuru_name=$1 kuru_limit=$2 kuru_output=$3
   case "$kuru_base" in
     https://*)
+      # Bound connection setup and sustained lack of transfer progress.
       bounded "$kuru_limit" "$kuru_output" 'release download' \
         curl -q --fail --silent --show-error --location --globoff \
-        --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+        --proto '=https' --proto-redir '=https' --connect-timeout 15 \
+        --speed-limit 1 --speed-time 60 \
         "${kuru_base%/}/$kuru_name"
       ;;
     *) bounded "$kuru_limit" "$kuru_output" 'local release asset' cat -- "$kuru_base/$kuru_name" ;;

@@ -83,6 +83,10 @@ before the executable is replaced. The stable Unix manual page is published
 only after the executable replacement is confirmed. The bootstrap does not run
 the downloaded executable during installation or edit shell profiles.
 
+The Unix bootstrap allows 15 seconds to connect. curl stops a download
+if the transfer stays below one byte per second for 60 seconds. Large
+downloads can continue as long as data keeps arriving at that rate.
+
 To choose a version and destination, download the script and pass options:
 
 ```sh
@@ -140,6 +144,11 @@ target-paired shell-support ZIP with exactly five files, installed under the
 selected install directory before `kuru.exe` is replaced. It never runs the
 downloaded candidate to validate it or edits shell profiles. Reparse points,
 extra hardlinks, unsafe names and unexpected installation objects are refused.
+
+The Windows bootstrap allows 15 seconds to get a response and 15 seconds
+for each read. It checks archive sizes and structure throughout extraction.
+If an earlier update needs trusted recovery, the installer waits for that
+helper to exit before proceeding.
 
 Add `-Verbose` when running the saved PowerShell script to see bootstrap stages
 while troubleshooting installation.
