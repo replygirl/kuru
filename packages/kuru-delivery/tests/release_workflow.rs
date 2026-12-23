@@ -105,29 +105,22 @@ fn required_release_checks_precede_the_only_publication_job() {
         "ref: ${{ github.sha }}",
         "install_args: rust github:aligned-team/cospec",
         "mise run //packages/kuru-delivery:setup:test-tools",
-        "dbus-run-session -- bash -euo pipefail <<'KURU_NATIVE_STORE'",
-        "            mise run test\n          KURU_NATIVE_STORE",
+        "bash packages/kuru-delivery/support/with-secret-service.sh mise run test",
     ] {
         assert!(tests.contains(required), "release tests lost {required}");
     }
     assert!(!tests.contains("continue-on-error:"));
-    // The OS secret-store session is the same text CI runs around each coverage shard.
+    // The three Ubuntu test paths share one isolated fixture and propagate failure.
     let native = fs::read_to_string(root.join(".github/workflows/native-tests.yml")).unwrap();
-    let session = |text: &str, command: &str| {
-        let start = text
-            .find("          # The Linux keyring backend requires")
+    assert!(native.contains("bash packages/kuru-delivery/support/with-secret-service.sh mise run //packages/kuru-delivery:coverage:shard"));
+    let pr = fs::read_to_string(root.join(".github/workflows/pull-request.yml")).unwrap();
+    assert!(pr.contains("bash packages/kuru-delivery/support/with-secret-service.sh"));
+    let session =
+        fs::read_to_string(root.join("packages/kuru-delivery/support/with-secret-service.sh"))
             .unwrap();
-        let end = text[start..]
-            .find(&format!(
-                "            {command}\n          KURU_NATIVE_STORE\n"
-            ))
-            .unwrap();
-        text[start..start + end].to_owned()
-    };
-    assert_eq!(
-        session(&tests, "mise run test"),
-        session(&native, "mise run //packages/kuru-delivery:coverage:shard")
-    );
+    assert!(session.contains("dbus-run-session -- bash -euo pipefail -s -- \"$@\""));
+    assert!(session.contains("secret-tool clear kuru-ci-fixture probe"));
+    assert!(session.ends_with("  \"$@\"\nKURU_NATIVE_STORE\n"));
     // The apt step is CI's shard copy, including the backstop its run body
     // does not carry; only CI's runner.os selection differs.
     let apt = "Install Ubuntu native secret-store fixture tools";
@@ -1549,7 +1542,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         "KURU_COVERAGE_INPUTS",
         "KURU_COVERAGE_REPORT",
         "run: mise run //packages/kuru-delivery:coverage:shard",
-        "            mise run //packages/kuru-delivery:coverage:shard\n          KURU_NATIVE_STORE",
+        "run: bash packages/kuru-delivery/support/with-secret-service.sh mise run //packages/kuru-delivery:coverage:shard",
         "mise run //packages/kuru-delivery:coverage:merge",
         "if-no-files-found: error",
     ] {
@@ -2581,12 +2574,25 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
         "native tests must run on every CI event"
     );
     for event in [
-        "pull_request:",
         "push:\n    branches: [main]",
         "merge_group:",
+        "workflow_dispatch:",
     ] {
         assert!(ci.contains(event), "CI lost {event}");
     }
+    assert!(!ci.contains("pull_request:"));
+    let pr = fs::read_to_string(workflows.join("pull-request.yml")).unwrap();
+    assert!(pr.contains("on:\n  pull_request:\n\n"));
+    assert!(pr.contains("  ci-gate:\n    runs-on: ubuntu-latest"));
+    assert!(pr.contains("persist-credentials: false"));
+    // The first parent can be a temporary merge of earlier stack members.
+    // Anchor selection to the checked-out proposal and submitted head.
+    assert!(pr.contains("test \"$(git rev-parse --verify HEAD)\" = \"$GITHUB_SHA\""));
+    assert!(pr.contains("test \"$(git rev-parse --verify HEAD^2)\" = \"$HEAD_SHA\""));
+    assert!(pr.contains("pr-checks.sh HEAD^1 HEAD"));
+    assert!(!pr.contains("github.event.pull_request.base.sha"));
+    assert!(!pr.contains("continue-on-error:"));
+    assert!(!pr.contains("native-tests.yml"));
     // One install job serves every OS; no Windows-only install job remains.
     assert!(!workflow.contains("windows-install"));
     assert_eq!(workflow.matches("\n  install:\n").count(), 1);
