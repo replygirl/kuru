@@ -177,6 +177,12 @@ doctor only queries an already-published owner through a bounded read-only
 connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
 codes.
 
+Commands that encounter a newer project or usage schema stop with
+`newer_memory_schema`. Keep the store as it is and open it with a newer Kuru.
+For a running memory service with a newer project schema, `kuru doctor --json`
+reports that condition on the memory check, the action `upgrade_kuru` and
+`versions` with `schema`, `found` and `supported`. Doctor exits with code 3.
+
 ## Headless input and output
 
 `kuru run` executes one turn. It does not start a batch loop or a control server.

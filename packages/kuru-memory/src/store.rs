@@ -1812,7 +1812,11 @@ mod creation_worker;
 mod export;
 pub(crate) mod marker_fixture;
 mod migrations;
+pub(crate) use migrations::check_project_version;
+pub use migrations::{MemorySchema, NewerMemorySchema};
 pub(crate) mod purge;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod schema_fixture;
 mod stage_worker;
 mod usage_ledger;
 pub use export::{ActiveExportSnapshot, ExportCursor, ExportPage, ExportProvenance, StorageRecord};
@@ -2418,19 +2422,15 @@ impl MemoryStore {
         progress.milestone(open_timeline::Event::MainPool);
         let inspected = async {
             let found = migrations::version(&pool).await?;
-            if (options.read_only && found < migrations::CURRENT_VERSION)
-                || found > migrations::CURRENT_VERSION
-            {
+            check_project_version(found)?;
+            if options.read_only && found < migrations::CURRENT_VERSION {
                 migrations::validate_supported(&pool).await?;
             }
-            ensure!(
-                found <= migrations::CURRENT_VERSION,
-                "unsupported Dolt memory schema version {found}"
-            );
-            Ok::<_, anyhow::Error>(found)
+            let usage = usage_ledger::preflight(&server, &pool).await?;
+            Ok::<_, anyhow::Error>((found, usage))
         }
         .await;
-        let found = match inspected {
+        let (found, mut usage) = match inspected {
             Ok(found) => found,
             Err(error) => return Err(close_failed_open(&server, error).await),
         };
@@ -2446,6 +2446,7 @@ impl MemoryStore {
             return Err(error);
         }
         let (server, pool) = if found < migrations::CURRENT_VERSION {
+            drop(usage.take());
             progress.report(MemoryOpenStage::UpgradingDatabase);
             open_timeline::stamp(open_timeline::Event::MigrateStart);
             #[cfg(test)]
@@ -2461,6 +2462,11 @@ impl MemoryStore {
                 .context("reopen migrated memory server")?;
             let pool = match server.pool("main").await.context("open migrated main pool") {
                 Ok(pool) => pool,
+                Err(error) => return Err(close_failed_open(&server, error).await),
+            };
+            // Migration may have established the permanent ledger branch.
+            usage = match usage_ledger::preflight(&server, &pool).await {
+                Ok(usage) => usage,
                 Err(error) => return Err(close_failed_open(&server, error).await),
             };
             (server, pool)
@@ -2522,7 +2528,7 @@ impl MemoryStore {
             // The recovery worker closes its server before reporting failure.
             run_candidate_recovery_worker(&store).await?;
             progress.milestone(open_timeline::Event::CandidateRecovery);
-            if let Err(error) = usage_ledger::establish(&store).await {
+            if let Err(error) = usage_ledger::establish(&store, usage).await {
                 store.shared.server.mark_open_failing(&error);
                 // Recovery already released the startup guard to this store,
                 // so close the server itself rather than its installed guard.
@@ -12119,7 +12125,7 @@ mod tests {
                 (Some(6), false) => "attempt newer than its schema",
                 (Some(7), false) => "attempt newer than its schema",
                 (Some(8), false) => "attempt newer than its schema",
-                (None, true) => "unsupported Dolt memory schema version 11",
+                (None, true) => "project memory schema version 11",
                 _ => unreachable!(),
             };
             assert!(rendered.contains(expected), "{case}: {rendered}");
@@ -14272,19 +14278,31 @@ mod tests {
         reader.close().await.unwrap();
 
         let store = MemoryStore::open(options.clone()).await.unwrap();
-        sqlx::query("UPDATE kuru_schema SET version = 99")
+        let expected = NewerMemorySchema {
+            schema: MemorySchema::Project,
+            found: migrations::CURRENT_VERSION + 1,
+            supported: migrations::CURRENT_VERSION,
+        };
+        sqlx::query("UPDATE kuru_schema SET version = ?")
+            .bind(expected.found)
             .execute(store.pool.as_ref())
             .await
             .unwrap();
-        assert!(
+        assert_eq!(
             migrations::validate_supported(&store.pool)
                 .await
                 .unwrap_err()
-                .to_string()
-                .contains("unsupported")
+                .downcast_ref::<NewerMemorySchema>(),
+            Some(&expected)
         );
         store.close().await.unwrap();
-        assert!(MemoryStore::open(options).await.is_err());
+        assert_eq!(
+            MemoryStore::open(options)
+                .await
+                .unwrap_err()
+                .downcast_ref::<NewerMemorySchema>(),
+            Some(&expected)
+        );
     }
 
     #[tokio::test]
