@@ -121,7 +121,7 @@ run_windows = "cargo clippy -p kuru-delivery --target x86_64-pc-windows-msvc --a
 
 [tasks."lint:shell"]
 description = "Check the compiler-free release bootstrap"
-run = "shellcheck support/install.sh support/windows-lint-cc.sh support/windows-lint-ar.sh support/sign-macos.sh support/pr-checks.sh support/with-secret-service.sh"
+run = "shellcheck support/install.sh support/windows-lint-cc.sh support/windows-lint-ar.sh support/sign-macos.sh support/pr-checks.sh support/pr-impact.sh support/pr-tests.sh support/with-secret-service.sh"
 
 [tasks."sign:macos"]
 description = "Sign a private executable and require Accepted Apple notarization"
