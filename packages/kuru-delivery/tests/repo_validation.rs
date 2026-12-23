@@ -1498,6 +1498,114 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         "{result}"
     );
 
+    // The first parent already uses dep-one. Adding a dependency to the
+    // terminal alone must not run unrelated native packages. A change in
+    // core also reaches the terminal through runtime, including when the
+    // dependency has just entered the lock.
+    let manifest =
+        "[workspace]\nresolver = \"3\"\n[workspace.dependencies]\ndep-one = \"=1.0.0\"\n";
+    let record = |name: &str, dependencies: &[&str]| {
+        let edges = dependencies
+            .iter()
+            .map(|id| format!(" \"{id}\",\n"))
+            .collect::<String>();
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\ndependencies = [\n{edges}]\n\n"
+        )
+    };
+    let lock = format!(
+        "version = 4\n\n{}{}{}{}[[package]]\nname = \"dep-one\"\nversion = \"1.0.0\"\nsource = \"registry+fixture\"\n\n",
+        record("kuru", &["kuru-runtime"]),
+        record("kuru-runtime", &["kuru-core"]),
+        record("kuru-core", &[]),
+        record("independent", &["dep-one"])
+    );
+    repo.write("Cargo.toml", manifest);
+    repo.write("Cargo.lock", &lock);
+    let locked = tree().await;
+    // A member can change its default features without touching Cargo.lock.
+    let core_path = "packages/kuru-core/Cargo.toml";
+    let original = fs::read_to_string(root.join(core_path)).unwrap();
+    repo.write(
+        core_path,
+        &format!("{original}\n[features]\ndefault = [\"extra\"]\nextra = []\n"),
+    );
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await),
+        ["//apps/kuru-tui:test //packages/kuru-core:test //packages/kuru-runtime:test"]
+    );
+    repo.write(core_path, &original);
+    let leaf = lock.replace(" \"kuru-runtime\",", " \"dep-one\",\n \"kuru-runtime\",");
+    repo.write("Cargo.lock", &leaf);
+    let terminal = tree().await;
+    let result = plan(&locked, &terminal).await;
+    assert_eq!(batches(&result), ["//apps/kuru-tui:test"], "{result}");
+    assert!(result.starts_with(native));
+
+    // Enabling a crate feature can add an edge to an existing external
+    // crate without adding an edge to the application itself.
+    let feature = lock.replace(
+        "source = \"registry+fixture\"",
+        "source = \"registry+fixture\"\ndependencies = [\n \"codec 2.0.0\",\n]",
+    );
+    repo.write("Cargo.lock", &feature);
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await),
+        ["//packages/independent:test"]
+    );
+    repo.write("packages/kuru-core/src/lib.rs", "pub fn revised() {}");
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await),
+        ["//packages/independent:test //packages/kuru-core:test"]
+    );
+    repo.write(library, &api.replace("pub fn", "fn"));
+
+    let root_addition =
+        format!("{manifest}dep-two = {{ version = \"=1.0.0\", default-features = false }}\n");
+    let updated = format!(
+        "{}[[package]]\nname = \"dep-two\"\nversion = \"1.0.0\"\nsource = \"registry+fixture\"\n\n",
+        lock.replace(
+            &record("kuru-core", &[]),
+            &record("kuru-core", &["dep-two"])
+        )
+    );
+    repo.write("Cargo.toml", &root_addition);
+    repo.write("Cargo.lock", &updated);
+    let core = tree().await;
+    let result = plan(&locked, &core).await;
+    assert_eq!(
+        batches(&result),
+        ["//apps/kuru-tui:test //packages/kuru-core:test //packages/kuru-runtime:test"],
+        "{result}"
+    );
+    assert_eq!(
+        batches(&plan(&core, &locked).await)[0]
+            .split_whitespace()
+            .count(),
+        4
+    );
+    repo.write(
+        "Cargo.lock",
+        &updated.replace("version = \"1.0.0\"\nsource", "version = \"1.1.0\"\nsource"),
+    );
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await)[0]
+            .split_whitespace()
+            .count(),
+        4
+    );
+    repo.write("Cargo.lock", &updated);
+    repo.write(
+        "Cargo.toml",
+        &format!("{root_addition}\n[profile.dev]\ndebug = false\n"),
+    );
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await)[0]
+            .split_whitespace()
+            .count(),
+        4
+    );
+
     // Four owners fit one worker. The fifth begins a second. A shared
     // dependency still requires every owner exactly once in either case.
     let four = batches(&plan(&moved, &private).await);
@@ -1609,6 +1717,38 @@ esac
     assert_eq!(select(&base, &edited, "empty", 0).await, [filtered, full]);
     assert_eq!(select(&base, &edited, "fail", 23).await, [filtered]);
     assert_eq!(select(&edited, &base, "ok", 0).await, [full]);
+    // An independent Rust edit still uses its normal filters when a leaf
+    // adds a dependency. The changed dependency and all of its consumers
+    // get the entire package even when a Rust filter would match.
+    let lock = "version = 4\n\n[[package]]\nname = \"kuru\"\nversion = \"1.0.0\"\ndependencies = [\n \"kuru-core\",\n]\n\n[[package]]\nname = \"kuru-core\"\nversion = \"1.0.0\"\ndependencies = [\n \"serde\",\n]\n";
+    repo.write("Cargo.lock", lock);
+    let pinned = tree().await;
+    let path = "packages/kuru-core/Cargo.toml";
+    let version = fs::read_to_string(root.join(path)).unwrap();
+    repo.write(path, &format!("{version}\n[features]\ndefault = []\n"));
+    assert_eq!(
+        select_for(&pinned, &tree().await, "//apps/kuru-tui:test", "ok", 0).await,
+        ["run //apps/kuru-tui:test"]
+    );
+    repo.write(path, &version);
+    repo.write(source, old);
+    repo.write(
+        "Cargo.lock",
+        &lock.replace(" \"kuru-core\",", " \"kuru-core\",\n \"serde\","),
+    );
+    let leaf = tree().await;
+    assert_eq!(
+        select(&pinned, &leaf, "ok", 0).await,
+        ["run //packages/kuru-core:test -- -- changed"]
+    );
+    repo.write(
+        "Cargo.lock",
+        &lock.replace(" \"serde\",", " \"helper\",\n \"serde\","),
+    );
+    let dependency = tree().await;
+    assert_eq!(select(&pinned, &dependency, "ok", 0).await, [full]);
+    repo.write(source, &old.replace("false", "true"));
+
     repo.write("packages/kuru-core/src/helper.rs", "fn helper() {}");
     let helper = tree().await;
     assert_eq!(select(&edited, &helper, "ok", 0).await, [full]);

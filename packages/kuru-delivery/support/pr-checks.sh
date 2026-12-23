@@ -30,7 +30,13 @@ fi
 # Shared dependency changes can affect every crate. Otherwise compile and
 # test the owners, including both sides of a cross-package move.
 shared=false
-if changed Cargo.toml Cargo.lock .cargo rust-toolchain.toml; then shared=true; fi
+dependency_owners=
+if changed .cargo rust-toolchain.toml; then
+    shared=true
+elif changed Cargo.toml Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml'; then
+    dependency_owners=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" --cargo)
+    if [[ -z $dependency_owners ]]; then shared=true; fi
+fi
 consumers=
 if ! "$shared"; then
     consumers=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" | cut -d' ' -f1 | sort -u)
@@ -38,7 +44,7 @@ fi
 for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     project=${manifest%/Cargo.toml}
     [[ $project =~ ^(apps|packages)/[a-z0-9-]+$ && -f $manifest ]] || exit 1
-    if "$shared" || changed "$project" || {
+    if "$shared" || changed "$project" || grep -Fxq "$project" <<< "$dependency_owners" || {
         [[ $project == packages/kuru-delivery ]] && changed .github/workflows scripts
     }; then
         checks+=("//$project:lint")
@@ -53,7 +59,7 @@ checks+=(cospec:validate cospec:managed:check)
 # Even a test without cfg annotations can depend on native filesystem,
 # process or terminal behavior. Tooling-only diffs keep their Linux checks.
 hosts='["ubuntu-latest"]'
-if (( ${#tests[@]} )) && { "$shared" || changed 'apps/kuru-tui' 'packages/*/*.rs' \
+if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed 'apps/kuru-tui' 'packages/*/*.rs' \
         'packages/*/Cargo.toml' 'packages/*/mise.toml' 'packages/*/tests' \
         packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
     hosts='["ubuntu-latest","macos-latest","windows-latest"]'
