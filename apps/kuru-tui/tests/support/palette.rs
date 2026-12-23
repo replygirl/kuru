@@ -2,13 +2,14 @@
 use super::*;
 use crossterm::event::KeyCode;
 
-fn press(terminal: &mut Terminal, key: KeyCode) -> Result<()> {
+pub(super) fn press(terminal: &mut Terminal, key: KeyCode) -> Result<()> {
     #[cfg(windows)]
     return terminal.committed_key(key, crossterm::event::KeyModifiers::NONE);
     #[cfg(unix)]
     terminal.send(match key {
         KeyCode::Esc => b"\x1b",
         KeyCode::Tab => b"\t",
+        KeyCode::F(10) => b"\x1b[21~",
         KeyCode::Down => b"\x1b[B",
         KeyCode::Enter => b"\r",
         KeyCode::Backspace => b"\x7f",
@@ -16,7 +17,7 @@ fn press(terminal: &mut Terminal, key: KeyCode) -> Result<()> {
     })
 }
 
-fn draft(terminal: &mut Terminal, text: &str, expected: &[&str]) -> Result<()> {
+pub(super) fn draft(terminal: &mut Terminal, text: &str, expected: &[&str]) -> Result<()> {
     #[cfg(unix)]
     {
         let composer = format!("› {text}");

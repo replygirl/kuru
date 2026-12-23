@@ -67,6 +67,17 @@ Down move the selection, Tab fills it and Escape closes the list. When you
 type an argument, look along the dotted line for the remaining usage. See
 [terminal controls](usage.md) for how Enter handles incomplete commands.
 
+Type `@` at the start of the draft or after whitespace to browse project
+names. The file picker shows indexing progress, file and directory labels,
+the selected row, no matches and any omissions, unreadable entries or
+truncation. Type a few letters in order, use Up or Down to move, and press
+Enter or Tab to insert only the path. F10 includes ignored entries alongside
+hidden files. Links, protected names, private state and denied paths stay
+hidden. An ask rule still applies when a part later reads the file.
+Escape leaves a literal `@` and the rest of the draft in place, even during
+work. Bracketed paste keeps the text literal. On Windows a pasted `@` can
+open the picker. See [mention a project path](usage.md#mention-a-project-path).
+
 On Windows, the terminal backend does not deliver atomic paste events. Pasted
 or Alt-code combining text may lose accents; native committed-key acceptance
 is separate from paste acceptance.

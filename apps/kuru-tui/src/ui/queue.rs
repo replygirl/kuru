@@ -116,6 +116,7 @@ impl View {
         }
         self.input = text;
         self.cursor = cursor;
+        self.mentions = None;
         self.command_completion = None;
     }
 

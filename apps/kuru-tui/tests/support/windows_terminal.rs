@@ -441,6 +441,7 @@ impl Terminal {
             (KeyCode::Down, KeyModifiers::NONE) => (40, 0, 0),
             (KeyCode::Left, KeyModifiers::NONE) => (37, 0, 0),
             (KeyCode::F(9), KeyModifiers::NONE) => (120, 0, 0),
+            (KeyCode::F(10), KeyModifiers::NONE) => (121, 0, 0),
             (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd')), KeyModifiers::ALT) => {
                 (ch.to_ascii_uppercase() as u16, ch as u16, 2)
             }

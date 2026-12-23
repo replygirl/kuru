@@ -77,7 +77,11 @@ impl View {
 
     fn suggestions(&self) -> Option<CommandCompletion> {
         let text = &self.input;
-        if !text.starts_with('/') || self.cursor == 0 || self.saved_input.is_some() {
+        if self.mentions.is_some()
+            || !text.starts_with('/')
+            || self.cursor == 0
+            || self.saved_input.is_some()
+        {
             return None;
         }
         let end = text.find(char::is_whitespace).unwrap_or(text.len());

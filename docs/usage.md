@@ -15,6 +15,8 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | --- | --- |
 | Enter (↵) | Accept a command selection, send while idle or queue while busy |
 | F9 during work | Queue the draft for a later turn |
+| `@` at the start of a word | Find a project file or directory |
+| F10 in file suggestions | Include or hide ignored entries |
 | Alt+J / Alt+K | Select the next / previous waiting entry |
 | Alt+D / Alt+E | Discard the selected entry / return it for editing |
 | Alt+Enter | Insert a newline |
@@ -142,6 +144,32 @@ Malformed or oversized entries are omitted with a bounded notice. See
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
+
+## Mention a project path
+
+Type `@` at the start of the draft or after whitespace. Try `@rvbk` to
+find `src/river_bank.rs`. Letters can be separated and case does not matter.
+Use Up and Down or Page Up and Page Down to choose a row. Enter or Tab replaces
+just the query with the project-relative path. A directory ends in `/`.
+Names with spaces, quotes or non-ASCII characters get double quotes with JSON
+escaping. Review the draft before sending or queuing it.
+
+Escape keeps the exact characters you typed, including a literal `@`. This
+works during a turn too. A second Escape cancels the turn. An address like
+`me@example.org` does not open the list. A bracketed paste stays literal.
+Windows delivers pasted text as keystrokes, so a pasted `@` can open the
+picker and a following Enter can select a result. Check the draft first.
+
+Kuru looks under the tool root, including hidden files. F10 also includes
+ignored entries. Links, protected names, private state and explicit read or
+list denials stay out. An ask rule allows the name to appear. Browsing names
+creates no grant and activates no nested instructions. Only the path text goes
+into your message. A part that needs the contents must request a separate
+tool read, with all normal checks.
+
+The list stops at 10,000 entries or 1 MiB of path names. Check the picker
+for omissions, unreadable entries or truncation. Dismiss and reopen to scan
+again. If a path would exceed the shared 128 KiB limit, the draft stays intact.
 
 ## Usage and context
 

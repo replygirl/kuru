@@ -46,6 +46,28 @@ fn fixture(mode: Mode) -> View {
 }
 
 #[test]
+fn mention_indexing_keeps_the_editable_query_and_caret_visible() {
+    let mut view = fixture(Mode::Ifs);
+    for ch in "@rvb".chars() {
+        view.key(key(KeyCode::Char(ch)));
+    }
+    for (w, h) in [(12, 5), (36, 7), (40, 14), (80, 24), (120, 40)] {
+        let (buffer, (x, y)) = render(&view, w, h, &format!("mention-{w}"));
+        let frame = text(&buffer);
+        assert!(frame.contains("Indexing") && x < w && y < h, "{frame}");
+        assert!(
+            frame
+                .lines()
+                .nth(usize::from(y))
+                .unwrap()
+                .trim_end()
+                .ends_with("@rvb"),
+            "{frame}"
+        );
+    }
+}
+
+#[test]
 fn palette_keeps_selection_and_caret_visible_at_small_and_large_sizes() {
     let mut view = fixture(Mode::Ifs);
     view.paste("/mod");

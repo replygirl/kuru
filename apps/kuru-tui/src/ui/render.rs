@@ -293,7 +293,12 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
     draw_status(frame, view, rows[3]);
     draw_composer(frame, view, rows[4]);
     draw_footer(frame, view, rows[5]);
-    draw_palette(frame, view, area, rows[3].y.max(rows[4].y.min(area.y + 1)));
+    let bottom = if view.mentions.is_some() && rows[3].y < area.y + 2 {
+        rows[4].y
+    } else {
+        rows[3].y.max(rows[4].y.min(area.y + 1))
+    };
+    draw_palette(frame, view, area, bottom);
     if view.picker.is_some() {
         draw_picker(frame, view, area);
     }
@@ -2093,8 +2098,86 @@ fn draw_status(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 /// Draw over conversation space only. Retain the composer layout and cursor
 /// as matches come and go, and keep the selected entry in the window.
+fn draw_mentions(
+    frame: &mut Frame<'_>,
+    view: &View,
+    picker: &super::mentions::Picker,
+    area: Rect,
+    bottom: u16,
+) -> u16 {
+    let available = usize::from(bottom.saturating_sub(area.y)).min(8);
+    if available == 0 {
+        return 0;
+    }
+    let theme = &view.theme;
+    let toggle = if picker.ignored { "on" } else { "off" };
+    let status = picker.status();
+    let mut heading = if area.width >= 30 {
+        format!(" @ Files · F10 ignored {toggle}")
+    } else {
+        format!("@ F10 {toggle}")
+    };
+    let mut lines = Vec::new();
+    let few_rows = available <= 1 + usize::from(picker.count() > 0);
+    if status.is_empty() || heading.width() + status.width() + 3 <= usize::from(area.width) {
+        if !status.is_empty() {
+            heading.push_str(" · ");
+            heading.push_str(&status);
+        }
+    } else if few_rows {
+        heading = status;
+    } else {
+        lines.push((status, bold(theme, AMBER), false));
+    }
+    if available > 1 || picker.count() == 0 {
+        lines.insert(0, (heading, bold(theme, MINT), false));
+    }
+    let count = picker.count().min(available - lines.len());
+    let offset = picker
+        .selected
+        .saturating_sub(count / 2)
+        .min(picker.count() - count);
+    for row in offset..offset + count {
+        let active = row == picker.selected;
+        let mark = if active { '›' } else { ' ' };
+        let path = picker.path(row).expect("matched path");
+        let kind = if path.ends_with('/') { "dir " } else { "file" };
+        let text = format!("{mark} {kind} {path}");
+        let fg = if active {
+            bold(theme, MINT)
+        } else {
+            style(theme, TEXT)
+        };
+        lines.push((text, fg, active));
+    }
+    let height = lines.len() as u16;
+    let top = if area.height < 7 || area.width < 14 {
+        area.y
+    } else {
+        bottom - height
+    };
+    for (i, (text, fg, active)) in lines.into_iter().enumerate() {
+        let row = Rect::new(area.x, top + i as u16, area.width, 1);
+        frame.render_widget(Clear, row);
+        let color = if active { RAISED } else { SURFACE };
+        frame.render_widget(
+            Paragraph::new(clipped(&text, area.width.into())).style(bg(theme, fg, color)),
+            row,
+        );
+    }
+    height
+}
+
 fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> u16 {
     use super::{commands::BusyAction, palette::Hit};
+    if let Some(picker) = &view.mentions
+        && view.instruction_prompt.is_none()
+        && view.permission_prompt.is_none()
+        && view.permission_rows.is_none()
+        && view.picker.is_none()
+    {
+        return draw_mentions(frame, view, picker, area, bottom);
+    }
     let Some(list) = view.palette() else { return 0 };
     let count = list
         .hits
@@ -2258,6 +2341,20 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 fn draw_footer(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
+    if view.mentions.is_some()
+        && view.permission_prompt.is_none()
+        && view.instruction_prompt.is_none()
+    {
+        let keys = if area.width >= 52 {
+            " ↑↓ select · ↵/Tab insert · Esc close · F10 ignored"
+        } else if area.width >= 30 {
+            " ↑↓ ↵/Tab Esc · F10 ignored"
+        } else {
+            " ↑↓ ↵ Esc F10"
+        };
+        frame.render_widget(Paragraph::new(keys).style(style(theme, MUTED)), area);
+        return;
+    }
     if let Some(list) = view.palette().filter(|list| !list.hits.is_empty()) {
         let current = list.selected.map_or(0, |i| i + 1);
         let keys = if area.width >= 56 {

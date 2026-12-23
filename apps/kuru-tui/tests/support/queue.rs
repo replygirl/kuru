@@ -158,8 +158,9 @@ fn next(
         request.body
     );
     ensure!(
-        !request.body.to_string().contains("DISCARD_THIS"),
-        "discarded text escaped the queue"
+        !request.body.to_string().contains("DISCARD_THIS")
+            && !request.body.to_string().contains("MENTION_PRIVATE_BODY"),
+        "discarded text or file contents escaped into the provider request"
     );
     ensure!(
         rx.is_empty(),
@@ -191,6 +192,8 @@ fn finish(terminal: &mut Terminal) -> Result<()> {
     Ok(())
 }
 
+#[path = "mentions.rs"]
+mod mentions;
 #[path = "palette.rs"]
 mod palette;
 
