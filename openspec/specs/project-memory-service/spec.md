@@ -411,3 +411,27 @@ The runtime, diagnostic project identity, project leases, maintenance, backup, i
 #### Scenario: Unverified checkout
 - **WHEN** a checkout claims a repository which does not identify it
 - **THEN** a visible warning precedes storing any session and the repository's memory stays inaccessible.
+
+### Requirement: Checked read of a candidate's final record
+
+The owner SHALL support a bounded read of the latest named record at a checked open candidate's exact branch, base and head. It SHALL report the immutable parent of the final staged commit only when proved, allowing the existing bounded chain of private reconciliations. The operation MUST NOT create, reopen for writing or resolve a candidate.
+
+#### Scenario: A retained candidate outlives its initiating process
+- **WHEN** an attached inspector requests the exact selected record after the initiator stops
+- **THEN** the owner returns the captured row and proved parent if available, leaving both the private and live views unchanged
+
+#### Scenario: A selected coordinate changed
+- **WHEN** the caller supplies a different head, base, view, scope or resolved branch
+- **THEN** the owner refuses the request without substituting another record or creating a writable attachment
+
+### Requirement: Reattach an exact validated dream
+
+A writable main session SHALL be able to recover a checked handle for an open candidate from its retained creation UUID and exact reviewed coordinates. Recovery MUST validate the store-bound branch identity and selected base and head. It MUST NOT infer an ID, retry creation, grant authority to an inspector or clear an earlier mutation fence.
+
+#### Scenario: Original client stopped
+- **WHEN** a later writer holds the original creation evidence and an exact open selection
+- **THEN** authenticated lookup returns the existing checked candidate, sharing the caller's transition and recovery boundary
+
+#### Scenario: Selection or authority is insufficient
+- **WHEN** an inspector, another store or a caller with a missing or stale identity tries to recover a candidate
+- **THEN** no writable view is returned and no ref changes

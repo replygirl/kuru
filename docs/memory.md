@@ -179,6 +179,18 @@ the service owner, attached clients and read-only inspection handles.
 
 ### Pending dream candidates
 
+Every new dream records its session, the candidate's creation identity and
+the last staged revision with the validated dream report. The runtime checks
+these against the exact private history, following only its bounded sequence
+of checked merges. A log inherited from an earlier live dream, a later
+unrelated write or an unfinished branch cannot prove completion. Earlier
+live reports remain readable with the details they actually recorded.
+
+The read-only review lists additions, retirements, developmental stage
+changes, screened refusal reasons and summary counts. It omits private
+instructions, summary text and raw provider errors. Reading a report leaves
+both revisions alone. Automatic dreams still publish as soon as they validate.
+
 Dream candidate writes remain private until promotion. `kuru memory candidates`
 and `/memory-candidates` list bounded pages of retained exact refs; the returned
 cursor is opaque. Candidate status distinguishes an unchanged open ref, a ref
@@ -187,8 +199,28 @@ Missing reports its operation outcome as unproved: closing or reopening a client
 does not settle it. Explicit abandonment requires the exact inspected branch,
 base, and head, settles any retained typed outcome, and rechecks all three under
 the owner before transition. Changed, active, historical, ambiguous, or
-uncertain refs remain intact. There is no public candidate promotion, merge, or
-automatic replay/abandonment command.
+uncertain refs remain intact. The candidate commands cannot force promotion,
+merge private state or replay an earlier transition.
+
+An explicit whole-dream decision requires the original creation identity
+and the exact reviewed branch, base, head and final report. Kuru takes
+exclusive dream ownership again, rechecks proposed membership and evaluates
+any developmental changes against the recorded observations. Acceptance
+uses the ordinary checked publication path. Unrelated conversation can
+survive a live advance, but overlapping membership keeps both histories
+intact and reports a conflict. Rejection discards the entire candidate,
+including its summaries. Neither action runs inference.
+
+Reviewed undo applies to the latest live dream that changed membership or
+a developmental stage, even after a later summaries-only dream. It adds a
+compensating revision, archives added peers and preserves subsequent
+conversation, modeled reports, summaries, episodes, digests and private
+records. An older selection cannot undo a newer change.
+
+If a reply is lost, Kuru blocks further changes while it checks the original
+outcome. An absent branch alone proves neither acceptance nor rejection.
+An incomplete candidate stays with the existing inspection and explicit
+abandonment commands.
 
 If the CLI loses the abandonment reply, it asks the owner once for the exact
 request outcome. Only confirmed abandonment counts as success. If the owner

@@ -440,6 +440,10 @@ pub enum ViewOperation {
         scope: crate::MessageScope,
         read: crate::store::messages::MessageRead,
     },
+    CandidateRecord {
+        selected: CandidateRefStatus,
+        namespace: crate::MessageNamespace,
+    },
     History {
         namespace: String,
         limit: usize,
@@ -592,6 +596,7 @@ impl ViewOperation {
             Self::Checkpoint { .. } => C::write(Receipt::Unit("view.checkpoint")),
             Self::CheckpointSession { .. } => C::write(Receipt::Unit("view.checkpoint_session")),
             Self::ReadMessages { .. } => C::READ,
+            Self::CandidateRecord { .. } => C::READ,
             Self::History { .. } => C::READ,
             Self::HistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindow { .. } => C::READ,
@@ -736,6 +741,7 @@ pub enum ServiceValue {
     },
     Messages(Vec<Message>),
     MessagePage(Box<crate::MessagePage>),
+    CandidateRecord(Box<crate::CandidateRecord>),
     HistoryWindow(HistoryWindow),
     SessionHistoryWindowAfter(crate::SessionHistoryWindowAfter),
     ComposerHistory(crate::ComposerHistory),
@@ -3325,6 +3331,12 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         ViewOperation::ReadMessages { scope, read } => {
             ServiceValue::MessagePage(Box::new(store.read_messages(scope, read).await?))
         }
+        ViewOperation::CandidateRecord {
+            selected,
+            namespace,
+        } => ServiceValue::CandidateRecord(Box::new(
+            store.candidate_record(&selected, namespace).await?,
+        )),
         ViewOperation::History { namespace, limit } => {
             ServiceValue::Messages(store.history(&namespace, limit).await?)
         }

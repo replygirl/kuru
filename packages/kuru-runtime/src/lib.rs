@@ -15,6 +15,10 @@ mod tool_results;
 mod topology_state;
 
 pub use bus::PeerMessage;
+pub use dream::review::{
+    CandidateReview, DreamChange, DreamDecision, DreamHistory, DreamOutcome, DreamReview,
+    StageChange,
+};
 pub use dream::{DreamProposal, DreamReport, undo_dream};
 pub use engine::{
     CancellationToken, ControlledTurnOutput, EditNoteResult, ForgetNoteResult,

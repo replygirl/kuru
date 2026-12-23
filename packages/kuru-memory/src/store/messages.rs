@@ -124,6 +124,21 @@ pub struct MessagePage {
     pub next: Option<MessageCursor>,
 }
 
+/// Matches the automatic dream publisher's bounded reconciliation loop.
+pub const MAX_CANDIDATE_RECONCILIATIONS: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedParent {
+    pub base: String,
+    pub parent: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateRecord {
+    pub row: Option<AddressedMessage>,
+    pub staged: Option<StagedParent>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRefusal {
@@ -202,6 +217,66 @@ enum Anchor {
 }
 
 impl MemoryStore {
+    pub(crate) async fn candidate_record(
+        &self,
+        selected: &CandidateRefStatus,
+        namespace: MessageNamespace,
+    ) -> Result<CandidateRecord> {
+        // A candidate preview is intentionally narrower than live message
+        // paging. Never expose a transcript, private note or composer draft.
+        ensure!(
+            matches!(&namespace.stream, MessageStream::Named { name }
+                if Mode::ALL.iter().any(|mode| name == &format!("{}/{mode}/dream-log", namespace.history_scope))),
+            MessageRefusal::Scope
+        );
+        let status = self.candidate_ref_status(&selected.branch).await?;
+        ensure!(status == *selected, MessageRefusal::Revision);
+        let (Some(head), Some(base)) = (status.head, status.base) else {
+            return Err(MessageRefusal::Revision.into());
+        };
+        // Select the immutable commit, never a mutable candidate handle.
+        let captured = Self {
+            pool: self
+                .shared
+                .server
+                .pool(&head)
+                .await
+                .context("select private commit")?,
+            branch: status.branch,
+            logical_receipt: None,
+            ..self.clone()
+        };
+        ensure!(
+            revision(&captured.pool).await? == head,
+            MessageRefusal::Revision
+        );
+        let mut page = captured
+            .read_messages(
+                MessageScope {
+                    namespace,
+                    session_id: None,
+                },
+                MessageRead::Page {
+                    direction: MessageDirection::Older,
+                    start: MessageStart::From {
+                        id: None,
+                        revision: None,
+                    },
+                    limit: 1,
+                },
+            )
+            .await?;
+        // The checked live pool resolves the graph across both branches.
+        // A detached commit pool cannot resolve the live side of a merge.
+        let staged = candidate_reconciliation::staged_parent(&self.pool, head, base)
+            .await
+            .context("read staged parent")?;
+        Ok(CandidateRecord {
+            row: page.rows.pop(),
+            staged,
+        })
+    }
+
     pub(crate) async fn read_messages(
         &self,
         scope: MessageScope,

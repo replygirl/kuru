@@ -3413,18 +3413,26 @@ impl MemoryStore {
     }
 
     pub async fn begin_candidate(&self, label: &str) -> Result<Candidate> {
-        match &self.backend {
-            Backend::Local(store) => Ok(Candidate {
-                backend: CandidateBackend::Local(Box::new(store.begin_candidate(label).await?)),
+        Ok(self.begin_identified_candidate(label).await?.0)
+    }
+
+    /// Retain the creation identity with a validated application record. The
+    /// checked owner derives the branch from this UUID and the store instance.
+    pub async fn begin_identified_candidate(&self, label: &str) -> Result<(Candidate, Uuid)> {
+        let creation_id = Uuid::new_v4();
+        let candidate = match &self.backend {
+            Backend::Local(store) => Candidate {
+                backend: CandidateBackend::Local(Box::new(
+                    store.begin_candidate_with_id(label, creation_id).await?,
+                )),
                 #[cfg(any(test, feature = "test-support"))]
                 reject_next_state_write: Arc::new(AtomicBool::new(
                     self.reject_next_state_write.swap(false, Ordering::AcqRel),
                 )),
-            }),
+            },
             Backend::Remote(remote) => {
                 remote.ensure_writable()?;
                 let dedicated = remote.fork().await?;
-                let creation_id = Uuid::new_v4();
                 let ServiceValue::CandidateStarted {
                     handle,
                     base,
@@ -3451,15 +3459,135 @@ impl MemoryStore {
                     pinned_view: branch,
                     ..dedicated
                 };
-                Ok(Candidate {
+                Candidate {
                     backend: CandidateBackend::Remote(RemoteCandidate { view, handle, base }),
                     #[cfg(any(test, feature = "test-support"))]
                     reject_next_state_write: Arc::new(AtomicBool::new(
                         self.reject_next_state_write.swap(false, Ordering::AcqRel),
                     )),
-                })
+                }
             }
-        }
+        };
+        Ok((candidate, creation_id))
+    }
+
+    pub fn candidate_identity_matches(&self, branch: &str, id: Uuid) -> bool {
+        let instance = match &self.backend {
+            Backend::Local(store) => store.service_instance(),
+            Backend::Remote(remote) => remote.session.factory.store_instance(),
+        };
+        store::MemoryStore::creation_branch(instance, id) == branch
+    }
+
+    /// Reopen only an extant, exact candidate. This lookup cannot settle a
+    /// previous request or recover authority on a different physical store.
+    pub async fn reattach_dream(
+        &self,
+        creation: Uuid,
+        generation: Option<&str>,
+        selected: &crate::CandidateRefStatus,
+    ) -> Result<Candidate> {
+        ensure!(
+            self.selected_view_name() == "main"
+                && self.candidate_identity_matches(&selected.branch, creation),
+            "dream belongs to another store or candidate"
+        );
+        let (Some(head), Some(base)) = (&selected.head, &selected.base) else {
+            bail!("dream candidate is not open")
+        };
+        store::validate_reconciliation_heads(head, base)?;
+        ensure!(
+            self.candidate_ref_status(&selected.branch).await? == *selected,
+            "dream changed since inspection"
+        );
+        let backend = match &self.backend {
+            Backend::Local(store) => {
+                ensure!(
+                    store.owns_session_presence(),
+                    "this memory view is read-only"
+                );
+                let store::CandidateLookup::Open(candidate) =
+                    store.candidate_for_id(creation).await?
+                else {
+                    bail!("dream candidate is no longer open")
+                };
+                CandidateBackend::Local(candidate)
+            }
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                let mut view = remote.fork().await?;
+                let _mutation = remote.session.mutations.lock().await;
+                remote.ensure_writable()?;
+                let outcome = {
+                    let mut attachment = view.attachment.lock().await;
+                    // A directly created local candidate had no earlier service.
+                    // Query only the current owner for its still-open handle.
+                    let generation = generation
+                        .unwrap_or_else(|| attachment.generation())
+                        .to_owned();
+                    attachment
+                        .call(ServiceCall::CandidateOutcome {
+                            original_id: creation,
+                            original_generation: generation,
+                        })
+                        .await?
+                };
+                let ServiceValue::CandidateOutcome(service::rpc::CandidateCreationOutcome::Open {
+                    handle,
+                    branch,
+                    base,
+                }) = outcome
+                else {
+                    bail!("dream candidate is no longer proved open")
+                };
+                // Keep the main session's mutation fence for a lost reply.
+                view.candidate = Some(handle);
+                view.candidate_creation_id = Some(creation);
+                view.pinned_view = branch;
+                CandidateBackend::Remote(RemoteCandidate { view, handle, base })
+            }
+        };
+        let candidate = Candidate {
+            backend,
+            #[cfg(any(test, feature = "test-support"))]
+            reject_next_state_write: Arc::new(AtomicBool::new(false)),
+        };
+        ensure!(
+            candidate.branch() == selected.branch
+                && candidate.base() == base
+                && candidate.view().revision().await? == *head,
+            "dream candidate changed before reattachment"
+        );
+        Ok(candidate)
+    }
+
+    /// Read only the last dream log record at the checked, open ref.
+    pub async fn candidate_record(
+        &self,
+        selected: &crate::CandidateRefStatus,
+        namespace: &crate::MessageNamespace,
+    ) -> Result<crate::CandidateRecord> {
+        let record = match &self.backend {
+            Backend::Local(store) => store.candidate_record(selected, namespace.clone()).await?,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::CandidateRecord {
+                    selected: selected.clone(),
+                    namespace: namespace.clone(),
+                })
+                .await?
+            {
+                ServiceValue::CandidateRecord(record) => *record,
+                _ => bail!("memory service returned the wrong candidate record"),
+            },
+        };
+        ensure!(
+            record
+                .row
+                .as_ref()
+                .is_none_or(|r| r.id.namespace == *namespace),
+            "candidate record escaped the selected scope"
+        );
+        Ok(record)
     }
 
     /// Resolve a previously sent candidate Begin without issuing it again.
@@ -3773,6 +3901,15 @@ impl std::fmt::Debug for RemoteCandidate {
 }
 
 impl Candidate {
+    pub fn owner_generation(&self) -> Option<&str> {
+        match &self.backend {
+            CandidateBackend::Local(_) => None,
+            CandidateBackend::Remote(candidate) => {
+                Some(candidate.view.session.factory.generation())
+            }
+        }
+    }
+
     /// Refresh this retained candidate's attachment only at a checked exact
     /// head. This reads its original creation outcome; it neither creates a
     /// candidate nor resolves a pending mutation or transition.

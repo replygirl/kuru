@@ -703,6 +703,7 @@ pub struct Harness {
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
     pub(crate) pending_candidate_resolution: PendingCandidateResolution,
+    pub(crate) pending_review: Option<crate::DreamOutcome>,
     #[cfg(test)]
     publication_pause: Option<PublicationPause>,
     #[cfg(test)]
@@ -1219,6 +1220,7 @@ impl Harness {
             pending_publication: None,
             pending_candidate: None,
             pending_candidate_resolution: PendingCandidateResolution::AutomaticCleanup,
+            pending_review: None,
             #[cfg(test)]
             publication_pause: None,
             #[cfg(test)]
@@ -1538,6 +1540,9 @@ impl Harness {
         cancellation: &CancellationToken,
     ) -> Result<()> {
         let result = async {
+            if self.review_pending() {
+                Box::pin(self.settle_dream_decision()).await?;
+            }
             self.reconcile().await?;
             if dream && self.exit_dream_enabled() && !cancellation.is_cancelled() {
                 // Keep the actor and candidate futures off the much smaller
@@ -1982,6 +1987,10 @@ impl Harness {
         base: &str,
         head: &str,
     ) -> Result<()> {
+        ensure!(
+            !self.review_pending(),
+            "check the pending dream decision first"
+        );
         if let Some(previous) = self.selected_candidate_abandon_outcome().await? {
             bail!(
                 "previous selected candidate abandonment resolved as {previous:?}; inspect the exact ref before another action"
@@ -3480,8 +3489,13 @@ impl Harness {
     pub(crate) fn publish_pending(&mut self) {
         if let Some(pending) = self.pending_publication.take() {
             if matches!(pending.proof, PublicationProof::CandidatePromotion { .. }) {
+                self.prove_review(crate::DreamOutcome::Accepted);
                 self.pending_candidate = None;
                 self.pending_candidate_resolution = PendingCandidateResolution::AutomaticCleanup;
+            } else if matches!(pending.proof, PublicationProof::LiveValues)
+                && matches!(pending.scope, PublicationScope::Membership { .. })
+            {
+                self.prove_review(crate::DreamOutcome::Undone);
             }
             match pending.scope {
                 PublicationScope::Session => {
@@ -3683,7 +3697,7 @@ impl Harness {
         self.publish_session_selection()?;
         drop(dream_lease);
         self.recover_aborted_turn().await?;
-        self.reconcile().await
+        self.reconcile_storage(true).await.map(|_| ())
     }
 
     /// Read exact receipts while the old driver remains fenced. Publishing,
@@ -3776,6 +3790,7 @@ impl Harness {
                             == PendingCandidateResolution::AbandonSent,
                         "candidate was abandoned outside retained intent"
                     );
+                    self.prove_review(crate::DreamOutcome::Rejected);
                     self.pending_candidate = None;
                     self.pending_publication = None;
                     self.pending_candidate_resolution =
@@ -3795,6 +3810,14 @@ impl Harness {
     /// Return only the store's exact pending write proof. Matching live
     /// values may allow a topology refresh, but cannot prove who wrote them.
     async fn reconcile_with_refresh(&mut self, refresh: bool) -> Result<Option<bool>> {
+        ensure!(
+            !self.review_pending(),
+            "check the pending dream decision before changing memory"
+        );
+        self.reconcile_storage(refresh).await
+    }
+
+    pub(crate) async fn reconcile_storage(&mut self, refresh: bool) -> Result<Option<bool>> {
         if let Some(pending) = &self.pending_selection {
             let target = pending.session.id.clone();
             match self.driver.reconcile_selection().await {
@@ -3968,6 +3991,7 @@ impl Harness {
                         PendingCandidateResolution::AutomaticCleanup;
                     self.pending_publication = None;
                     if abandonment {
+                        self.prove_review(crate::DreamOutcome::Rejected);
                         return Ok(None);
                     }
                     bail!("dream candidate was resolved without promotion")
