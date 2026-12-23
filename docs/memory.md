@@ -31,6 +31,12 @@ open Dolt projects, activate workspace configuration or trust, or print legacy
 rows. An unresolved inventory is incomplete evidence; preserve the source and
 inspect it rather than treating absent rows as proof that no data exists.
 
+Inventory and exact scope checks continue while SQLite advances through the
+source. A 30-second gap in scan progress stops the read. A locked database
+can fail sooner. Close older writers and retry after a stall. The inventory
+still refuses more than 250,000 rows, 1,024 scopes or a name over 1,024 bytes.
+Both checks require ordinary `messages` and `state` tables.
+
 `kuru memory import` explicitly imports the exact current-project scope shown
 by inventory. Use `--source-scope SCOPE` only to select a different inventoried
 scope for a moved project. Import refuses ambiguous or changed sources,
@@ -71,6 +77,11 @@ base, and head, settles any retained typed outcome, and rechecks all three under
 the owner before transition. Changed, active, historical, ambiguous, or
 uncertain refs remain intact. There is no public candidate promotion, merge, or
 automatic replay/abandonment command.
+
+If the CLI loses the abandonment reply, it asks the owner once for the exact
+request outcome. Only confirmed abandonment counts as success. If the owner
+cannot prove the result, inspect the ref with
+`kuru memory candidate-status BRANCH` before deciding on any further action.
 
 `kuru memory purge --yes` is the explicit destructive control for one canonical
 project. It removes that project's managed current Dolt store, revision history,

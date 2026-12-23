@@ -401,6 +401,7 @@ async fn framing_is_bounded_and_diagnostics_keep_only_a_tail() -> Result<()> {
 async fn supervisor_rejects_bad_configuration_and_parent_eof_without_spawning() -> Result<()> {
     let root = fixture()?;
     let request = || Request {
+        observe_progress: false,
         expected_instance: None,
         binary: "/unexecuted".into(),
         directory: fs::canonicalize(root.path()).expect("fixture canonical path"),
@@ -555,6 +556,7 @@ async fn waiting_supervisor_refuses_recreated_stage_after_original_lock_moves() 
     private_directory(&stage)?;
     let owner = Server::quiescence(&stage, Duration::from_secs(1)).await?;
     let request = Request {
+        observe_progress: false,
         expected_instance: None,
         binary: "/unexecuted".into(),
         directory: stage.clone(),
@@ -654,6 +656,7 @@ async fn closing_an_attached_handle_does_not_establish_quiescence() -> Result<()
 
 fn collision_request(root: &Path, binary: PathBuf) -> Result<Request> {
     Ok(Request {
+        observe_progress: false,
         expected_instance: None,
         binary,
         directory: fs::canonicalize(root)?.join("collision-memory"),
@@ -709,6 +712,7 @@ async fn selected_port_takeover_retries_actual_dolt_without_touching_holder() ->
     )
     .await??;
     let endpoint = match ready {
+        Response::Progress(_) => bail!("unrequested supervisor progress"),
         Response::Ready { endpoint, owned } => {
             assert!(owned, "collision recovery borrowed an unrelated lifetime");
             endpoint
@@ -1099,6 +1103,7 @@ async fn authenticated_foreign_dolt_on_selected_port_retries_without_touching_it
     )
     .await?;
     let endpoint = match ready {
+        Ok(Response::Progress(_)) => bail!("unrequested supervisor progress"),
         Ok(Response::Ready { endpoint, owned }) => {
             assert!(
                 owned,
@@ -1276,7 +1281,7 @@ async fn an_own_server_bootstrap_timeout_clears_a_prior_foreign_mismatch() -> Re
                     &pool,
                     &directory,
                     &mut identity,
-                    Instant::now() + startup,
+                    &mut Startup::new(tokio::io::sink(), startup, false),
                     &mut prior,
                 ),
             )
