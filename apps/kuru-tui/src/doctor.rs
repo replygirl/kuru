@@ -39,6 +39,7 @@ enum State {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(clap::ValueEnum))]
 enum Condition {
     CredentialsPresent,
     SignedOut,
@@ -106,18 +107,18 @@ impl Finding {
 #[derive(Debug, Serialize)]
 struct Report {
     schema_version: u8,
-    exit_code: i32,
+    exit_code: DoctorExit,
     checks: Vec<Finding>,
 }
 
 impl Report {
     fn new(checks: Vec<Finding>) -> Self {
         let exit_code = if checks.iter().any(|check| check.state == State::Problem) {
-            3
+            DoctorExit::Problem
         } else if checks.iter().any(|check| check.state == State::Unverified) {
-            2
+            DoctorExit::Unverified
         } else {
-            0
+            DoctorExit::Healthy
         };
         Self {
             schema_version: SCHEMA_VERSION,
@@ -150,12 +151,12 @@ impl Report {
             }
             println!(
                 "Exit code {}: {}.",
-                self.exit_code,
+                i32::from(self.exit_code),
                 match self.exit_code {
-                    0 => "no actionable local issue was found",
-                    2 => "one or more checks could not be completed locally",
-                    3 => "one or more actionable local issues were found",
-                    _ => "the diagnostic report could not be completed",
+                    DoctorExit::Healthy => "no actionable local issue was found",
+                    DoctorExit::Unverified => "one or more checks could not be completed locally",
+                    DoctorExit::Problem => "one or more actionable local issues were found",
+                    DoctorExit::Invocation => "the diagnostic report could not be completed",
                 }
             );
         }
@@ -242,12 +243,26 @@ fn human_action(value: Action) -> &'static str {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct DoctorExit(pub i32);
+#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(clap::ValueEnum))]
+#[serde(into = "i32")]
+#[repr(i32)]
+pub(crate) enum DoctorExit {
+    Healthy = 0,
+    Invocation = 1,
+    Unverified = 2,
+    Problem = 3,
+}
+
+impl From<DoctorExit> for i32 {
+    fn from(exit: DoctorExit) -> Self {
+        exit as Self
+    }
+}
 
 impl std::fmt::Display for DoctorExit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "doctor report exit {}", self.0)
+        write!(formatter, "doctor report exit {}", i32::from(*self))
     }
 }
 
@@ -278,7 +293,7 @@ pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
 fn invocation_failure(json: bool) -> Result<()> {
     let report = Report {
         schema_version: SCHEMA_VERSION,
-        exit_code: 1,
+        exit_code: DoctorExit::Invocation,
         checks: vec![Finding::new(
             CheckId::Invocation,
             State::Problem,
@@ -287,7 +302,7 @@ fn invocation_failure(json: bool) -> Result<()> {
         )],
     };
     report.print(json)?;
-    Err(DoctorExit(1).into())
+    Err(report.exit_code.into())
 }
 
 async fn run(
@@ -399,8 +414,8 @@ async fn run(
     let report = Report::new(checks);
     report.print(json)?;
     match report.exit_code {
-        0 => Ok(()),
-        code => Err(DoctorExit(code).into()),
+        DoctorExit::Healthy => Ok(()),
+        code => Err(code.into()),
     }
 }
 
@@ -727,5 +742,62 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
                 Action::RetryInspection,
             ),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::ValueEnum;
+
+    const GUIDE: &str = include_str!("../../kuru-docs/guide/troubleshooting.md");
+
+    fn check_guide(guide: &str) -> std::result::Result<(), String> {
+        for condition in Condition::value_variants() {
+            let name = serde_json::to_value(condition).unwrap();
+            let entry = format!("`{}`", name.as_str().unwrap());
+            if !guide.contains(&entry) {
+                return Err(entry);
+            }
+        }
+        for code in DoctorExit::value_variants() {
+            let entry = format!("`{}`", i32::from(*code));
+            if !guide.lines().any(|line| {
+                line.strip_prefix('|')
+                    .and_then(|s| s.split_once('|'))
+                    .is_some_and(|(first, rest)| {
+                        first.trim() == entry && !rest.trim_matches([' ', '|']).is_empty()
+                    })
+            }) {
+                return Err(entry);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_covers_every_doctor_condition_and_exit() {
+        check_guide(GUIDE).expect("missing doctor troubleshooting entry");
+        for token in Condition::value_variants()
+            .iter()
+            .map(|c| {
+                serde_json::to_value(c)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .chain(DoctorExit::value_variants().iter().map(|code| {
+                serde_json::to_value(code)
+                    .unwrap()
+                    .as_i64()
+                    .unwrap()
+                    .to_string()
+            }))
+        {
+            let entry = format!("`{token}`");
+            let removed = GUIDE.replace(&entry, "missing");
+            assert_eq!(check_guide(&removed), Err(entry));
+        }
     }
 }

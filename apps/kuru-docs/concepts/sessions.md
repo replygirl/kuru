@@ -4,6 +4,9 @@ A session is a conversation. Starting Kuru normally creates a new one while reta
 
 ## Resume a conversation
 
+If a session is in use or a retry is refused, check the
+[session troubleshooting steps](../guide/troubleshooting#a-session-is-busy-or-a-retry-is-refused).
+
 ```sh
 kuru sessions
 kuru --resume SESSION_ID
@@ -176,6 +179,9 @@ after the shell returns. It has no overall time limit. Completion, cancellation
 and provider failure all trigger actor, tool and memory cleanup.
 
 ## Choose the triggers
+
+If a closing session still appears busy, see
+[session ownership](../guide/troubleshooting#a-session-is-busy-or-a-retry-is-refused).
 
 Three triggers share the same validation path:
 

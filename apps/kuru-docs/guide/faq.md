@@ -1,21 +1,74 @@
 # Frequently asked questions
 
-## Does `kuru doctor` test my account or API key?
+## Where can I run Kuru?
 
-No. It reads Kuru's own local ChatGPT sign-in status without showing account details. For the explicit Responses route, it may report whether the selected environment variable is non-empty, but it does not validate the key or make a provider request. An unapproved repository-selected variable remains unverified until its applicable workspace authority is reviewed. The two routes do not fall back to each other.
-
-## Can the doctor start or repair memory?
-
-No. It checks the current project's bounded activation metadata and can query an already-published compatible memory owner through a read-only local connection. It does not create a store, start or elect a service, provision Dolt, migrate, or repair files. A valid cold project therefore has unverified deeper SQL health.
-
-## Does Kuru delete old conversations automatically?
-
-No. Project histories and notes do not expire automatically. Selected-note forgetting changes active notes while retaining prior Dolt revisions. Project purge removes the selected project's managed current store and revisions but does not promise secure physical erasure and does not remove unrelated projects, exports, backups, original shared migration inputs, or the engine cache. See [Parts, relationships & memory](../concepts/memory).
+Kuru runs in a terminal on Apple Silicon Macs, x86-64 and ARM64 Linux,
+and supported x86-64 and ARM64 Windows systems. Check the [platform
+table](./installation#supported-platforms) for the Windows versions and
+the archive matching your machine.
 
 ## How large is the download?
 
-It varies by platform and release archive. As a dated example, the v0.9.0 release assets published on 2026-09-25 were about 45–49 MiB compressed across supported targets. That is the complete release archive size for those specific assets, not the installed executable size or the expanded engine-cache size. See the [v0.9.0 release assets](https://github.com/replygirl/kuru/releases/tag/v0.9.0) and [Installation & updates](./installation) for current target details.
+Each download includes Kuru, a compressed copy of the full Dolt engine for
+one target and their licenses. The engine accounts for part of the download.
+Check the size beside your platform on the [release
+page](https://github.com/replygirl/kuru/releases). Allow extra space for
+the installed executable, the extracted engine cache and project history.
+The [installation guide](./installation) explains what gets installed.
+
+## Do I need a subscription or an API key?
+
+Choose the route you want. `codex` signs in directly with a ChatGPT
+subscription through Kuru. `responses` reads an API key from the selected
+environment variable. Each uses its own credentials. The `demo` provider
+lets you try the interface offline with scripted replies. See
+[authentication](./authentication).
+
+## What changes when I switch modes?
+
+A mode sets up the parts, their roles and the rules for how they interact.
+You can compare the four [frameworks](../concepts/frameworks) before
+choosing one. Changing modes keeps the project history. Resuming an
+existing session restores its own mode. See [sessions](../concepts/sessions).
+
+## Where are conversations and sign-in data stored?
+
+Each project has a separate versioned history under the local Kuru data
+directory. ChatGPT sign-in lives separately from project memory. The
+[location guide](../concepts/data-privacy) lists defaults and overrides.
+Protect this directory as private application data. A part's access to its
+own history does not give other parts the same access.
+
+## What leaves my machine?
+
+With a remote model, Kuru sends the selected request context to the
+configured provider. It can include prompt text, relevant history and
+tool results. Network tools, external agents, configured servers and
+update checks can also contact other systems. Review [data and
+privacy](../concepts/data-privacy) and [tool permissions](../reference/tools)
+before working with sensitive data.
 
 ## Does shell execution run in a sandbox?
 
-No. An approved shell command has the user's process authority. Workspace trust reviews which configured authority is allowed; it does not confine the operating system process. See the [threat model](../concepts/threat-model).
+No. An approved shell command runs with your operating system account's
+authority. Check the command and working directory before approving it.
+The file tools' project boundary does not confine shell commands. See the
+[threat model](../concepts/threat-model).
+
+## How do I remove data?
+
+History does not expire automatically. Removing a session hides it from
+ordinary listings and allows restoration. Forgetting a note removes it from
+active memory while older revisions remain. Purging a project removes its
+managed store and revisions. Backups, exports, original migration inputs and
+other projects stay separate. None of these actions guarantees physical
+erasure. Read the [retention and deletion guidance](../concepts/data-privacy)
+before choosing an action.
+
+## Can the doctor test my key or repair memory?
+
+Plain `kuru doctor` checks local evidence. It can report whether a selected
+key variable is populated and ask an existing memory owner for status. It
+leaves a cold database closed and makes no provider request, sign-in refresh
+or repair. Find your [report result](./troubleshooting#report-states-and-exit-codes)
+to see what to try next.
