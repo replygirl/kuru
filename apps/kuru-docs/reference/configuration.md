@@ -76,13 +76,15 @@ If an actor reaches new nested instructions, the terminal offers a separate work
 | `models`                                           | Configured memory paths used for saved selections and the active Responses route                                                       |
 | `tool`                                             | Configured memory paths used for saved selections, write/shell grants, and stdio/HTTP MCP configuration                                |
 | `tools`                                            | Write/shell grants and stdio/HTTP MCP configuration; catalog inspection does not activate memory paths                                 |
-| `run`, `dream`, `serve`, terminal UI               | All applicable project-instruction, memory, provider, write, shell, MCP, and external-agent claims                                     |
+| `run`, `dream`, `serve`, terminal UI               | All applicable project-instruction, memory, provider, write, shell, hook, MCP, and external-agent claims                               |
 
 Review text and configuration diagnostics are bounded and escaped. They do not print MCP arguments or environment values, URL queries, credential values, or raw parser excerpts. Private approval records under `<data-dir>/trust/workspaces` contain root/manifest identities and digests, not configuration values, and remain outside Dolt and workspace tools.
 
 Workspace trust is authorization, not confinement. Approved shell and stdio MCP children keep your process authority. Kuru revalidates the retained workspace before a pathname-based child launch, but Unix cannot atomically bind that check to the later child cwd selection. Workspace trust is not an OS sandbox.
 
 ## Lifecycle hooks
+
+The [hook protocol and examples](/reference/hooks) show how to write a hook in POSIX shell or stock Windows PowerShell.
 
 Configure ordered one-shot commands under `hooks.pre_turn`, `hooks.post_turn`, `hooks.pre_tool`, `hooks.post_tool`, and `hooks.speaker_selected`. Each command receives one versioned JSON request on stdin and returns one event-specific JSON decision. Pre hooks may allow, deny, or rewrite pending input or tool arguments; Kuru validates the final value through the ordinary budget, tool, root, and permission checks. Speaker hooks may observe or stop a validated selection. Post hooks may observe or add a bounded private annotation, but cannot change a settled answer, result, receipt, or effect. Failed post hooks are recorded separately and later post hooks continue.
 
@@ -93,13 +95,16 @@ max_total_ms = 120000
 max_annotation_bytes = 262144
 
 [[hooks.pre_tool]]
+matcher = { tool = "file_*" }
 command = "/path/to/review-tool"
 args = ["--strict"]
 timeout_ms = 5000
 max_output_bytes = 65536
 ```
 
-Each event accepts at most 16 commands. An operation allows 1–1,024 hook invocations, 1–600,000 milliseconds of shared active hook time, and 1–1,048,576 annotation bytes. The defaults are shown above. Overlapping commands spend active wall time once, including cleanup; inference and ordinary tool time do not spend it. Exhaustion blocks a pre hook and reports a post hook failure without changing settled work. A higher configuration layer replaces each event array. An automatic ancestor hook command, event order, or bound joins the exact-root workspace trust manifest, so changing it requires review again.
+On `pre_tool` and `post_tool`, omit `matcher` to run for every tool. A `tool` pattern alone matches non-MCP names. Add an exact server alias to match original MCP names, as in `matcher = { alias = "repo", tool = "search_*" }`. Patterns are case-sensitive and support `*` and `?`. A skipped entry uses no hook budget.
+
+Each event accepts at most 16 commands. An operation allows 1–1,024 hook invocations, 1–600,000 milliseconds of shared active hook time, and 1–1,048,576 annotation bytes. The defaults are shown above. Overlapping commands spend active wall time once, including cleanup. Inference and ordinary tool time do not spend it. Exhaustion blocks a pre hook and reports a post hook failure without changing settled work. A higher configuration layer replaces each event array. An automatic ancestor hook command, matcher, event order, or bound joins the exact-root workspace trust manifest, so changing it requires review again.
 
 All five events apply to conversations through `run`, `serve`, or the terminal UI. A standalone dream has real candidate-local `dream_suggest` calls, so only pre/post tool hooks apply there; no user-turn or selected-speaker event is invented. Dream annotations disappear if the candidate is abandoned. `kuru tool` and inspection commands do not run lifecycle hooks. Completed exact turn retries reuse the stored result without running hooks again.
 
@@ -335,6 +340,8 @@ startup_timeout_secs = 30
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
+
+The project memory service shuts down as soon as all clients have disconnected and accepted work has finished. Existing configurations may keep `memory.service_idle_timeout_secs` (integer 0–300, default 30). Kuru validates the key for compatibility and ignores its value.
 
 Kuru includes its pinned full-Dolt engine and licenses. First memory use extracts them locally into `tools/dolt` inside the data directory, or the configured `cache_dir`; an empty cache works offline. Existing caches are verified, and corrupt entries fail without automatic repair. The engine cache also holds the store template new projects are created from; data directories that share a `cache_dir` share it, and with `dolt_binary` set new projects are built without it (see [memory](../concepts/memory)).
 

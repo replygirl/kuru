@@ -31,7 +31,7 @@ HTTPS requests to the subscription service. It does not launch Codex CLI or
 app-server. `kuru login` starts browser OAuth with PKCE and a checked local
 callback; `kuru login --no-browser` leaves opening the URL to you, and
 `kuru login --device` uses device authorization. `kuru auth` prints redacted
-local status as JSON; `kuru logout` clears Kuru's stored credentials.
+local status as JSON. `kuru logout` requests revocation and signs out locally.
 
 The private auth store is `auth/openai` beneath Kuru's data directory, outside
 the project tool root. Only Kuru's store participates in login and refresh;
@@ -46,8 +46,24 @@ Its browser/token and device paths are fixed connector literals. Kuru's
 loopback auth fixtures and subscription fixtures independently assert those
 wire values; update the literal and the applicable fixture together. This is
 not a public OpenAI support promise for Kuru, and it cannot detect an upstream
-service change. `kuru logout` removes only Kuru's local credentials; no remote
-revocation endpoint is established by this contract.
+service change.
+
+Logout waits for any active refresh to settle under the private credential
+lease. It posts the latest stored refresh token once to
+`https://auth.openai.com/oauth/revoke` with `token_type_hint=refresh_token`
+and the fixed client ID. This endpoint shares the same compatibility dependency.
+Kuru follows no redirects and makes no retry. With no grant it sends nothing.
+It writes a signed-out revision even if the issuer refuses, the network fails
+or you interrupt the wait with Ctrl-C. A local write failure that Kuru cannot
+reconcile fails the command.
+
+The remote result is separate. An acknowledgement can include a token the
+issuer did not recognize and gives no guarantee that issued access tokens
+stop working immediately. After an uncertain refresh the last saved token
+may already have rotated, so the result stays unknown. Refusal and unknown
+outcomes leave revocation unconfirmed. A second logout cannot retry a grant
+already removed. Kuru leaves environment keys, MCP credentials and other
+applications' stores alone.
 
 Subscription requests use the fixed ChatGPT backend with bearer and account
 headers. Kuru reads its model catalog, preserving advertised model IDs and
@@ -362,7 +378,12 @@ public transcript never includes these receipts or retained captures.
 Kuru writes one JSON object followed by a newline to each lifecycle hook's
 stdin, then closes stdin. The version-1 request has `format`, `event`,
 `invocation_id`, `actor`, optional `turn_id`, optional `call_id`, and `payload`.
-Identifiers are opaque correlation values. The payload is limited to the event:
+Identifiers are opaque correlation values. Absent turn and call IDs are
+`null`. For a tool from the offered MCP catalog a top-level
+`"mcp": { "kind": "mcp", "alias": "repo", "tool": "search_files" }`
+identifies the server and original name for both tool events. Other requests
+omit `mcp`. A matcher selects on that identity or the non-MCP tool name
+before any launch, budget charge or observation. The event payloads are
 
 - `pre_turn`: `{ "input": string }`
 - `pre_tool`: `{ "name": string, "arguments": object }`
@@ -383,8 +404,9 @@ and forks. A retry that is no longer rewritten projects its original input.
 The user-facing transcript and session export keep the original; see
 [lifecycle hooks](configuration.md#lifecycle-hooks).
 A `pre_tool` rewrite value is `{ "name": string, "arguments": object }`, where
-`name` must repeat the proposed tool name exactly. Only `arguments` may change;
-a different `name` is an invalid response.
+`name` must repeat the proposed tool name exactly, including the `mcp_…`
+provider name for MCP calls. Only `arguments` may change. Keep `mcp` outside
+the rewrite value. A different `name` is an invalid response.
 
 The command must write exactly one JSON response and no trailing value. Pre
 events accept `{ "decision": "allow" }`,

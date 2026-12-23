@@ -261,6 +261,8 @@ pub struct ToolHost {
 pub struct ToolCatalog {
     tools: Vec<ToolSpec>,
     mcp: Vec<McpStatus>,
+    #[serde(skip)]
+    mcp_selectors: BTreeMap<String, PermissionSelector>,
 }
 
 /// One actor call and an optional reviewed prompt update. The runtime settles
@@ -332,6 +334,12 @@ impl ToolCatalog {
 
     pub fn into_tools(self) -> Vec<ToolSpec> {
         self.tools
+    }
+
+    /// Keep the same MCP identities for pre and post hooks even when a
+    /// connection fails or a later operation refreshes its catalog.
+    pub fn into_tools_with_hooks(self, hooks: Arc<HookHost>) -> (Vec<ToolSpec>, Arc<HookHost>) {
+        (self.tools, hooks.with_mcp_selectors(self.mcp_selectors))
     }
 }
 
@@ -812,23 +820,22 @@ impl ToolHost {
         }
         let McpCatalog {
             tools,
-            selectors,
+            mut selectors,
             statuses,
         } = match hold {
             Some(hold) => self.mcp.catalog_held(Some(hold)).await?,
             None => self.mcp.catalog().await?,
         };
-        for spec in tools {
-            if selectors
-                .get(&spec.name)
-                .is_some_and(|selector| self.permissions.advertises(selector))
-            {
-                specs.push(spec);
-            }
-        }
+        selectors.retain(|_, selector| self.permissions.advertises(selector));
+        specs.extend(
+            tools
+                .into_iter()
+                .filter(|spec| selectors.contains_key(&spec.name)),
+        );
         Ok(ToolCatalog {
             tools: specs,
             mcp: statuses,
+            mcp_selectors: selectors,
         })
     }
 

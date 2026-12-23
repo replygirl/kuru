@@ -275,6 +275,7 @@ max_output_bytes = 65536
 
 [[hooks.pre_tool]]
 command = "/usr/local/bin/check-tool"
+matcher = { tool = "file_*" }
 
 [[hooks.post_tool]]
 command = "/usr/local/bin/record-tool"
@@ -285,6 +286,18 @@ command = "/usr/local/bin/check-speaker"
 [[hooks.post_turn]]
 command = "/usr/local/bin/record-turn"
 ```
+
+Only `pre_tool` and `post_tool` accept an optional `matcher`. Omit it for all
+tools, including MCP. A `tool` pattern alone matches non-MCP names such as
+`file_edit`, `remember`, `a2a_send`, or `dream_suggest`. Use
+`matcher = { alias = "repo", tool = "search_*" }` for original tool names on
+the exact configured MCP server `repo`. Kuru matches the whole name,
+case-sensitively, using the same `*` (zero or more characters) and `?`
+(one character) as MCP filters. Patterns must contain 1–256 characters
+including a non-whitespace character. Controls, brackets and braces are
+invalid. Unmatched entries start no process, consume no hook budget and
+produce no observation. Remaining entries keep their configured ordinals.
+Changing an effective repository matcher requires workspace review again.
 
 Each event accepts at most 16 commands. A command accepts at most 64 arguments;
 its timeout is 1–120,000 milliseconds and its stdout limit is 1–262,144 bytes.
@@ -376,7 +389,7 @@ A Kuru run started by an owned hook command keeps ordinary trust, admission,
 provider, and tool checks but suppresses lifecycle-hook dispatch for that nested
 process, preventing the hook chain from starting itself again. Owned hook
 launches mark their children with `KURU_INTERNAL_LIFECYCLE_HOOK_ORIGIN=1`. Any
-Kuru process that inherits that value reports each configured hook as a
+Kuru process that inherits that value reports each matching hook as a
 `suppressed` hook outcome at its lifecycle boundary and runs none of them. Do
 not export the variable in an ordinary shell.
 
@@ -587,8 +600,9 @@ credential store, and tokens do not belong in TOML or project files.
 
 `kuru auth` prints redacted local status without creating credentials or opening
 project memory. It does not prove that a live model request will succeed.
-`kuru logout` clears Kuru's stored ChatGPT credentials; it does not change an
-API key supplied by the environment. Kuru refreshes its own session when needed;
+`kuru logout` requests [revocation](protocols.md#openai-authentication-and-models)
+and signs out locally. Environment API keys stay unchanged.
+Kuru refreshes its own session when needed;
 if refresh fails or its outcome is uncertain, follow the error's sign-in guidance.
 
 The `responses` provider uses the API key from `api_key_env`, which defaults to
@@ -706,7 +720,6 @@ cache. These optional settings control the extracted runtime:
 [memory]
 offline = false
 startup_timeout_secs = 30
-service_idle_timeout_secs = 30
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
@@ -724,14 +737,13 @@ directories that share a `cache_dir` share it. With `dolt_binary` set, new
 projects are built without the template. Corrupt existing caches fail without
 automatic repair. If activating a verified engine fails, the error reports the retained private
 staging directory for inspection; Kuru does not automatically retry that move.
-The idle timeout is 0–300 seconds (default 30). After the last checked attachment
-has closed and all its operations have settled, the project memory service keeps
-its engine available for that interval. Successive standalone `kuru run` calls
-can reuse it without restarting Dolt. An active attachment prevents idle
-retirement; its final detach starts a fresh interval. Zero selects immediate
-retirement. Explicit maintenance can retire an unused service immediately,
-without waiting for the interval. Retention owns memory only, not a provider or
-conversation driver.
+
+The project memory service and Dolt shut down as soon as the last client
+detaches and all accepted work finishes. Overlapping commands share the
+checked service. A later standalone command starts a fresh one and uses the
+same stored history. Existing files may keep `memory.service_idle_timeout_secs`
+(integer 0–300, default 30). Kuru still validates the key for compatibility.
+Its value has no effect on shutdown.
 
 The startup timeout is 1–300 seconds (default 30). When a command starts its
 project's memory service, the timeout means "no progress for this long", not a
