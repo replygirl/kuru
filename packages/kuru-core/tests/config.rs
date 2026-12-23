@@ -53,12 +53,13 @@ fn lifecycle_hooks_validate_order_bounds_layers_and_manifest_authority() {
     let config = load_text(accepted).unwrap();
     assert_eq!(config.hooks.pre_tool.len(), 2);
     assert_eq!(config.hooks.pre_tool[0].command, "first-policy");
-    assert_eq!(config.hooks.pre_tool[0].timeout_ms, 7000);
+    assert_eq!(config.hooks.pre_tool[0].timeout_ms, Some(7000));
     assert_eq!(config.hooks.pre_tool[1].command, "second-policy");
-    assert_eq!(config.hooks.pre_tool[1].timeout_ms, 5000);
+    assert_eq!(config.hooks.pre_tool[1].timeout_ms, None);
+    assert_eq!(config.hooks.pre_tool[1].timeout_or_idle().as_millis(), 5000);
     assert_eq!(config.hooks.post_turn[0].max_output_bytes, 64 * 1024);
     assert_eq!(config.hooks.max_invocations, 256);
-    assert_eq!(config.hooks.max_total_ms, 120_000);
+    assert_eq!(config.hooks.max_total_ms, None);
     assert_eq!(config.hooks.max_annotation_bytes, 256 * 1024);
 
     let project = TempDir::new().unwrap();
@@ -104,6 +105,28 @@ fn lifecycle_hooks_validate_order_bounds_layers_and_manifest_authority() {
         .unwrap()
         .digest();
     assert_ne!(initial_digest, changed_bound_digest);
+
+    // Even values matching the old defaults select a distinct timing policy.
+    for timed in [
+        accepted.replace("'second-policy'", "'second-policy'\ntimeout_ms=5000"),
+        format!("[hooks]\nmax_total_ms=120000\n{accepted}"),
+    ] {
+        write(project.path().join(".kuru/config.toml"), timed);
+        let timed =
+            ConfigSnapshot::parse(None, project.path(), None, InvocationOverrides::default())
+                .unwrap();
+        let claim = timed
+            .manifest()
+            .claims()
+            .iter()
+            .find(|claim| claim.category() == AuthorityClaimCategory::LifecycleHooks)
+            .unwrap();
+        assert_ne!(initial_digest, claim.digest());
+        assert_eq!(
+            claim.display().to_string(),
+            "3 ordered lifecycle hook command(s)"
+        );
+    }
 
     let explicit = project.path().join("explicit.toml");
     write(&explicit, "[[hooks.pre_tool]]\ncommand='explicit-only'");

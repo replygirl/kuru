@@ -303,7 +303,7 @@ fn timeout_hook() -> HookCommand {
         "cat >/dev/null; sleep 30",
         "$null = [Console]::In.ReadToEnd(); [Threading.Thread]::Sleep(30000)",
     );
-    hook.timeout_ms = 50;
+    hook.timeout_ms = Some(50);
     hook
 }
 

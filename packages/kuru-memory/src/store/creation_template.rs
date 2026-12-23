@@ -108,7 +108,8 @@ const FILE_LIMIT: u64 = 256 * 1024 * 1024;
 const ROOT_ENTRY_LIMIT: usize = 4096;
 /// The smallest valid quiescence wait (zero is refused): a sweep tries once.
 const SWEEP_QUIESCENCE: Duration = Duration::from_millis(10);
-/// The bounded publication retry, as the engine activation retries.
+/// Continued sharing refusal after a proven no-move. An uncertain move
+/// cannot be retried on the strength of elapsed time.
 const PUBLISH_RETRY_LIMIT: Duration = Duration::from_secs(2);
 const PUBLISH_RETRY_SPACING: Duration = Duration::from_millis(20);
 /// How often a waiting warm-up retries a busy key lock.

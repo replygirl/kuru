@@ -3,6 +3,7 @@
 use crate::MemoryOpenStage;
 pub use crate::catalog::DOLT_VERSION;
 use crate::catalog::{Asset, BUNDLED_ASSET, EMBEDDED_ARCHIVE, MAX_COMPRESSED, MAX_EXPANDED};
+use crate::engine::Activity;
 use crate::files::{self, PrivateTemp, StageCleanupFailure};
 use crate::progress::{ByteTicks, OpenTicks, ProgressReporter, TickingWriter};
 use anyhow::{Context, Result, bail, ensure};
@@ -27,10 +28,13 @@ use tokio::process::Command;
 mod probe_diagnostics;
 use probe_diagnostics::{PipeFacts, ProbeDiagnostics};
 
+/// Failed installation lock attempts show continued contention.
 pub(crate) const LOCK_TIMEOUT: Duration = Duration::from_secs(180);
+/// Silence while waiting for bounded output, EOF or owned process cleanup.
 pub(crate) const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_LIMIT: u64 = 4096;
 #[cfg(windows)]
+/// Retrying an unchanged native sharing refusal cannot advance activation.
 const ACTIVATION_RETRY_LIMIT: Duration = Duration::from_secs(2);
 #[cfg(windows)]
 const ACTIVATION_RETRY_SPACING: Duration = Duration::from_millis(20);
@@ -80,7 +84,7 @@ pub(crate) async fn provision_observed(
             .canonicalize()
             .context("resolve configured Dolt executable")?;
         progress.report(MemoryOpenStage::CheckingRuntimeVersion);
-        private_probe(binary.clone()).await?;
+        private_probe(binary.clone(), progress.ticks().cloned()).await?;
         return Ok(binary);
     }
     provision_managed_observed(
@@ -219,7 +223,7 @@ async fn provision_with_extractor_observed(
         Ok(probe) => probe,
         Err(error) => return Err(lease.discard_after(error)),
     };
-    let (probe, lease) = probe.probe(lease).await?;
+    let (probe, lease) = probe.probe(lease, progress.ticks().cloned()).await?;
     let retained = activate_staged_after_probe(lease, probe, &candidate, &destination).await?;
     if let Some(report) = retained {
         // The engine is published and verified. Its lease already receipted
@@ -716,13 +720,18 @@ impl CheckedCache {
     }
 }
 
-async fn private_probe(binary: PathBuf) -> Result<()> {
+async fn private_probe(binary: PathBuf, ticks: Option<OpenTicks>) -> Result<()> {
     let home = PrivateTemp::new("kuru-dolt-version-", None)?;
-    owned_probe(binary, home.path().to_owned(), home).await?;
+    owned_probe(binary, home.path().to_owned(), home, ticks).await?;
     Ok(())
 }
 
-async fn owned_probe<T: Send + 'static>(binary: PathBuf, home: PathBuf, retained: T) -> Result<T> {
+async fn owned_probe<T: Send + 'static>(
+    binary: PathBuf,
+    home: PathBuf,
+    retained: T,
+    ticks: Option<OpenTicks>,
+) -> Result<T> {
     let (send, receive) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("kuru-dolt-probe".into())
@@ -734,7 +743,15 @@ async fn owned_probe<T: Send + 'static>(binary: PathBuf, home: PathBuf, retained
                 .enable_all()
                 .build()
                 .context("create owned Dolt probe executor")
-                .and_then(|runtime| runtime.block_on(verify_version(&binary, &home)));
+                .and_then(|runtime| {
+                    runtime.block_on(verify_version_recorded(
+                        &binary,
+                        &home,
+                        VERSION_TIMEOUT,
+                        &mut None,
+                        ticks,
+                    ))
+                });
             let _ = send.send((retained, result));
         })
         .context("start owned Dolt probe thread")?;
@@ -762,7 +779,11 @@ impl CheckedColdProbe {
         Ok(())
     }
 
-    async fn probe(self, retained: StageLease) -> Result<(Self, StageLease)> {
+    async fn probe(
+        self,
+        retained: StageLease,
+        ticks: Option<OpenTicks>,
+    ) -> Result<(Self, StageLease)> {
         let binary = self.binary.clone();
         let home = self.home.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
@@ -783,6 +804,7 @@ impl CheckedColdProbe {
                                 &home,
                                 VERSION_TIMEOUT,
                                 &mut retained.probe_child,
+                                ticks,
                             ))
                         })
                     });
@@ -2020,7 +2042,7 @@ pub async fn verify_version(binary: &Path, private_home: &Path) -> Result<()> {
 }
 
 async fn verify_version_with_timeout(binary: &Path, home: &Path, timeout: Duration) -> Result<()> {
-    verify_version_recorded(binary, home, timeout, &mut None).await
+    verify_version_recorded(binary, home, timeout, &mut None, None).await
 }
 
 /// [`verify_version_with_timeout`], recording the probe's child process in
@@ -2032,6 +2054,7 @@ async fn verify_version_recorded(
     home: &Path,
     timeout: Duration,
     probe_child: &mut Option<ProbeChildStamp>,
+    ticks: Option<OpenTicks>,
 ) -> Result<()> {
     let diagnostics = ProbeDiagnostics::new();
     diagnostics.phase("private-home-enter");
@@ -2068,12 +2091,14 @@ async fn verify_version_recorded(
     let stderr = child.stderr().context("Dolt version stderr is missing")?;
     let stdout_facts = PipeFacts::default();
     let stderr_facts = PipeFacts::default();
+    let activity = Activity::new(ticks);
+    activity.advance(); // Native creation returned both requested pipe handles.
     diagnostics.phase("wait-enter");
-    let result = tokio::time::timeout(timeout, async {
+    let result = activity.observe(timeout, async {
         let (status, stdout, _stderr) = tokio::try_join!(
-            async { Ok::<_, anyhow::Error>(child.wait().await?) },
-            bounded_output(stdout, &stdout_facts),
-            bounded_output(stderr, &stderr_facts),
+            async { Ok::<_, anyhow::Error>(child.wait_observed(Some(&activity)).await?) },
+            bounded_output(stdout, &stdout_facts, &activity),
+            bounded_output(stderr, &stderr_facts, &activity),
         )?;
         ensure!(status.success(), "Dolt version probe failed");
         ensure!(
@@ -2107,7 +2132,11 @@ async fn verify_version_recorded(
     result
 }
 
-async fn bounded_output(mut reader: impl AsyncRead + Unpin, facts: &PipeFacts) -> Result<Vec<u8>> {
+async fn bounded_output(
+    mut reader: impl AsyncRead + Unpin,
+    facts: &PipeFacts,
+    activity: &Activity,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 1024];
     loop {
@@ -2115,6 +2144,7 @@ async fn bounded_output(mut reader: impl AsyncRead + Unpin, facts: &PipeFacts) -
         let read = reader.read(&mut buffer[..remaining]).await?;
         facts.read(read);
         if read == 0 {
+            activity.advance();
             return Ok(bytes);
         }
         bytes.extend_from_slice(&buffer[..read]);
@@ -2122,6 +2152,7 @@ async fn bounded_output(mut reader: impl AsyncRead + Unpin, facts: &PipeFacts) -
             bytes.len() as u64 <= OUTPUT_LIMIT,
             "Dolt version output exceeded its limit"
         );
+        activity.advance();
     }
 }
 

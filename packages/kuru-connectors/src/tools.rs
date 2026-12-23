@@ -12,7 +12,6 @@ use std::{
     time::Duration,
 };
 
-use crate::shell_diagnostic::ProjectedShellDiagnostic;
 #[cfg(unix)]
 use crate::shell_diagnostic::{ShellCapture, ShellFailureCategory, failure as shell_failure};
 #[cfg(windows)]
@@ -23,6 +22,7 @@ use crate::shell_diagnostic::{
 use crate::unix_shell::ShellRegistry;
 #[cfg(windows)]
 use crate::windows_shell::ShellRegistry;
+use crate::{command_time::Limit, shell_diagnostic::ProjectedShellDiagnostic};
 use anyhow::{Context, Result, bail, ensure};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
@@ -43,9 +43,12 @@ use serde_json::{Value, json};
 use std::process::Stdio;
 #[cfg(all(unix, test))]
 use tokio::process::Command;
-#[cfg(any(windows, test))]
+#[cfg(test)]
 use tokio::time::timeout;
 type PathGuard = Directory;
+
+// Detect silence at launch or during bounded shell capture by default.
+const SHELL_IDLE: Duration = Duration::from_secs(30);
 
 #[cfg(unix)]
 const UNIX_SHELL_ENVIRONMENT: &[&str] = &[
@@ -859,7 +862,7 @@ impl ToolHost {
         {
             let mut shell = spec(
                 "shell",
-                "Execute a shell command with process authority, in the project cwd. This is not a filesystem sandbox. Only the documented compatibility environment is inherited. Output is capped; timeout is at most 120 seconds.",
+                "Execute a shell command with process authority in the project cwd. This is not a filesystem sandbox. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds.",
                 &["command"],
                 &["command"],
             );
@@ -1504,20 +1507,18 @@ impl ToolHost {
                 execution.map_err(ToolFailure::built_in)
             }
             "shell" => {
-                let execution = async {
-                    let duration = args
+                let execution: Result<_> = async {
+                    let limit = args
                         .get("timeout_ms")
                         .map(|value| {
-                            value
+                            let ms = value
                                 .as_u64()
-                                .context("timeout_ms must be a positive integer")
+                                .context("timeout_ms must be a positive integer")?;
+                            ensure!((1..=120_000).contains(&ms), "timeout_ms must be 1..120000");
+                            Ok::<_, anyhow::Error>(Limit::Total(Duration::from_millis(ms)))
                         })
                         .transpose()?
-                        .unwrap_or(30_000);
-                    ensure!(
-                        (1..=120_000).contains(&duration),
-                        "timeout_ms must be 1..120000"
-                    );
+                        .unwrap_or(Limit::Idle(SHELL_IDLE));
                     let command = string(&args, "command")?;
                     if let Some(effect) = effect {
                         effect.store(true, Ordering::Release);
@@ -1528,7 +1529,7 @@ impl ToolHost {
                         self.files.root_guard.clone(),
                         self.files.root.clone(),
                         command,
-                        Duration::from_millis(duration),
+                        limit,
                         progress,
                         hold.clone(),
                     )
@@ -1540,7 +1541,7 @@ impl ToolHost {
                             self.files.root_guard.clone(),
                             self.files.root.clone(),
                             command.into(),
-                            Duration::from_millis(duration),
+                            limit,
                             progress.cloned(),
                             hold.clone(),
                         )
@@ -2582,45 +2583,21 @@ async fn shell_with_progress(
     root_guard: Arc<Directory>,
     root: PathBuf,
     command: &str,
-    duration: Duration,
+    limit: Limit,
     progress: Option<&crate::ShellProgress>,
     hold: Option<crate::InvocationHold>,
 ) -> Result<String> {
-    let environment = || unix_shell_environment(std::env::vars_os());
-    let result = match hold {
-        Some(hold) => {
-            registry
-                .execute_with_progress_and_lifetime(
-                    root_guard,
-                    root,
-                    command.into(),
-                    duration,
-                    environment,
-                    progress.cloned(),
-                    Some(hold),
-                )
-                .await
-        }
-        None => match progress {
-            Some(progress) => {
-                registry
-                    .execute_with_progress(
-                        root_guard,
-                        root,
-                        command.into(),
-                        duration,
-                        environment,
-                        Some(progress.clone()),
-                    )
-                    .await
-            }
-            None => {
-                registry
-                    .execute(root_guard, root, command.into(), duration, environment)
-                    .await
-            }
-        },
-    };
+    let result = registry
+        .execute_with_progress_and_lifetime(
+            root_guard,
+            root,
+            command.into(),
+            limit,
+            || unix_shell_environment(std::env::vars_os()),
+            progress.cloned(),
+            hold,
+        )
+        .await;
     match result {
         Err(error) if error.downcast_ref::<ProjectedShellDiagnostic>().is_some() => Err(error),
         Err(_) => Err(shell_failure(
@@ -2655,11 +2632,11 @@ pub(crate) async fn windows_shell_owned(
     root_guard: &Directory,
     root: &Path,
     command: &str,
-    duration: Duration,
     progress: Option<&crate::ShellProgress>,
     control: &crate::windows_shell::Control,
     retained: &mut Option<kuru_platform::windows::process::NativeChild>,
 ) -> Result<String> {
+    use crate::native_cleanup::{self, CLEANUP_IDLE};
     use base64::Engine;
     use kuru_platform::windows::process::{
         Stdio, configured_command, system_directory, wait_process_handle,
@@ -2734,6 +2711,7 @@ pub(crate) async fn windows_shell_owned(
     spec.stderr = Stdio::Pipe;
     // blocking-review: Reject a swapped root at the last point before handing off the spawn.
     root_guard.revalidate()?;
+    control.check_launch()?;
     *retained = Some(
         spec.spawn()
             .await
@@ -2747,24 +2725,32 @@ pub(crate) async fn windows_shell_owned(
     let mut stderr = child.take_stderr().context("missing shell stderr")?;
     let mut out = ShellCapture::new();
     let mut err = ShellCapture::new();
+    let clock = &control.clock;
     let operation = async {
-        tokio::try_join!(
-            out.read_with_progress(&mut stdout, progress, crate::ShellStream::Stdout),
-            err.read_with_progress(&mut stderr, progress, crate::ShellStream::Stderr),
+        let (_, _, status) = tokio::try_join!(
+            out.read_with_progress(
+                &mut stdout,
+                progress,
+                crate::ShellStream::Stdout,
+                Some(clock)
+            ),
+            err.read_with_progress(
+                &mut stderr,
+                progress,
+                crate::ShellStream::Stderr,
+                Some(clock)
+            ),
+            native_cleanup::wait_for_job(child, clock),
         )?;
         out.finish()?;
         err.finish()?;
-        let status = child.wait(duration).await?;
         Ok::<_, anyhow::Error>(status)
     };
     let result = tokio::select! {
         biased;
         () = control.cancelled() => Err(ShellFailureCategory::Cancelled),
-        result = timeout(duration, operation) => match result {
-            Err(_) => Err(ShellFailureCategory::TimedOut),
-            Ok(Ok(status)) => Ok(status),
-            Ok(Err(_)) => Err(ShellFailureCategory::CaptureFailed),
-        },
+        () = clock.elapsed() => Err(ShellFailureCategory::TimedOut),
+        result = operation => result.map_err(|_| ShellFailureCategory::CaptureFailed),
     };
     let mut cleanup_unconfirmed = false;
     let result = match result {
@@ -2792,16 +2778,15 @@ pub(crate) async fn windows_shell_owned(
             #[cfg(not(test))]
             let _ = root_status;
             let _ = child.try_wait();
-            let stopped_result = crate::process::stop(child).await;
+            let stopped_result = native_cleanup::terminate_job(child, Some(clock)).await;
             cleanup_unconfirmed = stopped_result.is_err();
             Err(category)
         }
     };
+    // Only a pending native cancellation can stall either read-only pipe.
+    clock.cleaning_until(tokio::time::Instant::now() + CLEANUP_IDLE);
     let cleanup = async {
-        let (out, err) = tokio::join!(
-            stdout.close(Duration::from_secs(5)),
-            stderr.close(Duration::from_secs(5)),
-        );
+        let (out, err) = tokio::join!(stdout.close(CLEANUP_IDLE), stderr.close(CLEANUP_IDLE),);
         out?;
         err?;
         Ok::<_, anyhow::Error>(())
@@ -2833,37 +2818,11 @@ mod tests {
     use crate::test_support::{StdioFixture, Step};
     use kuru_core::{McpConfig, PermissionAction, PermissionRule};
 
-    /// The shell's cleanup allowance, restated from `CLEANUP_ALLOWANCE`
-    /// (unix_shell.rs:36 on 449dca9e): `execute` returns by its timeout plus
-    /// this allowance (unix_shell.rs:475-477,560), and `shutdown` by this
-    /// deadline (unix_shell.rs:590). Reference the constant once PR #207, which
-    /// edits unix_shell.rs, has merged.
+    /// Fixture-only backstop for a single stalled shutdown step, allowing
+    /// one observation tick on each side of the cancellation handoff.
     #[cfg(unix)]
-    const SHELL_CLEANUP_ALLOWANCE: Duration = Duration::from_secs(5);
-    /// The shell registry's re-check interval, restated from `OBSERVE_INTERVAL`
-    /// (unix_shell.rs:37 on 449dca9e) until PR #207 has merged.
-    #[cfg(unix)]
-    const SHELL_OBSERVE_INTERVAL: Duration = Duration::from_millis(10);
-    /// `ShellRegistry::shutdown` re-checks for an empty registry, then for its
-    /// deadline, every interval (unix_shell.rs:590-607). Its last check, after
-    /// a sleep begun just before its deadline, is due by that deadline plus one
-    /// interval. A timer around `ToolHost::shutdown` fixes its own deadline when
-    /// it is constructed; the registry's deadline is set during the first poll
-    /// after that (unix_shell.rs:577-590), through `join!`, which polls the
-    /// shell branch first (tools.rs:1683-1687). One more interval is the
-    /// written allowance for that ordering. When both are due on the same
-    /// timer tick, `Timeout` polls the shutdown before its own deadline, so
-    /// only their due times matter. Without MCP aliases or hooks, the other
-    /// branches return at once.
-    #[cfg(unix)]
-    const SHELL_SHUTDOWN: Duration =
-        SHELL_CLEANUP_ALLOWANCE.saturating_add(SHELL_OBSERVE_INTERVAL.saturating_mul(2));
-    /// The shell tool's default `timeout_ms`, restated from tools.rs:1344.
-    #[cfg(unix)]
-    const SHELL_DEFAULT_TIMEOUT_MS: u64 = 30_000;
-    /// The shell tool's largest accepted `timeout_ms`, restated from
-    /// tools.rs:1346-1347. A shell given it writes its readiness marker before
-    /// that deadline or not at all (unix_shell.rs:475).
+    const SHELL_SHUTDOWN: Duration = crate::native_cleanup::CLEANUP_IDLE
+        .saturating_add(crate::native_cleanup::POLL.saturating_mul(2));
     #[cfg(unix)]
     const SHELL_MAX_TIMEOUT_MS: u64 = 120_000;
 
@@ -3000,6 +2959,47 @@ mod tests {
             bytes.len() - head.len() - tail.len()
         );
         assert!(capture.eof());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shell_pipe_progress_outlives_default_silence_but_never_an_explicit_total() {
+        use tokio::io::AsyncWriteExt;
+
+        for (limit, completes) in [
+            (Limit::Idle(SHELL_IDLE), true),
+            (Limit::Total(SHELL_IDLE), false),
+        ] {
+            let (mut writer, mut reader) = tokio::io::duplex(64);
+            let clock = limit.start(None);
+            let mut capture = ShellCapture::new();
+            let emit = async {
+                for fragment in [b"first", b"last!"] {
+                    tokio::time::sleep(SHELL_IDLE * 3 / 4).await;
+                    writer.write_all(fragment).await.unwrap();
+                }
+                writer.shutdown().await.unwrap();
+            };
+            let completed = tokio::select! {
+                biased;
+                () = clock.elapsed() => false,
+                ((), result) = async {
+                    tokio::join!(
+                        emit,
+                        capture.read_with_progress(&mut reader, None, crate::ShellStream::Stdout, Some(&clock))
+                    )
+                } => {
+                    result.unwrap();
+                    true
+                }
+            };
+            assert_eq!(completed, completes);
+            if completed {
+                assert_eq!(capture.text(), "firstlast!");
+            } else {
+                assert!(!capture.eof());
+                assert_eq!(capture.bytes, b"first");
+            }
+        }
     }
 
     #[tokio::test]
@@ -5633,7 +5633,7 @@ mod tests {
         );
         ready_result.expect("timed shell did not reach readiness before the bounded wait");
         let error = call_result
-            .expect("timed shell did not return within its timeout and cleanup allowance")
+            .expect("timed shell did not settle within the fixture backstop")
             .unwrap_err();
         let rendered = [
             error.to_string(),
@@ -5694,7 +5694,7 @@ mod tests {
         ready_result.expect("shell did not close stderr before timeout");
         assert!(matches!(shutdown_result, Ok(Ok(()))), "{shutdown_result:?}");
         let error = call_result
-            .expect("timed shell did not return within its timeout and cleanup allowance")
+            .expect("timed shell did not settle within the fixture backstop")
             .unwrap_err();
         let rendered = [
             error.to_string(),
@@ -5818,7 +5818,7 @@ if ($launcher.ExitCode -ne 0) {{ throw 'stdout-retaining fixture launcher failed
         );
         ready_result.expect("Windows shell did not launch the stderr-isolated child");
         let error = call_result
-            .expect("timed Windows shell did not return within native cleanup allowance")
+            .expect("timed Windows shell did not settle within the fixture backstop")
             .unwrap_err();
         let rendered = [
             error.to_string(),
@@ -6022,9 +6022,7 @@ if ($launcher.ExitCode -ne 0) {{ throw 'stdout-retaining fixture launcher failed
             let host = host.clone();
             async move { host.shutdown().await }
         });
-        // Closing is set as the shutdown starts (unix_shell.rs:577-586), inside
-        // a shutdown whose largest branch, the MCP join, is bounded by
-        // `IO_TIMEOUT` (mcp.rs:1203).
+        // Wait for the registry to actually close before attempting dispatch.
         timeout(crate::IO_TIMEOUT, async {
             while !host.test_shells().test_is_closing() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -6041,9 +6039,7 @@ if ($launcher.ExitCode -ne 0) {{ throw 'stdout-retaining fixture launcher failed
             "tool execution failed: shell operation failed; stderr: <pending EOF>"
         );
         starting_gate.release();
-        // The MCP branch's join is the larger bound of the shutdown, at
-        // `IO_TIMEOUT` (mcp.rs:1203); it encloses `Rpc::close` and the shell
-        // branch's `SHELL_SHUTDOWN`.
+        // This fixture has no slow MCP peer or repeated cleanup milestones.
         timeout(crate::IO_TIMEOUT, shutdown)
             .await
             .expect("combined shell/MCP shutdown did not finish")
@@ -6599,11 +6595,8 @@ if ($failed.Count -eq 0) {{
         let mut child = command.spawn().unwrap();
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
-        // The child's one shell call uses the default timeout and returns by
-        // it plus the cleanup allowance (unix_shell.rs:475-477,560). The
-        // child test harness's own start has no product budget; that this
-        // bound covers it is an inference.
-        let bound = Duration::from_millis(SHELL_DEFAULT_TIMEOUT_MS) + SHELL_CLEANUP_ALLOWANCE;
+        // Diagnostic backstop for the isolated one-command fixture.
+        let bound = SHELL_IDLE + crate::native_cleanup::CLEANUP_IDLE;
         let result = timeout(bound, async {
             let mut out = Vec::new();
             let mut err = Vec::new();

@@ -211,7 +211,13 @@ loads the shipped `Microsoft.PowerShell.Management` and
 load automatically. Configured stdio MCP servers retain their own inherited
 environment and configured overrides.
 
-Commands use `sh` on macOS/Linux and stock Windows PowerShell on Windows. The default timeout is 30 seconds. `timeout_ms` accepts 1–120000 milliseconds. Standard output and standard error each retain an independent marked 2 MiB head-and-tail excerpt after credential projection. On Unix, a registered owner retains the standard shell root, both pipes, and its fresh process group through cleanup; it signals that original group before reaping the root. Cleanup can inspect membership and repeat a freshly authorized signal while the root remains unreaped, under the same allowance. After reap, observation is read-only; group absence and pipe completion are still required for normal completion. If bounded confirmation is unavailable, Kuru reports it while retaining the owner for later observation. A selected execution/startup deadline may use one additional five-second cleanup-confirmation allowance; delayed startup returns at the deadline plus that allowance, and host shutdown shares one five-second window across registered shells. This does not control processes that leave the original group. Windows retains its existing Job cleanup. MCP protocol framing stays hard-bounded at 2 MiB.
+Commands use `sh` on macOS/Linux and stock Windows PowerShell on Windows. By default the shell stops after 30 seconds without progress. Set `timeout_ms` (1–120,000) for a total limit from acceptance, including startup. For example, a command reporting progress every ten seconds can run longer than 30 seconds by default. With `timeout_ms = 30000`, it cannot.
+
+Standard output and standard error each retain an independent marked 2 MiB head-and-tail excerpt after credential projection. Only the first 2 MiB of raw bytes per stream, stream closure, root exit and observed decreases in Windows Job membership can renew the default interval. Further output still drains. MCP protocol framing stays hard-bounded at 2 MiB.
+
+On Unix, a registered owner retains the shell root, both pipes and its fresh process group through cleanup. It signals that original group before reaping the root. A repeat signal requires fresh ownership evidence while the root remains unreaped. Observation after reap is read-only. Kuru requires group absence and complete output before reporting normal completion. Processes that leave that group are outside its control. Windows cleanup requires a quiescent Job.
+
+When you cancel or close the host, Kuru follows each owned command through cleanup. After five seconds without progress during a handoff or cleanup stage, Kuru reports unconfirmed cleanup and retains the owner for later checks.
 
 Before Kuru returns a built-in file or shell result, or an MCP success or
 application error, it replaces recognized credential spans with

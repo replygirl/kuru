@@ -71,21 +71,18 @@ pub(crate) async fn until_event<T, P: PartialEq>(
 ///
 /// Step-timing marks run densely through the dream and actor path, and
 /// harness events plus the in-flight hook count cover the tool, hook and
-/// annotation steps, so one silent gap holds one product-bounded step: a
-/// memory operation or one lifecycle hook run. A gap may hold a few short
-/// memory statements; the bound is the larger single stated budget, not
-/// their sum:
+/// annotation steps. These fixtures run short hooks or hold a silent hook
+/// pending cancellation. Use the larger single fixture allowance.
 /// - memory: [`crate::tests::turn_admission_deadline`], the memory startup
 ///   budget from which the Dolt listener derives its statement read timeout;
-/// - hook: the hook's configured `timeout_ms` plus the host's quiesce bound,
-///   which covers owned tree cleanup after the timeout and is the whole
-///   product wait after a cancellation (`Harness::await_hook_cleanup`).
+/// - hook: the configured timeout or default silence interval plus the
+///   fixture's cancellation backstop. Actual cleanup follows the native owner.
 ///
 /// With a nonzero hook timeout the result is strictly greater than the
-/// quiesce bound a cancelled dream's join encloses.
+/// cancellation backstop.
 pub(crate) fn dream_gap_bound(hook: &HookCommand, quiesce: Duration) -> Duration {
     let memory = crate::tests::turn_admission_deadline();
-    let hook = Duration::from_millis(hook.timeout_ms).saturating_add(quiesce);
+    let hook = hook.timeout_or_idle().saturating_add(quiesce);
     memory.max(hook)
 }
 
@@ -97,7 +94,7 @@ pub(crate) fn dream_gap_bound(hook: &HookCommand, quiesce: Duration) -> Duration
 /// That statement bound equals this gap rather than lying below it, as for the
 /// memory term of [`dream_gap_bound`]: a statement that exhausts it fails the
 /// fixture either way, and only the diagnostic differs. The gap is strictly
-/// greater than the hook host's quiesce bound, so an enclosed quiesce with no
+/// greater than the hook fixture's cancellation backstop, so quiescence with no
 /// worker in flight stays inside it. Fails when the host has hooks
 /// configured; such a fixture derives its bound with [`dream_gap_bound`].
 pub(crate) fn unhooked_gap_bound(hooks: &HookHost) -> Duration {
@@ -523,7 +520,7 @@ mod tests {
             post_tool: vec![HookCommand {
                 command: "hook".into(),
                 args: vec![],
-                timeout_ms: 1,
+                timeout_ms: Some(1),
                 max_output_bytes: 1,
                 matcher: None,
             }],
@@ -544,7 +541,7 @@ mod tests {
         let hook = |timeout_ms| HookCommand {
             command: "hook".into(),
             args: vec![],
-            timeout_ms,
+            timeout_ms: Some(timeout_ms),
             max_output_bytes: 1,
             matcher: None,
         };

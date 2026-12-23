@@ -23,6 +23,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 mod capture;
 mod native;
+mod progress;
 
 const FORMAT: u32 = 1;
 const NBS_HEADER_BYTES: u64 = 256;
@@ -32,7 +33,9 @@ const MAX_NAME_BYTES: usize = 128;
 const MAX_RELATIVE_BYTES: usize = 1024;
 const MAX_DIRECTORY_DEPTH: usize = 8;
 const BUFFER_BYTES: usize = 64 * 1024;
-pub(crate) const SQL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
+/// Detect loss of SQL, native output or checked copy progress. A complete
+/// backup can span any number of these silence intervals.
+pub(crate) const BACKUP_IDLE: std::time::Duration = std::time::Duration::from_secs(4 * 60 * 60);
 
 /// Cancellation of one backup, verification or restore operation. Requesting
 /// cancellation does not establish completion: await the same operation so
@@ -234,18 +237,14 @@ pub(crate) async fn prepare_from_owner(
     // blocking-review: Keep the new private stage under the checked parent from creation.
     let directory = parent.create_private_directory(OsStr::new(&name))?;
     // blocking-review: Bind the empty image to that stage before starting the native copy.
-    let image = directory.create_private_directory(OsStr::new("image"))?;
+    let image = Arc::new(directory.create_private_directory(OsStr::new("image"))?);
     let path = directory.path().to_owned();
     let prepared = async {
         // Any uncertain SQL result exits before image hashing or validation.
         // No Drop removes this named destination; the source's existing
         // supervisor owns any remaining native work through actual reap.
-        capture::copy(
-            store.backup_connection()?,
-            image.path().to_owned(),
-            cancellation,
-        )
-        .await?;
+        capture::copy(store.backup_connection()?, image.clone(), cancellation).await?;
+        crate::service::rpc::progress::advanced();
         // blocking-review: Recheck the copied stage before passing any path to the inspector.
         directory.revalidate()?;
         // blocking-review: Recheck the exact image in that stage before native inspection.
@@ -298,9 +297,9 @@ async fn metadata_worker<T: Send + 'static>(
     let (reply, result) = tokio::sync::oneshot::channel();
     let thread = std::thread::Builder::new()
         .name("kuru-backup-metadata".into())
-        .spawn(move || {
+        .spawn(crate::service::rpc::progress::on_worker(move || {
             let _ = reply.send(work());
-        })
+        }))
         .context("start backup metadata worker")?;
     let mut worker = native::WorkerGuard::new(thread, cancellation.clone());
     let outcome = result.await.context("backup metadata worker stopped");
@@ -494,26 +493,13 @@ pub(crate) async fn restore(
             revision,
         };
         checked.verify_unchanged()?;
-        let mut seal = crate::server::Server::quiescence_at(
+        let seal = crate::server::Server::quiescence_at(
             stage.directory.path(),
             runtime.lifecycle_root.as_deref(),
             crate::server::close_budget(),
         )
         .await?;
-        // blocking-review: Check the stopped stage against its seal immediately before publication.
-        stage.directory.revalidate()?;
-        ensure!(
-            seal.directory.identity() == stage.directory.identity(),
-            "restore stopped-stage seal belongs to another directory"
-        );
-        ensure!(
-            !cancellation.is_cancelled(),
-            "restore cancelled before target publication"
-        );
-        // Actual publication is synchronous while the exact stopped stage
-        // and the single maintenance permit are still retained.
-        seal.move_to(&target)?;
-        drop(seal);
+        stage.activate(seal, &target, cancellation)?;
         Ok(result)
     }
     .await;
@@ -856,8 +842,9 @@ pub(crate) struct NativeOutput {
     pub retained: Vec<u8>,
 }
 
-pub(crate) async fn drain_native_output(
+async fn drain_native_output(
     mut reader: impl AsyncRead + Unpin,
+    activity: progress::Activity,
 ) -> Result<NativeOutput> {
     let mut output = NativeOutput {
         bytes: 0,
@@ -866,6 +853,8 @@ pub(crate) async fn drain_native_output(
     let mut buffer = [0_u8; BUFFER_BYTES];
     loop {
         let count = reader.read(&mut buffer).await?;
+        // Drainage beyond retained diagnostics and actual EOF both count.
+        activity.advance();
         if count == 0 {
             break;
         }
@@ -1010,11 +999,13 @@ fn inventory_directory(
                 break;
             }
             hash.update(&buffer[..count]);
+            crate::service::rpc::progress::advanced();
             bytes = bytes
                 .checked_add(count as u64)
                 .context("backup file size overflowed")?;
         }
         directory.verify(OsStr::new(&filename), &file)?;
+        crate::service::rpc::progress::advanced();
         let digest: String = hash
             .finalize()
             .iter()
@@ -1543,7 +1534,12 @@ mod tests {
             let version = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
                 .fetch_one(main.as_ref())
                 .await?;
-            capture::copy(server.backup_connection()?, image.to_owned(), cancel).await?;
+            capture::copy(
+                server.backup_connection()?,
+                Arc::new(crate::files::directory(image)?),
+                cancel,
+            )
+            .await?;
             BackupManifest::new(source, version, refs, image)
         }
         .await;
@@ -1677,14 +1673,9 @@ mod tests {
                 let parent = crate::files::directory(root.path())?;
                 let backup_dir =
                     parent.create_private_directory(OsStr::new("historical-backup"))?;
-                let image = backup_dir.create_private_directory(OsStr::new("image"))?;
+                let image = Arc::new(backup_dir.create_private_directory(OsStr::new("image"))?);
                 let cancel = BackupCancellation::default();
-                capture::copy(
-                    server.backup_connection()?,
-                    image.path().to_owned(),
-                    &cancel,
-                )
-                .await?;
+                capture::copy(server.backup_connection()?, image.clone(), &cancel).await?;
                 let (origin_instance, origin_scope) = server.sql_origin();
                 let source = BackupSource {
                     project_path: crate::service::project_path_bytes(&project),
@@ -2114,7 +2105,12 @@ mod tests {
                 let image = root.path().join("image");
                 crate::files::private_dir(&image)?;
                 let cancellation = BackupCancellation::default();
-                capture::copy(store.backup_connection()?, image.clone(), &cancellation).await?;
+                capture::copy(
+                    store.backup_connection()?,
+                    Arc::new(crate::files::directory(&image)?),
+                    &cancellation,
+                )
+                .await?;
                 let cut = pinned_nbs_root(&image, Privacy::OwnerOnly)?;
                 store
                     .put(
@@ -2270,7 +2266,12 @@ mod tests {
                 let image = root.path().join("image");
                 crate::files::private_dir(&image)?;
                 let cancelled = BackupCancellation::default();
-                capture::copy(store.backup_connection()?, image.clone(), &cancelled).await?;
+                capture::copy(
+                    store.backup_connection()?,
+                    Arc::new(crate::files::directory(&image)?),
+                    &cancelled,
+                )
+                .await?;
                 let cut = pinned_nbs_root(&image, Privacy::OwnerOnly)?;
                 let binary = crate::provision::provision(
                     &kuru_core::MemoryConfig::default(),
@@ -2597,7 +2598,7 @@ mod tests {
                 }
                 writer.shutdown().await
             });
-            let drained = drain_native_output(reader).await?;
+            let drained = drain_native_output(reader, progress::Activity::default()).await?;
             writing.await??;
             assert_eq!(drained.bytes, bytes as u64);
             assert_eq!(drained.retained, vec![b'x'; BUFFER_BYTES]);

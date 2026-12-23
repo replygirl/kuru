@@ -52,7 +52,9 @@ use tokio::{
 };
 use uuid::Uuid;
 
+mod log_reader;
 mod startup;
+use log_reader::LogReader;
 use startup::{BootstrapPhase, Startup};
 
 /// The floor of an opening server's pool attempt window and identity query,
@@ -65,13 +67,17 @@ const DATA_DIRECTORY_MISMATCH: &str = "memory server data directory mismatch";
 const IDENTITY_MISMATCH: &str = "memory SQL project/instance identity mismatch";
 const RECORD_LIMIT: usize = 64 * 1024;
 const LOG_LIMIT: usize = 32 * 1024;
+/// Stalled pool drain or no progress after graceful shutdown was requested.
 const CLOSE_GRACE: Duration = Duration::from_secs(8);
+/// No retained process cleanup, pending pipe cancellation or complete
+/// failure response on a closing supervisor's private channel.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 /// Permit the supervisor to report a stalled start or stop after its own
 /// inactivity window. This allowance covers the private channel only.
 pub(crate) const SUPERVISOR_TRANSPORT_ALLOWANCE: Duration = Duration::from_secs(2);
-/// Bound for the supervisor to stop Dolt gracefully, kill it, and report its
-/// own exit after its lifetime closes. `finish_owner` enforces it.
+/// After closing the lifetime channel, only the supervisor's exact exit is
+/// visible to `finish_owner`. On silence, hand observation to the retained
+/// reaper. A delayed supervisor still owns its lease and child.
 pub(crate) const SUPERVISOR_REAP_ALLOWANCE: Duration = CLOSE_GRACE
     .saturating_add(KILL_GRACE)
     .saturating_add(SUPERVISOR_TRANSPORT_ALLOWANCE);
@@ -167,9 +173,9 @@ impl fmt::Display for TemplateVerdict {
 
 impl std::error::Error for TemplateVerdict {}
 
-/// Worst-case owned close, as bounded by `close_pools_and_owner`: the first
-/// graceful pool drain, the Windows lifetime close, the supervisor reap
-/// allowance in `finish_owner`, and the post-reap pool drain.
+/// An unchanged owner or lock can be waiting on a pool drain, the Windows
+/// lifetime close, the supervisor's exit and a post-reap drain. This observer
+/// sees only the release. Advancing work inside the owner can take longer.
 pub(crate) fn close_budget() -> Duration {
     CLOSE_GRACE
         .saturating_add(KILL_GRACE)
@@ -258,8 +264,9 @@ impl BackupConnection {
             .ssl_mode(MySqlSslMode::Disabled);
         crate::pool::within(crate::store::QUERY_TIMEOUT, async {
             let mut connection = sqlx::MySqlConnection::connect_with(&options).await?;
+            crate::pool::advanced();
             let datadir: String = sqlx::query_scalar("SELECT @@datadir")
-                .fetch_one(&mut connection)
+                .fetch_one(crate::pool::Observed(&mut connection))
                 .await?;
             ensure!(
                 same_directory(Path::new(&datadir), &server.directory.join("data"))?,
@@ -268,7 +275,7 @@ impl BackupConnection {
             let row = sqlx::query(
                 "SELECT instance_id, project_scope FROM kuru_instance WHERE singleton = 1",
             )
-            .fetch_one(&mut connection)
+            .fetch_one(crate::pool::Observed(&mut connection))
             .await?;
             let (instance, scope) = identity.sql_identity();
             ensure!(
@@ -279,7 +286,7 @@ impl BackupConnection {
             Ok::<_, anyhow::Error>(connection)
         })
         .await
-        .context("authenticate dedicated native backup connection deadline exceeded")?
+        .context("dedicated native backup connection authentication stalled")?
     }
 }
 
@@ -564,12 +571,19 @@ enum Response {
     TemplateRejected(String),
 }
 
-async fn drain_closed_pools(pools: &[Arc<MemoryPool>]) {
+async fn drain_closed_pools(pools: &[Arc<MemoryPool>]) -> Result<(), tokio::time::error::Elapsed> {
     // `Pool::close` marks its pool closed before returning the future. Build
     // all futures first so one slow MySQL QUIT cannot leave a sibling branch
     // pool admitting work while the exact owner is being reaped.
-    let drains = pools.iter().map(|pool| pool.close()).collect::<Vec<_>>();
-    futures::future::join_all(drains).await;
+    let drains = pools
+        .iter()
+        .map(|pool| pool.close_observed(CLOSE_GRACE))
+        .collect::<Vec<_>>();
+    // Await progressing siblings even if another pool has stalled.
+    futures::future::join_all(drains)
+        .await
+        .into_iter()
+        .collect()
 }
 
 async fn close_pools_and_owner(pools: &[Arc<MemoryPool>], owner: Option<Owner>) -> Result<()> {
@@ -579,7 +593,7 @@ async fn close_pools_and_owner(pools: &[Arc<MemoryPool>], owner: Option<Owner>) 
     // can unblock that close; a timeout alone never authorizes releasing its
     // lifecycle lease or reporting a completed shutdown.
     let mut owner = owner;
-    let first_drain = timeout(CLOSE_GRACE, drain_closed_pools(pools)).await;
+    let first_drain = drain_closed_pools(pools).await;
     let reaped = if let Some(owned) = owner.as_mut() {
         finish_owner(owned).await?;
         true
@@ -591,11 +605,9 @@ async fn close_pools_and_owner(pools: &[Arc<MemoryPool>], owner: Option<Owner>) 
             reaped,
             "memory pool close deadline exceeded without an owned engine to reap"
         );
-        timeout(CLOSE_GRACE, drain_closed_pools(pools))
-            .await
-            .context(
-                "post-reap memory pool close deadline exceeded after initial graceful drain",
-            )?;
+        drain_closed_pools(pools).await.context(
+            "post-reap memory pool close deadline exceeded after initial graceful drain",
+        )?;
     }
     // Retain owner bookkeeping and any startup guard until the final pool
     // drain settles. The supervisor's lifecycle lease ends at child reap.
@@ -1053,6 +1065,7 @@ impl Server {
             )
             .await
             .context("verify post-readiness memory identity");
+            // A one-connection pool has only its terminal close to observe.
             let closed = timeout(CLOSE_GRACE, probe.close())
                 .await
                 .context("post-readiness memory pool close deadline exceeded");
@@ -1477,7 +1490,7 @@ impl Server {
             .remove(branch)
             .and_then(|pool| pool.upgrade());
         if let Some(pool) = pool {
-            timeout(CLOSE_GRACE, pool.close())
+            pool.close_observed(CLOSE_GRACE)
                 .await
                 .context("memory branch pool close deadline exceeded")?;
         }
@@ -2841,6 +2854,7 @@ async fn connect_pool_attempt(
         .max_connections(max)
         .min_connections(0)
         .acquire_timeout(attempt.acquire_timeout)
+        // SQLx retires only unused connections, never a checked-out operation.
         .idle_timeout(Duration::from_secs(30))
         .after_connect(move |connection, _| {
             let instance = instance.clone();
@@ -3077,6 +3091,7 @@ async fn live_endpoint(
     let verified = verify_identity(&pool, directory, identity, OPENING_POOL_FLOOR, None)
         .await
         .context("verify published memory endpoint identity");
+    // The endpoint probe has only one connection to close.
     let closed = timeout(CLOSE_GRACE, pool.close()).await;
     verified?;
     closed.context("published memory endpoint probe stalled closing")?;
@@ -3330,16 +3345,16 @@ async fn supervise_with_port_hook<
         };
         #[cfg(not(any(test, feature = "test-support")))]
         let (stdout_mirror, stderr_mirror): (LogMirror, LogMirror) = ((), ());
-        let stdout = tokio::spawn(drain(
+        let stdout = LogReader::start(
             child.stdout().context("Dolt stdout missing")?,
             log.clone(),
             stdout_mirror,
-        ));
-        let stderr = tokio::spawn(drain(
+        );
+        let stderr = LogReader::start(
             child.stderr().context("Dolt stderr missing")?,
             log.clone(),
             stderr_mirror,
-        ));
+        );
         let run_result = async {
         tokio::select! {
             ready = start_database(&mut child, &request.directory, &mut identity, &endpoint, &mut startup) => ready,
@@ -3384,12 +3399,7 @@ async fn supervise_with_port_hook<
             eprintln!("Dolt cleanup is delayed; retaining the memory lifecycle lease");
             observe_dolt(&mut child, Child::try_wait).await;
         }
-        let drained = timeout(Duration::from_secs(1), async {
-            stdout.await?;
-            stderr.await?;
-            Ok::<(), tokio::task::JoinError>(())
-        })
-        .await;
+        let drained = tokio::join!(stdout.finish(), stderr.finish());
         let mut diagnostic = String::from_utf8_lossy(&log.lock().await)
             .replace(&identity.password, "[redacted]")
             .replace(&identity.reader_password, "[redacted]");
@@ -3417,7 +3427,7 @@ async fn supervise_with_port_hook<
             Err(error)
                 if attempt + 1 < OWNED_START_ATTEMPTS
                     && error.downcast_ref::<DoltPrematureExit>().is_some()
-                    && drained.is_ok_and(|result| result.is_ok())
+                    && drained == (true, true)
                     && diagnostic.lines().any(|line| {
                         line.trim_end_matches('\r') == format!("Port {port} already in use.")
                     })
@@ -3546,27 +3556,6 @@ type LogMirror = Option<Arc<crate::test_support::lifecycle_trace::DoltMirror>>;
 #[cfg(not(any(test, feature = "test-support")))]
 type LogMirror = ();
 
-async fn drain<R: AsyncRead + Unpin>(mut reader: R, log: Arc<Mutex<Vec<u8>>>, mirror: LogMirror) {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let () = mirror;
-    let mut bytes = [0; 4096];
-    while let Ok(length) = reader.read(&mut bytes).await {
-        if length == 0 {
-            break;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(mirror) = &mirror {
-            mirror.write(&bytes[..length]);
-        }
-        let mut log = log.lock().await;
-        log.extend_from_slice(&bytes[..length]);
-        if log.len() > LOG_LIMIT {
-            let remove = log.len() - LOG_LIMIT;
-            log.drain(..remove);
-        }
-    }
-}
-
 #[derive(Debug)]
 struct DoltPrematureExit(std::process::ExitStatus);
 
@@ -3642,7 +3631,7 @@ async fn start_database(
             adoption_fault::engine_started(child);
             let initialized =
                 bootstrap_database(&pool, directory, identity, startup, &mut foreign).await;
-            // Preserve the bootstrap error if its pool also stalls closing.
+            // Preserve the bootstrap error if its single connection stalls closing.
             let closed = timeout(CLOSE_GRACE, pool.close()).await;
             match initialized {
                 // Not this store's server: keep observing the owned Dolt,
