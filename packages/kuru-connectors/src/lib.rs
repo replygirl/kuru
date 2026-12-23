@@ -87,8 +87,9 @@ pub use tool_result::{ProjectedToolResult, RETAINED_TOOL_BYTES, ToolResultBudget
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;
 pub use tools::{
-    ActorToolOutcome, ParallelReadAdmission, ParallelReadCancellation, ParallelReadCancelled,
-    PreparedRead, ToolCatalog, ToolHost, ToolInvocationContext,
+    ActorToolOutcome, MentionListing, MentionSource, ParallelReadAdmission,
+    ParallelReadCancellation, ParallelReadCancelled, PreparedRead, ToolCatalog, ToolHost,
+    ToolInvocationContext,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.

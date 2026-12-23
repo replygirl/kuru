@@ -1259,6 +1259,53 @@ async fn real_loop_eof_read_and_draw_failures_abort_the_owned_provider_before_re
 }
 
 #[tokio::test]
+async fn queue_stops_when_real_session_selection_or_a_picker_settles() {
+    kuru_memory::test_support::closing(async {
+        for command in ["/new", "/sessions"] {
+            let (_project, mut harness, models) = fixture().await;
+            let mut events = harness.subscribe();
+            let initial = project_initial_view(&harness).await.unwrap();
+            let old_session = initial.session.clone();
+            let mut view = View::from_initial(initial, models.clone());
+            view.begin_operation();
+            // Hold the real completion before delivery to the event loop.
+            let result = dispatch(&mut harness, &models, command).await.unwrap();
+            for text in ["waiting", "/model other", "next"] {
+                view.paste(text);
+                assert!(view.submit_input().is_none());
+            }
+            view.paste("draft");
+            assert_eq!(view.queue.len(), 3);
+            let harness = Arc::new(tokio::sync::Mutex::new(harness));
+            let mut job = None;
+            apply_completion(
+                (1, Ok(result)),
+                1,
+                &mut events,
+                &mut view,
+                &harness,
+                &mut job,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(view.input, "waiting\nnext\ndraft");
+            assert_eq!(view.queue.len(), 0);
+            assert!(view.next_queued_input().is_none());
+            assert_eq!(view.model, "demo");
+            assert_eq!(
+                view.transcript.last().unwrap().1,
+                "Withdrawn commands (not run)\n/model other"
+            );
+            assert_eq!(view.session != old_session, command == "/new");
+            assert_eq!(view.picker.is_some(), command == "/sessions");
+            assert_eq!(harness.lock().await.session.turns, 0);
+        }
+    })
+    .await
+}
+
+#[tokio::test]
 async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations() {
     kuru_memory::test_support::closing(async {
         let (_directory, harness, models) = fixture().await;

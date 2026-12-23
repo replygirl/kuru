@@ -519,6 +519,17 @@ impl PermissionService {
         self.config.permission_decision(selector, None) != PermissionAction::Deny
     }
 
+    /// A local picker only describes names. Never consult or issue grants.
+    pub(crate) fn hides_name(&self, target: &ProjectRelativeTarget) -> bool {
+        [NativeTool::FileRead, NativeTool::FileList]
+            .into_iter()
+            .any(|tool| {
+                self.config
+                    .permission_decision(&PermissionSelector::native(tool), Some(target))
+                    == PermissionAction::Deny
+            })
+    }
+
     pub async fn authorize(
         &self,
         invocation: &PermissionInvocation<'_>,

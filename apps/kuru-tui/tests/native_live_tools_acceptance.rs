@@ -573,7 +573,7 @@ fn parent(offline: bool, name: &str) -> Result<()> {
         .env("TERM", "xterm-256color")
         .env("KURU_REDUCED_MOTION", "1");
     let mut terminal = terminal::Terminal::spawn(command, 36, 120)?;
-    terminal.wait_composer_frame(&["KURU", "enter send"], remaining()?)?;
+    terminal.wait_composer_frame(&["KURU", "↵ send"], remaining()?)?;
     terminal.send(format!("{PROMPT}\r").as_bytes())?;
     terminal.wait_composer_frame(
         &["Permission request", APPROVED, "1 once", "also Alt+digit"],
@@ -594,7 +594,7 @@ fn parent(offline: bool, name: &str) -> Result<()> {
         "write ran while denial pending"
     );
     terminal.send(b"\x1b4")?;
-    terminal.wait_composer_frame(&[FINAL, "enter send"], remaining()?)?;
+    terminal.wait_composer_frame(&[FINAL, "↵ send"], remaining()?)?;
     ensure!(!project.join(DENIED).try_exists()?, "denied write ran");
     terminal.send(b"/quit\r")?;
     terminal.wait_exit(remaining()?)?;
