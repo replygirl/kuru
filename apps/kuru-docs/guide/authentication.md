@@ -48,9 +48,8 @@ for login and chat. Workspace file tools exclude this directory. Kuru does not r
 or copy credentials from another application's store.
 
 `kuru auth` prints redacted local status as JSON, without creating credentials
-or opening project memory. It is not a live access check. `kuru logout` clears
-Kuru's ChatGPT credentials; an API key supplied through the environment remains
-unchanged. Sessions refresh when needed. If login or refresh fails, follow the
+or opening project memory. It is not a live access check.
+Sessions refresh when needed. If login or refresh fails, follow the
 reported sign-in guidance; Kuru does not switch providers automatically.
 
 `kuru canary --model MODEL_ID` is an optional, bounded check of the fixed
@@ -60,6 +59,26 @@ report distinguishes verified, incompatible, and inconclusive observations;
 each stage it did not reach remains unobserved. It does not use the Responses
 API key route or activate project tools or memory. No live canary is required
 for ordinary use, CI, or release.
+
+## Sign out
+
+Run `kuru logout` with the same data directory you used to sign in. Kuru waits
+for any refresh in progress, then sends the stored refresh token and client ID
+once to `https://auth.openai.com/oauth/revoke`. This endpoint shares the
+[subscription compatibility](#subscription-compatibility) limits below.
+Kuru clears its local session even if you are offline or press Ctrl-C during
+the network wait. If local sign-out fails, correct the reported storage problem
+and run `kuru logout` again.
+
+Read the remote result separately. An acknowledgement means the issuer
+accepted the request. It can also acknowledge an unrecognized token. Already
+issued access tokens may keep working. A refusal or an unknown outcome means
+revocation is unconfirmed. An interrupted refresh can leave the latest token
+unknown even if the issuer acknowledged the previous one. Once the local
+grant is gone, another logout has nothing to send.
+
+Environment API keys, MCP credentials and other applications' stores stay
+unchanged. Use `kuru login` when you want to sign back in.
 
 ## Subscription compatibility
 
@@ -73,9 +92,7 @@ OpenAI contract for Kuru, so availability can change or stop working.
 
 `responses` remains the separate, explicit API-key route. It alone honors
 `api_base` and `api_key_env`; Kuru never sends a ChatGPT session to that
-endpoint. `kuru logout` removes Kuru's local ChatGPT credentials only. No
-remote OAuth-revocation endpoint is established for this route, so logout does
-not claim to revoke a remote grant.
+endpoint.
 
 When this compatibility contract changes, update the connector literals and
 their independent loopback assertions together: `auth/tests.rs` covers browser

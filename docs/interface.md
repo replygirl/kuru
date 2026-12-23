@@ -103,6 +103,13 @@ scope itself. Up/Down selects a grant and PgUp/PgDn scrolls its complete scope;
 Delete revokes it. Pending replies belong to one foreground operation and are
 discarded on cancellation, completion or shutdown.
 
+F6 selects a tool card and F7 expands or collapses it. F8 requests a stop for
+the exact selected running parallel read. The other calls and the turn continue.
+Escape still cancels the whole turn. A finished call keeps its own result, and
+each card distinguishes a cancelled call, a proposal that never started and
+an unknown outcome after dispatch. Check an uncertain effect before repeating
+it. Private results stay with the calling part in that session.
+
 Conversation styling distinguishes speakers, headings, quotations, bullets, code
 fences, inline code and bold text. This is a small terminal presentation layer,
 not a full Markdown engine.

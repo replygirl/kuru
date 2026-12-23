@@ -69,6 +69,14 @@ the race, Kuru displays that answer. Otherwise it adds the fixed marker `Turn
 interrupted; no completed answer was committed.` The marker survives later turns
 and session resume without claiming that external work was absent or rolled back.
 
+To keep the turn running, select a running parallel read with F6 and stop
+only that call with F8. The calling part receives one result per call in the
+original order. After an interruption, completed and failed results remain
+in that part's session history. Check any effect marked unknown before
+trying it again. An interrupted `run --json` batch can emit a status report
+with a `tools` array of per-call outcomes and no answer. Check the exit code
+first. A blocked output destination can leave a partial or missing report.
+
 `/retry` addresses only the last durably retained local submission. It reuses the
 same turn ID, exact prompt and target. A completed turn returns its stored result
 without another provider or tool call and without adding another displayed pair.
@@ -398,7 +406,8 @@ bytes causes undo to conflict instead of overwriting it.
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and
-`logout` clears Kuru's ChatGPT credentials. These commands manage Kuru's own
+`logout` requests revocation of the stored ChatGPT grant and reports the
+remote result separately from local sign-out. These commands manage Kuru's own
 private auth store without a Codex executable or another application's tokens.
 After successful sign-in, Kuru lists available subscription models. A listing
 failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Every ordinary

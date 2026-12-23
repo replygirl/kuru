@@ -933,15 +933,15 @@ fn visit_item_rows_with_source_at(
     if index + 1 == view.transcript.len()
         && (!view.tool_cards.is_empty() || view.tool_cards_omitted > 0)
     {
-        let omitted = if view.tool_cards_omitted > 0 {
-            format!(" · {} older details unavailable", view.tool_cards_omitted)
+        let hint = if view.tool_cards_omitted > 0 {
+            format!(
+                "F6 select · F7 toggle · F8 stop read · {} older details unavailable",
+                view.tool_cards_omitted
+            )
         } else {
-            String::new()
+            "Tool cards · F6 select · F7 expand/collapse · F8 stop read".into()
         };
-        emit(Line::from(Span::styled(
-            format!("Tool cards · F6 select · F7 expand/collapse{omitted}"),
-            style(theme, MUTED),
-        )));
+        emit(Line::from(Span::styled(hint, style(theme, MUTED))));
     }
 }
 
@@ -1181,6 +1181,8 @@ fn draw_card_lines(
         ToolCardState::Settled(ToolOutcome::Error) => ("Failed", ROSE),
         ToolCardState::Settled(ToolOutcome::Denied) => ("Denied", AMBER),
         ToolCardState::Settled(ToolOutcome::Cancelled) => ("Cancelled", AMBER),
+        ToolCardState::Settled(ToolOutcome::NotStarted) => ("Not started", AMBER),
+        ToolCardState::Settled(ToolOutcome::Unknown) => ("Outcome unknown", AMBER),
         ToolCardState::Interrupted => ("Interrupted · exact outcome unavailable", AMBER),
     };
     let selected = view.selected_tool_card.as_deref() == Some(card.card.id.as_str());
@@ -1221,10 +1223,12 @@ fn draw_card_lines(
         card_detail(
             theme,
             lines,
-            if card.card.state == ToolCardState::Pending {
-                "Settled result not available yet"
-            } else {
-                "No settled output available; no outcome is inferred from a partial preview"
+            match card.card.state {
+                ToolCardState::Pending => "Settled result not available yet",
+                ToolCardState::Settled(ToolOutcome::Unknown) => {
+                    "Outcome unknown · Check effects before retrying"
+                }
+                _ => "No settled output available · Preview may be incomplete",
             },
             2,
             MUTED,
