@@ -56,6 +56,7 @@ use crate::{
 mod ansi16;
 mod composer;
 mod edit;
+mod external_editor;
 mod history;
 mod mentions;
 mod palette;
@@ -2186,9 +2187,15 @@ impl TerminalSession {
             #[cfg(windows)]
             console: kuru_platform::windows::console::ConsoleModeGuard::capture()?,
         };
+        guard.activate(output)?;
+        Ok(guard)
+    }
+
+    fn activate(&mut self, output: &mut impl io::Write) -> Result<()> {
+        self.restored = false;
         enable_raw_mode()?;
         #[cfg(windows)]
-        guard.console.enable_virtual_terminal_output()?;
+        self.console.enable_virtual_terminal_output()?;
         execute!(
             output,
             EnterAlternateScreen,
@@ -2196,11 +2203,11 @@ impl TerminalSession {
             event::EnableFocusChange,
             event::EnableMouseCapture
         )?;
-        guard.title.save(
+        self.title.save(
             output,
             terminal_integration::title_stack_supported(std::env::var("TERM").ok().as_deref()),
         )?;
-        Ok(guard)
+        Ok(())
     }
 
     /// Release only mouse reporting while this session retains responsibility
@@ -2271,7 +2278,7 @@ pub(crate) async fn run_with_notice_and_commands(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
 ) -> Result<()> {
-    run_with_notice_commands_and_config(harness, models, notice, registry, None, None).await
+    run_with_notice_commands_and_config(harness, models, notice, registry, None, None, None).await
 }
 
 pub(crate) async fn run_with_notice_commands_and_config(
@@ -2280,6 +2287,7 @@ pub(crate) async fn run_with_notice_commands_and_config(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
+    private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
     ensure!(
@@ -2296,12 +2304,12 @@ pub(crate) async fn run_with_notice_commands_and_config(
         &mut terminal,
         harness,
         models,
-        EventStream::new(),
+        std::iter::repeat_with(EventStream::new),
         notice,
         registry,
         config_projection,
         terminal_integration::Signals::new(guard.title.supported(), true)
-            .with_terminal_capabilities(&guard, color_depth),
+            .with_terminal_capabilities(&mut guard, color_depth, private_data),
         exit_sender,
     )
     .await;
@@ -3008,7 +3016,7 @@ where
         terminal,
         harness,
         models,
-        input,
+        std::iter::once(input),
         None,
         commands::Registry::default(),
         None,
@@ -3026,7 +3034,7 @@ async fn run_loop_with_stream_and_notice<B, S>(
     terminal: &mut Terminal<B>,
     harness: Harness,
     models: Vec<ModelInfo>,
-    mut input: S,
+    mut streams: impl Iterator<Item = S>,
     mut notice: Option<MemoryNotice>,
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
@@ -3038,6 +3046,7 @@ where
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<TerminalEvent>> + Unpin,
 {
+    let mut input = streams.next().context("open terminal input")?;
     let initial = project_initial_view(&harness).await?;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
@@ -3318,10 +3327,34 @@ where
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
                     if quit_pending { continue; }
+                    if external_editor::requested(&event) {
+                        view.memory_notice = None;
+                        if view.editor_ready() && let Some(data) = terminal_signals.private_data.clone() {
+                            // Dropping EventStream also shuts down its polling thread.
+                            drop(input);
+                            terminal.show_cursor().context("release terminal cursor")?;
+                            let draft = view.input.clone();
+                            terminal_signals.suspend()?;
+                            let result = tokio::task::spawn_blocking(move || external_editor::edit(&data, &draft))
+                                .await.unwrap_or(Err("Editor worker failed"));
+                            terminal_signals.resume(view.mouse_released)?;
+                            // Fullscreen resize invalidates the frame and picks up any
+                            // resize during editing without querying a terminal cursor.
+                            let area = terminal.size().context("size after editor")?;
+                            terminal.resize(area.into()).context("redraw after editor")?;
+                            input = streams.next().context("resume terminal input")?;
+                            view.advance_animation(started.elapsed());
+                            view.finish_editor(result);
+                        } else {
+                            view.notify("Editor needs an idle interactive composer");
+                        }
+                        dirty = true;
+                        continue;
+                    }
                     let released = view.mouse_released;
                     let (redraw, command) = view.terminal_event(event);
                     view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
-                    if released != view.mouse_released && let Some(session) = terminal_signals.session {
+                    if released != view.mouse_released && let Some(session) = terminal_signals.session.as_deref() {
                         session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
                     }
                     dirty |= redraw;

@@ -22,6 +22,46 @@ async fn main() -> anyhow::Result<()> {
         time::Duration,
     };
 
+    if let Some(sequence) = std::env::var_os("KURU_TEST_EDITOR") {
+        use std::io::{IsTerminal, Write};
+        let mut args = std::env::args_os().skip(1);
+        let draft = args.next_back().context("editor draft missing")?;
+        ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
+        let text = std::fs::read_to_string(&draft)?;
+        if args.next().is_some_and(|arg| arg == "two words") {
+            ensure!(text == "original");
+            let marker = std::fs::read_to_string(&sequence)? + "x";
+            let sequence = PathBuf::from(sequence);
+            let mut interrupt = if marker == "xx" {
+                kuru_platform::windows::console::prepare_test_editor_interrupt()?;
+                Some(tokio::signal::windows::ctrl_c()?)
+            } else {
+                None
+            };
+            std::fs::write(&sequence, &marker)?;
+            println!("EDITOR_READY_{marker}");
+            std::io::stdout().flush()?;
+            if let Some(signal) = &mut interrupt {
+                // Leave time for the parent to recover the draft even if
+                // the host fails to deliver a control event.
+                tokio::time::timeout(Duration::from_secs(15), signal.recv())
+                    .await
+                    .context("test editor did not receive Ctrl+C")?
+                    .context("test editor interrupt channel closed")?;
+                std::fs::write(sequence.with_extension("interrupted"), &marker)?;
+                anyhow::bail!("editor interrupted");
+            }
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            std::fs::write(draft, "new first\r\nedited second")?;
+            ensure!(line.trim() == "write", "editor requested failure");
+        } else {
+            ensure!(text == "default");
+            std::fs::write(draft, "fallback")?;
+        }
+        return Ok(());
+    }
+
     fn publish(path: &Path, value: &serde_json::Value) -> anyhow::Result<()> {
         let temporary = path.with_extension("pending");
         std::fs::write(&temporary, serde_json::to_vec(value)?)?;
@@ -156,6 +196,13 @@ async fn main() -> anyhow::Result<()> {
             return Ok(0);
         }
         ensure!(plan.mode == "app", "unknown terminal fixture mode");
+        // The observer shares the console too. Keep it alive for the
+        // editor interrupt, without changing the child process's handler.
+        let _interrupt = plan
+            .environment
+            .contains_key("KURU_TEST_EDITOR")
+            .then(tokio::signal::windows::ctrl_c)
+            .transpose()?;
         let mut spec = NativeSpawnSpec::new(plan.binary, plan.cwd);
         spec.lifetime = kuru_platform::windows::process::Lifetime::FixtureBreakawayJob;
         spec.args = plan.args.into_iter().map(Into::into).collect();

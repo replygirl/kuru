@@ -150,6 +150,18 @@ Help, settings, status messages, errors, notices and tool data remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
 
+### External editor
+
+Ctrl+O works while the composer is idle and no picker, recall, search or
+approval owns input. Kuru stops reading keys, releases the screen and gives
+the editor the full draft in a private temporary file. It restores input,
+mouse preference and the display when the program finishes. A changed save
+is one undoable edit. It stays in the composer until you send it.
+
+Kuru chooses `VISUAL`, then `EDITOR`, then Notepad on Windows or `nano` or
+`vi` on Unix. [Editor setup](usage.md#edit-and-recall-prompts) covers
+arguments, waiting for a graphical editor and privacy.
+
 ### Selection and terminal clipboard
 
 Click targets come from the completed frame. A bar marks the selected public

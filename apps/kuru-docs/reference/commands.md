@@ -20,6 +20,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Home</kbd> / <kbd>End</kbd>                                             | Go to the line boundary. Add <kbd>Ctrl</kbd> for the whole draft                |
 | <kbd>Shift</kbd> with a movement key                                         | Extend the draft selection across characters, words or rows                     |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>                  | Undo / redo a draft edit                                                        |
+| <kbd>Ctrl</kbd>+<kbd>O</kbd> while idle                                      | Edit the draft in an external editor                                            |
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> with selected text                              | Cut that text to the terminal clipboard                                         |
 | <kbd>Up</kbd> / <kbd>Down</kbd>                                              | Move by displayed row. Press Up at the top while idle to browse project prompts |
 | <kbd>Ctrl</kbd>+<kbd>R</kbd>                                                 | Search submitted project prompts. Repeat to cycle matches                       |
@@ -79,6 +80,26 @@ rejected in full, leaving the draft unchanged.
 Paste chips and whole-block rejection require bracketed-paste events, currently
 received on Unix. Windows receives console keystrokes and cannot identify an
 atomic paste block. Review multiline input before sending it.
+
+## Use your editor
+
+Press <kbd>Ctrl</kbd>+<kbd>O</kbd> while idle to open the entire draft,
+including compact pastes. Save and exit to return to Kuru. You can undo
+the import with <kbd>Ctrl</kbd>+<kbd>Z</kbd> or review and send the draft
+with <kbd>Enter</kbd>.
+
+Kuru checks `VISUAL`, then `EDITOR`, in the environment where you started it.
+Use a program name or an absolute path, with arguments if needed. Quote paths
+containing spaces. Graphical editors may need a wait option such as
+`code --wait`. With neither variable set, Kuru names and opens Notepad on
+Windows or `nano` or `vi` on Unix. A project cannot set your editor in Kuru.
+The program must stay open until you finish. If a Windows launcher hands
+the file to another app and exits, set a command that waits.
+
+Kuru removes its private temporary file after editing. Use a trusted editor
+because it runs as you and may save its own history. A failed or interrupted
+editor leaves the draft intact. Save plain UTF-8 within the 128 KiB limit.
+Kuru preserves both LF and Windows CRLF line endings.
 
 ## Recall project prompts
 

@@ -92,7 +92,8 @@ pub(super) struct Signals<'a> {
     title: String,
     pub(super) color_depth: super::theme::Depth,
     pub(super) hyperlinks: bool,
-    pub(super) session: Option<&'a super::TerminalSession>,
+    pub(super) session: Option<&'a mut super::TerminalSession>,
+    pub(super) private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     pub(super) clipboard: bool,
 }
 
@@ -108,10 +109,12 @@ impl<'a> Signals<'a> {
     /// Called only after checking that both input and output are terminals.
     pub(super) fn with_terminal_capabilities(
         mut self,
-        session: &'a super::TerminalSession,
+        session: &'a mut super::TerminalSession,
         depth: super::theme::Depth,
+        private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     ) -> Self {
         self.session = Some(session);
+        self.private_data = private_data;
         self.color_depth = depth;
         self.clipboard = !matches!(std::env::var("TERM").as_deref(), Ok("linux" | "dumb"));
         self.hyperlinks = supports_hyperlinks(
@@ -123,6 +126,23 @@ impl<'a> Signals<'a> {
                 .any(|key| std::env::var_os(key).is_some()),
         );
         self
+    }
+
+    pub(super) fn suspend(&mut self) -> anyhow::Result<()> {
+        self.session
+            .as_deref_mut()
+            .expect("interactive terminal")
+            .restore()
+    }
+
+    pub(super) fn resume(&mut self, mouse_released: bool) -> anyhow::Result<()> {
+        let session = self.session.as_deref_mut().expect("interactive terminal");
+        session.activate(&mut io::stdout())?;
+        if mouse_released {
+            session.set_mouse_capture(&mut io::stdout(), false)?;
+        }
+        self.title.clear();
+        Ok(())
     }
 
     pub(super) fn present(

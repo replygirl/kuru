@@ -201,7 +201,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("inherited console public contracts failed: {report}").into());
             }
         }
+        "console-edit" => {
+            let _ = kuru_platform::windows::console::configure_test_baseline()?;
+        }
         "console-inherited-check" => {
+            let modes = kuru_platform::windows::console::ConsoleModeGuard::capture()?;
+            modes.enable_virtual_terminal_output()?;
+            let before = modes.current()?;
+            let mut attached = child_spec()?;
+            attached.args.push("console-edit".into());
+            if !kuru_platform::windows::attached::run_attached(attached)
+                .await?
+                .success()
+                || modes.current()? != before
+            {
+                return Err("attached editor did not restore console modes".into());
+            }
+            drop(modes);
             let result = std::panic::catch_unwind(
                 kuru_platform::windows::console::verify_private_console_fixture,
             );

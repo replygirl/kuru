@@ -106,7 +106,7 @@ impl View {
         Some(cursor.min(projected)..cursor.max(projected))
     }
 
-    pub(super) fn remember_recall(&mut self, draft: SavedDraft) {
+    pub(super) fn remember_draft(&mut self, draft: SavedDraft) {
         self.edits.remember(draft);
     }
 
