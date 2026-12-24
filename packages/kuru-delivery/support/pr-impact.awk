@@ -209,6 +209,11 @@ function scan(line, edited,    id, token, rest, before, form) {
                 edge("~" owner SUBSEP token, name, "")
             if (form == "." && token ~ /^(map|filter_map|flat_map|map_err|filter|find|find_map|any|all|and_then|or_else|for_each|position|take_while|skip_while)$/)
                 callback(rest)
+            # HTTP fixtures often register a handler by name instead of
+            # calling it. A map or header lookup such as .get(key) is not
+            # a routing function.
+            if (integration && form != "." && token ~ /^(get|post|put|patch|delete|head|options|trace|any)$/)
+                callback(rest)
         }
     }
     # A brace at column zero inside a script (e.g. } else { or }"#,)

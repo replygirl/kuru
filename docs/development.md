@@ -104,6 +104,14 @@ free function in the package stays separate. Qualified paths such as
 `Reader::unpack(&reader)` remain candidates. Ambiguous names can still
 stop an indirect trace.
 
+Integration targets often define helpers with the same names. For each
+changed Rust file under the package's `tests/` directory, the selector also
+traces calls within that file. This pass follows a one-line HTTP handler
+registration such as `post(complete)` through its callers. Helpers split
+across files still rely on the package trace. The file pass can only add
+matches to an existing filter. When the package trace has no matches,
+the full-package fallback still applies.
+
 A derived CLI parser can inspect a complete command tree without naming
 each subcommand. The selector follows a changed Rust type through named
 fields of structs and enum variants to calls such as `Cli::command()` or

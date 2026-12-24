@@ -26,7 +26,18 @@ if [[ -n $project && $project != --cargo ]]; then
     diff_files "$project/*.rs" "$scratch/diff"
     if [[ ! -s $scratch/diff ]]; then exit 0; fi
     source_files "$project" "$scratch/source"
-    awk -f "$parser" "$scratch/diff" "$scratch/source"
+    awk -f "$parser" "$scratch/diff" "$scratch/source" > "$scratch/matches"
+    # No matches means the caller runs the full package. Only widen an
+    # existing filter. Separate integration targets commonly reuse names.
+    if [[ ! -s $scratch/matches ]]; then exit 0; fi
+    git diff --no-ext-diff --no-renames --name-only -z --diff-filter=AM \
+        "$base" "$head" -- "$project/tests/*.rs" > "$scratch/targets"
+    while IFS= read -r -d '' path; do
+        diff_files ":(literal)$path" "$scratch/diff"
+        git cat-file blob "$head:$path" > "$scratch/source"
+        awk -v integration=1 -f "$parser" "$scratch/diff" "$scratch/source" >> "$scratch/matches"
+    done < "$scratch/targets"
+    sort -u "$scratch/matches"
     exit
 fi
 
