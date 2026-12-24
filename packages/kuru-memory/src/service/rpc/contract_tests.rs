@@ -298,6 +298,20 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             scope: message_scope(),
             read: message_reads()[1].clone(),
         },
+        ViewOperation::CandidateRecord {
+            selected: CandidateRefStatus {
+                branch: "branch".into(),
+                head: Some("head".into()),
+                base: Some("base".into()),
+                state: crate::CandidateRefState::OpenUnchanged,
+            },
+            namespace: MessageNamespace {
+                history_scope: "scope".into(),
+                stream: MessageStream::Named {
+                    name: "fixed".into(),
+                },
+            },
+        },
         ViewOperation::History {
             namespace: "actor".into(),
             limit: 1,
@@ -771,6 +785,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
         Some("view.checkpoint_session"),
     ),
     ("view.read_messages", false, None),
+    ("view.candidate_record", false, None),
     ("view.history", false, None),
     ("view.history_window", false, None),
     ("view.session_history_window", false, None),
@@ -1615,6 +1630,18 @@ fn wire_surface() -> Result<String> {
         }],
         next: Some(message_cursor()),
     };
+    lines.push(format!(
+        "reply candidate_record {}",
+        shape(&serde_json::to_value(ServiceValue::CandidateRecord(
+            Box::new(crate::CandidateRecord {
+                row: page.rows.first().cloned(),
+                staged: Some(crate::StagedParent {
+                    base: "base".into(),
+                    parent: "parent".into()
+                }),
+            })
+        ))?)
+    ));
     lines.push(format!(
         "reply message_page {}",
         shape(&serde_json::to_value(ServiceValue::MessagePage(Box::new(

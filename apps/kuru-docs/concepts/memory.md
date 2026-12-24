@@ -180,6 +180,21 @@ active identity resolution. Notes limits are 1–1000, defaulting to 100. Dream
 candidates stay private until promotion. Undo adds a compensating revision and
 preserves later conversations.
 
+Each new validated dream report records the session and the private revision it
+followed. Kuru checks the report against that candidate's own history. An
+earlier dream inherited by a new branch cannot prove the new dream finished.
+Reading a report leaves live memory and the candidate unchanged.
+
+Acceptance publishes one validated dream, subject to a fresh check of its
+membership, developmental changes and private revision. Rejection discards
+that whole candidate, including its summaries. An incomplete or uncertain
+candidate stays outside both actions. Kuru checks a lost reply before
+allowing another change.
+
+Undo restores membership and developmental stages from the latest changing
+dream. Added parts remain archived with their records. Later conversations,
+modeled reports and promoted summaries stay in memory.
+
 Notes output includes a stable sequence and stored role for each current row.
 Use `kuru memory edit ID --note SEQUENCE --text TEXT` to correct one note.
 The receipt identifies the mode, owner and sequence. Earlier wording stays

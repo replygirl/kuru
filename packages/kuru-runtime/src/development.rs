@@ -43,6 +43,8 @@ impl Record {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Undo {
+    #[serde(default)]
+    pub dream_id: Option<uuid::Uuid>,
     pub membership: Option<MembershipRecord>,
     pub previous: Record,
 }

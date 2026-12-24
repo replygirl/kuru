@@ -1,0 +1,79 @@
+# dream-review Specification
+
+## Purpose
+
+People can inspect changes to the pool and developmental stages without seeing private deliberation. Each newly validated report carries the evidence needed to distinguish a completed dream from partial work, inherited history or an uncertain transition.
+
+## Requirements
+
+### Requirement: Validated dream reports retain completion evidence
+
+After whole-dream validation the runtime SHALL append its existing report with the session, mode, original candidate creation identity, base, staged parent and actual developmental movement. Dreams MUST still attempt immediate checked publication. Earlier reports, partial work, uncertain transitions and evidence from a different branch, revision or mode MUST NOT qualify as proof of completion.
+
+#### Scenario: A staged dream remains open
+- **WHEN** the process stops after the final validated report is committed and before promotion
+- **THEN** checked inspection can distinguish that exact completed work from a branch interrupted before the report
+
+#### Scenario: An earlier report is inherited or a later write intervenes
+- **WHEN** a new candidate includes an older live report or the reported candidate gains an unrelated private commit
+- **THEN** the inherited or displaced report cannot authorize any decision
+
+### Requirement: Bounded read-only dream projections
+
+Runtime review SHALL provide revision-pinned pages of live dreams and typed details for the selected exact candidate. Each recorded detail SHALL expose additions, retirements, moved stages, sanitized refusal reasons and summary counts where available. Projections MUST omit instructions, private deliberation, summaries, raw provider errors and mutation capabilities.
+
+#### Scenario: A human reviews the recorded decisions
+- **WHEN** a dream changes the pool, advances a stage or refuses a proposal
+- **THEN** the projection reflects the recorded outcomes and count without issuing provider requests or exposing private content
+
+#### Scenario: A previous report lacks metadata
+- **WHEN** a live page includes a report from before completion evidence was recorded
+- **THEN** the runtime reports only known fields, with no invented session or developmental transitions
+
+#### Scenario: A selected candidate has no inspectable report
+- **WHEN** the checked state is uncertain, resolved or missing, or the selected record is malformed
+- **THEN** inspection preserves that distinction without claiming promotion, abandonment or completion
+
+### Requirement: Checked whole-dream decisions
+
+Only a separate explicit action SHALL accept or reject a validated open dream. The runtime MUST reacquire serialized dream ownership, check the reviewed branch, base, head and record again and validate the entire staged change. It SHALL use the checked candidate publisher for acceptance and exact abandonment for rejection. A partial, ambiguous, changed, uncertain, resolved or missing selection MUST NOT mutate memory.
+
+#### Scenario: A reviewed candidate publishes
+- **WHEN** the exact open decision passes current validation and checked publication succeeds
+- **THEN** all candidate stores including notes, summaries, membership and stage moves become live together, preserving unrelated live progress and issuing no new inference
+
+#### Scenario: A completed dream is discarded
+- **WHEN** rejection of the reviewed exact candidate is confirmed
+- **THEN** its staged work including summaries is discarded and live history and unrelated candidates remain unchanged
+
+#### Scenario: Eligibility fails
+- **WHEN** an actor was interrupted before validation, the reviewed coordinates moved, a transition is unsettled or the report disagrees with the staged change
+- **THEN** both decisions refuse with no promotion or abandonment and existing exact recovery remains available
+
+#### Scenario: Live membership conflicts
+- **WHEN** checked reconciliation cannot preserve both versions of membership
+- **THEN** the runtime reports a conflict and keeps the whole candidate and independent live work intact
+
+### Requirement: Reviewed compensating undo
+
+Undo SHALL bind the reviewed dream's recorded identity to the latest live undoable change under dream ownership. It MUST restore the earlier membership and moved developmental stages in a single compensating revision. It SHALL preserve later conversations, current reports, dream summaries, episodes, digests and private records, including those of additions retained as archived peers.
+
+#### Scenario: Later work remains intact
+- **WHEN** a person undoes a changing dream after more conversation or a summaries-only dream
+- **THEN** the changed membership and development revert with the later material and history intact
+
+#### Scenario: A newer change supersedes the selection
+- **WHEN** another changing dream replaced the undo record or the selected change was already undone
+- **THEN** the action refuses without compensating a different revision
+
+### Requirement: Proved review outcomes
+
+The runtime SHALL separate confirmed acceptance, confirmed rejection and confirmed compensation from definite refusal and unresolved outcomes. An uncertain result MUST fence further mutations while retaining the original request for recovery. Recovery MUST NOT resend a transition or infer success from an absent branch or matching live values alone.
+
+#### Scenario: An accepted request loses its reply
+- **WHEN** a private transition is sent and the caller loses the reply
+- **THEN** the runtime reports the decision as unresolved until existing typed recovery proves its actual outcome without replay
+
+#### Scenario: A promoted revision was already live
+- **WHEN** another session published a candidate before the reviewed action could dispatch
+- **THEN** inspection may show that change but the stale action never receives credit for publication

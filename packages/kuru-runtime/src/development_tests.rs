@@ -220,6 +220,12 @@ async fn scoped_turn_finding_advances_a_candidate_and_undo_restores_membership_a
         let report = harness.dream().await?;
         ensure!(matches!(&report.accepted[..],[DreamProposal::Retire{id}] if id==reporter));
         ensure!(harness.stages(&memory).await?["review"].index == 1);
+        let history = harness.dream_history(None, 1).await?;
+        let changed = &history.dreams[0];
+        ensure!(changed.undo_available && changed.session.as_ref() == Some(&session));
+        ensure!(matches!(&changed.changes[..], [crate::DreamChange::Retire { id }] if id == reporter));
+        ensure!(matches!(&changed.stages[..], [crate::StageChange { track, from: 0, to: 1 }] if track == "review"));
+        ensure!(!format!("{changed:?}").contains(NOTE));
         let requests = provider.take();
         ensure!(requests.len() == 1 && requests[0].instructions.contains("Phase: dream: second"));
         let evidence = memory
@@ -254,7 +260,10 @@ async fn scoped_turn_finding_advances_a_candidate_and_undo_restores_membership_a
                 .all(|tool| tool.name != "record_finding")
         );
         let before = memory.revision().await?;
-        harness.undo_dream().await?;
+        let outcome = harness.decide_dream(crate::DreamDecision::Undo(changed.clone()), &crate::CancellationToken::new()).await?;
+        ensure!(outcome == crate::DreamOutcome::Undone);
+        let after = harness.dream_history(None, 1).await?;
+        ensure!(!after.dreams[0].undo_available && after.dreams[0].message == changed.message);
         ensure!(
             memory.revisions(2).await?[1].hash == before,
             "undo wrote multiple revisions"
@@ -340,7 +349,22 @@ async fn dream_findings_wait_for_next_candidate_and_stage_only_undo_survives_mov
                     .context("candidate missing")?
                     .view();
                 ensure!(retained.get(&key).await?.is_some());
-                harness.abandon_pending_dream().await?;
+                let selected = harness
+                    .inspect_dream(harness.pending_candidate.as_ref().unwrap().branch())
+                    .await?;
+                ensure!(
+                    selected
+                        .proposed
+                        .as_ref()
+                        .is_some_and(|p| p.stages.len() == 1)
+                );
+                let outcome = harness
+                    .decide_dream(
+                        crate::DreamDecision::Reject(selected),
+                        &crate::CancellationToken::new(),
+                    )
+                    .await?;
+                ensure!(outcome == crate::DreamOutcome::Rejected);
                 ensure!(memory.get(&key).await?.is_none());
             } else {
                 memory

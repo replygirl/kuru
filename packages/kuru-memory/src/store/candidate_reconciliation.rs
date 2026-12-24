@@ -116,6 +116,34 @@ async fn parents(pool: &MemoryPool, head: &str) -> Result<Vec<(i64, String)>> {
     Ok(parents)
 }
 
+/// Follow only the bounded, ordered private merges the dream publisher can
+/// produce. The second parent must be the effective live base at each step.
+pub(super) async fn staged_parent(
+    pool: &MemoryPool,
+    mut head: String,
+    mut base: String,
+) -> Result<Option<crate::StagedParent>> {
+    for _ in 0..=crate::MAX_CANDIDATE_RECONCILIATIONS {
+        if head == base {
+            return Ok(None);
+        }
+        match parents(pool, &head).await?.as_slice() {
+            [(0, parent)] => {
+                return Ok(Some(crate::StagedParent {
+                    base,
+                    parent: parent.clone(),
+                }));
+            }
+            [(0, first), (1, live)] if *live == base => {
+                base = merge_base(pool, first, live).await?;
+                head = first.clone();
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 pub(super) async fn observe(
     store: &MemoryStore,
     branch: &str,

@@ -4183,6 +4183,7 @@ impl MemoryStore {
         let _guard = self.shared.write.lock().await;
         self.resolve_uncertain().await
     }
+    #[cfg(test)]
     pub async fn begin_candidate(&self, label: &str) -> Result<Candidate> {
         self.begin_candidate_with_id(label, Uuid::new_v4()).await
     }
@@ -4568,10 +4569,14 @@ impl MemoryStore {
     }
 
     pub(crate) fn candidate_branch_for_id(&self, id: Uuid) -> String {
+        Self::creation_branch(self.service_instance(), id)
+    }
+
+    pub(crate) fn creation_branch(instance: &str, id: Uuid) -> String {
         let mut hash = Sha256::new();
         for field in [
             b"kuru-memory-candidate-creation-v1".as_slice(),
-            self.shared.server.instance().as_bytes(),
+            instance.as_bytes(),
             id.as_bytes(),
         ] {
             hash.update((field.len() as u64).to_be_bytes());
