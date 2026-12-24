@@ -160,6 +160,7 @@ pub(super) fn install() -> Result<OwnedFd> {
     );
     group(
         &[
+            SYS_readlinkat,
             SYS_openat,
             SYS_renameat,
             SYS_renameat2,
@@ -172,7 +173,14 @@ pub(super) fn install() -> Result<OwnedFd> {
     );
     #[cfg(target_arch = "x86_64")]
     group(
-        &[SYS_open, SYS_rename, SYS_mkdir, SYS_unlink, SYS_rmdir],
+        &[
+            SYS_readlink,
+            SYS_open,
+            SYS_rename,
+            SYS_mkdir,
+            SYS_unlink,
+            SYS_rmdir,
+        ],
         UserNotif,
     );
     Ok(seccompy::set_filter_with_listener(
@@ -211,13 +219,23 @@ pub(super) fn finish() -> Result<()> {
         if_statement(IfCondition::eq(SYS_fcntl as u32), commands)
             .ok_or("invalid descriptor filter")?,
     );
-    let fork = CLONE_VM | CLONE_VFORK | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD;
+    // The image query requires one runnable task per address space.
+    // Ordinary fork copies it. Only the blocking vfork form may share it.
+    let fork = CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | SIGCHLD;
     for (syscall, index, bits) in [(SYS_clone, 0, fork as u32), (SYS_sendto, 4, 0)] {
         // Only connected sends, never caller-provided destinations.
         let mut checks = Vec::new();
-        for (offset, forbidden) in [(0, !bits), (4, u32::MAX)] {
+        for (offset, forbidden) in [(4, u32::MAX), (0, !bits)] {
             let arg = std::mem::offset_of!(seccomp_data, args) as u32 + index * 8 + offset;
             checks.push(load_input(Size::Word, arg));
+            if syscall == SYS_clone && offset == 0 {
+                // High bits have already been rejected.
+                let vfork = (CLONE_VM | CLONE_VFORK | SIGCHLD) as u32;
+                checks.extend(
+                    if_statement(IfCondition::eq(vfork), vec![return_action(Allow)])
+                        .ok_or("vfork filter")?,
+                );
+            }
             let test = IfCondition {
                 condition: Condition::BitSet,
                 operand: Operand::Immediate,

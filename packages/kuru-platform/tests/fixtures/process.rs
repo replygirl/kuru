@@ -27,6 +27,19 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             linux_proof::run(&source, writes, network)
                 .map_err(|err| format!("launch refused: {err}"))?
         }
+        Some("thread") => {
+            match std::thread::Builder::new().spawn(|| {}) {
+                Ok(child) => {
+                    child.join().map_err(|_| "child panicked")?;
+                    println!("started");
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    println!("refused");
+                }
+                Err(error) => return Err(error.into()),
+            }
+            0
+        }
         Some("probe") => {
             use nix::unistd::{getpgrp, getpid, setpgid, setsid};
             use rustix::net::{AddressFamily, SocketType, connect, socket};

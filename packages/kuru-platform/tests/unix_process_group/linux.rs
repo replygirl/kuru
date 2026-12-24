@@ -203,6 +203,31 @@ fn fresh_unprivileged_shell_and_descendants_obey_reserved_paths() -> io::Result<
 }
 
 #[test]
+fn only_the_current_image_is_readable_and_thread_creation_stays_closed() -> io::Result<()> {
+    let f = Workspace::new()?;
+    symlink("config", f.work.join(".kuru/link"))?;
+    let threads = format!("'{EXE}' thread");
+    let (control, err) = f.run(&threads, None, false, false);
+    assert_eq!(control, "started\n", "{err}");
+    let links = format!(
+        r#"
+        set -e
+        image=$(readlink /proc/self/exe)
+        case "$image" in /usr/*) ;; *) exit 31 ;; esac
+        for link in .kuru/link alias outside-link /proc/self/cwd /proc/$/exe; do
+            if readlink "$link"; then exit 32; fi
+        done
+        {threads}
+        sh -c 'printf done'
+        "#
+    );
+    for writes in [false, true] {
+        f.restricted(&links, writes, false, "refused\ndone");
+    }
+    Ok(())
+}
+
+#[test]
 fn active_policy_blocks_listeners_and_group_changes() -> io::Result<()> {
     let f = Workspace::new()?;
     let local = f.work.join("local.sock");

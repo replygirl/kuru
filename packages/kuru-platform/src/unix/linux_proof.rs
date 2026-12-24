@@ -3,6 +3,11 @@
 //! The process group leader keeps the only notification listener. The
 //! restricted child loses the setup channel before executing the shell.
 //! No response authorizes a target syscall to continue with mutable input.
+//!
+//! This proof requires one runnable task per address space. Threads,
+//! language runtimes and builds that need them can fail to start. Ordinary
+//! fork and blocking vfork remain available. The proof enables no application
+//! profile and does not affect unrestricted launches.
 
 use nix::{
     libc,
@@ -24,6 +29,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+mod buffer;
 mod files;
 mod kernel;
 mod network;

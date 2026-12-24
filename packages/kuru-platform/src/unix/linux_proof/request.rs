@@ -5,6 +5,7 @@ use seccompy::{AddDescriptorOptions, SeccompNotif, SendResponseError};
 use std::{
     ffi::OsStr,
     fs::File,
+    io::Read,
     os::{
         fd::{AsRawFd, OwnedFd, RawFd},
         unix::{ffi::OsStrExt, fs::FileExt},
@@ -77,6 +78,57 @@ impl Request<'_> {
         Ok(directory.join(name))
     }
 
+    // Multicall utilities ask for their own image at startup. Never resume
+    // readlink with a path another task could change, or resolve other links.
+    fn image(&self, path: u64, output: u64, capacity: u64) -> io::Result<i64> {
+        const SELF: &[u8] = b"/proc/self/exe\0";
+        let mut name = [0; SELF.len()];
+        if self.copy(path, &mut name)? != name.len() || name != SELF {
+            return Err(denied());
+        }
+        let image = readlinkat(&self.task, "exe", Vec::new())?;
+        self.check()?;
+        let bytes = image.as_bytes();
+        if !bytes.starts_with(b"/usr/") || bytes.len() >= libc::PATH_MAX as usize {
+            return Err(denied());
+        }
+        // Linux takes a signed int and returns at most that many bytes,
+        // excluding the terminator. A zero-length request is invalid.
+        let size = usize::try_from(capacity as i32)
+            .map_err(|_| denied())?
+            .min(bytes.len());
+
+        // Pin the task and address space before validating the notification.
+        // The filter excludes threads and concurrent VM sharing. Nonfatal
+        // signals stay deferred while serving this request. No numeric PID
+        // lookup or untrusted source bytes enter the actual copy.
+        let maps = File::from(openat(
+            &self.task,
+            "maps",
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        self.check()?;
+        const LIMIT: usize = 256 * 1024;
+        let mut regions = String::new();
+        maps.take((LIMIT + 1) as u64).read_to_string(&mut regions)?;
+        if regions.len() > LIMIT || !super::buffer::output(&regions, output, size) {
+            return Err(denied());
+        }
+        let memory = File::from(openat(
+            &self.task,
+            "mem",
+            OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        self.check()?;
+        if memory.write_at(&bytes[..size], output)? != size {
+            return Err(denied());
+        }
+        self.check()?;
+        Ok(size as i64)
+    }
+
     pub fn socket(&self, fd: i32) -> io::Result<OwnedFd> {
         let pid = Pid::from_raw(self.event.pid as i32).ok_or_else(denied)?;
         let process = pidfd_open(pid, PidfdFlags::empty())?;
@@ -109,7 +161,18 @@ pub(super) fn serve(
     }
     let op = event.data.nr as libc::c_long;
     let args = event.data.args;
+    let mut returned = 0;
+    let mut image = |index: usize| {
+        req.image(args[index], args[index + 1], args[index + 2])
+            .map(|count| {
+                returned = count;
+                None
+            })
+    };
     let result = match op {
+        #[cfg(target_arch = "x86_64")]
+        libc::SYS_readlink => image(0),
+        libc::SYS_readlinkat => image(1),
         libc::SYS_socket | libc::SYS_connect if network => network::handle(&req, op, args),
         libc::SYS_socket | libc::SYS_connect => Err(denied()),
         _ => rules.handle(&req, op, args),
@@ -129,7 +192,7 @@ pub(super) fn serve(
             }
             seccompy::fail_syscall(event, libc::EPERM as u16)
         }
-        Ok(None) => seccompy::return_syscall(event, 0),
+        Ok(None) => seccompy::return_syscall(event, returned),
         Err(error) => {
             seccompy::fail_syscall(event, error.raw_os_error().unwrap_or(libc::EPERM) as u16)
         }
