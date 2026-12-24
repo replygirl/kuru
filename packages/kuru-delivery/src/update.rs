@@ -145,10 +145,23 @@ fn open(path: &Path, private: bool) -> Result<Directory> {
     )?)
 }
 
+// The running executable may be a local build with compiler metadata.
+// Verification streams that file and its exact helper and rollback copies.
+// Every incoming image still has to fit the original release ceiling.
+const LOCAL_IMAGE_LIMIT: u64 = 2 * crate::archive::MAX_ARCHIVE_BYTES as u64;
+
+fn check_replacement(bytes: u64) -> Result<()> {
+    ensure!(
+        (1..=crate::archive::MAX_ARCHIVE_BYTES as u64).contains(&bytes),
+        "update candidate exceeds bounds or is empty"
+    );
+    Ok(())
+}
+
 fn image(file: &mut File) -> Result<Image> {
     let metadata = regular_file_info(file)?;
     ensure!(
-        metadata.len > 0 && metadata.len <= crate::archive::MAX_ARCHIVE_BYTES as u64,
+        (1..=LOCAL_IMAGE_LIMIT).contains(&metadata.len),
         "update image exceeds bounds or is empty"
     );
     file.seek(SeekFrom::Start(0))?;
@@ -279,6 +292,7 @@ fn load(directory: &Directory) -> Result<Option<Receipt>> {
         receipt.schema_version == 1,
         "unsupported update receipt schema"
     );
+    check_replacement(receipt.replacement.bytes)?;
     for name in [
         &receipt.installed,
         &receipt.displaced,
@@ -486,6 +500,7 @@ fn recover(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
 }
 
 fn prepare(directory: &Directory, request: &Request, trace: &HelperTrace) -> Result<Receipt> {
+    check_replacement(request.candidate_image.bytes)?;
     trace.at("prepare_parent_and_previous_receipt");
     let parent = open(&request.parent, false)?;
     ensure!(
@@ -739,7 +754,9 @@ fn candidate_bytes(candidate: &Path) -> Result<Vec<u8>> {
     )?;
     let name = candidate.file_name().context("candidate has no filename")?;
     let mut file = directory.read(name)?;
+    check_replacement(regular_file_info(&file)?.len)?;
     let expected = image(&mut file)?;
+    check_replacement(expected.bytes)?;
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     (&mut file)
@@ -768,6 +785,7 @@ async fn replace_bytes_owned(
     helper_cache: &Path,
     configure: impl FnOnce(&mut NativeSpawnSpec) -> Result<()> + Send,
 ) -> Result<UpdateOutcome> {
+    check_replacement(bytes.len() as u64)?;
     let mut running = current_image().context("verify the actual loaded updater image")?;
     let current = running.path().to_owned();
     let parent = open(
@@ -1231,6 +1249,34 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_image_capacity_never_authorizes_a_larger_replacement() -> Result<()> {
+        let limit = crate::archive::MAX_ARCHIVE_BYTES as u64;
+        assert!(check_replacement(0).is_err());
+        check_replacement(limit)?;
+        assert!(check_replacement(limit + 1).is_err());
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("source.exe");
+        let mut input = File::create_new(&path)?;
+        input.set_len(limit + 1)?;
+        assert_eq!(image(&mut input)?.bytes, limit + 1);
+        drop(input);
+        assert!(
+            candidate_bytes(&path)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds bounds")
+        );
+        let mut input = File::options().read(true).write(true).open(&path)?;
+        input.set_len(LOCAL_IMAGE_LIMIT + 1)?;
+        assert!(image(&mut input).is_err());
+        let mut fixture = Fixture::new();
+        fixture.receipt.replacement.bytes = limit + 1;
+        save(&fixture.state, &fixture.receipt)?;
+        assert!(load(&fixture.state).is_err());
+        Ok(())
+    }
 
     struct Fixture {
         _root: tempfile::TempDir,

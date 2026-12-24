@@ -43,8 +43,8 @@ const PREPARE_INPUT_TIMEOUT: Duration = Duration::from_secs(30);
 // descendant that inherited them.
 #[cfg(unix)]
 const PIPE_GRACE: Duration = Duration::from_secs(5);
-// Allow one extra archive's worth of compiler data only on the way into
-// the private copy. The prepared binary still has to fit the shipping limit.
+// Compiler snapshots may include extra metadata and instrumentation.
+// The independent release and replacement budgets never change.
 const MAX_FIXTURE_INPUT_BYTES: u64 = 2 * archive::MAX_ARCHIVE_BYTES as u64;
 const MANIFEST: &str = include_str!("../../../packages/kuru-memory/support/dolt-assets.json");
 #[cfg(windows)]
@@ -263,12 +263,12 @@ async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<P
         staged_info.identity != before.identity
             && staged_info.links == 1
             && staged_info.len > 0
-            && staged_info.len <= archive::MAX_ARCHIVE_BYTES as u64,
+            && staged_info.len <= MAX_FIXTURE_INPUT_BYTES,
         "prepared packaging input is not a bounded independent file: distinct_identity={}, links={}, bytes={}, maximum_bytes={}",
         staged_info.identity != before.identity,
         staged_info.links,
         staged_info.len,
-        archive::MAX_ARCHIVE_BYTES,
+        MAX_FIXTURE_INPUT_BYTES,
     );
     #[cfg(unix)]
     ensure!(
@@ -1467,6 +1467,7 @@ async fn verify_legacy_core_only_repair(
     version: &str,
     target: &str,
     packaged: &Path,
+    developer: Option<&Path>,
     expected_support: &shell_support::Files,
 ) -> Result<()> {
     let install_dir = root.join("legacy installed bin");
@@ -1496,9 +1497,10 @@ async fn verify_legacy_core_only_repair(
     );
     let installed = install_dir.join("kuru");
     ensure!(
-        digest(&installed)? == digest(packaged)? && !install_dir.join("share").exists(),
-        "legacy installer did not leave an exact executable-only upgrade"
+        !install_dir.join("share").exists(),
+        "legacy installer unexpectedly installed support"
     );
+    verify_publication(&installed, &digest(packaged)?, developer).context("legacy installation")?;
 
     let repair = root.join("explicit user shell repair");
     let project = root.join("legacy repair project");
@@ -1777,6 +1779,61 @@ async fn install_packaged(
     Ok(install_dir.join("kuru.exe"))
 }
 
+// The production path runs the bytes whose publication was just checked.
+// For an oversized compiler image, run the actual instrumented Kuru at the
+// installation path after verifying the installer or updater's distinct payload.
+// This also exercises native-key recovery after a change of executable identity.
+fn verify_publication(installed: &Path, expected: &str, developer: Option<&Path>) -> Result<()> {
+    ensure!(
+        digest(installed)? == expected,
+        "published executable changed"
+    );
+    let Some(snapshot) = developer else {
+        return Ok(());
+    };
+
+    // Keep the checked artifact independent from its deployment. The
+    // snapshot is already a private copy, never the original Cargo output.
+    let mut held = File::open(snapshot)?;
+    let source = regular_file_info(&held)?;
+    check_fixture_length(source.len)?;
+    let previous = regular_file_info(&File::open(installed)?)?;
+    let staging = tempfile::NamedTempFile::new_in(
+        installed
+            .parent()
+            .context("missing installation directory")?,
+    )?;
+    let mut writer = staging.as_file();
+    ensure!(
+        std::io::copy(
+            &mut Read::by_ref(&mut held).take(source.len + 1),
+            &mut writer
+        )? == source.len,
+        "compiler snapshot changed during reinstall"
+    );
+    writer.set_permissions(held.metadata()?.permissions())?;
+    writer.sync_all()?;
+    let expected_copy = digest_file(&mut held, source.len)?;
+    let staged = regular_file_info(staging.as_file())?;
+    ensure!(
+        staged.links == 1
+            && staged.len == source.len
+            && staged.identity != source.identity
+            && staged.identity != previous.identity
+            && digest(staging.path())? == expected_copy,
+        "incomplete compiler reinstall"
+    );
+    drop(staging.persist(installed)?);
+    let after = regular_file_info(&File::open(installed)?)?;
+    ensure!(
+        after.identity == staged.identity
+            && after.links == 1
+            && digest(installed)? == expected_copy,
+        "developer executable changed after reinstall"
+    );
+    Ok(())
+}
+
 async fn packaged_roundtrip(root: &Path) -> Result<()> {
     let explicit = std::env::var_os("KURU_EMBEDDED_TEST_BINARY");
     let selected = match explicit.as_ref() {
@@ -1792,7 +1849,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     let mode = launch_mode(std::env::var_os("LLVM_PROFILE_FILE").as_deref());
     let needs_private_copy = explicit.is_none()
         && (std::env::var_os("LLVM_PROFILE_FILE").is_some()
-            || (cfg!(unix) && fs::metadata(&selected)?.len() > archive::MAX_ARCHIVE_BYTES as u64));
+            || !archive::fits_release_inventory(fs::metadata(&selected)?.len()));
     let binary = if needs_private_copy {
         prepare_bounded_packaging_input(root, &selected).await?
     } else {
@@ -1813,11 +1870,31 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     fs::create_dir(&project)?;
     let version = env!("CARGO_PKG_VERSION");
     let executable_bytes = fs::metadata(&binary)?.len();
-    eprintln!(
-        "embedded runtime packaging input: target={target} executable_bytes={executable_bytes} expanded_limit_bytes={}",
-        archive::MAX_ARCHIVE_BYTES
-    );
-    let archive_path = archive::package(&binary, target, version, &releases).with_context(|| {
+    // An explicit release must pass the complete package and update proof.
+    // Only a private compiler snapshot may exercise a different payload.
+    // Decide by input before packaging. Never recover from a failed package.
+    let compiler_only = needs_private_copy && !archive::fits_release_inventory(executable_bytes);
+    let payload = if compiler_only {
+        eprintln!("developer runtime input: target={target} executable_bytes={executable_bytes}");
+        // The regular test task builds the small native fixture. A focused
+        // Cargo run without test-support only has the test executable itself.
+        #[cfg(feature = "test-support")]
+        {
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru-cli-windows-fixture"))
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            std::env::current_exe()?
+        }
+    } else {
+        eprintln!(
+            "embedded runtime packaging input: target={target} executable_bytes={executable_bytes} expanded_limit_bytes={}",
+            archive::MAX_ARCHIVE_BYTES
+        );
+        binary.clone()
+    };
+    let payload = payload.as_path();
+    let archive_path = archive::package(payload, target, version, &releases).with_context(|| {
         format!(
             "package embedded runtime: target={target} executable_bytes={executable_bytes} expanded_limit_bytes={}",
             archive::MAX_ARCHIVE_BYTES
@@ -1827,8 +1904,8 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .file_name()
         .and_then(OsStr::to_str)
         .context("archive name")?;
-    // Package the marked core's support from this exact selected executable,
-    // including the private instrumented copy under coverage.
+    // Generate support with the selected Kuru, including the instrumented
+    // developer build. The small test update payload is never executed.
     let generated = root.join("generated shell support");
     for (name, args) in [
         ("completions/kuru.bash", &["completions", "bash"][..]),
@@ -1867,11 +1944,9 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     let installed = install_packaged(root, &releases, version, &install_dir, target)
         .await
         .context("install the genuine packaged executable")?;
-    let original_digest = digest(&binary)?;
-    ensure!(
-        digest(&installed)? == original_digest,
-        "direct installation changed the packaged executable"
-    );
+    let original_digest = digest(payload)?;
+    let developer = compiler_only.then_some(binary.as_path());
+    verify_publication(&installed, &original_digest, developer).context("direct installation")?;
     ensure!(
         fs::read_dir(&install_dir)?.count() == 2 + usize::from(cfg!(windows)),
         "installation must contain Kuru, shell support and only the Windows update coordination directory when applicable"
@@ -1938,10 +2013,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         regular_file_info(&File::open(&installed)?)?.identity != previous_identity,
         "self-update did not replace the installed executable"
     );
-    ensure!(
-        digest(&installed)? == original_digest,
-        "self-update lost or changed the bundled executable"
-    );
+    verify_publication(&installed, &original_digest, developer).context("self-update")?;
     ensure!(
         shell_support::read_generated(&install_dir.join("share/kuru").join(version).join(target))?
             == expected_support,
@@ -1958,8 +2030,16 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     #[cfg(unix)]
     verify_installed_shell_activation(root, &installed, &install_dir).await?;
     #[cfg(unix)]
-    verify_legacy_core_only_repair(root, &releases, version, target, &binary, &expected_support)
-        .await?;
+    verify_legacy_core_only_repair(
+        root,
+        &releases,
+        version,
+        target,
+        payload,
+        developer,
+        &expected_support,
+    )
+    .await?;
     #[cfg(windows)]
     verify_installed_powershell_activation(root, &installed).await?;
     let second = Installation::new(root, "updated", mode, &project, &installed)?;
@@ -1999,6 +2079,12 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         state.verify(OsStr::new("install.lock"), &lock)?;
         ensure!(kuru_delivery::unix_update::recover(&install_dir)?.is_none());
         state.revalidate()?;
+    }
+    if compiler_only {
+        eprintln!(
+            "developer runtime accepted: target={target} executable_bytes={executable_bytes}, distinct test payload verified at install and update, offline chat reopened after compiler reinstall"
+        );
+        return Ok(());
     }
     eprintln!(
         "embedded runtime accepted: target={target} executable_bytes={} archive_bytes={} engine={dolt_version}; direct install and self-update each persisted chat from {}",

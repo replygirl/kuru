@@ -5,6 +5,18 @@ mod files;
 use files::symlink;
 
 #[test]
+fn inventory_includes_both_documents_headers_and_record_padding() {
+    let exact = MAX_ARCHIVE_BYTES as u64 - 1024 - 3 * 512 - 2 * 512;
+    assert!(within_expanded_limit(exact, 1, 512));
+    assert!(!within_expanded_limit(exact + 1, 1, 512));
+    assert!(!within_expanded_limit(exact, 1, 513));
+    assert!(!fits_release_inventory(MAX_ARCHIVE_BYTES as u64));
+    assert!(!fits_release_inventory(u64::MAX));
+    assert!(fits_release_inventory(98_505_728));
+    assert!(!fits_release_inventory(156_759_512));
+}
+
+#[test]
 fn shell_support_marker_is_strict_without_rejecting_historical_readmes() {
     assert!(!shell_support_marker(b"# Historical Kuru\n").unwrap());
     assert!(shell_support_marker(format!("# Kuru\n{SHELL_SUPPORT_MARKER}\n").as_bytes()).unwrap());

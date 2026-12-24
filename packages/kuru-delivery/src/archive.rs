@@ -524,6 +524,30 @@ pub fn package(binary: &Path, target: &str, version: &str, output: &Path) -> Res
     )
 }
 
+/// Check the uncompressed inventory budget used by `package`, including
+/// the current documents and record padding. Packaging still independently
+/// reads the file and enforces the final compressed and expanded limits.
+pub fn fits_release_inventory(binary: u64) -> bool {
+    within_expanded_limit(
+        binary,
+        include_bytes!("../../../LICENSE").len() as u64,
+        include_bytes!("../../../README.md").len() as u64,
+    )
+}
+
+fn within_expanded_limit(binary: u64, license: u64, readme: u64) -> bool {
+    let expanded_size = [binary, license, readme]
+        .into_iter()
+        .try_fold(1024u64, |total, size| {
+            size.checked_add(511)
+                .and_then(|size| size.checked_div(512))
+                .and_then(|blocks| blocks.checked_mul(512))
+                .and_then(|padded| padded.checked_add(512))
+                .and_then(|entry| total.checked_add(entry))
+        });
+    expanded_size.is_some_and(|size| size <= MAX_ARCHIVE_BYTES as u64)
+}
+
 fn package_with_docs(
     binary: &Path,
     target: &str,
@@ -559,17 +583,8 @@ fn package_with_docs(
         }
     }
     let target = crate::targets::find(target)?;
-    let expanded_size = [before.len, license.len() as u64, readme.len() as u64]
-        .into_iter()
-        .try_fold(1024u64, |total, size| {
-            size.checked_add(511)
-                .and_then(|size| size.checked_div(512))
-                .and_then(|blocks| blocks.checked_mul(512))
-                .and_then(|padded| padded.checked_add(512))
-                .and_then(|entry| total.checked_add(entry))
-        });
     ensure!(
-        expanded_size.is_some_and(|size| size <= MAX_ARCHIVE_BYTES as u64),
+        within_expanded_limit(before.len, license.len() as u64, readme.len() as u64),
         "expanded release archive exceeds size limit"
     );
     // Build both artifacts privately. A read/compression/write failure must

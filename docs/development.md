@@ -462,9 +462,8 @@ and installation job import the source-built engine from the
 `dolt-windows-arm64` job before building (see
 [source-built engine inputs](#source-built-engine-inputs)).
 
-Ubuntu's partition steps disable Rust test-profile debug information so the
-instrumented Kuru executable remains a valid input to the same production
-release-archive bound exercised by the packaged-runtime fixture. The value is
+Ubuntu's partition steps disable Rust test-profile debug information to
+keep compiler metadata within the private snapshot budget. The value is
 part of the test-profile identity and artifact inventory on which every
 partition's receipt must agree. Coverage maps, the full test graph, and the
 merged line threshold remain enabled. Panic text is retained, but Ubuntu coverage
@@ -1521,12 +1520,9 @@ The test profile uses size optimization for external dependencies and level 1
 for `kuru-memory` and `kuru-core`. The explicit SHA-2 setting still takes
 precedence. Cold test builds spend more time compiling dependencies. Cargo
 can reuse them as you edit the app, runtime and integration tests, which keep
-their usual optimization level. This gives the instrumented CLI and its
-full embedded engine room under the 128 MiB limit enforced by older updaters.
-Debug assertions, overflow checks, coverage counters and the release profile
-retain their settings.
-`mise run //apps/kuru-tui:test:embedded-runtime` reports the input size and
-exercises a clean installation and update using the same byte limit.
+their usual optimization level. Debug assertions, overflow checks and coverage
+counters stay enabled. Use the [installed-runtime checks](#which-builds-have-recorded-a-readiness-failure)
+to distinguish the developer build from an installable release.
 
 Coverage includes the application and all packages. Do not exclude hard-to-test
 runtime paths or add tautological assertions to inflate the score. Favor tests
@@ -1947,20 +1943,38 @@ memory content.
 ### Which builds have recorded a readiness failure
 
 `packaged_install_and_update_preserve_complete_offline_memory` in
-`apps/kuru-tui/tests/embedded_runtime.rs` packages and runs
-`KURU_EMBEDDED_TEST_BINARY` when set, and otherwise Cargo's own `kuru` for the
-test (`CARGO_BIN_EXE_kuru`). The coverage partitions run `cargo test` without
-`--release` and do not set that variable, so there the test runs the
-instrumented test-profile build, copied privately because
-`LLVM_PROFILE_FILE` is set. The private snapshot allows up to twice the
-archive limit before stripping, including compiler metadata. Hashing and copying
-check the selected file's original length. On macOS the debug CLI exports only
-its entry point to keep private Rust names out of the dynamic export table.
-The coverage report uses the original binary and its source maps. On Linux,
+`apps/kuru-tui/tests/embedded_runtime.rs` tests the absolute path in
+`KURU_EMBEDDED_TEST_BINARY` when set. A selected binary must always fit the
+production archive, including its documents, record headers and padding.
+Direct installation and self-update must reproduce its bytes and each must
+open memory and persist a conversation. Native installation jobs and release
+acceptance use this path.
+
+With no explicit binary, `mise run //apps/kuru-tui:test:embedded-runtime` uses
+Cargo's own `kuru` (`CARGO_BIN_EXE_kuru`). Coverage runs the instrumented
+test-profile build. The fixture makes a private snapshot for an instrumented
+or oversized binary, allowing up to 256 MiB including compiler metadata.
+Hashing and copying check the selected file's original length. On macOS the
+debug CLI exports only its entry point to keep private Rust names out of the
+dynamic export table. The coverage report uses the original binary and its
+source maps. On Linux,
 the private copy omits the redundant `__llvm_covfun` and `__llvm_covmap`
 sections. Its counters and profile data remain active. A small Linux fixture
-checks the sections with `readelf` and runs the stripped program. The prepared
-executable and the package must still meet the production limits.
+checks the sections with `readelf` and runs the stripped program.
+
+When the private snapshot still exceeds the release budget, the test reports
+**developer runtime** evidence. It uses a small fixture executable as the
+payload, or the test runner itself for a focused Cargo run without
+`test-support`. It verifies the exact bytes of that payload after each real
+installation and update. It puts an independent
+copy of the checked developer executable at that path to run the application
+checks, including both conversations and the updater itself. It never executes
+the test payload. A packaging failure cannot select this path.
+
+On Windows, the already running program can be a local developer build.
+Its image, its trusted helper and rollback copies have a 256 MiB streaming
+verification limit. Every replacement, including a local source build, must
+still fit 128 MiB. The same release limits apply on every platform.
 
 In `ci.yml`, only each installation job's `Verify
 installed offline runtime` step and the Linux arm64 `native-build` job run it
