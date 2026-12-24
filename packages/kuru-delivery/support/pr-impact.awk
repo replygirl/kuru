@@ -24,7 +24,7 @@ function mark(symbol) {
 function mark_edit() {
     # A top-level function cannot be a receiver method. An indented
     # declaration might be one, including when its signature wraps.
-    if (indent) possible_method[name] = 1
+    if (depth ? parent_indent[1] : indent) possible_method[name] = 1
     else free_edit[name] = 1
     if (arm) mark(arm)
     mark(name)
@@ -35,7 +35,7 @@ function reference(id, form,    symbol) {
     if (arm) edge(symbol, arm, form)
 }
 function edge(symbol, caller, form) {
-    if (counts && unit && caller in tests)
+    if (has_labels && unit && caller in tests)
         test_in_file[unit, symbol] = test_in_file[unit, symbol] " " caller
     if (symbol != caller && !seen[symbol, caller, form]++)
         callers[symbol] = callers[symbol] " " form caller
@@ -70,6 +70,12 @@ function matches_label(token,    keys, i, n) {
         if (keys[i] in affected) return 1
     return 0
 }
+# A test may submit a command or check a rendered field in a helper.
+# Never join helpers from different source files on their spelling alone.
+function label_reader() {
+    if (name in tests) uses_label[name] = 1
+    else if (unit) helper_reader[unit, name] = 1
+}
 function labels(line,    token, keys, i, n, choice, counted) {
     # A formatter may reorder fields while leaving status words unchanged.
     # Bare nouns such as "turn" are common elsewhere in Rust. An inline
@@ -89,18 +95,16 @@ function labels(line,    token, keys, i, n, choice, counted) {
                 counts = 1
                 token = SUBSEP token
             }
+            has_labels = 1
             if (!listed[token, name]++) tables[token] = tables[token] " " name
             if (choice) choices[token] = 1
         } else {
-            if ((data || name in tests) && matches_label(token)) uses_label[name] = 1
+            if (matches_label(token)) label_reader()
             if (!index(token, " ")) continue
             n = split(token, keys, / +[^[:alnum:]_ ]+ +/)
             for (i = 1; i <= n; ++i) {
-                if ((data || name in tests) && keys[i] in choices && matches_label(keys[i])) uses_label[name] = 1
-                if (counts && sub(/^[0-9]+ +/, "", keys[i]) && matches_label(SUBSEP keys[i])) {
-                    if (name in tests) uses_label[name] = 1
-                    else count_reader[unit, name] = 1
-                }
+                if (keys[i] in choices && matches_label(keys[i])) label_reader()
+                if (counts && sub(/^[0-9]+ +/, "", keys[i]) && matches_label(SUBSEP keys[i])) label_reader()
             }
         }
     }
@@ -181,9 +185,13 @@ function scan(line, edited,    id, token, rest, before, form) {
         id = line
         sub(/^.*fn +/, "", id)
         sub(/[^A-Za-z0-9_].*/, "", id)
-        name = owner SUBSEP id
+        # A local function is visible only within its enclosing block.
+        # Treat its dependencies as reads by the parent. Otherwise a
+        # test's inner query() can reach every SQL query in the package.
+        name = depth ? parent_name[depth] : owner SUBSEP id
+        if (depth) encloses[name] = 1
         data = 0
-        if (!diff) {
+        if (!diff && !depth) {
             declarations[name]++
             if (indent == 0) standalone[name]++
             else if (line ~ /[(] *$/) wrapped = name
@@ -212,7 +220,7 @@ function scan(line, edited,    id, token, rest, before, form) {
         if (data) labels(line)
         else if (diff) {
             if (name && !(name in tests) && (index(line, "=>") || index(line, "else"))) labels(line)
-        } else if (name in tests || (counts && name && line ~ /[0-9]+ +/)) labels(line)
+        } else if (has_labels && name) labels(line)
     }
     if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
     if (edited) wire_edit(line)
@@ -319,7 +327,9 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
         }
         # A free function and a method can share a name. Keep a uniquely
         # identified edit in either group without following every new/open.
-        if (declarations[symbol] > 1 &&
+        # When the enclosing function itself has a common name, keep
+        # its potential callers. The inner helper has no separate edges.
+        if (declarations[symbol] > 1 && !(symbol in encloses) &&
             !(free_edit[symbol] && standalone[symbol] == 1) &&
             !(possible_method[symbol] && declarations[symbol] - standalone[symbol] == 1)) continue
         count = split(callers[symbol], refs, " ")
@@ -339,6 +349,13 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
     }
 }
 END {
+    if (inventory) {
+        for (symbol in tests) {
+            split(symbol, pair, SUBSEP)
+            print pair[2]
+        }
+        exit
+    }
     if (!workspace) for (old in previous) if (!(old in tests)) exit
     walk(1)
     # An empty local result requests the whole package. Only widen a filter
@@ -373,7 +390,7 @@ END {
             mark(symbol)
         }
         if (!workspace) for (symbol in uses_label) if (uses_label[symbol]) mark(symbol)
-        for (reader in count_reader) {
+        for (reader in helper_reader) {
             count = split(test_in_file[reader], refs, " ")
             for (j = 1; j <= count; ++j) mark(refs[j])
         }

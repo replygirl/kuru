@@ -21,8 +21,8 @@ full_suite() {
     exit 0
 }
 
-# Full owners for delivery, dependency/build inputs, fixtures outside Rust
-# and removals (including the old side of a rename). Fail on Git errors.
+# Use the full owner for build inputs and removals, including the old
+# side of a rename. Fail on Git errors.
 full_if_changed() {
     local status=0
     git diff --quiet --no-ext-diff --no-renames "$@" || status=$?
@@ -30,8 +30,26 @@ full_if_changed() {
     if (( status == 1 )); then full_suite; fi
 }
 if [[ $project == packages/kuru-delivery ]]; then full_suite; fi
-full_if_changed "$base" "$head" -- .cargo rust-toolchain.toml \
-    "$project" ":(exclude)$project/*.rs"
+# Only narrow a non-Rust change when it is a single modified text
+# snapshot with one literal reader, a test module in this package.
+extra=
+inputs=$(git diff --name-status --no-ext-diff --no-renames "$base" "$head" -- \
+    .cargo rust-toolchain.toml "$project" ":(exclude)$project/*.rs")
+if [[ -n $inputs ]]; then
+    [[ $inputs == M$'\t'"$project/"* ]] || full_suite
+    path=${inputs#*"$project/"}
+    [[ $path =~ ^src/([a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+[.]txt$ ]] || full_suite
+    status=0
+    reader=$(git grep -lF --no-textconv -e "${path##*/}" "$head" -- ':!*.md' ':!openspec') || status=$?
+    if ((status > 1)); then exit "$status"; fi
+    [[ $reader == "$head:$project/"* ]] || full_suite
+    module=${reader#"$head:$project/"}
+    [[ $module =~ ^src/([a-zA-Z0-9_-]+/)*([a-zA-Z0-9_]+_)?tests[.]rs$ ]] || full_suite
+    source=$(git cat-file blob "$reader")
+    [[ $source == *'env!("CARGO_MANIFEST_DIR")'* && $source == *".join(\"$path\")"* ]] || full_suite
+    extra=$(awk -v inventory=1 -f "$(dirname "$0")/pr-impact.awk" <<< "$source")
+    [[ -n $extra ]] || full_suite
+fi
 full_if_changed "$base" "$head" -- "$project/build.rs" "$project/tests/fixtures"
 full_if_changed --diff-filter=D "$base" "$head" -- "$project"
 
@@ -55,7 +73,7 @@ else
     reach=$(bash "$impact" "$base" "$head")
 fi
 consumers=$(awk -v p="$project" '$1 == p { print $2 }' <<< "$reach")
-names=$(printf '%s\n' "$local_names" "$consumers" | sed '/^$/d' | sort -u)
+names=$(printf '%s\n' "$local_names" "$consumers" "$extra" | sed '/^$/d' | sort -u)
 if [[ -z $names ]]; then full_suite; fi
 # Windows mise tasks can pass through cmd.exe. Leave room for the
 # launcher and Cargo arguments. Validated names are ASCII, one byte each.
