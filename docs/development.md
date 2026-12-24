@@ -334,6 +334,10 @@ counts once there, so it reads higher than the gate metric. Because each
 partition exports its own coverage, merging on Ubuntu needs no macOS or Windows
 runner and no instrumented objects.
 
+Native workspace partitions allow 55 minutes per job, including the
+10-minute evidence reserve. The separate Linux arm64 memory partitions
+allow 45 minutes. Setup and cold builds consume part of the same wall time.
+
 The partition runner stops test executables at a deadline derived from the job's
 `timeout-minutes`, less a fixed evidence reserve, and checks it before every
 invocation. Every bounded wait before the tests derives from that one deadline:
@@ -2126,9 +2130,12 @@ only partition 1 saves. Their instrumented (or, for arm64 memory,
 uninstrumented) target directories live at one fixed path in
 `${{ runner.temp }}` and are created fresh by the orchestrator; a target is
 never restored from a cache. Instead, a separate dependency seed per OS and mode
-is restored under `${{ runner.temp }}`, and the orchestrator imports from it,
-after creating the fresh target and before the first build, only
-allow-listed outputs of non-workspace dependencies. It never imports workspace
+is restored under `${{ runner.temp }}`. Its key includes the workspace and
+member Cargo manifests, Cargo lockfile, Rust toolchain and root mise
+configuration and lockfile. Profile or feature edits can therefore publish
+a fresh seed even when Cargo.lock stays unchanged. The OS and mode prefix
+still allows partial reuse. Before the first build the orchestrator imports
+only allow-listed outputs of non-workspace dependencies. It never imports workspace
 crate artifacts, raw profiles, shard state, supervisor snapshots, links or any
 other entry, and Cargo's own fingerprints rebuild anything stale. On `main`,
 partition 1 exports the seed with the same allow-list after its receipt is

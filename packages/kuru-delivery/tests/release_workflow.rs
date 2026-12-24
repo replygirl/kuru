@@ -1622,7 +1622,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     for required in [
         "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "path: ${{ runner.temp }}/kuru-coverage-seed\n",
-        "key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.lock', 'mise.toml', 'mise.lock') }}",
+        "key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}",
         "restore-keys: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-",
     ] {
         assert!(restore.contains(required), "seed restore lost {required}");
@@ -1704,7 +1704,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         .lines()
         .filter_map(|line| line.strip_prefix("    timeout-minutes: "))
         .collect();
-    assert_eq!(timeout, ["45"]);
+    assert_eq!(timeout, ["55"]);
     // The apt step's backstop, at step indentation; its derivation lives at the site.
     let backstop: Vec<_> = shards
         .lines()
@@ -2185,7 +2185,7 @@ fn arm64_memory_suite_runs_as_gated_uninstrumented_partitions() {
         "KURU_COVERAGE_TARGET: ${{ runner.temp }}/kuru-coverage-target\n",
         "KURU_COVERAGE_JOB_MINUTES: \"45\"",
         "timeout-minutes: 45\n",
-        "key: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-",
+        "key: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}",
         "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "run: mise run //packages/kuru-delivery:test:partition",
