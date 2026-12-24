@@ -20,10 +20,11 @@ use kuru_memory::{
 use crate::{CancellationToken, Harness};
 
 #[derive(Clone, Copy)]
-pub enum ParentDecision {
+pub enum DestinationDecision {
     Check,
     Approve,
 }
+pub use DestinationDecision as ParentDecision;
 
 pub trait ParentApprovals: Send + Sync {
     fn check<'a>(
@@ -160,7 +161,7 @@ impl Parents {
     }
 }
 
-async fn verified(provider: &dyn Provider) -> Option<ContextDestination> {
+pub(crate) async fn verified(provider: &dyn Provider) -> Option<ContextDestination> {
     let original = provider.destination()?;
     provider.check_local_identity().await.ok()?;
     (provider.destination().as_ref() == Some(&original)).then_some(original)

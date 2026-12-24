@@ -27,6 +27,8 @@ use crate::store::messages::{
 };
 mod actor;
 mod driver;
+mod personal;
+pub use personal::PersonalStore;
 #[cfg(test)]
 mod message_tests;
 #[cfg(test)]
@@ -1717,6 +1719,7 @@ impl MemoryStore {
     ) -> Result<LegacyImportOutcome> {
         use crate::migration::{LegacyImportRefusal, LegacyImportRejected};
 
+        personal::require_project(&options.project_scope)?;
         ensure!(!options.read_only, "legacy import requires writable memory");
         let selected = source_scope.unwrap_or_else(|| options.project_scope.clone());
         store::project_directory(&options.data_dir, &selected)?;
@@ -1907,6 +1910,7 @@ impl MemoryStore {
         executable: PathBuf,
         expected_generation: &str,
     ) -> Result<Self> {
+        personal::require_project(&options.project_scope)?;
         ensure!(!options.read_only, "handoff requires writable options");
         let attachment = service::attach_published(&options, &project)
             .await?
@@ -1931,6 +1935,7 @@ impl MemoryStore {
         project: std::path::PathBuf,
         executable: std::path::PathBuf,
     ) -> Result<Option<Self>> {
+        personal::require_project(&options.project_scope)?;
         let Some(attachment) = service::inspect_existing(&options, &project).await? else {
             return Ok(None);
         };
@@ -2051,6 +2056,7 @@ impl MemoryStore {
     }
 
     pub fn exists(data_dir: &Path, project_scope: &str) -> Result<bool> {
+        personal::require_project(project_scope)?;
         store::MemoryStore::exists(data_dir, project_scope)
     }
 
@@ -2077,6 +2083,7 @@ impl MemoryStore {
     /// inspect through [`Self::open_managed_observed`], which decides from the
     /// owner lock.
     pub async fn open(options: OpenOptions) -> Result<Self> {
+        personal::require_project(&options.project_scope)?;
         Ok(Self {
             backend: Backend::Local(store::MemoryStore::open(options).await?),
             #[cfg(any(test, feature = "test-support"))]
@@ -2091,8 +2098,10 @@ impl MemoryStore {
         MemoryOpenProgress,
         impl std::future::Future<Output = Result<Self>> + Send + 'static,
     ) {
+        let project = personal::require_project(&options.project_scope);
         let (progress, opening) = store::MemoryStore::open_observed(options);
         (progress, async move {
+            project?;
             Ok(Self {
                 backend: Backend::Local(opening.await?),
                 #[cfg(any(test, feature = "test-support"))]
@@ -2108,6 +2117,22 @@ impl MemoryStore {
         options: OpenOptions,
         project: std::path::PathBuf,
         executable: std::path::PathBuf,
+    ) -> (
+        MemoryOpenProgress,
+        impl std::future::Future<Output = Result<Self>> + Send + 'static,
+    ) {
+        let project_only = personal::require_project(&options.project_scope);
+        let (progress, opening) = Self::open_resolved(options, project, executable);
+        (progress, async move {
+            project_only?;
+            opening.await
+        })
+    }
+
+    fn open_resolved(
+        options: OpenOptions,
+        project: PathBuf,
+        executable: PathBuf,
     ) -> (
         MemoryOpenProgress,
         impl std::future::Future<Output = Result<Self>> + Send + 'static,
@@ -3974,10 +3999,17 @@ impl MemoryStore {
                     project == remote.session.project,
                     "backup project differs from the authenticated owner"
                 );
+                let options = &remote.session.options;
                 let resolved =
-                    service::ensure_project_scope(project, &remote.session.options.project_scope)
+                    service::ensure_store_scope(&options.data_dir, project, &options.project_scope)
                         .await?;
-                remote.session.factory.ensure_project(&resolved)?;
+                remote.session.factory.ensure_owner(&resolved)?;
+                // Surface destination errors locally. The owner independently
+                // checks the same parent through staging and publication.
+                let checked = target.to_owned();
+                let _parent =
+                    tokio::task::spawn_blocking(move || crate::backup::target_parent(&checked))
+                        .await??;
                 ensure!(
                     !cancellation.is_cancelled(),
                     "backup cancelled before dispatch"
@@ -4015,6 +4047,7 @@ impl MemoryStore {
         path: &Path,
         cancellation: &crate::BackupCancellation,
     ) -> Result<crate::BackupResult> {
+        personal::require_project(&options.project_scope)?;
         crate::backup::verify(&options, path, cancellation).await
     }
 
@@ -4025,10 +4058,12 @@ impl MemoryStore {
         remap: bool,
         cancellation: &crate::BackupCancellation,
     ) -> Result<crate::RestoreResult> {
+        personal::require_project(&options.project_scope)?;
         crate::backup::restore(options, project, path, remap, cancellation).await
     }
 
     pub async fn purge(options: OpenOptions) -> Result<crate::PurgeOutcome> {
+        personal::require_project(&options.project_scope)?;
         let _permit = service::acquire_maintenance_permit(&options).await?;
         store::MemoryStore::purge(options).await
     }

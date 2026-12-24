@@ -373,6 +373,12 @@ pub enum ProviderRetryOutcome {
 /// Async, fallible callback for provider observations. Implementations must
 /// retain bounded state; an error stops the provider request.
 pub trait ProviderSink: Send {
+    /// Optional approval for context already assembled. Recheck at each
+    /// dispatch, including after credential work or server-directed pacing.
+    fn dispatch_check(&mut self) -> Option<Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> {
+        None
+    }
+
     /// Local counters only. A retry does not count as stream progress.
     fn retry(&mut self, _outcome: ProviderRetryOutcome, _elapsed: Duration) {}
     /// A pre-stream step finished. An explicit retry wait is separate from
@@ -414,6 +420,9 @@ pub async fn collect_completion_for<P: Provider + ?Sized>(
         usage: Usage::default(),
     };
     if let Some(expected) = expected {
+        if let Some(check) = collector.dispatch_check() {
+            check.await?;
+        }
         provider
             .stream_to(expected, request, &mut collector)
             .await?;
@@ -441,6 +450,10 @@ struct CompletionCollector<'a> {
 }
 
 impl ProviderSink for CompletionCollector<'_> {
+    fn dispatch_check(&mut self) -> Option<Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> {
+        self.observer.as_mut()?.dispatch_check()
+    }
+
     fn retry(&mut self, outcome: ProviderRetryOutcome, elapsed: Duration) {
         if let Some(observer) = self.observer.as_mut() {
             observer.retry(outcome, elapsed);
@@ -831,6 +844,10 @@ impl ResponsesProvider {
             // Credentials and any server-directed pacing are now complete.
             // Start measuring silence again as this attempt goes on the wire.
             if let Some(observer) = sink.as_mut() {
+                if let Some(check) = observer.dispatch_check() {
+                    check.await?;
+                    self.check_local_identity().await?;
+                }
                 observer.request_progress(Duration::ZERO);
                 observer.attempt_started();
             }
@@ -3541,6 +3558,64 @@ mod tests {
                 .unwrap();
             assert_eq!(peer.requests.lock().await.len(), 1, "status {status}");
             assert!(!format!("{error:#}").contains("terminal-secret"));
+        }
+    }
+
+    #[tokio::test]
+    async fn revoked_context_cannot_cross_the_retry_boundary() {
+        struct PermitOne {
+            allowed: bool,
+            attempts: u8,
+        }
+        impl ProviderSink for PermitOne {
+            fn dispatch_check(
+                &mut self,
+            ) -> Option<Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> {
+                Some(Box::pin(async {
+                    ensure!(self.allowed, "permission withdrawn");
+                    Ok(())
+                }))
+            }
+
+            fn attempt_started(&mut self) {
+                self.allowed = false;
+                self.attempts += 1;
+            }
+
+            fn emit<'a>(
+                &'a mut self,
+                _: ProviderEvent,
+            ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let mut rejected = Reply::json(json!({"error":{}}));
+        rejected.status = reqwest::StatusCode::SERVICE_UNAVAILABLE;
+        let peer = HttpFixture::new(vec![
+            rejected,
+            Reply::json(json!({"status":"completed","output":[]})),
+        ])
+        .await;
+        let provider = ResponsesProvider::new(&peer.url, "").unwrap();
+        let destination = provider.destination().unwrap();
+        for allowed in [false, true] {
+            let mut permit = PermitOne {
+                allowed,
+                attempts: 0,
+            };
+            let error = tokio::time::timeout(
+                COMPLETION_TIMEOUT,
+                collect_completion_for(&provider, request(), Some(&mut permit), Some(&destination)),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("permission withdrawn"),
+                "{error:#}"
+            );
+            assert_eq!(permit.attempts, u8::from(allowed));
+            assert_eq!(peer.requests.lock().await.len(), usize::from(allowed));
         }
     }
 

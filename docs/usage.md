@@ -80,6 +80,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate |
 | `/memory-status` | Inspect the project's managed memory status |
 | `/parents [stop\|allow\|approve N]` | List [parent stores](memory.md#parent-directories), limit inheritance or approve a displayed parent for this destination |
+| `/personal [on\|off\|approve]` | Choose [personal memory](memory.md#choose-personal-memory-here) for this project and its worktrees, or review a recipient |
 | `/memory-history [HASH]` | [Browse changes, trace origins and preview note reverts](memory.md#compare-memory-revisions) while idle, or inspect a full hash for writers, versions and instructions |
 | `/cost` | Inspect session and part usage, estimated prices and provider time |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
@@ -231,7 +232,7 @@ it. Take back a command only into an empty draft. The queue and draft share
 128 KiB. Wait for any review prompt to clear before submitting text.
 
 `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
-Session changes, `/login`, `/logout`, `/parents` and pickers including `/relationships`,
+Session changes, `/login`, `/logout`, `/parents`, `/personal` and pickers including `/relationships`,
 `/dreams` and `/undo-dream` require idle submission. Other commands join the queue.
 Each result, even a limited answer, starts the next entry with its
 own permission checks. Cancellation, failure, switching sessions or opening
@@ -739,6 +740,14 @@ Use `memory revert ID --to HASH` to preview an earlier version of one
 part's notes. Review the [per-note choices](memory.md#revert-notes-for-one-part)
 before adding `--apply TOKEN`. Later notes stay current and absent notes
 stay forgotten unless selected individually.
+
+For [personal records](memory.md#inspect-remove-and-recover-personal-records),
+use `kuru memory --personal` before `status`, `history`, `notes`, `forget`,
+`export`, `backup`, `verify`, `restore` or `purge`. Use an exact owner ID or
+`store/NAME` with the selected mode. Personal controls default to `ifs` and
+do not load workspace settings. Project purge leaves personal records in place.
+The project choice and the current recipient must both permit personal
+context before a mode can use it. A2A clients have no such permission.
 
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.

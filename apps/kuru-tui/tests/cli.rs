@@ -16,6 +16,8 @@ mod exit_dream;
 mod headless;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/personal_memory.rs"]
+mod personal_memory;
 
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
@@ -1437,15 +1439,10 @@ fn assert_memory_progress(stderr: &str) {
     );
 }
 
-fn assert_project_progress(stderr: &[u8], project: &std::path::Path, local_only: bool) {
+fn assert_project_progress(stderr: &[u8], project: &std::path::Path) {
     let stderr = std::str::from_utf8(stderr).unwrap();
-    let suffix = if local_only {
-        "Parent stores are excluded.\n"
-    } else {
-        ""
-    };
     let line = format!(
-        "Project directory {:?}\n{suffix}",
+        "Project directory {:?}\nParent stores and personal memory are excluded.\n",
         project.canonicalize().unwrap()
     );
     assert_memory_progress(
@@ -2084,7 +2081,7 @@ fn linked_worktree_commands_continue_locally_and_preserve_unavailable_sessions()
     let removed = run(&env, "newer removed topic")?;
     env.success(&["sessions", "remove", removed["session"].as_str().unwrap()]);
     let status = env.run(&["memory", "status"]);
-    assert_project_progress(&status.stderr, &main, false);
+    assert_project_progress(&status.stderr, &main);
     assert_eq!(
         serde_json::from_slice::<Value>(&status.stdout)?["project"],
         scope
@@ -3834,7 +3831,7 @@ fn cli_requires_explicit_project_purge_confirmation_and_removes_its_diagnostics_
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "Project directory {:?}\nParent stores are excluded.\n",
+            "Project directory {:?}\nParent stores and personal memory are excluded.\nRemove personal memory separately with `kuru memory --personal purge --yes`.\n",
             env.project.canonicalize().unwrap()
         )
     );
@@ -3942,7 +3939,7 @@ async fn cli_project_purge_preserves_shared_legacy_export_engine_and_other_proje
             String::from_utf8_lossy(&export.stderr)
         );
         assert!(export.stdout.is_empty());
-        assert_project_progress(&export.stderr, &env.project, true);
+        assert_project_progress(&export.stderr, &env.project);
         let export_before = std::fs::read(&export_path).unwrap();
 
         let engine =
@@ -3965,7 +3962,7 @@ async fn cli_project_purge_preserves_shared_legacy_export_engine_and_other_proje
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("Project directory {:?}\nParent stores are excluded.\n", env.project.canonicalize().unwrap()));
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("Project directory {:?}\nParent stores and personal memory are excluded.\nRemove personal memory separately with `kuru memory --personal purge --yes`.\n", env.project.canonicalize().unwrap()));
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["project"], scope);
         assert_eq!(result["legacy_import_suppressed"], true);
@@ -5215,7 +5212,7 @@ async fn memory_export_is_provider_free_and_publishes_one_committed_snapshot() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_project_progress(&output.stderr, &env.project, true);
+        assert_project_progress(&output.stderr, &env.project);
         let json: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["manifest"]["snapshot"], "committed active main");
         assert_eq!(json["manifest"]["provenance"]["revision"], revision);
@@ -5257,7 +5254,7 @@ async fn memory_export_is_provider_free_and_publishes_one_committed_snapshot() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stdout.is_empty());
-        assert_project_progress(&output.stderr, &env.project, true);
+        assert_project_progress(&output.stderr, &env.project);
         let markdown = std::fs::read_to_string(&output_path).unwrap();
         assert!(markdown.contains("# Kuru committed memory export"));
         assert!(markdown.contains("committed active main"));

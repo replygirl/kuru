@@ -25,6 +25,14 @@ pub async fn export(
         .map(|output| OutputTarget::open(output, cwd))
         .transpose()?;
     let snapshot = memory.begin_active_export().await?;
+    export_selected(snapshot, format, target).await
+}
+
+pub(crate) async fn export_selected(
+    snapshot: ActiveExportSnapshot,
+    format: ExportFormat,
+    target: Option<OutputTarget>,
+) -> Result<()> {
     let temporary_parent;
     let staging_parent = match target.as_ref() {
         Some(target) => &target.directory,

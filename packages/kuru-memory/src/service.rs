@@ -34,7 +34,7 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-// Includes ledger timings, scoped note edits, message pages and dream reviews.
+// Includes ledger timings, personal owners, scoped note edits, message pages and dream reviews.
 pub const PROTOCOL_MINOR: u16 = 16;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
@@ -363,12 +363,29 @@ pub async fn client_fixture_entry(arguments: impl IntoIterator<Item = OsString>)
     }
     let executable = std::env::current_exe()?;
     let mut client = attach_or_start(&options, &project, &executable).await?;
-    let result = client
-        .call(ServiceCall::AppendMessage {
+    let contents = std::process::id().to_string();
+    let call = if options.project_scope.starts_with("personal/") {
+        let workspace = std::env::current_dir()?;
+        let session = workspace
+            .file_name()
+            .and_then(OsStr::to_str)
+            .context("starter workspace")?;
+        ServiceCall::View {
+            writes: None,
+            candidate: None,
+            operation: Box::new(rpc::ViewOperation::AppendSessionMessage {
+                namespace: format!("{}/ifs/notes/starter", options.project_scope),
+                session_id: session.into(),
+                message: kuru_core::Message::text("note", contents),
+            }),
+        }
+    } else {
+        ServiceCall::AppendMessage {
             namespace: "multiprocess-fixture".into(),
-            message: kuru_core::Message::text("user", format!("{}", std::process::id())),
-        })
-        .await?;
+            message: kuru_core::Message::text("user", contents),
+        }
+    };
+    let result = client.call(call).await?;
     ensure!(matches!(result, ServiceValue::Unit));
     // Report the attached generation, then keep the attachment until the
     // caller closes stdin, so its sibling starter meets a live owner.
@@ -502,9 +519,20 @@ impl AttachmentIdentity {
 
 impl AttachmentFactory {
     pub(crate) fn ensure_project(&self, project: &Project) -> Result<()> {
+        self.ensure_identity(&project.scope(), project.memory_path())
+    }
+
+    pub(crate) fn ensure_owner(&self, owner: &OwnerRoot) -> Result<()> {
+        match owner {
+            OwnerRoot::Project(project) => self.ensure_project(project),
+            OwnerRoot::Personal(person) => self.ensure_identity(person.scope(), person.directory()),
+        }
+    }
+
+    fn ensure_identity(&self, scope: &str, path: &Path) -> Result<()> {
         ensure!(
-            self.authority.project_scope == project.scope()
-                && self.authority.project_path == project_path_bytes(project.memory_path()),
+            self.authority.project_scope == scope
+                && self.authority.project_path == project_path_bytes(path),
             "driver project differs from the checked memory owner"
         );
         Ok(())
@@ -1012,7 +1040,7 @@ pub(crate) async fn attach_or_start_observed(
     executable: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<ServiceAttachment> {
-    ensure_project_scope(project, &options.project_scope).await?;
+    ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     options.config.validate()?;
     ensure!(
         executable.is_absolute(),
@@ -1295,7 +1323,7 @@ pub(crate) async fn attach_existing_observed(
     project: &Path,
     progress: &mut ProgressReporter,
 ) -> Result<Option<ServiceAttachment>> {
-    ensure_project_scope(project, &options.project_scope).await?;
+    ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     options.config.validate()?;
     let window = Duration::from_secs(options.config.startup_timeout_secs);
     let mut deadline = tokio::time::Instant::now() + window;
@@ -1381,7 +1409,7 @@ pub(crate) async fn attach_published(
     options: &crate::store::OpenOptions,
     project: &Path,
 ) -> Result<Option<ServiceAttachment>> {
-    ensure_project_scope(project, &options.project_scope).await?;
+    ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     options.config.validate()?;
     try_attach(&options.data_dir, &options.project_scope, project).await
 }
@@ -1402,7 +1430,7 @@ async fn try_attach_observed(
     let Some(record) = EndpointRecord::read(data, scope)? else {
         return Ok(Err(AttachMiss::NoEndpoint));
     };
-    let resolved = ensure_project_scope(project, scope).await?;
+    let resolved = ensure_store_scope(data, project, scope).await?;
     attach_to_record(data, scope, record, resolved, starter_token).await
 }
 
@@ -1410,7 +1438,7 @@ async fn attach_to_record(
     data: &Path,
     scope: &str,
     record: EndpointRecord,
-    resolved: Project,
+    resolved: OwnerRoot,
     starter_token: Option<uuid::Uuid>,
 ) -> Result<std::result::Result<ServiceAttachment, AttachMiss>> {
     ensure!(
@@ -1509,6 +1537,56 @@ fn is_no_free_instance(error: &io::Error) -> bool {
 #[cfg(not(windows))]
 fn is_no_free_instance(_error: &io::Error) -> bool {
     false
+}
+
+pub(crate) enum OwnerRoot {
+    Project(Project),
+    Personal(crate::PersonalIdentity),
+}
+
+impl OwnerRoot {
+    fn owner_directory(&self) -> &Path {
+        match self {
+            Self::Project(project) => project.owner_directory(),
+            Self::Personal(person) => person.directory(),
+        }
+    }
+
+    fn memory_path(&self) -> &Path {
+        match self {
+            Self::Project(project) => project.memory_path(),
+            Self::Personal(person) => person.directory(),
+        }
+    }
+
+    pub(crate) fn backup_locator(&self) -> Vec<u8> {
+        match self {
+            Self::Project(project) => project_path_bytes(project.memory_path()),
+            Self::Personal(person) => person.scope().as_bytes().to_vec(),
+        }
+    }
+
+    pub(crate) async fn revalidate_async(&self) -> Result<()> {
+        match self {
+            Self::Project(project) => project.revalidate_async().await,
+            Self::Personal(person) => person.revalidate_async().await,
+        }
+    }
+}
+
+pub(crate) async fn ensure_store_scope(data: &Path, path: &Path, scope: &str) -> Result<OwnerRoot> {
+    if scope.starts_with("personal/") {
+        let personal = crate::PersonalIdentity::checked(data, scope).await?;
+        ensure!(
+            path == personal.directory(),
+            crate::PersonalRefusal::Mismatched
+        );
+        Ok(OwnerRoot::Personal(personal))
+    } else {
+        ensure_project_scope(path, scope)
+            .await
+            .map(OwnerRoot::Project)
+    }
 }
 
 pub(crate) async fn ensure_project_scope(project: &Path, scope: &str) -> Result<Project> {
@@ -1615,7 +1693,7 @@ async fn spawn_service(
 ) -> Result<std::process::Child> {
     let mut command = std::process::Command::new(executable);
     command.args(service_arguments(options, project, starter_token));
-    let resolved = ensure_project_scope(project, &options.project_scope).await?;
+    let resolved = ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     command.current_dir(resolved.owner_directory());
     // Test-support measurement only: name the originating test in the trace.
     #[cfg(any(test, feature = "test-support"))]
@@ -1662,7 +1740,7 @@ async fn spawn_service(
     starter_token: Option<uuid::Uuid>,
 ) -> Result<kuru_platform::windows::process::NativeChild> {
     use kuru_platform::windows::process::{Console, Lifetime, NativeSpawnSpec, Stdio};
-    let resolved = ensure_project_scope(project, &options.project_scope).await?;
+    let resolved = ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     let mut command =
         NativeSpawnSpec::new(executable.to_owned(), resolved.owner_directory().to_owned());
     command.args = service_arguments(options, project, starter_token);
@@ -1885,7 +1963,7 @@ pub(crate) async fn spawn_logged_owner_fixture(
     executable: &Path,
     diagnostic: File,
 ) -> Result<FixtureLoggedOwner> {
-    ensure_project_scope(project, &options.project_scope).await?;
+    ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     ensure!(
         executable.is_absolute(),
         "fixture executable must be absolute"
@@ -2116,7 +2194,8 @@ impl ServiceOwner {
             !options.read_only,
             "memory service owner must open writable storage"
         );
-        let resolved = ensure_project_scope(project_path, &options.project_scope).await?;
+        let resolved =
+            ensure_store_scope(&options.data_dir, project_path, &options.project_scope).await?;
         let lock = ServiceLock::try_acquire(
             &options.data_dir,
             &options.project_scope,
@@ -2701,16 +2780,9 @@ pub async fn connect_local(
 
 #[cfg(unix)]
 fn unix_socket_locator(scope: &str) -> Result<&str> {
-    let hash = scope
-        .strip_prefix("project/")
-        .context("memory project scope must start with project/")?;
-    ensure!(
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
-        "memory project scope must contain a lowercase SHA256 digest"
-    );
+    // Only a private short directory, shared even by copies of one project.
+    // Each socket still has a random name and a complete checked handshake.
+    let hash = kuru_core::MemoryScope::parse(scope)?.digest();
     Ok(&hash[..24])
 }
 
@@ -3004,6 +3076,11 @@ pub(crate) async fn acquire_maintenance_permit_traced(
         !options.read_only,
         "memory maintenance requires writable options"
     );
+    let personal = if options.project_scope.starts_with("personal/") {
+        Some(crate::PersonalIdentity::checked(&options.data_dir, &options.project_scope).await?)
+    } else {
+        None
+    };
     // A vanished service is not proof that a surviving conversation's native
     // work drained. Acquire the exact existing project barrier first and keep
     // it through owner/start ownership and all maintenance directory moves.
@@ -3076,6 +3153,9 @@ pub(crate) async fn acquire_maintenance_permit_traced(
     };
     start.verify()?;
     owner.verify()?;
+    if let Some(personal) = personal {
+        personal.revalidate_async().await?;
+    }
     Ok(MaintenancePermit {
         _owner: owner,
         _start: start,
@@ -3162,9 +3242,12 @@ impl ServiceLock {
         scope: &str,
         kind: ServiceLockKind,
     ) -> Result<(Directory, OsString)> {
-        let project = crate::store::project_directory(data_dir, scope)?;
+        let project = crate::store::storage_directory(data_dir, scope)?;
         let hash = project.file_name().context("project store has no name")?;
-        let locks = data_dir.join("memory/locks");
+        let locks = project
+            .parent()
+            .context("store has no parent")?
+            .join("locks");
         let directory = Directory::ensure_private(&locks)
             .context("service lock directory must be owner-private")?;
         let suffix = match kind {
@@ -3267,7 +3350,7 @@ impl EndpointRecord {
         store: &crate::store::MemoryStore,
         address: String,
     ) -> Result<Self> {
-        let project = ensure_project_scope(project_path, scope).await?;
+        let project = ensure_store_scope(store.driver_data_root()?, project_path, scope).await?;
         let generation = uuid::Uuid::new_v4().to_string();
         let secret = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         Ok(Self {
@@ -3286,9 +3369,13 @@ impl EndpointRecord {
     }
 
     pub(crate) fn directory(data_dir: &Path, scope: &str) -> Result<PathBuf> {
-        let project = crate::store::project_directory(data_dir, scope)?;
+        let project = crate::store::storage_directory(data_dir, scope)?;
         let hash = project.file_name().context("project store has no name")?;
-        Ok(data_dir.join("memory/services").join(hash))
+        Ok(project
+            .parent()
+            .context("store has no parent")?
+            .join("services")
+            .join(hash))
     }
 
     fn path(data_dir: &Path, scope: &str) -> Result<PathBuf> {
@@ -6265,10 +6352,105 @@ mod tests {
         Ok(())
     }
 
+    // Use the same native spawn, barrier and retirement checks for personal
+    // ownership. Only the selected root and the two starters' workspaces differ.
+    async fn starter_paths(
+        project: PathBuf,
+        options: &mut crate::OpenOptions,
+        personal: bool,
+    ) -> Result<(PathBuf, [PathBuf; 2])> {
+        if !personal {
+            return Ok((project.clone(), [project.clone(), project]));
+        }
+        let other = project.with_file_name("other-project");
+        std::fs::create_dir(&other)?;
+        let data = Arc::new(crate::files::ensure_private_directory(&options.data_dir)?);
+        let identity = crate::PersonalIdentity::initialize(data).await?;
+        options.project_scope = identity.scope().to_owned();
+        Ok((identity.directory().to_owned(), [project, other]))
+    }
+
+    async fn starter_rows(client: &mut ServiceAttachment, scope: &str) -> Result<Vec<String>> {
+        if scope.starts_with("personal/") {
+            let ServiceValue::MessagePage(page) = client
+                .call(ServiceCall::View {
+                    writes: None,
+                    candidate: None,
+                    operation: Box::new(rpc::ViewOperation::ReadMessages {
+                        scope: crate::MessageScope {
+                            namespace: crate::MessageNamespace {
+                                history_scope: scope.to_owned(),
+                                stream: crate::MessageStream::Notes {
+                                    mode: kuru_core::Mode::Ifs,
+                                    owner: "starter".into(),
+                                },
+                            },
+                            session_id: None,
+                        },
+                        read: crate::store::messages::MessageRead::Page {
+                            direction: crate::MessageDirection::Older,
+                            start: crate::MessageStart::From {
+                                id: None,
+                                revision: None,
+                            },
+                            limit: 4,
+                        },
+                    }),
+                })
+                .await?
+            else {
+                bail!("personal successor returned the wrong notes response")
+            };
+            let mut sessions = page
+                .rows
+                .iter()
+                .filter_map(|row| row.session_id.as_deref())
+                .collect::<Vec<_>>();
+            sessions.sort_unstable();
+            ensure!(
+                sessions == ["other-project", "project"],
+                "starter origin missing"
+            );
+            return Ok(page
+                .rows
+                .iter()
+                .map(|row| row.message.plain_text().unwrap_or_default().to_owned())
+                .collect());
+        }
+        let ServiceValue::HistoryWindow(window) = client
+            .call(ServiceCall::HistoryWindow {
+                namespace: "multiprocess-fixture".into(),
+                limit: 4,
+            })
+            .await?
+        else {
+            bail!("cold successor returned the wrong history result")
+        };
+        ensure!(
+            window.total_rows == 2,
+            "total committed rows differ from both starters"
+        );
+        Ok(window
+            .messages
+            .iter()
+            .map(|message| message.plain_text().unwrap_or_default().to_owned())
+            .collect())
+    }
+
+    #[tokio::test]
+    async fn separate_projects_share_one_personal_owner_and_preserve_both_writes() -> Result<()> {
+        crate::test_support::closing(async { separate_starters(true).await }).await
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn native_separate_cold_starters_share_one_owner_and_preserve_both_writes() -> Result<()>
     {
+        separate_starters(false).await
+    }
+
+    #[cfg(windows)]
+    async fn separate_starters(personal: bool) -> Result<()> {
         use kuru_platform::windows::{
             pipe::Pipe,
             process::{Console, Lifetime, NativeSpawnSpec, Stdio},
@@ -6276,7 +6458,13 @@ mod tests {
         use tokio::io::AsyncReadExt;
 
         crate::test_support::warm_runtime_cache().await?;
-        let (root, project, options, executable) = windows_service_fixture()?;
+        let (root, project, mut options, executable) = windows_service_fixture()?;
+        let root = if personal {
+            root.with_depth_budget(12)
+        } else {
+            root
+        };
+        let (project, workspaces) = starter_paths(project, &mut options, personal).await?;
         let barrier = root.path().join("both-starters-go");
         let ready = [
             root.path().join("starter-one-ready"),
@@ -6291,7 +6479,8 @@ mod tests {
                 let (stderr, diagnostic) =
                     open_starter_stderr(root.path(), &format!("cold-starter-{index}-stderr"))?;
                 diagnostics.push(diagnostic);
-                let mut command = NativeSpawnSpec::new(executable.clone(), project.clone());
+                let mut command =
+                    NativeSpawnSpec::new(executable.clone(), workspaces[index].clone());
                 command.args = service_arguments(&options, &project, None);
                 command.args[0] = "--internal-memory-service-client-fixture".into();
                 command.args.push(barrier.as_os_str().to_owned());
@@ -6418,25 +6607,12 @@ mod tests {
                     successor.generation() != generations[0],
                     "cold successor reused a retired owner generation"
                 );
-                let ServiceValue::HistoryWindow(window) = successor
-                    .call(ServiceCall::HistoryWindow {
-                        namespace: "multiprocess-fixture".into(),
-                        limit: 4,
-                    })
-                    .await?
-                else {
-                    bail!("cold successor returned the wrong history result")
-                };
-                let mut rows = window
-                    .messages
-                    .iter()
-                    .map(|message| message.plain_text().unwrap_or_default().to_owned())
-                    .collect::<Vec<_>>();
+                let mut rows = starter_rows(&mut successor, &options.project_scope).await?;
                 let mut expected = expected;
                 rows.sort_unstable();
                 expected.sort_unstable();
                 ensure!(
-                    window.total_rows == 2 && rows == expected,
+                    rows.len() == 2 && rows == expected,
                     "cold successor lost or duplicated one starter's durable message"
                 );
                 Ok::<(), anyhow::Error>(())
@@ -9984,6 +10160,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn separate_cold_starters_share_one_owner_and_preserve_both_writes() -> Result<()> {
+        separate_starters(false).await
+    }
+
+    #[cfg(unix)]
+    async fn separate_starters(personal: bool) -> Result<()> {
         use std::process::Stdio;
         use tokio::io::AsyncBufReadExt;
         crate::test_support::warm_runtime_cache().await?;
@@ -10008,18 +10189,20 @@ mod tests {
             options.config.offline = true;
             let executable = crate::store::test_supervisor()?;
             options.supervisor = Some(executable.clone());
+            let (project, workspaces) = starter_paths(project, &mut options, personal).await?;
+            let scope = options.project_scope.clone();
             let barrier = root.path().join("go");
             let ready_one = root.path().join("ready-one");
             let ready_two = root.path().join("ready-two");
             let _gate = crate::spawn_gate::spawning().await;
-            let spawn = |ready: &Path| -> Result<tokio::process::Child> {
+            let spawn = |ready: &Path, cwd: &Path| -> Result<tokio::process::Child> {
                 let mut args = service_arguments(&options, &project, None);
                 args[0] = "--internal-memory-service-client-fixture".into();
                 args.push(barrier.as_os_str().to_owned());
                 args.push(ready.as_os_str().to_owned());
                 let child = tokio::process::Command::new(&executable)
                     .args(args)
-                    .current_dir(&project)
+                    .current_dir(cwd)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
@@ -10027,8 +10210,10 @@ mod tests {
                     .spawn()?;
                 Ok(child)
             };
-            let one = spawn(&ready_one)?;
-            let two = spawn(&ready_two)?;
+            let one = spawn(&ready_one, &workspaces[0])?;
+            let two = spawn(&ready_two, &workspaces[1])?;
+            let mut expected = [one.id(), two.id()].into_iter().flatten()
+                .map(|id| id.to_string()).collect::<Vec<_>>();
             let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             while !ready_one.exists() || !ready_two.exists() {
                 ensure!(
@@ -10095,17 +10280,11 @@ mod tests {
                 client.generation() != generation_one,
                 "a retired cold service was still attached"
             );
-            let ServiceValue::HistoryWindow(window) = client
-                .call(ServiceCall::HistoryWindow {
-                    namespace: "multiprocess-fixture".into(),
-                    limit: 4,
-                })
-                .await?
-            else {
-                bail!("multiprocess history returned wrong type");
-            };
+            let mut rows = starter_rows(&mut client, &scope).await?;
+            rows.sort_unstable();
+            expected.sort_unstable();
             ensure!(
-                window.total_rows == 2 && window.messages.len() == 2,
+                rows.len() == 2 && rows == expected,
                 "the successor lost a committed row"
             );
             drop(client);
@@ -11332,7 +11511,7 @@ mod tests {
             // first suspension in try_attach_observed can be the path check.
             let record =
                 EndpointRecord::read(&data, &scope)?.context("missing retiring endpoint")?;
-            let resolved = ensure_project_scope(&project, &scope).await?;
+            let resolved = ensure_store_scope(&data, &project, &scope).await?;
             #[cfg_attr(not(unix), allow(unused_mut))]
             let mut attaching = Box::pin(attach_to_record(&data, &scope, record, resolved, None));
             #[cfg(unix)]

@@ -137,6 +137,16 @@ impl ModeProfile {
             );
         }
         let names = store_names(self.memory.declared_stores(), actors)?;
+        if let Some(personal) = self.memory.personal() {
+            personal.validate(actors, &names)?;
+            ensure!(
+                !self
+                    .memory
+                    .note_revision()
+                    .is_some_and(|policy| !personal.parts.is_disjoint(&policy.parts)),
+                "note revision is only available for project notes"
+            );
+        }
         validate_rules(self.visibility.rules(), &names, actors)
     }
 
@@ -207,6 +217,7 @@ pub struct Request<'a> {
 pub struct NamespaceGrant {
     mode: Mode,
     notes_namespace: String,
+    personal_notes: bool,
     revision: bool,
     notify_on_correction: bool,
     scope: String,
@@ -227,6 +238,7 @@ pub struct NamespaceGrant {
 struct StoreGrant {
     name: String,
     namespace: String,
+    personal: bool,
     read: bool,
     write: bool,
 }
@@ -262,6 +274,7 @@ impl ModeProfile {
         if !self.visibility.rules().is_empty()
             || !self.memory.declared_stores().is_empty()
             || self.memory.note_revision().is_some()
+            || self.memory.personal().is_some()
         {
             let seeds = self.roles.seeds();
             self.validate_visibility(&seeds.iter().map(|part| part.id.as_str()).collect())?;
@@ -351,6 +364,10 @@ impl ModeProfile {
                 stores.push(StoreGrant {
                     name: store.name.clone(),
                     namespace: format!("{scope}/{}/stores/{}", self.mode, store.name),
+                    personal: self
+                        .memory
+                        .personal()
+                        .is_some_and(|personal| personal.stores.contains(&store.name)),
                     read,
                     write,
                 });
@@ -359,6 +376,7 @@ impl ModeProfile {
         Ok(NamespaceGrant {
             mode: self.mode,
             notes_namespace: locations.notes,
+            personal_notes: self.personal_notes(actor),
             notify_on_correction: self.memory.notify_on_correction(),
             revision: matches!(phase, ActorPhase::Deliberate | ActorPhase::Speak)
                 && view == "main"
@@ -410,6 +428,17 @@ impl NamespaceGrant {
     pub fn notes_namespace(&self) -> &str {
         &self.notes_namespace
     }
+    pub fn personal_notes(&self) -> bool {
+        self.personal_notes
+    }
+    pub fn personal_store(&self, name: &str) -> bool {
+        self.stores
+            .iter()
+            .any(|entry| entry.name == name && entry.personal)
+    }
+    pub fn uses_personal(&self) -> bool {
+        self.personal_notes || self.stores.iter().any(|entry| entry.personal)
+    }
     pub fn can_revise_notes(&self) -> bool {
         self.revision && self.notes()
     }
@@ -450,7 +479,11 @@ impl NamespaceGrant {
     pub fn shared_store(&self, name: &str, writing: bool) -> Result<&str> {
         self.stores
             .iter()
-            .find(|entry| entry.name == name && if writing { entry.write } else { entry.read })
+            .find(|entry| {
+                !entry.personal
+                    && entry.name == name
+                    && if writing { entry.write } else { entry.read }
+            })
             .map(|entry| entry.namespace.as_str())
             .ok_or_else(|| anyhow::anyhow!("shared store access denied"))
     }

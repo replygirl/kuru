@@ -14,6 +14,7 @@ mod memory_notice;
 mod metrics;
 mod parents;
 mod permission_store;
+mod personal;
 mod public_transcript;
 mod session_export;
 #[cfg(test)]

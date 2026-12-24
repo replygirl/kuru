@@ -742,6 +742,113 @@ Fresh `--help`, `--version`, `config` and `update` do not provision a memory eng
 Reading saved project preferences requires an existing store. See
 [configuration](configuration.md) for data-directory and startup options.
 
+## Personal identity
+
+One Kuru data directory can hold one local identity. The private
+`personal/identity.json` record contains a random identifier and its
+scope. The corresponding database lives at
+`personal/<identity digest>/store`. Project stores remain under
+`memory/<project digest>`. Changing a provider account leaves both
+addresses alone.
+
+The personal database has its own Dolt history. Personal history lists revisions.
+Individual write inspection, mode wording checks and note reverts use project history. Clients in different
+projects can share one owner for this database. It records the originating
+session with each note. A personal read selects one owner's notes or
+one named store under one mode. Conversations, private actor histories
+and session state stay in the project that created them.
+
+### Choose personal memory here
+
+After workspace review, look above the conversation for **Personal memory
+here?** You can keep typing. Personal memory stays off until you choose
+`/personal on`. Choose `/personal off` to record a refusal or turn it off
+later. Neither command removes records. Find the current state in `/status`.
+
+The answer applies to one project and its linked Git worktrees. A child
+directory has its own answer. `/parents` limits project inheritance
+independently. Kuru saves both settings privately. Repository configuration
+cannot enable personal memory. Local headless, piped and scheduled runs
+use the answer in their selected data directory. A first headless run
+leaves the question open. Requests sent by other clients through A2A
+cannot use a local session's personal memory permission.
+
+Enabling creates the local identity and its own store if needed. When
+the question shows the current recipient in full, your answer also
+approves sharing this project's mode-selected personal records with that
+recipient. Approval for project history alone leaves personal records
+withheld. For a new recipient, type `/personal`, check the displayed
+ChatGPT account or Responses endpoint, then type `/personal approve`.
+Widen the terminal if the recipient does not fit. The offline demo
+has no external recipient.
+
+A missing or damaged private choice leaves access unavailable. A restored
+or replaced store requires a fresh `/personal on` in each project. Inspect
+the current identity and recipient before choosing again.
+
+Each mode names which parts, relationships and shared stores can keep
+records across projects. The four built-in modes currently keep their
+notes and stores in the project. Choosing personal memory never moves
+existing records. A mode selecting personal notes or stores can read up
+to 16 recent records per permitted location. Each personal write requires
+an explicit `personal` scope on the actor's `remember` call. A withheld
+location stays inaccessible, including for writes. Parent project reads
+and personal reads have independent controls.
+
+If a choice or recipient changes during a turn, Kuru checks it again
+before sending more personal context, including a retry. It cannot
+recall an already sent request. The conversation can retain the part's
+reply, even after you turn off personal memory. A mode that needs both
+stores for a dream requires coordinated publication before it can proceed.
+
+### Inspect, remove and recover personal records
+
+Use `kuru memory --personal` to select only this data directory's personal
+store. These commands work after sign-out and independently of workspace
+configuration or a project's conversation settings. They never create an
+identity. The selected scope and exclusions go to stderr.
+
+```sh
+kuru memory --personal status
+kuru memory --personal history --limit 5
+kuru --mode ifs memory --personal notes ID
+kuru memory --personal notes store/NAME
+kuru memory --personal forget ID --note SEQUENCE
+kuru memory --personal export --output /private/personal.json
+kuru memory --personal backup /private/backups/person
+kuru memory --personal verify /private/backups/person
+```
+
+Choose an exact part or relationship ID, or `store/NAME` for a named
+store. The mode defaults to `ifs`. Notes return the newest records first.
+Use the selected row's `id.sequence` with the same mode and address to
+forget it. This removes one current record. Earlier revisions, backups
+and exports can still contain it. Export captures the active snapshot.
+Backup preserves the full dataset, including prior revisions. Choose a
+destination outside the private `personal` directory. For a backup,
+choose a new name inside an existing owner-private directory.
+
+Project purge retains personal memory. To remove the personal store across
+all projects, close its users and run `kuru memory --personal purge --yes`.
+This keeps the identity marker, project stores, private configuration,
+exports and backups. After an interrupted purge, repeat the same command
+to finish removing its recorded targets. Purge cannot ensure secure erasure.
+
+To recover a backup into an absent store, use
+`kuru memory --personal restore /private/backups/person` with the same
+data directory identity. The location of that directory can change. Kuru
+checks the marker, historical scope and SQL origin, then opens the restored
+dataset with a new local store instance. `--remap-project` cannot change
+the person or convert a project image. A personal image alone cannot
+recreate a lost marker.
+
+Keep the whole `personal` directory together in an offline backup of the
+private data directory. A project backup excludes it. If the marker is
+missing, ambiguous, damaged or mismatched, preserve the directory and
+restore the matching marker and data together while Kuru is stopped.
+Kuru refuses to replace a marker in an existing personal directory.
+An identity record alone grants no access to personal content.
+
 ## Parent directories
 
 Run `kuru memory parents` or use `/parents` while idle to inspect the

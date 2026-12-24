@@ -40,6 +40,7 @@ impl Harness {
     pub fn can_revert_notes(&self, owner: &HistoryOwner) -> bool {
         self.profile.mode == owner.mode
             && self.profile.units.voiced(&owner.identity)
+            && !self.profile.personal_notes(&owner.identity)
             && self
                 .topology
                 .parts
@@ -166,7 +167,9 @@ fn check_owner(
     owner: &HistoryOwner,
 ) -> Result<String> {
     ensure!(
-        profile.mode == owner.mode && profile.units.voiced(&owner.identity),
+        profile.mode == owner.mode
+            && profile.units.voiced(&owner.identity)
+            && !profile.personal_notes(&owner.identity),
         HistoryRefusal::Ineligible
     );
     let project = project_scope(cwd)?;

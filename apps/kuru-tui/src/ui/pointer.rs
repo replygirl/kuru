@@ -13,6 +13,7 @@ pub(super) struct Targets {
     pub(super) overlay: Rect,
     pub(super) scroll: usize,
     pub(super) account_review: bool,
+    pub(super) personal_recipient: bool,
 }
 
 impl Targets {
@@ -23,6 +24,7 @@ impl Targets {
         self.overlay = Rect::default();
         self.scroll = 0;
         self.account_review = false;
+        self.personal_recipient = false;
     }
 }
 

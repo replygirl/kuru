@@ -2630,6 +2630,15 @@ at its bound rather than after 2 s.
 
 ## Memory service protocol
 
+A personal address selects a separate checked storage owner. The scope
+field in the existing handshake carries the complete personal address
+and the path field identifies its verified directory. The protocol minor
+covers this admission rule even though it changes no serialized field.
+The owner accepts only operations listed in `service/rpc.rs` for personal
+memory. Reuse bounded message pages for reads and an attributed append
+with its existing unit receipt for each note. Its session ID records origin.
+All project driver and state operations are refused by this owner.
+
 `bind_project_driver` gives each runtime its own authenticated client identity
 and dedicated presence connection. `SessionDriver::select` checks the exact old
 claim and captured target catalog under the owner's mutation guard. Refusal
@@ -2787,9 +2796,8 @@ transitions, transcript positions, usage proofs, price terms and export cursor
 phases. Every optional field in a sample is populated. The revision record
 also has a projection fixture. Other response and
 unit-valued enums are pinned only by their variant names, and a
-free-form JSON value shows only its sampled shape. The handshake hello is not
-pinned. Its optional starter token is additive, skipped when absent, and
-needs no `PROTOCOL_MINOR` bump (see the starter token below). Shared `kuru-core` types that
+free-form JSON value shows only its sampled shape. The handshake hello is
+pinned with its optional starter token populated. Shared `kuru-core` types that
 travel on the wire are included. When the pin fails, bump `PROTOCOL_MINOR`.
 Older owners then refuse the newer client at the handshake, which is clearer
 than a decode failure. Regenerate the fixture with

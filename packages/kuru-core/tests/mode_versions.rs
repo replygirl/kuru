@@ -64,6 +64,7 @@ fn same_label_cannot_mask_changed_wording_or_selection() -> Result<()> {
         ("roles.seeds", json!(seeds)),
         ("peering.relationships", json!(edges)),
         ("memory.consolidation", json!(plan)),
+        ("memory.personal", json!({"parts":[ids[0]]})),
         ("peering.direct", json!(false)),
         ("models.codex_parts", json!({&ids[0]: {"model":"alpha"}})),
         ("models.codex_parts", json!({&ids[0]: {"model":"beta"}})),

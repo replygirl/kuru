@@ -17,6 +17,7 @@ use kuru_connectors::{
 };
 use kuru_core::UiConfig;
 
+mod personal;
 mod separate;
 pub(crate) mod session;
 
@@ -210,9 +211,12 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<SessionCommand>,
     },
-    /// Inspect this project's memory store and revision history.
+    /// Inspect and maintain project or personal memory.
     #[command(after_long_help = MEMORY_CONTROLS)]
     Memory {
+        /// Use this data directory's personal memory, independently of the current project.
+        #[arg(long, conflicts_with = "separate_store")]
+        personal: bool,
         /// Select a linked worktree's earlier store for status, history, export, backup or purge.
         #[arg(long, value_name = "DIRECTORY")]
         separate_store: Option<PathBuf>,
@@ -625,7 +629,9 @@ pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
 /// Retention controls referenced by the first-run memory disclosure.
 const MEMORY_CONTROLS: &str = "\
 Memory and chat do not expire automatically.
-Export, backup, forget and purge cover this project only. Parent stores are excluded.
+By default commands cover this project only. Parent stores and personal memory are excluded.
+Use --personal for status, history, notes, forget, export, backup, verify, restore or purge.
+Personal notes use an exact owner ID or store/NAME. Use --mode before memory (default ifs).
   kuru memory history --limit 5                    List the five latest revisions
 
   kuru memory notes ID                             Read one peer or relationship's notes
@@ -834,15 +840,16 @@ pub enum MemoryCommand {
         #[arg(long)]
         note: i64,
     },
-    /// Explicitly remove this project's managed Dolt memory and history.
+    /// Explicitly remove the selected store's managed Dolt memory and history.
     ///
     /// Original/shared legacy SQLite inputs and migration snapshots, exports,
     /// backups, other projects, engine cache, and stable locks remain. The
-    /// selected project's diagnostics ring is removed after its memory. If a
+    /// selected project's diagnostics ring is removed after its memory.
+    /// Personal purge keeps the identity marker and every project store. If a
     /// prior purge stopped after recording its intent, rerun this command to
     /// remove only its recorded remaining identities.
     Purge {
-        /// Confirm removal of this project's local current memory and all managed revisions.
+        /// Confirm removal of the selected store's current memory and all managed revisions.
         #[arg(long)]
         yes: bool,
     },
@@ -1242,9 +1249,26 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     );
     let data = exclusion.path().to_path_buf();
 
+    if let Some(Command::Memory {
+        personal: true,
+        command,
+        ..
+    }) = &cli.command
+    {
+        return Box::pin(personal::run(
+            command,
+            cli.mode.unwrap_or_default(),
+            root,
+            exclusion,
+            &mut invocation_signal,
+        ))
+        .await;
+    }
+
     // The private directory choice must remain available even in a workspace
     // whose configuration or configured runtime cannot be used.
     if let Some(Command::Memory {
+        personal: false,
         separate_store,
         command: MemoryCommand::Parents { choice },
     }) = &cli.command
@@ -1265,6 +1289,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if matches!(
         cli.command,
         Some(Command::Memory {
+            personal: false,
             separate_store: None,
             command: MemoryCommand::Inventory,
         })
@@ -1278,6 +1303,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if matches!(
         cli.command,
         Some(Command::Memory {
+            personal: false,
             separate_store: None,
             command: MemoryCommand::Import {
                 all_projects: true,
@@ -1539,6 +1565,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 source_scope,
                 all_projects: false,
             },
+        personal: false,
         separate_store: None,
     }) = &cli.command
     {
@@ -1580,6 +1607,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         let cancellation = kuru_memory::BackupCancellation::default();
         match command {
             MemoryCommand::Verify { backup } => {
+                writeln!(
+                    io::stderr().lock(),
+                    "Project backup. Personal memory is excluded."
+                )?;
                 let mut options = MemoryOptions::new(data.clone(), scope.clone());
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
@@ -1677,7 +1708,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     );
     if purge {
         report_project(&project).await?;
-        writeln!(io::stderr().lock(), "Parent stores are excluded.")?;
+        writeln!(
+            io::stderr().lock(),
+            "Remove personal memory separately with `kuru memory --personal purge --yes`."
+        )?;
         if project.is_linked() {
             writeln!(
                 io::stderr().lock(),
@@ -1910,9 +1944,6 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
             Some(Command::Memory { command, .. }) => {
                 report_project(&project).await?;
-                if matches!(command, MemoryCommand::Backup { .. } | MemoryCommand::Forget { .. } | MemoryCommand::Export { .. }) {
-                    writeln!(io::stderr().lock(), "Parent stores are excluded.")?;
-                }
                 if matches!(command, MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. }) {
                     unreachable!("independent memory command returned before ordinary memory open")
                 }
@@ -2883,7 +2914,7 @@ async fn report_project(project: &Project) -> Result<()> {
     project.revalidate_async().await?;
     writeln!(
         io::stderr().lock(),
-        "Project directory {:?}",
+        "Project directory {:?}\nParent stores and personal memory are excluded.",
         project.memory_path()
     )?;
     Ok(())

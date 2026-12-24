@@ -2028,7 +2028,7 @@ fn validate_identity(identity: &Identity) -> Result<()> {
             "restored identity cannot adopt a store template"
         );
         Uuid::parse_str(&source.instance).context("invalid restored SQL origin instance")?;
-        crate::store::project_directory(Path::new("."), &source.project_scope)?;
+        crate::backup::check_origin(&identity.project_scope, &source.project_scope)?;
         ensure!(
             source.instance != identity.instance,
             "restored store reused SQL origin authority"
@@ -2088,8 +2088,7 @@ pub(crate) fn stage_restored_identity(
     origin_scope: &str,
 ) -> Result<()> {
     prepare_directory(directory, false)?;
-    crate::store::project_directory(Path::new("."), target_scope)?;
-    crate::store::project_directory(Path::new("."), origin_scope)?;
+    crate::backup::check_origin(target_scope, origin_scope)?;
     ensure!(
         load_identity(directory, target_scope)?.is_none(),
         "restore stage already has an identity"

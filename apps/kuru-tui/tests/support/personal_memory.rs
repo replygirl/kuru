@@ -1,0 +1,197 @@
+use super::Sandbox;
+use anyhow::{Context, Result, ensure};
+use kuru_core::{DurableLocation, MemoryLayout, Mode};
+use kuru_memory::{PersonalIdentity, PersonalStore, test_support};
+use serde_json::Value;
+use std::{path::PathBuf, sync::Arc};
+
+fn personal(env: &Sandbox, args: &[&str]) -> Result<Value> {
+    let output = env
+        .command_for("responses")
+        .env_remove("OPENAI_API_KEY")
+        .args(["memory", "--personal"])
+        .args(args)
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    ensure!(
+        output.status.success(),
+        "personal {args:?} failed: {stderr}"
+    );
+    ensure!(
+        stderr.contains("Personal memory personal/")
+            && stderr.contains("All project stores are excluded."),
+        "{stderr}"
+    );
+    ensure!(
+        !stderr.contains("private reference") && !stderr.contains("project thread"),
+        "{stderr}"
+    );
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[test]
+fn personal_selector_never_creates_a_store_or_expands_project_controls() -> Result<()> {
+    let env = Sandbox::new();
+    for args in [
+        vec!["status"],
+        vec!["purge"],
+        vec!["parents", "stop"],
+        vec!["import", "--all-projects"],
+        vec!["restore", "missing", "--remap-project"],
+        vec!["--separate-store", ".", "status"],
+    ] {
+        let output = env
+            .command_for("responses")
+            .env_remove("OPENAI_API_KEY")
+            .args(["memory", "--personal"])
+            .args(&args)
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        ensure!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{args:?}: {stderr}"
+        );
+        if args == ["purge"] {
+            ensure!(stderr.contains("--yes"), "{stderr}");
+        }
+        ensure!(!env.data.join("personal").exists() && !env.data.join("memory").exists());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn personal_controls_are_independent_of_project_config_and_purge() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let cache = test_support::warmed_cache_dir().await?;
+        let mut env = Sandbox::in_root(test_support::tempdir()?.with_depth_budget(15), &cache);
+        let result = exercise(&mut env).await;
+        env.root.release(result)
+    })
+    .await
+}
+
+async fn exercise(env: &mut Sandbox) -> Result<()> {
+    env.success(&["run", "project thread", "--json"]);
+    let root = Arc::new(kuru_platform::fs::Directory::ensure_private(&env.data)?);
+    let identity = PersonalIdentity::initialize(root).await?;
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_kuru"));
+    let store = PersonalStore::open_managed_observed(&identity, false, executable)
+        .1
+        .await?;
+    let layout = MemoryLayout::default();
+    let notes = DurableLocation::Notes {
+        layout: &layout,
+        owner: "keeper",
+    };
+    store
+        .append(Mode::Ifs, notes, "first", "private reference")
+        .await?;
+    store
+        .append(
+            Mode::Ifs,
+            DurableLocation::Store("personal"),
+            "first",
+            "shared reference",
+        )
+        .await?;
+    let project = env.success(&["memory", "export"]);
+    ensure!(project.contains("project thread") && !project.contains("private reference"));
+    let poison = env.project.join(".kuru/config.toml");
+    std::fs::create_dir_all(poison.parent().unwrap())?;
+    std::fs::write(&poison, "[")?;
+    let status = personal(env, &["status"])?;
+    ensure!(status["project"] == identity.scope() && status["read_only"] == true);
+    let history = personal(env, &["history", "--limit", "1"])?;
+    ensure!(history[0]["hash"] == status["revision"]);
+    let page = personal(env, &["notes", "keeper"])?;
+    ensure!(page.to_string().contains("private reference"));
+    let sequence = page["rows"][0]["id"]["sequence"]
+        .as_i64()
+        .context("missing personal sequence")?;
+    ensure!(
+        personal(env, &["notes", "store/personal"])?
+            .to_string()
+            .contains("shared reference")
+    );
+    let export = personal(env, &["export"])?;
+    ensure!(export["manifest"]["provenance"]["project_scope"] == identity.scope());
+    ensure!(
+        export.to_string().contains("private reference")
+            && !export.to_string().contains("project thread")
+    );
+    let forbidden = env.data.join("personal/incorrect.json");
+    let denied = env
+        .command()
+        .args(["memory", "--personal", "export", "--output"])
+        .arg(&forbidden)
+        .output()?;
+    ensure!(!denied.status.success() && !forbidden.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shared = env.project.join("shared");
+        std::fs::create_dir(&shared)?;
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755))?;
+        let denied = env
+            .command()
+            .args(["memory", "--personal", "backup", "shared/image"])
+            .output()?;
+        ensure!(
+            !denied.status.success()
+                && String::from_utf8_lossy(&denied.stderr).contains("private directory")
+        );
+        ensure!(std::fs::read_dir(&shared)?.next().is_none());
+    }
+    kuru_platform::fs::Directory::ensure_private(&env.project.join("backups"))?;
+    let result = personal(env, &["backup", "backups/personal-image"])?;
+    ensure!(personal(env, &["verify", "backups/personal-image"])? == result);
+    let removed = personal(env, &["forget", "keeper", "--note", &sequence.to_string()])?;
+    ensure!(removed["scope"] == identity.scope() && removed["removed"] == sequence);
+    ensure!(store.latest(Mode::Ifs, notes, 1).await?.rows.is_empty());
+    store.close().await?;
+    test_support::await_managed_quiescence(&kuru_memory::OpenOptions::new(
+        env.data.clone(),
+        identity.scope().into(),
+    ))
+    .await?;
+    let purged = personal(env, &["purge", "--yes"])?;
+    ensure!(purged["project"] == identity.scope());
+    identity.revalidate_async().await?;
+    drop(identity);
+    for scope in test_support::managed_store_scopes(&env.data)? {
+        test_support::await_managed_quiescence(&kuru_memory::OpenOptions::new(
+            env.data.clone(),
+            scope,
+        ))
+        .await?;
+    }
+    let moved = env.root.path().join("moved-state");
+    std::fs::rename(&env.data, &moved)?;
+    env.root.add_data(&moved);
+    env.data = moved;
+    let restored = personal(env, &["restore", "backups/personal-image"])?;
+    ensure!(restored["source_dataset_root"] == result["dataset_root"]);
+    ensure!(
+        personal(env, &["notes", "keeper"])?
+            .to_string()
+            .contains("private reference")
+    );
+    std::fs::remove_file(&poison)?;
+    ensure!(
+        env.success(&["memory", "export"])
+            .contains("project thread")
+    );
+    let purge = env.run(&["memory", "purge", "--yes"]);
+    let stderr = String::from_utf8(purge.stderr)?;
+    ensure!(
+        purge.status.success() && stderr.contains("kuru memory --personal purge --yes"),
+        "{stderr}"
+    );
+    ensure!(
+        personal(env, &["notes", "keeper"])?
+            .to_string()
+            .contains("private reference")
+    );
+    Ok(())
+}

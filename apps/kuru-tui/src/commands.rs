@@ -49,6 +49,7 @@ pub(crate) enum CommandId {
     Observe,
     Parts,
     Permissions,
+    Personal,
     Procedure,
     Profile,
     Quit,
@@ -308,6 +309,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Inspect and revoke tool grants",
     },
     CommandSpec {
+        id: CommandId::Personal,
+        name: "/personal",
+        usage: "/personal [on|off|approve]",
+        summary: "Choose personal memory for this project and review its recipient",
+    },
+    CommandSpec {
         id: CommandId::Procedure,
         name: "/procedure",
         usage: "/procedure [stop]",
@@ -457,6 +464,9 @@ impl CommandRequest<'_> {
             Parents => {
                 BusyAction::Refuse("Wait for current work to finish before inspecting parents")
             }
+            Personal => BusyAction::Refuse(
+                "Wait for current work to finish before choosing personal memory",
+            ),
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
@@ -553,6 +563,7 @@ impl Suggestion {
                     | Login
                     | Logout
                     | Parents
+                    | Personal
                     | UndoDream
                     | FileUndo
                     | FilePrune
@@ -853,6 +864,7 @@ mod tests {
                 "/memory-candidates",
                 "/memory-history",
                 "/memory-status",
+                "/personal",
                 "/undo-dream" // "membership" in its summary
             ]
         );

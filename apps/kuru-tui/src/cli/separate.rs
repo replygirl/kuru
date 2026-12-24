@@ -34,7 +34,7 @@ pub(super) async fn run(
         let scope = project.separate_scope()?;
         writeln!(
             io::stderr().lock(),
-            "Separate memory for {:?}. Shared project {:?} is excluded.",
+            "Separate memory for {:?}. Shared project {:?} is excluded. Personal memory is excluded.",
             project.workspace(),
             project.memory_path()
         )?;
@@ -56,6 +56,10 @@ pub(super) async fn run(
                 "purge removes only the separate store and its history. Confirm with --yes"
             );
             let outcome = MemoryStore::purge_separate_store(options, &project).await?;
+            writeln!(
+                io::stderr().lock(),
+                "Personal memory is retained. Remove it separately with `kuru memory --personal purge --yes`."
+            )?;
             tokio::task::spawn_blocking(move || crate::diagnostics::purge(data.path(), &scope))
                 .await?
                 .context("separate memory removed but its diagnostics cleanup failed")?;

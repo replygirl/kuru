@@ -136,6 +136,10 @@ impl MemoryStore {
     ) -> Result<PurgeOutcome> {
         project.check_separate_scope(&options.project_scope).await?;
         let _permit = service::acquire_maintenance_permit(&options).await?;
-        store::MemoryStore::purge_selected(options, Some(project)).await
+        store::MemoryStore::purge_selected(
+            options,
+            Some(service::OwnerRoot::Project(project.clone())),
+        )
+        .await
     }
 }

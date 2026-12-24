@@ -1923,6 +1923,55 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
     .await
 }
 
+/// Personal storage has no project sessions, private history or general
+/// state. An authenticated transport alone cannot grant those operations.
+fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
+    match call {
+        ServiceCall::RetireIfIdle
+        | ServiceCall::Outcome { .. }
+        | ServiceCall::BeginExport
+        | ServiceCall::ExportPage { .. }
+        | ServiceCall::Backup { .. } => Ok(()),
+        ServiceCall::View {
+            writes,
+            candidate: None,
+            operation,
+        } => match operation.as_ref() {
+            ViewOperation::AppendSessionMessage {
+                namespace,
+                message,
+                session_id,
+            } => {
+                ensure!(
+                    message.role == "note" && message.plain_text().is_some(),
+                    "personal memory requires a text note"
+                );
+                crate::personal::check_append(scope, namespace, session_id, writes.as_deref())
+            }
+            ViewOperation::ReadMessages { scope: request, .. } => {
+                crate::personal::message_address(scope, &request.namespace).map(drop)
+            }
+            ViewOperation::HistoryWindow {
+                namespace,
+                limit: 1..=16,
+            }
+            | ViewOperation::ForgetNote { namespace, .. } => {
+                crate::personal::check_namespace(scope, namespace)
+            }
+            ViewOperation::Status
+            | ViewOperation::Revisions { limit: 1..=1000 }
+            | ViewOperation::Revision
+            | ViewOperation::RevisionRecord {
+                include_membership: false,
+                ..
+            }
+            | ViewOperation::Reconcile => Ok(()),
+            _ => bail!("operation is unavailable on a personal view"),
+        },
+        _ => bail!("operation is unavailable on a personal store"),
+    }
+}
+
 /// Route one current-generation call. Outcome queries are answered here,
 /// before dispatch, and may watch `client` while they wait for settlement.
 #[allow(clippy::too_many_arguments)]
@@ -1941,25 +1990,49 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
     if registered.is_some() {
         progress.pause_after_registration().await?;
     }
+    if authority.project_scope.starts_with("personal/") {
+        admit_personal(&authority.project_scope, &call)?;
+    }
     match call {
         ServiceCall::Backup { target } => {
             ensure!(
                 !state.holds_resources(),
                 "backup requires a dedicated main attachment"
             );
-            let source = store.backup_source_identity(authority.project_path.clone())?;
+            let person = if authority.project_scope.starts_with("personal/") {
+                let identity = crate::PersonalIdentity::checked(
+                    store.driver_data_root()?,
+                    &authority.project_scope,
+                )
+                .await?;
+                ensure!(
+                    super::project_path_bytes(identity.directory()) == authority.project_path,
+                    crate::PersonalRefusal::Mismatched
+                );
+                Some(identity)
+            } else {
+                None
+            };
+            let locator = person.as_ref().map_or_else(
+                || authority.project_path.clone(),
+                |identity| identity.scope().as_bytes().to_vec(),
+            );
+            let source = store.backup_source_identity(locator)?;
             let cancellation = crate::BackupCancellation::default();
             let prepared = progress::prepare_backup(
                 client,
                 &authority.service_generation,
                 id,
                 &cancellation,
-                Box::pin(crate::backup::prepare_from_owner(
-                    store,
-                    source,
-                    &target,
-                    &cancellation,
-                )),
+                Box::pin(async {
+                    let prepared =
+                        crate::backup::prepare_from_owner(store, source, &target, &cancellation)
+                            .await?;
+                    if let Some(identity) = person {
+                        identity.revalidate_async().await?;
+                    }
+                    Ok(prepared)
+                }),
             )
             .await?;
             Ok(ServiceValue::Backup(prepared.publish(&cancellation)?))

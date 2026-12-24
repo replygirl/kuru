@@ -356,3 +356,95 @@ fn scoped_choices_keep_their_effects_and_report_independent_faults() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn personal_locations_name_exact_owners_without_widening_visibility() -> Result<()> {
+    use kuru_core::{Relationship, RelationshipKind, visibility::Request};
+    let mut mode = ModeDeclaration::builtin(Mode::Ifs);
+    assert_eq!(mode.statements["memory.personal"], Statement::None);
+    let seeds = mode.resolve(32)?.roles.seeds();
+    let id = |index: usize| seeds[index].id.clone();
+    let relation = Relationship::new(RelationshipKind::Alliance, vec![id(1), id(0)])?;
+    mode.statements.insert(
+        "memory.stores".into(),
+        Statement::Value(json!([
+            {"name":"habits","readers":[id(1)],"writers":[id(0)]},
+            {"name":"tasks","readers":[id(1)],"writers":[id(0)]}
+        ])),
+    );
+    mode.statements.insert(
+        "memory.personal".into(),
+        Statement::Value(json!({
+            "parts":[id(0)], "relationships":[relation], "stores":["habits"]
+        })),
+    );
+    let profile = mode.resolve(32)?;
+    let grant = |actor: &str| {
+        profile.grant(Request {
+            actor,
+            phase: ActorPhase::Speak,
+            scope: "project/one",
+            session: "current",
+            view: "main",
+            completed_turns: 0,
+        })
+    };
+    let writer = grant(&id(0))?;
+    assert!(writer.personal_notes());
+    assert!(writer.personal_store("habits"));
+    assert!(!writer.personal_store("tasks"));
+    assert_eq!(writer.writable_stores().count(), 2);
+    assert!(!writer.readable_stores().any(|s| s == "habits"));
+    assert!(writer.shared_store("habits", true).is_err());
+    assert!(
+        writer
+            .shared_store("tasks", true)?
+            .ends_with("/stores/tasks")
+    );
+    let reader = grant(&id(1))?;
+    assert!(!reader.personal_notes());
+    assert!(reader.personal_store("habits"));
+    assert_eq!(reader.writable_stores().count(), 0);
+    assert_eq!(reader.readable_stores().count(), 2);
+    assert!(!grant(&id(2))?.uses_personal());
+    assert!(grant(&relation.id)?.personal_notes());
+
+    let relationships = std::slice::from_ref(&relation);
+    profile.check_personal_identity(&id(0), &seeds, relationships)?;
+    profile.check_personal_identity(&id(1), &seeds, relationships)?;
+    profile.check_personal_identity(&relation.id, &seeds, relationships)?;
+    assert!(
+        profile
+            .check_personal_identity(&relation.id, &seeds, &[])
+            .is_err()
+    );
+    let mut other = seeds.clone();
+    other[0].instruction.push_str("Different owner.");
+    for owner in [id(0), id(2), relation.id.clone()] {
+        assert!(
+            profile
+                .check_personal_identity(&owner, &other, relationships)
+                .is_err()
+        );
+    }
+    let mut forged = relation.clone();
+    forged.id = id(2);
+    for personal in [
+        json!({}),
+        json!({"parts":["other"]}),
+        json!({"stores":["unknown"]}),
+        json!({"relationships":[forged]}),
+        json!({"relationships":[relation, relation]}),
+        json!({"history":[id(0)]}),
+    ] {
+        mode.statements
+            .insert("memory.personal".into(), Statement::Value(personal));
+        assert!(mode.resolve(32).is_err_and(|failure| {
+            failure
+                .0
+                .iter()
+                .any(|error| error.statement == "memory.personal")
+        }));
+    }
+    Ok(())
+}

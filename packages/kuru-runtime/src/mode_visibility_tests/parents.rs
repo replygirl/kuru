@@ -11,6 +11,18 @@ use std::path::Path;
 
 struct Offline;
 
+impl crate::PersonalApprovals for Offline {
+    fn permission<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a kuru_memory::project::PersonalSelection,
+        _: &'a ContextDestination,
+        _: crate::DestinationDecision,
+    ) -> futures::future::BoxFuture<'a, Result<bool>> {
+        panic!("an unanswered switch cannot request a destination")
+    }
+}
+
 impl ParentApprovals for Offline {
     fn check<'a>(
         &'a self,
@@ -155,9 +167,32 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
             );
             assert!(
                 active
+                    .bind_personal_memory(foreign.clone(), Arc::new(Offline), false)
+                    .is_err()
+            );
+            assert!(
+                active
                     .bind_parent_memory(foreign, Arc::new(Offline))
                     .is_err()
             );
+            active.bind_personal_memory(tree.clone(), Arc::new(Offline), false)?;
+            assert_eq!(
+                active.preview_personal().await.unwrap().state,
+                crate::PersonalState::Unanswered
+            );
+            for command in [
+                crate::PersonalCommand::On {
+                    recipient_shown: true,
+                },
+                crate::PersonalCommand::Off,
+                crate::PersonalCommand::Approve {
+                    recipient_shown: true,
+                },
+            ] {
+                assert!(active.personal_command(command).await.is_err());
+            }
+            assert!(tree.personal_choice().await?.is_none());
+            assert!(!state.path().join("personal").exists());
             active.bind_parent_memory(tree.clone(), Arc::new(Offline))?;
             let local_actor = locations(&child, actor)?;
             local

@@ -208,27 +208,42 @@ pub(crate) async fn prepare(
     prepare_from_owner(store, source, target, cancellation).await
 }
 
+/// Publication moves a complete private directory. Apply the same parent
+/// check before accepting an expensive native copy, including over RPC.
+pub(crate) fn target_parent(target: &Path) -> Result<Directory> {
+    ensure!(target.is_absolute(), "backup destination must be absolute");
+    crate::files::parent(target, Privacy::OwnerOnly, NameRetention::Movable)
+        .context("choose a backup destination under an existing private directory")
+}
+
 pub(crate) async fn prepare_from_owner(
     store: &crate::store::MemoryStore,
     source: BackupSource,
     target: &Path,
     cancellation: &BackupCancellation,
 ) -> Result<PreparedBackup> {
-    ensure!(target.is_absolute(), "backup destination must be absolute");
-    // blocking-review: Retain the destination parent from validation through private staging.
-    let parent = crate::files::parent(target, Privacy::Inherited, NameRetention::Movable)?;
-    // blocking-review: Bind the backup exclusion to the currently admitted live store.
-    let live = crate::files::directory(&store.status().await?.directory)?;
-    // blocking-review: Refuse overlap on the retained pair before creating any stage.
-    ensure!(
-        !parent.is_within(&live)?,
-        "backup destination cannot be inside the live memory directory"
-    );
-    // blocking-review: Check for a pre-existing target at staging admission. Final publication is exclusive.
-    ensure!(
-        matches!(fs::symlink_metadata(target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-        "backup destination already exists or cannot be checked"
-    );
+    // Keep the marker and every managed tree outside the destination.
+    // No stage exists during this check. Return the exact parent handle
+    // that passed it for staging below.
+    let excluded = if source.storage_scope.starts_with("personal/") {
+        store.driver_data_root()?.join("personal")
+    } else {
+        store.status().await?.directory
+    };
+    let path = target.to_owned();
+    let parent = tokio::task::spawn_blocking(move || -> Result<_> {
+        let parent = target_parent(&path)?;
+        let live = crate::files::directory(&excluded)?;
+        ensure!(
+            !parent.is_within(&live)?,
+            "backup destination cannot be inside the live memory directory"
+        );
+        ensure!(
+            matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "backup destination already exists or cannot be checked"
+        );
+        Ok(parent)
+    }).await??;
     ensure!(
         !cancellation.is_cancelled(),
         "backup cancelled before staging"
@@ -337,8 +352,35 @@ async fn inspect_image(
     outcome.with_context(|| format!("private native validation stage retained at {path:?}"))
 }
 
-/// Structural checks alone are not public verification: independently restore
-/// the selected immutable image and prove native graph/ref/working-set reads.
+/// Project histories can have been remapped. A personal image is portable
+/// only together with its own marker, independent of the data root's path.
+pub(crate) fn check_origin(target: &str, origin: &str) -> Result<()> {
+    use kuru_core::{MemoryScope, MemoryScopeKind};
+    let target = MemoryScope::parse(target)?;
+    let origin = MemoryScope::parse(origin)?;
+    ensure!(
+        target.as_str() == origin.as_str()
+            || (target.kind() == MemoryScopeKind::Project
+                && origin.kind() == MemoryScopeKind::Project),
+        "personal backup requires the same checked identity"
+    );
+    Ok(())
+}
+
+pub(crate) fn locator_matches(scope: &str, locator: &[u8]) -> bool {
+    if scope.starts_with("personal/") {
+        return kuru_core::MemoryScope::parse(scope).is_ok() && scope.as_bytes() == locator;
+    }
+    let digest = Sha256::digest(locator);
+    let hex = digest
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    scope.strip_prefix("project/") == Some(hex.as_str())
+}
+
+/// Independently restore the selected immutable image and prove native
+/// graph, ref and working-set reads.
 pub(crate) async fn verify(
     options: &crate::store::OpenOptions,
     path: &Path,
@@ -346,6 +388,10 @@ pub(crate) async fn verify(
 ) -> Result<BackupResult> {
     options.config.validate()?;
     let checked = CheckedBackup::read(path)?;
+    check_origin(
+        &options.project_scope,
+        &checked.manifest.source_storage_scope,
+    )?;
     ensure!(
         !cancellation.is_cancelled(),
         "backup verification cancelled before launch"
@@ -375,7 +421,12 @@ pub(crate) async fn image_runtime(options: &crate::store::OpenOptions) -> Result
     #[cfg(unix)]
     let lifecycle_root = None;
     #[cfg(windows)]
-    let lifecycle_root = Some(options.data_dir.join("memory/lifecycles"));
+    let lifecycle_root = Some(
+        crate::store::storage_directory(&options.data_dir, &options.project_scope)?
+            .parent()
+            .context("memory has no lifecycle parent")?
+            .join("lifecycles"),
+    );
     Ok(ImageRuntime {
         binary: crate::provision::provision(&options.config, &options.data_dir.join("tools/dolt"))
             .await?,
@@ -399,16 +450,25 @@ pub(crate) async fn restore(
         !options.read_only && options.expected_instance.is_none(),
         "restore requires an absent writable target, not existing-client recovery"
     );
-    let resolved = crate::service::ensure_project_scope(project, &options.project_scope)
-        .await
-        .context("restore target does not match the canonical project")?;
+    let resolved =
+        crate::service::ensure_store_scope(&options.data_dir, project, &options.project_scope)
+            .await
+            .context("restore target does not match the selected scope")?;
     let checked = CheckedBackup::read(path)?;
-    let project_path = crate::service::project_path_bytes(resolved.memory_path());
+    check_origin(
+        &options.project_scope,
+        &checked.manifest.source_storage_scope,
+    )?;
+    ensure!(
+        !remap || !options.project_scope.starts_with("personal/"),
+        "personal memory cannot be remapped"
+    );
+    let project_path = resolved.backup_locator();
     ensure!(
         remap || project_path == checked.manifest.source_project_path,
         "restoring to another canonical project requires --remap-project"
     );
-    let target = crate::store::project_directory(&options.data_dir, &options.project_scope)?;
+    let target = crate::store::storage_directory(&options.data_dir, &options.project_scope)?;
     // blocking-review: Refuse occupied targets before admitting exclusive restore maintenance.
     ensure!(
         matches!(fs::symlink_metadata(&target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
@@ -693,25 +753,13 @@ impl BackupManifest {
             !self.source_project_path.is_empty() && self.source_project_path.len() <= 16 * 1024,
             "backup source project path exceeds its identity bound"
         );
-        let source_digest = Sha256::digest(&self.source_project_path);
-        let source_scope = format!(
-            "project/{}",
-            source_digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
         ensure!(
-            self.source_storage_scope == source_scope,
+            locator_matches(&self.source_storage_scope, &self.source_project_path),
             "backup source scope differs from its canonical path"
         );
-        for scope in [
-            &self.source_storage_scope,
-            &self.history_scope,
-            &self.sql_origin_scope,
-        ] {
-            crate::store::project_directory(Path::new("."), scope)
-                .context("backup contains an invalid project scope")?;
+        for scope in [&self.history_scope, &self.sql_origin_scope] {
+            check_origin(&self.source_storage_scope, scope)
+                .context("backup contains an invalid memory scope")?;
         }
         ensure!(
             uuid::Uuid::parse_str(&self.source_store_instance).is_ok(),

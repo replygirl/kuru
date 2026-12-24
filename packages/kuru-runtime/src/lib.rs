@@ -8,6 +8,7 @@ mod engine;
 mod event;
 mod metrics;
 mod parents;
+mod personal;
 mod progress;
 mod prompts;
 pub mod server;
@@ -43,7 +44,10 @@ pub use event::{
     ToolObservation, ToolOutcome, TurnLimitReason, UnitDegree, WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
-pub use parents::{ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState};
+pub use parents::{
+    DestinationDecision, ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState,
+};
+pub use personal::{PersonalApprovals, PersonalCommand, PersonalReport, PersonalState};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use prompts::mode_version;
 pub use tool_cards::{

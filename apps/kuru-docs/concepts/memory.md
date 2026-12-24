@@ -80,6 +80,81 @@ memory across all its worktrees.
 
 Changing frameworks selects a different topology. It does not give the new pool unrestricted access to other identities' private histories. Jungian Collective memory is also project-scoped.
 
+### Personal identity
+
+The private `personal/identity.json` file identifies a separate local
+database at `personal/<identity digest>/store`. It holds durable notes and
+named records. Project conversations and private histories stay in their
+original projects. Changing your provider login leaves this local identity
+alone.
+
+Your first interactive session asks **Personal memory here?** Keep typing
+to leave it off, or answer with `/personal on` or `/personal off`. The answer
+also applies to linked Git worktrees. A child directory gets a separate
+choice, independent of `/parents`. Check `/status` or type `/personal` while
+idle to review it. Turning it off keeps the records.
+
+Enabling also approves the recipient shown in full with the question.
+For a new account or endpoint, type `/personal`, check the recipient, then
+use `/personal approve`. Widen the terminal if needed. Approval for project
+history leaves personal records withheld until you approve sharing them.
+Restoring the personal database requires a fresh choice to enable it in
+each project.
+
+Kuru saves the answer privately. Project configuration cannot give it.
+Local runs without a terminal use the answer in their selected data directory.
+With none recorded, they leave personal memory off and the next interactive
+launch asks. An outside client sending an A2A request cannot use a local
+session's permission.
+
+The mode decides which durable notes and named stores follow you. The
+four built-in modes currently keep their notes and stores in each project.
+Enabling personal memory leaves existing records where they are. A part
+can read up to 16 recent personal records per location it has permission
+to use. Each personal write must explicitly select personal memory.
+
+Kuru checks your choices again before sending more personal context,
+including retries. Turning personal memory off leaves earlier replies
+in the conversation.
+
+`kuru memory --personal` works even when signed out. It selects the personal
+store for your data directory and leaves all projects alone.
+
+```sh
+kuru memory --personal status
+kuru memory --personal history --limit 5
+kuru --mode ifs memory --personal notes ID
+kuru memory --personal notes store/NAME
+kuru memory --personal forget ID --note SEQUENCE
+kuru memory --personal export --output /private/personal.json
+kuru memory --personal backup /private/backups/person
+kuru memory --personal verify /private/backups/person
+```
+
+Use an exact part or relationship ID, or `store/NAME` for a named store.
+The default mode is `ifs`. Notes appear newest first. To forget one,
+use its `id.sequence` and the same mode and address. Earlier revisions
+can still contain that record. Export saves the active snapshot. Backup
+includes history. Keep both outside the private `personal` folder.
+Choose a new backup name in an existing folder private to your account.
+
+Close all clients using personal memory before running
+`kuru memory --personal purge --yes`. This removes the personal store
+and its managed history across projects. It keeps the identity marker,
+project stores, exports and backups. Repeat the command to finish an
+interrupted purge.
+
+With the same marker and no active store, run
+`kuru memory --personal restore /private/backups/person` to recover a
+backup. You can move your private data directory. You cannot remap a
+personal image to another person or project. Keep the marker safe
+because the image alone cannot replace it.
+
+Keep the whole `personal` folder together in an offline backup. Project
+backups and project purges exclude it. If Kuru reports a missing or
+inconsistent marker, preserve the folder and restore a matching copy
+while Kuru is stopped.
+
 ### Parent directories
 
 Run `kuru memory parents` or type `/parents` while idle. Kuru checks existing

@@ -1262,11 +1262,16 @@ pub fn hold_owner_lock(options: &OpenOptions) -> Result<HeldOwnerLock> {
 /// them with [`managed_store_scopes`].
 pub async fn await_managed_quiescence(options: &OpenOptions) -> Result<()> {
     retire_idle_service(options).await?;
-    let directory = crate::store::project_directory(&options.data_dir, &options.project_scope)?;
+    let directory = crate::store::storage_directory(&options.data_dir, &options.project_scope)?;
     #[cfg(unix)]
     let lifecycle_root: Option<PathBuf> = None;
     #[cfg(windows)]
-    let lifecycle_root = Some(options.data_dir.join("memory/lifecycles"));
+    let lifecycle_root = Some(
+        directory
+            .parent()
+            .context("fixture store has no parent")?
+            .join("lifecycles"),
+    );
     for store in project_store_directories(&directory)? {
         await_store_quiescence(&store, lifecycle_root.as_deref())
             .await
@@ -1332,11 +1337,16 @@ pub(crate) fn project_store_directories(directory: &Path) -> Result<Vec<PathBuf>
 /// [`await_managed_quiescence`]'s own recognition finds a store for it, so
 /// the two cannot drift: an entry names a candidate scope by its text before
 /// the first `.`, which the product's project directory rule must accept.
-/// A missing memory root has no scopes; any other unreadable root is an error.
+/// Include managed personal owners even after the fixture loses its marker.
+/// A missing memory root has no scopes. Other unreadable roots are errors.
 pub fn managed_store_scopes(data_dir: &Path) -> Result<Vec<String>> {
     let memory = data_dir.join("memory");
     let mut candidates = std::collections::BTreeSet::new();
-    for location in [memory.clone(), memory.join("interrupted")] {
+    for (location, kind) in [
+        (memory.clone(), "project"),
+        (memory.join("interrupted"), "project"),
+        (data_dir.join("personal"), "personal"),
+    ] {
         let entries = match fs::read_dir(&location) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1352,15 +1362,19 @@ pub fn managed_store_scopes(data_dir: &Path) -> Result<Vec<String>> {
                 "too many entries in fixture memory root {}",
                 location.display()
             );
-            let name = entry?.file_name();
+            let entry = entry?;
+            if kind == "personal" && !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
             if let Some(candidate) = name.to_str().and_then(|name| name.split('.').next()) {
-                candidates.insert(format!("project/{candidate}"));
+                candidates.insert(format!("{kind}/{candidate}"));
             }
         }
     }
     let mut scopes = Vec::new();
     for scope in candidates {
-        let Ok(directory) = crate::store::project_directory(data_dir, &scope) else {
+        let Ok(directory) = crate::store::storage_directory(data_dir, &scope) else {
             continue;
         };
         if !project_store_directories(&directory)?.is_empty() {
@@ -1472,7 +1486,7 @@ enum FixtureLog {
 }
 
 fn staged_fixture_server_log(options: &OpenOptions) -> FixtureLog {
-    let Ok(active) = crate::store::project_directory(&options.data_dir, &options.project_scope)
+    let Ok(active) = crate::store::storage_directory(&options.data_dir, &options.project_scope)
     else {
         return FixtureLog::Unsafe;
     };
@@ -1523,7 +1537,7 @@ fn staged_fixture_server_log(options: &OpenOptions) -> FixtureLog {
 
 fn active_fixture_server_log(options: &OpenOptions) -> Option<String> {
     fixture_server_log(
-        crate::store::project_directory(&options.data_dir, &options.project_scope)
+        crate::store::storage_directory(&options.data_dir, &options.project_scope)
             .ok()?
             .join("server.log"),
     )

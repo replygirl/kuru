@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::{
-    MemoryLayout, Message, Mode,
+    DurableLocation, MemoryLayout, Message, Mode,
     visibility::{NamespaceGrant, summary_namespace},
 };
 use serde_json::Value;
 
 use super::{Backend, MemoryStore, ServiceValue, ViewOperation, store, unit};
+use crate::project::PersonalAccess;
 use crate::store::layout::{
     Editor, LayoutChange, PublishedLayout, RevisionRequest, corrected, correction_key,
     note_reference, private_owner,
@@ -247,6 +248,10 @@ impl ActorMemory {
     }
 
     pub async fn note(&self, role: &str, text: &str) -> Result<()> {
+        ensure!(
+            !self.grant.personal_notes(),
+            "this actor's notes require personal scope"
+        );
         self.store
             .append(self.grant.notes_namespace(), role, text)
             .await
@@ -275,7 +280,10 @@ impl ActorMemory {
     }
 
     pub async fn notes(&self, limit: usize) -> Result<HistoryWindow> {
-        ensure!(self.grant.notes(), "actor notes withheld");
+        ensure!(
+            self.grant.notes() && !self.grant.personal_notes(),
+            "actor project notes withheld"
+        );
         if self.grant.can_revise_notes() || self.grant.notify_on_correction() {
             let namespace = self.grant.notes_namespace();
             let notes = self.store.notes(namespace, limit).await?;
@@ -323,9 +331,84 @@ impl ActorMemory {
             .await
     }
 
+    fn personal_location<'a>(
+        &'a self,
+        name: Option<&'a str>,
+        writing: bool,
+    ) -> Result<DurableLocation<'a>> {
+        let grant = &self.grant;
+        if let Some(name) = name {
+            ensure!(
+                grant.personal_store(name)
+                    && if writing {
+                        grant.writable_stores().any(|entry| entry == name)
+                    } else {
+                        grant.readable_stores().any(|entry| entry == name)
+                    },
+                "personal shared store access denied"
+            );
+            return Ok(DurableLocation::Store(name));
+        }
+        ensure!(
+            grant.personal_notes() && (writing || grant.notes()),
+            "personal notes withheld"
+        );
+        Ok(DurableLocation::Notes {
+            layout: &MemoryLayout::Reference {},
+            owner: grant.request().actor,
+        })
+    }
+
+    pub async fn personal_window(
+        &self,
+        access: &PersonalAccess,
+        store: Option<&str>,
+        limit: usize,
+    ) -> Result<HistoryWindow> {
+        let location = self.personal_location(store, false)?;
+        let personal = access.checked_for(&self.store)?;
+        access.check().await?;
+        personal.window(self.grant.mode(), location, limit).await
+    }
+
+    pub fn check_personal_write(&self, store: Option<&str>) -> Result<()> {
+        self.personal_location(store, true).map(drop)
+    }
+
+    pub async fn remember_personal(
+        &self,
+        access: &PersonalAccess,
+        store: Option<&str>,
+        text: &str,
+    ) -> Result<()> {
+        let location = self.personal_location(store, true)?;
+        let personal = access.checked_for(&self.store)?;
+        let actor = self.grant.request();
+        let writes = self
+            .store
+            .provenance()
+            .context("personal memory requires writer evidence")?;
+        self.store.ensure_project_scope(
+            writes
+                .project
+                .as_deref()
+                .context("missing originating project")?,
+        )?;
+        ensure!(
+            matches!(&writes.writer, crate::Writer::Part { id, .. } | crate::Writer::Relationship { id, .. }
+                if id == actor.actor),
+            "personal memory writer does not match this actor"
+        );
+        access.check().await?;
+        personal
+            .attributed(writes.clone())
+            .append(self.grant.mode(), location, actor.session, text)
+            .await
+    }
+
     pub async fn revise_note(&self, reference: &str, text: &str) -> Result<()> {
         ensure!(
-            self.grant.can_revise_notes(),
+            self.grant.can_revise_notes() && !self.grant.personal_notes(),
             "private note revision denied"
         );
         let actor = self.grant.request();

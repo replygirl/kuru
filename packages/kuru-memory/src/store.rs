@@ -1926,12 +1926,12 @@ impl MemoryStore {
     pub fn inspect_project_structure(data_dir: &Path, project_scope: &str) -> ProjectStructure {
         use ProjectStructure::{Absent, Activated, InvalidActivation, Unverified};
 
-        if purge::ensure_open_allowed(data_dir, project_scope).is_err() {
-            return Unverified;
-        }
         let Ok(path) = project_directory(data_dir, project_scope) else {
             return Unverified;
         };
+        if purge::ensure_open_allowed(data_dir, project_scope).is_err() {
+            return Unverified;
+        }
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Absent,
             Err(_) => return Unverified,
@@ -2040,13 +2040,17 @@ impl MemoryStore {
             self.branch == "main",
             "backup requires the owner's main view"
         );
-        let resolved = crate::service::ensure_project_scope(project, &self.shared.project_scope)
-            .await
-            .context("backup source is not this store's canonical project")?;
-        self.backup_source_identity(crate::service::project_path_bytes(resolved.memory_path()))
+        let resolved = crate::service::ensure_store_scope(
+            self.driver_data_root()?,
+            project,
+            &self.shared.project_scope,
+        )
+        .await
+        .context("backup source is not this store's canonical project")?;
+        self.backup_source_identity(resolved.backup_locator())
     }
 
-    /// The service supplies only its authenticated canonical path bytes. They
+    /// The service supplies only its checked path or personal scope bytes. They
     /// are provenance, never a path to open or caller-controlled SQL authority.
     pub(crate) fn backup_source_identity(
         &self,
@@ -2061,16 +2065,8 @@ impl MemoryStore {
             !project_path.is_empty() && project_path.len() <= 16 * 1024,
             "backup canonical project path exceeds its bound"
         );
-        let digest = Sha256::digest(&project_path);
-        let scope = format!(
-            "project/{}",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
         ensure!(
-            scope == self.shared.project_scope,
+            crate::backup::locator_matches(&self.shared.project_scope, &project_path),
             "backup source identity differs from the authenticated project"
         );
         let (sql_origin_instance, sql_origin_scope) = self.shared.server.sql_origin();
@@ -2110,11 +2106,18 @@ impl MemoryStore {
     }
 
     pub(crate) fn driver_data_root(&self) -> Result<&Path> {
-        self.shared
+        let root = self
+            .shared
             .directory
             .parent()
             .and_then(Path::parent)
-            .context("checked memory directory has no owning data root")
+            .context("checked memory directory has no owning data root")?;
+        if self.shared.project_scope.starts_with("personal/") {
+            root.parent()
+                .context("personal storage has no owning data root")
+        } else {
+            Ok(root)
+        }
     }
 
     /// Attach a caller-retained identity to this one view clone. The compact
@@ -2251,7 +2254,7 @@ impl MemoryStore {
 
     pub fn exists(data_dir: &Path, project_scope: &str) -> Result<bool> {
         purge::ensure_open_allowed(data_dir, project_scope)?;
-        let path = project_directory(data_dir, project_scope)?;
+        let path = storage_directory(data_dir, project_scope)?;
         match fs::symlink_metadata(&path) {
             Ok(metadata) => ensure!(
                 metadata.is_dir(),
@@ -2305,7 +2308,16 @@ impl MemoryStore {
         progress: &mut ProgressReporter,
     ) -> Result<Self> {
         options.config.validate()?;
-        let directory = project_directory(&options.data_dir, &options.project_scope)?;
+        let directory = storage_directory(&options.data_dir, &options.project_scope)?;
+        let personal = if options.project_scope.starts_with("personal/") {
+            ensure!(
+                options.legacy_source_scope.is_none() && !options.preserve_schema,
+                "personal memory cannot import or open a separate project"
+            );
+            Some(crate::PersonalIdentity::checked(&options.data_dir, &options.project_scope).await?)
+        } else {
+            None
+        };
         #[cfg(any(test, feature = "test-support"))]
         options.refuse_unwarmed_fixture_early()?;
         #[cfg(not(windows))]
@@ -2314,7 +2326,9 @@ impl MemoryStore {
         private_dir(&options.data_dir)
             .map_err(|error| migration::data_directory_error(&options.data_dir, error))?;
         let parent = directory.parent().context("project store has no parent")?;
-        private_dir(parent)?;
+        if personal.is_none() {
+            private_dir(parent)?;
+        }
         let locks = parent.join("locks");
         private_dir(&locks)?;
         // blocking-review: Pin the private lock directory before opening the project startup lock.
@@ -2340,6 +2354,9 @@ impl MemoryStore {
             .await?
         });
         lock_directory.verify(name, lock.as_ref().expect("startup lock"))?;
+        if let Some(personal) = &personal {
+            personal.revalidate_async().await?;
+        }
         open_timeline::stamp(open_timeline::Event::StartupLock);
         purge::ensure_open_allowed(&options.data_dir, &options.project_scope)?;
         if let Some(expected) = &options.expected_instance {
@@ -2359,7 +2376,7 @@ impl MemoryStore {
         #[cfg(unix)]
         let lifecycle_root = None;
         #[cfg(windows)]
-        let lifecycle_root = Some(options.data_dir.join("memory/lifecycles"));
+        let lifecycle_root = Some(parent.join("lifecycles"));
         // Every engine start of this open, its workers' included, advances
         // this open's own counter.
         let ticks = progress.ticks().cloned();
@@ -2389,24 +2406,23 @@ impl MemoryStore {
             open_timeline::stamp(open_timeline::Event::CreateStart);
             let data = options.data_dir.clone();
             let scope = options.project_scope.clone();
-            let legacy =
-                if Self::legacy_import_suppressed(&options.data_dir, &options.project_scope)? {
-                    ensure!(
-                        options.legacy_source_scope.is_none(),
-                        migration::LegacyImportRejected(migration::LegacyImportRefusal::Suppressed)
-                    );
-                    None
-                } else {
-                    let source_scope = options.legacy_source_scope.clone();
-                    tokio::task::spawn_blocking(move || match source_scope {
-                        Some(source_scope) => {
-                            migration::prepare_explicit(&data, &scope, &source_scope)
-                        }
-                        None => migration::prepare(&data, &scope),
-                    })
-                    .await??
-                    .map(Arc::new)
-                };
+            let legacy = if personal.is_some()
+                || Self::legacy_import_suppressed(&options.data_dir, &options.project_scope)?
+            {
+                ensure!(
+                    options.legacy_source_scope.is_none(),
+                    migration::LegacyImportRejected(migration::LegacyImportRefusal::Suppressed)
+                );
+                None
+            } else {
+                let source_scope = options.legacy_source_scope.clone();
+                tokio::task::spawn_blocking(move || match source_scope {
+                    Some(source_scope) => migration::prepare_explicit(&data, &scope, &source_scope),
+                    None => migration::prepare(&data, &scope),
+                })
+                .await??
+                .map(Arc::new)
+            };
             progress.milestone(open_timeline::Event::LegacyPrepared);
             let recovered = recover_staging(
                 &directory,
@@ -3830,7 +3846,9 @@ impl MemoryStore {
     /// Historical Dolt revisions remain intact.
     pub async fn forget_note(&self, namespace: &str, sequence: i64) -> Result<()> {
         identifier("namespace", namespace, 1024)?;
-        if let Some((scope, _, _)) = layout::private_owner(namespace) {
+        if self.shared.project_scope.starts_with("personal/") {
+            crate::personal::check_namespace(&self.shared.project_scope, namespace)?;
+        } else if let Some((scope, _, _)) = layout::private_owner(namespace) {
             self.ensure_history_scope(scope)?;
         } else {
             ensure!(
@@ -8884,6 +8902,16 @@ pub(crate) fn project_directory(data: &Path, scope: &str) -> Result<PathBuf> {
     );
     Ok(data.join("memory").join(hash))
 }
+
+/// Pure location derivation. A personal path alone never admits a store.
+pub(crate) fn storage_directory(data: &Path, scope: &str) -> Result<PathBuf> {
+    if scope.starts_with("personal/") {
+        let digest = kuru_core::MemoryScope::parse(scope)?.digest();
+        Ok(data.join("personal").join(digest).join("store"))
+    } else {
+        project_directory(data, scope)
+    }
+}
 fn read_activation(directory: &Path, scope: &str) -> Result<Activation> {
     let marker = directory.join("ready.json");
     let bytes = files::read_bytes(&marker, 16 * 1024).context(
@@ -8906,8 +8934,9 @@ fn validate_activation(activation: &Activation, scope: &str) -> Result<()> {
     ) {
         (1, None, None) => {}
         (2, Some(history), Some(receipt)) => {
-            project_directory(Path::new("."), history)
+            crate::backup::check_origin(scope, history)
                 .context("restored project history scope is invalid")?;
+            crate::backup::check_origin(scope, &receipt.source_storage_scope)?;
             ensure!(
                 receipt.history_scope == history,
                 "restored project history scope differs from its remap receipt"
@@ -8928,23 +8957,15 @@ fn validate_activation(activation: &Activation, scope: &str) -> Result<()> {
                     !path.is_empty() && path.len() <= 16 * 1024,
                     "restored project {label} path exceeds its bound"
                 );
-                let digest = Sha256::digest(path);
-                let derived = format!(
-                    "project/{}",
-                    digest
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                );
                 ensure!(
-                    derived == expected.as_str(),
+                    crate::backup::locator_matches(expected, path),
                     "restored project {label} scope differs from its canonical path"
                 );
             }
             for instance in [&receipt.source_store_instance, &receipt.sql_origin_instance] {
                 Uuid::parse_str(instance).context("restored project instance is invalid")?;
             }
-            project_directory(Path::new("."), &receipt.sql_origin_scope)
+            crate::backup::check_origin(scope, &receipt.sql_origin_scope)
                 .context("restored project SQL origin scope is invalid")?;
             ensure!(
                 crate::backup::noms_hash(&receipt.dataset_root),
@@ -9005,7 +9026,7 @@ pub(crate) fn private_file(path: &Path) -> Result<File> {
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     files::write(path, &serde_json::to_vec(value)?)
 }
-async fn acquire_lock(file: File, duration: Duration) -> Result<File> {
+pub(crate) async fn acquire_lock(file: File, duration: Duration) -> Result<File> {
     acquire_lock_reporting(file, duration, &mut ProgressReporter::silent()).await
 }
 /// `acquire_lock`, reporting the project-ownership wait once, before the first
