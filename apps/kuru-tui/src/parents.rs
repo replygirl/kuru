@@ -221,13 +221,14 @@ pub(crate) fn indicator(report: &ParentReport) -> String {
         .filter(|(_, state)| *state == ParentState::Eligible)
         .count();
     let omitted = report.entries.len() - active;
+    let noun = if active == 1 { "parent" } else { "parents" };
+    // Keep the count together regardless of the preceding memory path.
     if report.discovery_failed {
-        " · parents unavailable · /parents".into()
+        "\nParent memory unavailable · /parents".into()
     } else if omitted > 0 {
-        format!(" · {active} parents in use · {omitted} left out · /parents")
+        format!("\n{active} {noun} in use · {omitted} left out · /parents")
     } else if active > 0 {
-        let noun = if active == 1 { "parent" } else { "parents" };
-        format!(" · {active} {noun} in use · /parents")
+        format!("\n{active} {noun} in use · /parents")
     } else {
         String::new()
     }

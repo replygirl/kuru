@@ -69,7 +69,10 @@ fn composer(terminal: &mut Terminal, draft: &str) -> Result<()> {
     #[cfg(unix)]
     terminal.wait_composer_frame(&[draft, "↵ send"], READY)?;
     #[cfg(windows)]
-    terminal.frame_text(&[draft, "↵ send"], READY)?;
+    {
+        terminal.composer(draft)?;
+        ensure!(terminal.screen().contains("↵ send"));
+    }
     Ok(())
 }
 
@@ -303,7 +306,7 @@ async fn native_pool_panels_keep_draft_and_release_activity_reads() -> Result<()
             &["Relationship activity", "Formation not recorded"],
         )?;
         terminal.send(b"\x1b")?;
-        composer(&mut terminal, "↵ send")?;
+        composer(&mut terminal, "")?;
         ensure!(!terminal.screen().contains("Pair note"));
         quit(terminal)?;
         memory::await_owner_exit(&options)?;
