@@ -2,8 +2,8 @@
 description: Revise an existing change's already-written artifacts and keep them coherent, without creating new artifacts or editing code. Also use when the user says "cospec update change", "update the change", or "openspec update change" — never for the unrelated `cospec update` CLI command, which regenerates this repo's managed harness and schema files, not a change's artifacts.
 metadata:
   author: cospec
-  generatedBy: cospec@0.8.3
-  contentHash: sha256:cda280b9cf1c87e7c7f87850cc13f09ed13cb47fc91b9793b9c91effe8630c7b
+  generatedBy: cospec@1.0.0
+  contentHash: sha256:79eef8427d9c6d60247e4e2d62641ea145abf9220b18a31bff7082da44657435
 ---
 
 Revise a change's **existing** artifacts and keep them coherent with one
@@ -18,14 +18,58 @@ unrelated `cospec update` subcommand regenerates this repo's managed harness and
 schema files; it has nothing to do with a change's artifacts.) This workflow is
 built from `cospec status`, `cospec instructions`, and `cospec validate`.
 
+**Project check:** These steps expect a project that already uses cospec. Before
+the first step that writes anything (`cospec new`, `cospec archive`,
+`cospec sync-specs`, or authoring an artifact file), confirm the project has a
+root: run `cospec list --json` (with `--store <id>` when a store is selected,
+since the store is then the root) and read `root`. A root object means the
+project is set up. `"root": null` means it is not — there is no `openspec/`
+directory here, and a write such as `cospec new` would create one as a side
+effect. The command also exits non-zero, which is that answer rather than a
+broken CLI, so read the JSON instead of retrying or working around it.
+
+One `"root": null` is not about setup: when a `status` entry's `message` starts
+with `Declared in` or `Invalid store declaration in` and names this project's
+`openspec/config.yaml` (or `config.yml`), the project does use cospec through a
+store it declares, which this machine cannot resolve (the store is not
+registered, or the `store:` line is malformed). Do not treat it as uninitialized
+and do not take either branch below: stop before writing and show the user that
+entry's `message` and `fix`.
+
+Otherwise, with no root, what happens next depends on how this workflow was
+reached:
+
+- **Auto-selected**: you chose this workflow yourself, without the user naming
+  cospec, naming this skill, or running its command. Stop using cospec and
+  answer the request normally, as you would with no cospec installed. Do not ask
+  them to set anything up and do not mention cospec setup.
+- **Explicit cospec request**: the user named cospec, named this skill, or ran
+  its command. Stop before writing and ask how to proceed: set this project up
+  (`cospec init`), target a store they already have (`--store <id>`), or
+  continue without cospec for this request. Wait for their answer.
+
+In both branches, never create the root as a side effect: do not run
+`cospec init` until the user asks for it, do not hand-create `openspec/` files,
+and do not let a command create it.
+
+**Choosing a change:** When a step asks you to choose among changes and the
+choice is not obvious, run `cospec list --json` (with `--store <id>` when a
+store is selected) and keep its order, which is most recently modified first.
+Never pass `--sort name`. Present the top 3-4 changes as options, each showing
+its name, its type, its gate state, its task progress (for example "0/5 tasks",
+"complete", or "no tasks"), and how recently it was modified, read from the
+`lastModified` field. Mark the first option "(Recommended)", since the most
+recently modified change is the likeliest one. Ask the user to pick, and never
+guess.
+
 **Provided arguments**: $ARGUMENTS
 
 ## 1. Select the change
 
 If the user named one, use it. Otherwise run `cospec list --json`. If exactly
 one active change exists, use it and announce `Using change: <slug>`, naming
-`/cospec-update <other-slug>` as the override. If more than one is plausible,
-ask the user which one, showing each change's type and gate state.
+`/cospec-update <other-slug>` as the override. When several active changes exist,
+choose as **Choosing a change** above says.
 
 ## 2. Read what exists
 
@@ -33,8 +77,12 @@ ask the user which one, showing each change's type and gate state.
 cospec status --change <slug> --json
 ```
 
-Only artifacts reported `done` are in scope. Anything still missing is out of
-scope here — note it and point the user at `/cospec-continue`.
+The files in scope are `artifactPaths.<id>.existingOutputPaths` of the
+artifacts reported `done`, plus one exception: a confirmed new file under a glob
+artifact that already has files (step 4). Never write to a glob
+`resolvedOutputPath`. An artifact with no files and status `ready` or `blocked`
+is out of scope here — note it and point the user at `/cospec-continue`.
+Leave `skipped` artifacts untouched; they are not missing.
 
 ## 3. Understand the request
 
@@ -63,9 +111,23 @@ cospec instructions <artifact> --change <slug> --json
 
 Apply `context` and `rules` as constraints; never copy them into the artifact.
 `blocking-changes.md`, the `specs/**/spec.md` deltas, and `verification.md` are
-machine-parsed — keep the exact format. For the specs artifact, revise only the
-delta files already under `openspec/changes/<slug>/specs/`; adding a new
-capability file is `/cospec-continue`'s job.
+machine-parsed — keep the exact format.
+
+A glob artifact (the `specs/**/*.md` deltas) reads `done` once one file matches,
+so `/cospec-continue` never comes back for a file it is missing. When
+reconciliation finds such a file missing — a capability the proposal lists with
+no delta yet — this workflow creates it:
+
+1. Run `cospec instructions <artifact> --change <slug> --json` and follow its
+   `instruction` and `template`. If it reports `skipped: true`, do not create
+   the file. Re-read the dependency files from disk; if a required one is
+   missing, stop and ask the user to restore it first.
+2. Choose a concrete path inside the change directory that matches the
+   artifact's `outputPath` and does not exist yet, and check it stays inside
+   the change directory after resolving symlinked parents.
+3. Propose the new file in step 5 like any other revision, and create it only
+   after the user confirms — refreshing status and instructions just before,
+   and stopping rather than overwriting if the path now exists.
 
 ## 5. Confirm each edit
 
@@ -86,11 +148,18 @@ cospec validate <slug> --strict
 Fix every ERROR and every WARNING, re-running the formatter over anything you
 edit. Then name the next step:
 
-- artifacts still missing → `/cospec-continue`
+- artifacts with no files and status `ready` or `blocked` → `/cospec-continue`
 - apply-ready and not yet implemented → `/cospec-apply`
 - already implemented, and the revision changed what should be built →
   `/cospec-apply` again to carry the delta into code
 - everything done → `/cospec-verify`, then `/cospec-archive`
+
+Guardrails: edit only the concrete files in `existingOutputPaths`, plus a
+confirmed new file under a glob artifact that already has files (step 4) — that
+is the only new-file scope. Do not advance the build frontier: an artifact with
+no files and status `ready` or `blocked` is
+`/cospec-continue`'s job, and `skipped` artifacts stay
+untouched.
 
 If the request changes the change's _intent_ rather than refining it, do not
 rewrite it in place — recommend `/cospec-new <type> <new-slug>` and stop.

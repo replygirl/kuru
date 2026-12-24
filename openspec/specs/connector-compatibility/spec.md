@@ -7,7 +7,12 @@ Detect positively established contradictions in Kuru's native ChatGPT subscripti
 
 ### Requirement: Positive evidence governs provider incompatibility
 
-Kuru SHALL classify a native ChatGPT authentication, catalog, or inference response as protocol-incompatible only when a complete bounded response contradicts a required established semantic or omits a required field needed for safe interpretation. The diagnostic MUST use a finite fixed code and bounded actionable text, MUST NOT include remote body text or credentials, and MUST stop ambiguous tool dispatch without redispatching the request. A timeout, connection/read failure, incomplete stream, ordinary HTTP rejection, expired credential, invalid model-generated arguments, absent optional usage or reasoning, unknown harmless field, unfamiliar model ID or effort value MUST NOT by itself be classified as incompatibility.
+Kuru SHALL classify a native ChatGPT authentication, catalog, or inference response as protocol-incompatible only when a complete bounded response contradicts a required established semantic or omits a required field needed for safe interpretation.
+
+#### Scenario: Classify an incompatible request
+- **WHEN** a provider response may indicate an unsupported request feature
+- **THEN** The diagnostic MUST use a finite fixed code and bounded actionable text, MUST NOT include remote body text or credentials, and MUST stop ambiguous tool dispatch without redispatching the request.
+- **AND** A timeout, connection/read failure, incomplete stream, ordinary HTTP rejection, expired credential, invalid model-generated arguments, absent optional usage or reasoning, unknown harmless field, unfamiliar model ID or effort value MUST NOT by itself be classified as incompatibility.
 
 #### Scenario: Completed contradictory tool identity
 - **WHEN** a completed tool item lacks required identity or its terminal identity contradicts announcements for that same item
@@ -47,7 +52,11 @@ Kuru SHALL provide an operator-invoked `kuru canary --model MODEL` for the fixed
 
 ### Requirement: Deterministic connector contract evidence
 
-Normal CI SHALL exercise native authentication, refresh, catalog metadata, stream reconciliation, tool calls, reasoning, usage, and route separation with isolated fake OAuth, HTTP, and SSE services and fake credentials. The fixtures MUST preserve item-ID terminal authority, visible-text agreement, same-item tool identity announcements, complete argument validation before dispatch, unknown compatible fields, and distinct subscription/API-key routes. CI MUST NOT require a live account, paid inference, another harness's credential store, or a successful live canary.
+Normal CI SHALL exercise native authentication, refresh, catalog metadata, stream reconciliation, tool calls, reasoning, usage, and route separation with isolated fake OAuth, HTTP, and SSE services and fake credentials.
+
+#### Scenario: Check the connector against fixtures
+- **WHEN** the deterministic suite exercises provider or protocol behavior
+- **THEN** The fixtures MUST preserve item-ID terminal authority, visible-text agreement, same-item tool identity announcements, complete argument validation before dispatch, unknown compatible fields, and distinct subscription/API-key routes. CI MUST NOT require a live account, paid inference, another harness's credential store, or a successful live canary.
 
 #### Scenario: Accepted and incompatible response pair
 - **WHEN** the fake subscription service returns one compatible completion and one positively incompatible completed tool response
