@@ -32,7 +32,7 @@ use kuru_memory::{
 use kuru_runtime::{
     CancellationToken, ContextSnapshot, ControlledTurnOutput, Event, FacingProgress, Harness,
     INTERRUPTION_ROLE, INTERRUPTION_TEXT, RequestContext, ResponseOutcome, SessionSummary,
-    TurnLimitReason, TurnOutput, turn_was_cancelled,
+    TurnLimitReason, TurnOutput, WorkMovement, turn_was_cancelled,
 };
 use ratatui::{
     Terminal,
@@ -53,12 +53,26 @@ use crate::{
     memory_notice::MemoryNotice,
 };
 
+mod accounts;
 mod ansi16;
+mod background;
 mod composer;
+mod edit;
+mod external_editor;
+mod history;
+mod mentions;
+mod palette;
+use palette::CommandCompletion;
+mod pointer;
+mod queue;
 mod render;
 #[cfg(test)]
 mod runtime_tests;
+#[cfg(test)]
+mod safety_evals;
 mod scene;
+mod selection;
+mod syntax;
 pub(crate) mod theme;
 use theme::{Depth as ColorDepth, Theme};
 mod terminal_integration;
@@ -93,33 +107,31 @@ pub struct InstructionPrompt {
     pub scroll: u16,
 }
 
-#[derive(Debug, Clone)]
-struct CommandCompletion {
-    original_prefix: String,
-    matches: Vec<String>,
-    selected: usize,
-    rendered: String,
-}
-
 type SavedDraft = (String, usize, composer::PasteChips);
 
-#[derive(Debug, Clone)]
-enum Recall {
-    Browse {
-        saved: SavedDraft,
-        choices: Vec<String>,
-        selected: usize,
-    },
-    Search {
-        saved: SavedDraft,
-        query: String,
-        choices: Vec<String>,
-        selected: usize,
-    },
+/// A cross-worktree selection changes every workspace-bound part of the
+/// terminal. Only unsent user input follows the session across that boundary.
+pub(crate) struct WorkspaceSwitch {
+    launcher: crate::cli::session::Launcher,
+    pub(crate) next: Option<Box<crate::cli::session::Ready>>,
+    carry: Option<queue::WorkspaceDraft>,
 }
+
+impl WorkspaceSwitch {
+    pub(crate) fn new(launcher: crate::cli::session::Launcher) -> Self {
+        Self {
+            launcher,
+            next: None,
+            carry: None,
+        }
+    }
+}
+
+use history::Recall;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Picker {
+    Themes,
     Models,
     Efforts,
     Modes,
@@ -132,6 +144,63 @@ pub(crate) struct SessionBoundary {
     session_id: String,
     node_id: String,
     label: String,
+}
+
+fn boundary_label(record: &kuru_memory::PublicTurnRecord) -> String {
+    let line = |text: &str, limit: usize| {
+        let mut chars = text
+            .chars()
+            .take(1024)
+            .map(|c| {
+                if c.is_control() || c.is_whitespace() {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .scan(true, |space, c| {
+                let skip = *space && c == ' ';
+                *space = c == ' ';
+                Some((!skip).then_some(c))
+            })
+            .flatten();
+        let mut value: String = chars.by_ref().take(limit).collect();
+        if chars.next().is_some() {
+            value.push('…');
+        }
+        value
+    };
+    // Only public text blocks may supply words. In particular, never project
+    // tool payloads or reasoning summaries into the picker.
+    let words = record
+        .user_entry
+        .iter()
+        .chain(
+            record
+                .terminal_entries
+                .iter()
+                .filter(|message| message.role == "assistant"),
+        )
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| match block {
+            kuru_core::ContentBlock::Text { text } => {
+                let value = line(text, 100);
+                (!value.is_empty()).then_some(value)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "No public text".into());
+    let speaker = if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
+        "user shell".to_owned()
+    } else {
+        line(record.speaker_id.as_deref().unwrap_or("unknown"), 24)
+    };
+    let status = if record.settlement == kuru_memory::PublicTurnSettlement::Interrupted {
+        " · interrupted"
+    } else {
+        ""
+    };
+    format!("{speaker}{status} · {words}")
 }
 
 fn encode_transcript_cursor(cursor: &kuru_memory::PublicTranscriptCursor) -> Result<String> {
@@ -187,33 +256,60 @@ fn session_picker_label(session: &SessionSummary) -> String {
     } else {
         &session.catalog.label
     };
-    format!(
-        "{} · {}{} · {}",
-        session.id,
-        state,
-        if session.catalog.fork_provenance.is_some() {
-            " fork"
-        } else {
-            ""
-        },
-        label
-    )
+    let location = match session.workspace.status {
+        kuru_runtime::WorkspaceStatus::Available => "",
+        kuru_runtime::WorkspaceStatus::Moved => "moved ",
+        kuru_runtime::WorkspaceStatus::Unavailable => "unavailable ",
+    };
+    let checkout = session.workspace.checkout.escape_debug().to_string();
+    let fork = if session.catalog.fork_provenance.is_some() {
+        " fork"
+    } else {
+        ""
+    };
+    // Keep the running shell's destination or a location warning visible
+    // before a long title. Saved sessions need their names at 80 columns.
+    let id = &session.id;
+    if session.live_driver.is_some() || !location.is_empty() {
+        format!("{id} · {state}{fork} · {location}{checkout} · {label}")
+    } else {
+        format!("{id} · {state}{fork} · {label} · {checkout}")
+    }
 }
 
 #[derive(Debug)]
 pub(crate) enum DispatchOutcome {
+    Account(crate::authentication::session::Feedback),
     Command(String),
+    Shell(Option<kuru_runtime::UserShellEvidence>),
     Session {
         initial: Box<InitialViewData>,
         notice: String,
     },
     Sessions(Vec<SessionSummary>),
+    Workspace(Box<crate::cli::session::Destination>),
     SessionBoundaries {
         session_id: String,
         boundaries: Vec<SessionBoundary>,
         next: Option<String>,
+        cut: Option<kuru_memory::StateReadCut>,
     },
     Turn(ControlledTurnOutput),
+}
+
+impl DispatchOutcome {
+    fn keeps_queue(&self, session: &str) -> bool {
+        match self {
+            Self::Turn(turn) => turn.output.session == session,
+            Self::Command(_) => true,
+            Self::Account(feedback) => feedback.keep_queue,
+            Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
+            Self::Session { .. }
+            | Self::Sessions(_)
+            | Self::SessionBoundaries { .. }
+            | Self::Workspace(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -251,10 +347,14 @@ pub struct View {
     pub input: String,
     pub cursor: usize,
     command_completion: Option<CommandCompletion>,
+    mentions: Option<mentions::Picker>,
     command_registry: Arc<commands::Registry>,
-    saved_input: Option<SavedDraft>,
+    saved_input: Option<(SavedDraft, edit::Edits)>,
+    account: accounts::Panel,
+    queue: queue::Queue,
+    naming_fork: Option<String>,
     paste_chips: composer::PasteChips,
-    history: composer::SubmittedHistory,
+    edits: edit::Edits,
     recall: Option<Recall>,
     pub mode: String,
     pub model: String,
@@ -291,10 +391,14 @@ pub struct View {
     session_boundaries: Vec<SessionBoundary>,
     session_boundaries_session: Option<String>,
     session_boundaries_next: Option<String>,
+    boundary_cut: Option<kuru_memory::StateReadCut>,
     pub scroll: u16,
     pub frame: u64,
     pub motion: bool,
     theme: Theme,
+    presentation: UiConfig,
+    light_background: bool,
+    hyperlinks: bool,
     pub part_activity: BTreeMap<String, String>,
     pub relationships: Vec<Relationship>,
     pub focus: Option<String>,
@@ -317,24 +421,19 @@ pub struct View {
     /// Escaped managed memory directory reported by `/status`.
     memory_directory: Option<String>,
     completion_locked: bool,
-    completion_signal_pending: bool,
+    notification_pending: bool,
+    targets: pointer::Targets,
+    mouse_released: bool,
     transcript_navigation: transcript::Navigation,
     transcript_search: Option<transcript::Search>,
     active_source_view: Option<String>,
 }
 
 impl View {
-    fn cancel_recall(&mut self) {
-        let saved = match self.recall.take() {
-            Some(Recall::Browse { saved, .. } | Recall::Search { saved, .. }) => saved,
-            None => return,
-        };
-        (self.input, self.cursor, self.paste_chips) = saved;
-    }
-
     fn select_session(&mut self, session: String) {
         if self.session != session {
             self.cancel_recall();
+            self.edits = edit::Edits::default();
             self.session = session;
             self.tool_cards.clear();
             self.selected_tool_card = None;
@@ -344,208 +443,6 @@ impl View {
             self.transcript_navigation.reset();
             self.transcript_search = None;
             self.active_source_view = None;
-        }
-    }
-
-    fn record_submitted_prompt(&mut self, session: &str, prompt: &str) {
-        self.recall = None;
-        if self.history.record(session, prompt) {
-            self.notify("Oldest in-memory prompt history discarded at its limit");
-        }
-    }
-
-    fn browse_history(&mut self) {
-        let choices = self.history.matches(&self.session, "");
-        if let Some(first) = choices.first() {
-            self.recall = Some(Recall::Browse {
-                saved: (self.input.clone(), self.cursor, self.paste_chips.clone()),
-                choices: choices.clone(),
-                selected: 0,
-            });
-            self.paste_chips.clear();
-            self.input = first.clone();
-            self.cursor = self.input.len();
-        }
-    }
-
-    fn search_history(&mut self, saved: SavedDraft) {
-        let choices = self.history.matches(&self.session, "");
-        self.input = choices.first().cloned().unwrap_or_else(|| saved.0.clone());
-        self.cursor = self.input.len();
-        self.paste_chips.clear();
-        self.recall = Some(Recall::Search {
-            saved,
-            query: String::new(),
-            choices,
-            selected: 0,
-        });
-    }
-
-    fn update_search(&mut self, saved: SavedDraft, query: String) {
-        let choices = self.history.matches(&self.session, &query);
-        self.input = choices.first().cloned().unwrap_or_else(|| saved.0.clone());
-        self.cursor = self.input.len();
-        self.recall = Some(Recall::Search {
-            saved,
-            query,
-            choices,
-            selected: 0,
-        });
-    }
-
-    fn handle_recall_key(&mut self, key: KeyEvent) -> bool {
-        let Some(recall) = self.recall.take() else {
-            if matches!(key.code, KeyCode::Up | KeyCode::Down)
-                && let Some(target) =
-                    composer::vertical_target(&self.input, self.cursor, key.code == KeyCode::Up)
-            {
-                self.cursor = self.paste_chips.snap_cursor(&self.input, target);
-                return true;
-            }
-            if !self.busy && key.code == KeyCode::Up {
-                self.browse_history();
-                return self.recall.is_some();
-            }
-            if !self.busy
-                && key.code == KeyCode::Char('r')
-                && key.modifiers.contains(KeyModifiers::CONTROL)
-            {
-                self.search_history((self.input.clone(), self.cursor, self.paste_chips.clone()));
-                return true;
-            }
-            return false;
-        };
-
-        match recall {
-            Recall::Browse {
-                saved,
-                choices,
-                selected,
-            } => match key.code {
-                KeyCode::Esc => {
-                    (self.input, self.cursor, self.paste_chips) = saved;
-                    true
-                }
-                KeyCode::Up => {
-                    let selected = (selected + 1).min(choices.len() - 1);
-                    self.input = choices[selected].clone();
-                    self.cursor = self.input.len();
-                    self.recall = Some(Recall::Browse {
-                        saved,
-                        choices,
-                        selected,
-                    });
-                    true
-                }
-                KeyCode::Down => {
-                    if selected == 0 {
-                        (self.input, self.cursor, self.paste_chips) = saved;
-                    } else {
-                        let selected = selected - 1;
-                        self.input = choices[selected].clone();
-                        self.cursor = self.input.len();
-                        self.recall = Some(Recall::Browse {
-                            saved,
-                            choices,
-                            selected,
-                        });
-                    }
-                    true
-                }
-                KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.search_history(saved);
-                    true
-                }
-                KeyCode::F(_) | KeyCode::PageUp | KeyCode::PageDown => {
-                    self.recall = Some(Recall::Browse {
-                        saved,
-                        choices,
-                        selected,
-                    });
-                    false
-                }
-                _ => false,
-            },
-            Recall::Search {
-                saved,
-                mut query,
-                choices,
-                selected,
-            } => match key.code {
-                KeyCode::Esc => {
-                    (self.input, self.cursor, self.paste_chips) = saved;
-                    true
-                }
-                KeyCode::Enter => {
-                    if choices.is_empty() {
-                        (self.input, self.cursor, self.paste_chips) = saved;
-                    }
-                    true
-                }
-                KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    let selected = if choices.is_empty() {
-                        0
-                    } else {
-                        (selected + 1) % choices.len()
-                    };
-                    if let Some(choice) = choices.get(selected) {
-                        self.input = choice.clone();
-                        self.cursor = self.input.len();
-                    }
-                    self.recall = Some(Recall::Search {
-                        saved,
-                        query,
-                        choices,
-                        selected,
-                    });
-                    true
-                }
-                KeyCode::Backspace => {
-                    query.pop();
-                    self.update_search(saved, query);
-                    true
-                }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if query.len() + c.len_utf8() <= 256 {
-                        query.push(c);
-                    }
-                    self.update_search(saved, query);
-                    true
-                }
-                _ => {
-                    self.recall = Some(Recall::Search {
-                        saved,
-                        query,
-                        choices,
-                        selected,
-                    });
-                    false
-                }
-            },
-        }
-    }
-
-    fn recall_hint(&self) -> Option<String> {
-        match &self.recall {
-            Some(Recall::Browse {
-                choices, selected, ..
-            }) => Some(format!(
-                "history {}/{} · ↑ older ↓ newer esc draft",
-                selected + 1,
-                choices.len()
-            )),
-            Some(Recall::Search {
-                query,
-                choices,
-                selected,
-                ..
-            }) => Some(format!(
-                "reverse search ‘{}’ · {}/{} · enter use esc draft",
-                query.chars().take(24).collect::<String>(),
-                usize::from(!choices.is_empty()) + selected,
-                choices.len()
-            )),
-            None => None,
         }
     }
 
@@ -572,10 +469,14 @@ impl View {
             input: String::new(),
             cursor: 0,
             command_completion: None,
+            mentions: None,
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
+            account: accounts::Panel::default(),
+            queue: queue::Queue::default(),
+            naming_fork: None,
             paste_chips: composer::PasteChips::default(),
-            history: composer::SubmittedHistory::default(),
+            edits: edit::Edits::default(),
             recall: None,
             mode: runtime.mode,
             model: runtime.model,
@@ -606,10 +507,14 @@ impl View {
             session_boundaries: Vec::new(),
             session_boundaries_session: None,
             session_boundaries_next: None,
+            boundary_cut: None,
             scroll: 0,
             frame: 0,
             motion,
             theme: Theme::new(&UiConfig::default(), ColorDepth::Rgb),
+            presentation: UiConfig::default(),
+            light_background: false,
+            hyperlinks: false,
             part_activity: BTreeMap::new(),
             relationships: runtime.relationships,
             focus: runtime.focus,
@@ -629,7 +534,9 @@ impl View {
             memory_notice: None,
             memory_directory: None,
             completion_locked: false,
-            completion_signal_pending: false,
+            notification_pending: false,
+            targets: pointer::Targets::default(),
+            mouse_released: false,
             transcript_navigation: transcript::Navigation::default(),
             transcript_search: None,
             active_source_view: None,
@@ -697,7 +604,31 @@ impl View {
         changed
     }
 
+    fn begin_naming(&mut self, prompt: String) {
+        self.saved_input = Some((
+            (
+                std::mem::replace(&mut self.input, prompt),
+                self.cursor,
+                std::mem::take(&mut self.paste_chips),
+            ),
+            std::mem::take(&mut self.edits),
+        ));
+        self.cursor = self.input.len();
+        self.command_completion = None;
+        self.mentions = None;
+        self.picker = None;
+        self.query.clear();
+    }
+
     fn begin_operation(&mut self) {
+        // The rename or fork is now owned by dispatch. Restore its underlying
+        // draft before any busy edits or queue actions can take place.
+        if let Some(((input, cursor, chips), edits)) = self.saved_input.take() {
+            self.input = input;
+            self.cursor = cursor;
+            self.paste_chips = chips;
+            self.edits = edits;
+        }
         self.busy = true;
         self.preview = None;
         self.calling_tool.clear();
@@ -749,59 +680,6 @@ impl View {
         )
     }
 
-    fn complete_command(&mut self, backwards: bool) {
-        if self.busy || !self.input.starts_with('/') {
-            self.command_completion = None;
-            return;
-        }
-        let token_end = self
-            .input
-            .find(char::is_whitespace)
-            .unwrap_or(self.input.len());
-        if self.cursor > token_end {
-            self.command_completion = None;
-            return;
-        }
-        let completion = self
-            .command_completion
-            .take()
-            .filter(|previous| previous.rendered == self.input);
-        let (original_prefix, matches, selected) = if let Some(previous) = completion {
-            let selected = if backwards {
-                (previous.selected + previous.matches.len() - 1) % previous.matches.len()
-            } else {
-                (previous.selected + 1) % previous.matches.len()
-            };
-            (previous.original_prefix, previous.matches, selected)
-        } else {
-            let prefix = self.input[..self.cursor].to_owned();
-            let matches = self.command_registry.names_matching(&prefix);
-            if matches.is_empty() {
-                return;
-            }
-            let selected = if backwards { matches.len() - 1 } else { 0 };
-            (prefix, matches, selected)
-        };
-        let completed_len = self
-            .input
-            .len()
-            .saturating_sub(token_end)
-            .saturating_add(matches[selected].len());
-        if completed_len > composer::DRAFT_BYTE_LIMIT {
-            self.notify("Draft is at its 128 KiB limit");
-            return;
-        }
-        if !self.edit_range(0, token_end, &matches[selected]) {
-            return;
-        }
-        self.command_completion = Some(CommandCompletion {
-            original_prefix,
-            matches,
-            selected,
-            rendered: self.input.clone(),
-        });
-    }
-
     pub fn apply_runtime(&mut self, runtime: RuntimeSnapshot) {
         self.turns = runtime.turns;
         self.mode = runtime.mode;
@@ -820,6 +698,13 @@ impl View {
         if roster_changed {
             self.relabel_transcript();
         }
+        if self
+            .command_completion
+            .as_ref()
+            .is_some_and(CommandCompletion::values)
+        {
+            self.refresh_palette();
+        }
     }
 
     fn actor_name(&self, id: &str) -> String {
@@ -834,6 +719,7 @@ impl View {
     }
 
     fn settle(&mut self) {
+        self.queue.settled();
         self.operation_start = None;
         self.preview = None;
         self.calling_tool.clear();
@@ -845,10 +731,11 @@ impl View {
         }
     }
 
-    pub fn options(&self) -> Vec<String> {
-        let options: Vec<String> = match self.picker {
-            Some(Picker::Models) => self.models.iter().map(|m| m.id.clone()).collect(),
-            Some(Picker::Efforts) => {
+    fn picker_choices(&self, picker: Picker) -> Vec<String> {
+        match picker {
+            Picker::Themes => self.presentation.theme_names().map(str::to_owned).collect(),
+            Picker::Models => self.models.iter().map(|m| m.id.clone()).collect(),
+            Picker::Efforts => {
                 let mut efforts = vec!["default".to_owned()];
                 if let Some(model) = self.models.iter().find(|m| m.id == self.model) {
                     efforts.extend(
@@ -861,32 +748,36 @@ impl View {
                 }
                 efforts
             }
-            Some(Picker::Modes) => ["ifs", "polyvagal", "freudian", "jungian"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            Some(Picker::Sessions) => self.sessions.iter().map(session_picker_label).collect(),
-            Some(Picker::SessionBoundaries) => self
+            Picker::Modes => Mode::ALL.into_iter().map(|mode| mode.to_string()).collect(),
+            Picker::Sessions => self.sessions.iter().map(session_picker_label).collect(),
+            Picker::SessionBoundaries => self
                 .session_boundaries
                 .iter()
                 .map(|boundary| boundary.label.clone())
                 .collect(),
-            None => vec![],
+        }
+    }
+
+    pub fn options(&self) -> Vec<String> {
+        let Some(picker) = self.picker else {
+            return Vec::new();
         };
         let query = self.query.to_lowercase();
-        options
+        self.picker_choices(picker)
             .into_iter()
             .filter(|option| option.to_lowercase().contains(&query))
             .collect()
     }
 
     fn open_picker(&mut self, picker: Picker) {
-        if self.busy {
+        self.dismiss_theme_preview();
+        if self.busy && picker != Picker::Themes {
             self.notify("Finish or cancel the current turn to change settings.");
             return;
         }
         self.query.clear();
         let current = match picker {
+            Picker::Themes => self.presentation.theme.as_str(),
             Picker::Models => &self.model,
             Picker::Efforts => &self.effort,
             Picker::Modes => &self.mode,
@@ -907,8 +798,39 @@ impl View {
             .unwrap_or(0);
     }
 
+    fn route_to(&mut self, from: &str, to: &str) -> String {
+        self.routes.push((from.into(), to.into()));
+        if self.routes.len() > 6 {
+            self.routes.remove(0);
+        }
+        format!("→ {}", self.actor_name(to))
+    }
+
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
+            // The inbox receipt binds the exact draft, including when the
+            // event stream lagged or projected its text for the trace.
+            Event::InputAdded { .. } => return,
+            Event::ModePolicy { actor, notice } => {
+                let entries = notice
+                    .departures
+                    .iter()
+                    .map(|(key, rule)| format!("{key} limited by {rule}"))
+                    .chain(
+                        notice
+                            .defaults
+                            .iter()
+                            .map(|(key, source)| format!("{key} defaults to {source}")),
+                    )
+                    .collect::<Vec<_>>();
+                ("mode".into(), actor, entries.join(" · "))
+            }
+            Event::ActorLifecycle { actor, notice } => {
+                let text = format!("{} {notice}", self.actor_name(&actor));
+                self.transcript.push(("kuru".into(), text));
+                self.show_scene = false;
+                ("actor".into(), actor, notice.to_string())
+            }
             Event::Compaction { actor, notice } => {
                 if !self
                     .compaction_notices_seen
@@ -933,8 +855,50 @@ impl View {
                 self.part_activity.insert(actor.clone(), "idle".into());
                 ("idle".into(), actor, detail)
             }
-            Event::SpeakerSelection { actor, reason } => {
-                ("speaker-selection".into(), actor, reason)
+            Event::Visibility {
+                actor,
+                source,
+                rule,
+            } => (
+                "visibility".into(),
+                actor,
+                format!("withheld {source} by {rule}"),
+            ),
+            Event::SpeakerSelection {
+                actor,
+                reason,
+                activation,
+                evidence,
+            } => {
+                // Put the decision first. The activity column is only 29 cells.
+                let mut detail = reason;
+                let title = match evidence {
+                    Some(labels) => {
+                        if let Some(cause) = labels.fallback {
+                            let why = match cause {
+                                kuru_core::FallbackCause::Unavailable => "unavailable",
+                                kuru_core::FallbackCause::RequiredDraftFailed => {
+                                    "required draft failed"
+                                }
+                            };
+                            detail = format!("{} · {why}", labels.rule);
+                            format!("{} · fallback", labels.dynamic)
+                        } else {
+                            if labels.rule == detail {
+                                detail.clear();
+                            }
+                            format!("{} · {}", labels.dynamic, labels.rule)
+                        }
+                    }
+                    None => "dynamic unrecorded".into(),
+                };
+                if let Some(level) = activation {
+                    if !detail.is_empty() {
+                        detail.push_str(" · ");
+                    }
+                    detail.push_str(&format!("activation {level:.2}"));
+                }
+                (title, actor, detail)
             }
             Event::Speaker {
                 actor,
@@ -1026,6 +990,19 @@ impl View {
             ),
             Event::Mcp { actor, detail } => ("mcp".into(), actor, detail),
             Event::Dream { actor, detail } => ("dream".into(), actor, detail),
+            Event::PeerWork { actor, route } => {
+                if actor == route.recipient {
+                    return;
+                }
+                let action = match route.movement {
+                    WorkMovement::Task(_) => "task",
+                    WorkMovement::Result(_) => "result",
+                    WorkMovement::Advice(_) => "advice",
+                    WorkMovement::Contribution => "contribution",
+                };
+                let to = self.route_to(&actor, &route.recipient);
+                ("peer".into(), actor, format!("{action} {to}"))
+            }
             Event::Peer { actor, envelope } => {
                 // Show routing, never the private message contained in the envelope.
                 let mut detail = "peer message".into();
@@ -1033,11 +1010,7 @@ impl View {
                     .pointer("/params/message/metadata/recipient")
                     .and_then(|value| value.as_str())
                 {
-                    detail = format!("→ {}", self.actor_name(to));
-                    self.routes.push((actor.clone(), to.into()));
-                    if self.routes.len() > 6 {
-                        self.routes.remove(0);
-                    }
+                    detail = self.route_to(&actor, to);
                 }
                 ("peer".into(), actor, detail)
             }
@@ -1097,7 +1070,11 @@ impl View {
             .filter(|c| !c.is_control())
             .take(140)
             .collect();
-        self.activity.push(format!("{activity_status} · {detail}"));
+        self.activity.push(if detail.is_empty() {
+            activity_status
+        } else {
+            format!("{activity_status} · {detail}")
+        });
         if self.activity.len() > 100 {
             self.activity.remove(0);
         }
@@ -1133,24 +1110,59 @@ impl View {
         self.completion_metadata
             .retain(|id, _| self.transcript.items.iter().any(|item| &item.id == id));
         if let Some(id) = id {
-            self.completion_metadata.insert(
-                id,
-                match &outcome {
-                    Some(outcome) => format!(
-                        "{} input tokens · {} output tokens · {outcome}",
-                        output.input_tokens, output.output_tokens
-                    ),
-                    None => format!(
-                        "{} input tokens · {} output tokens",
-                        output.input_tokens, output.output_tokens
-                    ),
-                },
-            );
+            let mut metadata = match &outcome {
+                Some(outcome) => format!(
+                    "{} input tokens · {} output tokens · {outcome}",
+                    output.input_tokens, output.output_tokens
+                ),
+                None => format!(
+                    "{} input tokens · {} output tokens",
+                    output.input_tokens, output.output_tokens
+                ),
+            };
+            // Completed metadata survives a lagging activity feed. It has no
+            // transcript body, search text or model-facing representation.
+            let mut withheld = BTreeMap::new();
+            for event in &output.events {
+                if let Event::Visibility {
+                    actor,
+                    source,
+                    rule,
+                } = event
+                {
+                    withheld
+                        .entry((source, rule))
+                        .or_insert_with(Vec::new)
+                        .push(self.actor_name(actor));
+                }
+            }
+            for ((source, rule), actors) in withheld {
+                metadata.push_str(&format!(
+                    "\nWithheld {source} from {} · {rule}",
+                    actors.join(", ")
+                ));
+            }
+            self.completion_metadata.insert(id, metadata);
         }
         self.show_scene = false;
         self.status =
             outcome.map_or_else(|| "Complete".into(), |value| format!("Complete · {value}"));
         self.completion_locked = true;
+    }
+
+    fn idle_composer(&self) -> bool {
+        !self.busy
+            && !self.account.reviewing
+            && self.instruction_prompt.is_none()
+            && self.permission_prompt.is_none()
+            && self.permission_rows.is_none()
+            && self.picker.is_none()
+            && self.saved_input.is_none()
+            && self.recall.is_none()
+            && self.transcript_search.is_none()
+            && !self.transcript_navigation.selection.keyboard
+            && self.mentions.is_none()
+            && self.palette().is_none()
     }
 
     pub fn terminal_event(&mut self, event: TerminalEvent) -> (bool, Option<String>) {
@@ -1159,6 +1171,11 @@ impl View {
             TerminalEvent::Key(key) => {
                 self.memory_notice = None;
                 self.key(key)
+            }
+            TerminalEvent::Paste(_)
+                if self.transcript_navigation.selection.keyboard || self.account.reviewing =>
+            {
+                return (false, None);
             }
             TerminalEvent::Paste(text) => {
                 self.memory_notice = None;
@@ -1185,6 +1202,7 @@ impl View {
             }
             TerminalEvent::FocusGained => {
                 self.focused = true;
+                self.notification_pending = false;
                 None
             }
             TerminalEvent::FocusLost => {
@@ -1192,13 +1210,22 @@ impl View {
                 None
             }
             TerminalEvent::Mouse(event)
-                if self.picker.is_none()
+                if !self.mouse_released
+                    && !self.account.reviewing
+                    && self.picker.is_none()
+                    && self.transcript_search.is_none()
+                    && self.saved_input.is_none()
                     && self.permission_prompt.is_none()
                     && self.instruction_prompt.is_none()
                     && self.permission_rows.is_none()
                     && self.recall.is_none() =>
             {
                 match event.kind {
+                    crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                        if event.modifiers.is_empty() =>
+                    {
+                        return (self.click(event.column, event.row), None);
+                    }
                     crossterm::event::MouseEventKind::ScrollUp => {
                         self.transcript_navigation.scroll(-3)
                     }
@@ -1209,7 +1236,10 @@ impl View {
                 }
                 None
             }
-            TerminalEvent::Resize(_, _) => None,
+            TerminalEvent::Resize(_, _) => {
+                self.targets.clear();
+                None
+            }
             _ => return (false, None),
         };
         (true, command)
@@ -1220,7 +1250,20 @@ impl View {
             return None;
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            self.mentions = None;
             return Some(if self.busy { "/cancel" } else { "/quit" }.into());
+        }
+        if key.code == KeyCode::F(12) && key.modifiers.is_empty() {
+            if key.kind == KeyEventKind::Press {
+                self.mouse_released = !self.mouse_released;
+            }
+            return None;
+        }
+        if self.account.reviewing {
+            return self.account.review_key(key, self.targets.account_review);
+        }
+        if self.account_key(key) {
+            return None;
         }
         if let Some(prompt) = &mut self.instruction_prompt {
             if key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.is_empty() {
@@ -1265,6 +1308,15 @@ impl View {
                 }
             }
             match key.code {
+                // Review answers and cancellation retain priority. Ordinary
+                // typing is still available, but submission and queue edits
+                // must wait until the pending review has an answer.
+                KeyCode::Enter | KeyCode::F(9) => return None,
+                KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => return None,
+                KeyCode::Char('y') if key.modifiers == KeyModifiers::ALT => return None,
+                KeyCode::Char('j' | 'k' | 'd' | 'e') if key.modifiers == KeyModifiers::ALT => {
+                    return None;
+                }
                 KeyCode::Up => {
                     prompt.scroll = prompt.scroll.saturating_sub(1);
                     return None;
@@ -1301,10 +1353,13 @@ impl View {
             }
             return None;
         }
-        if self.picker.is_some() {
+        if let Some(picker) = self.picker {
             let len = self.options().len();
             match key.code {
-                KeyCode::Esc => self.picker = None,
+                KeyCode::Esc => {
+                    self.boundary_cut = None;
+                    self.picker = None;
+                }
                 KeyCode::Up => self.selected = self.selected.saturating_sub(1),
                 KeyCode::Down => self.selected = (self.selected + 1).min(len.saturating_sub(1)),
                 KeyCode::PageDown if self.picker == Some(Picker::SessionBoundaries) => {
@@ -1316,6 +1371,11 @@ impl View {
                     let value = self.options().get(self.selected).cloned();
                     value.as_ref()?;
                     let command = match self.picker.take() {
+                        Some(Picker::Themes) => {
+                            self.query.clear();
+                            self.theme_command(value.as_deref()?);
+                            return None;
+                        }
                         Some(Picker::Models) => "/model",
                         Some(Picker::Efforts) => "/effort",
                         Some(Picker::Modes) => "/mode",
@@ -1334,15 +1394,21 @@ impl View {
                             return Some(format!("/resume {}", session.id));
                         }
                         Some(Picker::SessionBoundaries) => {
-                            let selected = value.as_deref()?;
+                            // Display words may repeat, even for the same speaker.
+                            let query = self.query.to_lowercase();
                             let boundary = self
                                 .session_boundaries
                                 .iter()
-                                .find(|boundary| boundary.label == selected)?;
-                            return Some(format!(
+                                .filter(|row| row.label.to_lowercase().contains(&query))
+                                .nth(self.selected)?;
+                            self.naming_fork = Some(format!(
                                 "/session-fork {} {}",
                                 boundary.session_id, boundary.node_id
                             ));
+                            self.boundary_cut = None;
+                            self.begin_naming(String::new());
+                            self.status = "Name the fork".into();
+                            return None;
                         }
                         None => return None,
                     };
@@ -1413,15 +1479,7 @@ impl View {
                         .sessions
                         .iter()
                         .find(|session| session_picker_label(session) == selected)?;
-                    self.saved_input = Some((
-                        std::mem::take(&mut self.input),
-                        self.cursor,
-                        std::mem::take(&mut self.paste_chips),
-                    ));
-                    self.input = format!("/session-rename {} ", session.id);
-                    self.cursor = self.input.len();
-                    self.picker = None;
-                    self.query.clear();
+                    self.begin_naming(format!("/session-rename {} ", session.id));
                     self.status = "Enter the new session label · Esc cancels".into();
                     return None;
                 }
@@ -1437,25 +1495,94 @@ impl View {
                 }
                 _ => {}
             }
+            if picker == Picker::Themes {
+                self.refresh_theme();
+            }
             return None;
         }
         if key.code == KeyCode::Esc
             && !self.busy
-            && let Some((input, cursor, chips)) = self.saved_input.take()
+            && let Some(((input, cursor, chips), edits)) = self.saved_input.take()
         {
             self.input = input;
             self.cursor = cursor;
             self.paste_chips = chips;
-            self.status = "Session rename cancelled".into();
+            self.edits = edits;
+            self.status = if self.naming_fork.take().is_some() {
+                "Fork cancelled".into()
+            } else {
+                "Session rename cancelled".into()
+            };
             return None;
         }
-        if self.permission_prompt.is_none() && self.handle_recall_key(key) {
+        if self.naming_fork.is_some() {
+            match key.code {
+                KeyCode::Enter => {
+                    let command = self.naming_fork.take()?;
+                    let label = std::mem::take(&mut self.input);
+                    self.cursor = 0;
+                    self.paste_chips.clear();
+                    return Some(if label.trim().is_empty() {
+                        command
+                    } else {
+                        format!("{command} {}", label.trim())
+                    });
+                }
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::F(_) | KeyCode::Up | KeyCode::Down => {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        // Preview takes over temporarily without dismissing command or
+        // path suggestions underneath it. Other modal input retains priority.
+        if key.code == KeyCode::F(1)
+            && key.kind == KeyEventKind::Press
+            && key.modifiers.is_empty()
+            && self.permission_prompt.is_none()
+            && self.saved_input.is_none()
+            && self.recall.is_none()
+            && self.transcript_search.is_none()
+            && !self.transcript_navigation.selection.keyboard
+        {
+            self.theme_command("");
             return None;
         }
-        if self.recall.is_none()
+        if self.naming_fork.is_none()
+            && !self.transcript_navigation.selection.keyboard
+            && (self.mention_key(key) || self.palette_key(key))
+        {
+            return None;
+        }
+        if self.permission_prompt.is_none()
+            && self.transcript_search.is_none()
+            && self.selection_action(key)
+        {
+            return None;
+        }
+        if self.permission_prompt.is_none()
+            && self.mentions.is_none()
+            && self.palette().is_none()
+            && self.recall.is_none()
+            && self.saved_input.is_none()
+            && self.transcript_search.is_none()
+            && let Some(command) = self.selection_key(key)
+        {
+            return command;
+        }
+        if self.naming_fork.is_none()
+            && self.permission_prompt.is_none()
+            && self.handle_recall_key(key)
+        {
+            self.command_completion = None;
+            return None;
+        }
+        if self.naming_fork.is_none()
+            && self.recall.is_none()
             && key.code == KeyCode::Char('f')
             && key.modifiers.contains(KeyModifiers::CONTROL)
         {
+            self.transcript_navigation.end_selection();
             self.transcript_navigation.epoch = self.transcript_navigation.epoch.wrapping_add(1);
             let cursor = match &self.transcript_navigation.position {
                 transcript::Position::Reading(anchor) => self.transcript.cursor_for(&anchor.item),
@@ -1525,19 +1652,26 @@ impl View {
             }
             return None;
         }
-        if !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
-            self.command_completion = None;
-        }
         self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
+        let old_cursor = self.cursor;
+        let old_len = self.input.len();
         match key.code {
-            KeyCode::Tab if !self.busy => self.complete_command(false),
-            KeyCode::BackTab if !self.busy => self.complete_command(true),
             KeyCode::F(5) if !self.busy => return Some("/permissions".into()),
             KeyCode::F(6) if self.permission_prompt.is_none() && self.recall.is_none() => {
-                self.select_tool_card();
+                self.select_tool_card(key.modifiers.contains(KeyModifiers::SHIFT));
             }
             KeyCode::F(7) if self.permission_prompt.is_none() && self.recall.is_none() => {
-                self.toggle_tool_card();
+                if key.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.reveal_tool_card();
+                } else {
+                    self.toggle_tool_card();
+                }
+                self.transcript_navigation.card_focus = true;
+            }
+            KeyCode::F(8)
+                if self.busy && self.permission_prompt.is_none() && self.recall.is_none() =>
+            {
+                return Some("/cancel-read".into());
             }
             KeyCode::F(2) => {
                 self.open_picker(Picker::Models);
@@ -1558,21 +1692,35 @@ impl View {
             {
                 self.insert("\n")
             }
-            KeyCode::Enter if !self.busy => {
-                let text = std::mem::take(&mut self.input);
-                self.cursor = 0;
-                self.paste_chips.clear();
-                self.command_completion = None;
-                if !text.trim().is_empty() {
-                    return Some(text);
-                }
+            #[cfg(windows)]
+            KeyCode::Enter if self.input.starts_with('!') => self.insert("\n"),
+            KeyCode::Enter => return self.submit_input(),
+            KeyCode::F(9) if self.busy || self.input.starts_with('!') => {
+                return self.submit_or_queue(false);
+            }
+            KeyCode::Char(c @ ('j' | 'k' | 'd' | 'e'))
+                if key.modifiers == KeyModifiers::ALT && self.queue.len() > 0 =>
+            {
+                self.queue_control(c);
             }
             KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if self.paste_chips.toggle_at(&self.input, self.cursor) {
+                if let Some(span) = self.draft_selection()
+                    && let Some(chip) = self.paste_chips.get_at(&self.input, self.cursor)
+                    && chip.expanded
+                    && (span.start > chip.start || span.end < chip.end)
+                {
+                    self.notify("Partial selection · keeping the paste visible");
+                } else if self.paste_chips.toggle_at(&self.input, self.cursor) {
                     let expanded = self
                         .paste_chips
                         .get_at(&self.input, self.cursor)
                         .is_some_and(|chip| chip.expanded);
+                    if !expanded {
+                        // Compact spans have no interior caret position.
+                        self.cursor =
+                            self.paste_chips
+                                .motion_target(&self.input, self.cursor, self.cursor);
+                    }
                     self.notify(if expanded {
                         "Paste expanded · literal text visible"
                     } else {
@@ -1580,66 +1728,22 @@ impl View {
                     });
                 }
             }
-            KeyCode::Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some(chip) = self.paste_chips.remove_at(&self.input, self.cursor) {
-                    self.input.replace_range(chip.start..chip.end, "");
-                    self.paste_chips.apply_edit(chip.start, chip.end, 0);
-                    self.cursor = composer::grapheme_at_or_after(&self.input, chip.start);
-                    self.notify("Selected paste removed · surrounding draft retained");
-                }
-            }
+            _ if self.edit_key(key) => {}
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 let mut utf8 = [0; 4];
                 self.insert(c.encode_utf8(&mut utf8));
             }
-            KeyCode::Backspace if self.cursor > 0 => {
-                let previous = composer::previous_grapheme(&self.input, self.cursor);
-                let _ = self.edit_range(previous, self.cursor, "");
-            }
-            KeyCode::Delete if self.cursor < self.input.len() => {
-                let next = composer::next_grapheme(&self.input, self.cursor);
-                let _ = self.edit_range(self.cursor, next, "");
-            }
-            KeyCode::Left => {
-                self.cursor = self
-                    .paste_chips
-                    .collapsed_ending_at(self.cursor)
-                    .map_or_else(
-                        || composer::previous_grapheme(&self.input, self.cursor),
-                        |chip| composer::grapheme_at_or_after(&self.input, chip.start),
-                    );
-            }
-            KeyCode::Right if self.cursor < self.input.len() => {
-                self.cursor = self
-                    .paste_chips
-                    .collapsed_starting_at(self.cursor)
-                    .map_or_else(
-                        || composer::next_grapheme(&self.input, self.cursor),
-                        |chip| composer::grapheme_at_or_after(&self.input, chip.end),
-                    );
-            }
-            KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => self.cursor = 0,
-            KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.cursor = self.input.len();
-            }
-            KeyCode::Home | KeyCode::Char('a')
-                if key.code == KeyCode::Home || key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                self.cursor = composer::line_start(&self.input, self.cursor);
-            }
-            KeyCode::End | KeyCode::Char('e')
-                if key.code == KeyCode::End || key.modifiers.contains(KeyModifiers::CONTROL) =>
-            {
-                self.cursor = composer::line_end(&self.input, self.cursor);
-            }
             _ => {}
         }
         self.cursor = self.paste_chips.snap_cursor(&self.input, self.cursor);
+        if old_cursor != self.cursor || old_len != self.input.len() {
+            self.refresh_mentions(key, old_cursor);
+            self.refresh_palette();
+        }
         None
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.command_completion = None;
         if self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
@@ -1654,19 +1758,32 @@ impl View {
                 self.query.push(c);
             }
             self.selected = 0;
+            if self.picker == Some(Picker::Themes) {
+                self.refresh_theme();
+            }
         } else {
-            if matches!(self.recall, Some(Recall::Search { .. })) {
+            self.command_completion = None;
+            self.mentions = None;
+            if self.recall.as_ref().is_some_and(Recall::searching) {
                 self.notify("Leave prompt search before pasting");
                 return;
             }
-            if self.input.len().saturating_add(text.len()) > composer::DRAFT_BYTE_LIMIT {
-                self.notify("Paste exceeds the 128 KiB draft limit · nothing inserted");
+            if text.is_empty() {
                 return;
             }
-            self.recall = None;
+            self.accept_recall();
             self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
-            let start = self.cursor;
-            if self.edit_range(start, start, text) {
+            let range = self.replacement();
+            if !self
+                .queue
+                .fits((self.input.len() - range.len()).saturating_add(text.len()))
+            {
+                self.notify("Paste exceeds the 128 KiB draft limit including queued text · nothing inserted");
+                return;
+            }
+            let start = range.start;
+            if self.edit_range(start, range.end, text) {
+                self.refresh_palette();
                 let large =
                     text.len() >= 512 || text.bytes().filter(|byte| *byte == b'\n').count() >= 3;
                 if large && !self.paste_chips.add_paste(start, text) {
@@ -1674,25 +1791,6 @@ impl View {
                 }
             }
         }
-    }
-
-    fn insert(&mut self, text: &str) {
-        if self.input.len().saturating_add(text.len()) <= composer::DRAFT_BYTE_LIMIT {
-            let _ = self.edit_range(self.cursor, self.cursor, text);
-        } else {
-            self.notify("Draft is at its 128 KiB limit");
-        }
-    }
-
-    fn edit_range(&mut self, start: usize, end: usize, replacement: &str) -> bool {
-        if self.paste_chips.expand_before_edit(start, end) {
-            self.notify("Paste expanded · repeat edit to change its literal text");
-            return false;
-        }
-        self.paste_chips.apply_edit(start, end, replacement.len());
-        self.input.replace_range(start..end, replacement);
-        self.cursor = composer::grapheme_at_or_after(&self.input, start + replacement.len());
-        true
     }
 }
 
@@ -2129,47 +2227,153 @@ fn live_relationships(harness: &Harness) -> Vec<Relationship> {
         .collect()
 }
 
-fn editor_layout(input: &str, cursor: usize, width: usize) -> (Vec<Line<'static>>, usize, usize) {
-    let mut lines = vec![String::new()];
-    let mut x = 0;
-    let mut position = (0, 0);
-    for (index, grapheme) in input.grapheme_indices(true) {
-        let newline = matches!(grapheme, "\n" | "\r\n");
-        let display = if grapheme == "\t" {
-            "    "
-        } else if grapheme.chars().any(char::is_control) && !newline {
-            "�"
-        } else {
-            grapheme
-        };
-        let cells = display.width().min(width);
-        if !newline && x + cells > width {
-            lines.push(String::new());
-            x = 0;
+/// The editor and click targets share the exact wrapping and grapheme rules.
+/// A newline has an empty display string at the previous line's end.
+struct EditorCell<'a> {
+    index: usize,
+    next: usize,
+    x: usize,
+    end: usize,
+    y: usize,
+    display: &'a str,
+}
+
+fn editor_cells(input: &str, width: usize) -> impl Iterator<Item = EditorCell<'_>> {
+    let (mut x, mut y) = (0, 0);
+    // The empty sentinel represents a caret at the end, including the
+    // empty row after a trailing newline or an exactly full final row.
+    input
+        .grapheme_indices(true)
+        .chain(std::iter::once((input.len(), "")))
+        .map(move |(index, grapheme)| {
+            let display = match grapheme {
+                "\n" | "\r\n" => "",
+                "\t" => "    ",
+                value if value.chars().any(char::is_control) => "�",
+                value => value,
+            };
+            let cells = display.width().min(width);
+            if x + cells > width || grapheme.is_empty() && x == width {
+                y += 1;
+                x = 0;
+            }
+            let cell = EditorCell {
+                index,
+                next: index + grapheme.len(),
+                x,
+                end: x + cells,
+                y,
+                display,
+            };
+            if display.is_empty() {
+                y += 1;
+                x = 0;
+            } else {
+                x += cells;
+            }
+            cell
+        })
+}
+
+fn editor_byte_at(input: &str, width: usize, x: usize, y: usize) -> Option<usize> {
+    let mut last = None;
+    for cell in editor_cells(input, width).skip_while(|cell| cell.y < y) {
+        if cell.y != y {
+            break;
         }
-        if index == cursor {
-            position = (x, lines.len() - 1);
-        }
-        if newline {
-            lines.push(String::new());
-            x = 0;
-        } else {
-            lines.last_mut().unwrap().push_str(display);
-            x += cells;
+        last = Some(cell.index);
+        if cell.display.is_empty() || cell.end > x {
+            break;
         }
     }
-    if cursor == input.len() {
-        if x == width {
-            lines.push(String::new());
-            x = 0;
-        }
-        position = (x, lines.len() - 1);
+    last
+}
+
+/// Measure just the first five rows for the dock. Long drafts only need a
+/// full walk to the caret when actually painted, not when sizing the panels.
+fn editor_height(view: &View, width: u16) -> u16 {
+    let (text, _) = view.paste_chips.project(&view.input, view.cursor);
+    editor_cells(&text, usize::from(width.saturating_sub(6)).max(1))
+        .find(|cell| cell.y >= 4 || cell.index == text.len())
+        .map_or(2, |cell| (cell.y + 1).clamp(2, 5) as u16)
+}
+
+fn editor_layout(
+    view: &View,
+    width: usize,
+    height: usize,
+) -> (Vec<Line<'static>>, usize, usize, usize) {
+    use ratatui::{
+        style::{Modifier, Style},
+        text::Span,
+    };
+    use std::collections::VecDeque;
+    #[derive(Default)]
+    struct Row {
+        text: String,
+        mark: Option<std::ops::Range<usize>>,
     }
-    (
-        lines.into_iter().map(Line::from).collect(),
-        position.0,
-        position.1,
-    )
+
+    let (input, cursor) = view.paste_chips.project(&view.input, view.cursor);
+    let marker = view.projected_mark(cursor);
+    let mut rows = VecDeque::from([Row::default()]);
+    let mut scroll = 0;
+    let mut position = None;
+    let mut first_match = None;
+    // Reuse departed rows until the caret or first search hit is in the
+    // viewport. Even a draft of 100,000 newlines needs just the visible rows.
+    for cell in editor_cells(&input, width) {
+        if cell.y >= scroll + rows.len() {
+            if rows.len() < height {
+                rows.push_back(Row::default());
+            } else if position.is_some() || first_match.is_some_and(|(_, y)| y == scroll) {
+                break;
+            } else {
+                let mut departed = rows.pop_front().unwrap();
+                departed.text.clear();
+                departed.mark = None;
+                rows.push_back(departed);
+                scroll += 1;
+            }
+        }
+        if cell.index == cursor {
+            position = Some((cell.x, cell.y));
+        }
+        let marked = marker
+            .as_ref()
+            .is_some_and(|range| range.start < cell.next && cell.index < range.end);
+        let row = rows.back_mut().unwrap();
+        let start = row.text.len();
+        row.text.push_str(cell.display);
+        if marked {
+            if view.recall.is_some() {
+                first_match.get_or_insert((cell.x, cell.y));
+            }
+            // A selected newline has no glyph to reverse.
+            if cell.display.is_empty() && cell.x < width {
+                row.text.push(' ');
+            }
+            row.mark.get_or_insert(start..start).end = row.text.len();
+        }
+    }
+    let (x, y) = position.or(first_match).unwrap_or((0, scroll));
+    let lines = rows
+        .into_iter()
+        .map(|mut row| {
+            if let Some(range) = row.mark {
+                let tail = row.text.split_off(range.end);
+                let marked = row.text.split_off(range.start);
+                Line::from(vec![
+                    Span::raw(row.text),
+                    Span::styled(marked, Style::default().add_modifier(Modifier::REVERSED)),
+                    Span::raw(tail),
+                ])
+            } else {
+                Line::from(row.text)
+            }
+        })
+        .collect();
+    (lines, x, y, scroll)
 }
 
 /// Own terminal initialization and exact console restoration across errors.
@@ -2178,21 +2382,36 @@ pub struct TerminalSession {
     title: terminal_integration::SavedTitle,
     #[cfg(windows)]
     console: kuru_platform::windows::console::ConsoleModeGuard,
+    #[cfg(windows)]
+    background: Option<[u8; 3]>,
 }
 
 impl TerminalSession {
     pub fn enter(output: &mut impl io::Write) -> Result<Self> {
         // The guard precedes raw mode and every escape write: even partial
         // initialization must restore the caller's original native state.
+        #[cfg(windows)]
+        let console = kuru_platform::windows::console::ConsoleModeGuard::capture()?;
         let mut guard = Self {
             restored: false,
             title: terminal_integration::SavedTitle::default(),
             #[cfg(windows)]
-            console: kuru_platform::windows::console::ConsoleModeGuard::capture()?,
+            // The alternate buffer and our first frame can both replace
+            // the original attributes. Keep the caller's colors for F1 too.
+            background: (ColorDepth::from_environment() != ColorDepth::None)
+                .then(|| console.background_rgb().ok()).flatten(),
+            #[cfg(windows)]
+            console,
         };
+        guard.activate(output)?;
+        Ok(guard)
+    }
+
+    fn activate(&mut self, output: &mut impl io::Write) -> Result<()> {
+        self.restored = false;
         enable_raw_mode()?;
         #[cfg(windows)]
-        guard.console.enable_virtual_terminal_output()?;
+        self.console.enable_virtual_terminal_output()?;
         execute!(
             output,
             EnterAlternateScreen,
@@ -2200,11 +2419,25 @@ impl TerminalSession {
             event::EnableFocusChange,
             event::EnableMouseCapture
         )?;
-        guard.title.save(
-            output,
-            terminal_integration::title_stack_supported(std::env::var("TERM").ok().as_deref()),
-        )?;
-        Ok(guard)
+        self.title.save(output)?;
+        Ok(())
+    }
+
+    /// Release only mouse reporting while this session retains responsibility
+    /// for exact restoration, including on an error during this transition.
+    pub fn set_mouse_capture(&self, output: &mut impl io::Write, capture: bool) -> io::Result<()> {
+        if self.restored {
+            return Err(io::Error::other("terminal session already restored"));
+        }
+        if capture {
+            return execute!(output, event::EnableMouseCapture);
+        }
+        // Restoring the original Windows raw mode alone can leave mouse input
+        // enabled and Quick Edit off. Keep using the session's retained handle.
+        #[cfg(windows)]
+        return self.console.release_mouse();
+        #[cfg(not(windows))]
+        execute!(output, event::DisableMouseCapture)
     }
 
     pub fn restore(&mut self) -> Result<()> {
@@ -2258,36 +2491,67 @@ pub(crate) async fn run_with_notice_and_commands(
     notice: Option<MemoryNotice>,
     registry: commands::Registry,
 ) -> Result<()> {
-    run_with_notice_commands_and_config(harness, models, notice, registry, None).await
+    run_session(
+        harness,
+        crate::cli::session::Controls {
+            models,
+            notice,
+            registry,
+            projection: None,
+            accounts: None,
+            directory: None,
+            separate: None,
+        },
+        None,
+        None,
+    )
+    .await
 }
 
-pub(crate) async fn run_with_notice_commands_and_config(
+pub(crate) async fn run_session(
     harness: Harness,
-    models: Vec<ModelInfo>,
-    notice: Option<MemoryNotice>,
-    registry: commands::Registry,
-    config_projection: Option<ConfigDisplayProjection>,
+    controls: crate::cli::session::Controls,
+    switches: Option<&mut WorkspaceSwitch>,
+    exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
+    let crate::cli::session::Controls {
+        models,
+        notice,
+        registry,
+        projection: config_projection,
+        accounts,
+        directory,
+        separate,
+    } = controls;
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "interactive mode requires a terminal; use kuru run PROMPT"
     );
     let mut guard = TerminalSession::enter(&mut io::stdout())?;
     let color_depth = ColorDepth::from_environment();
+    let mut signals = terminal_integration::Signals::interactive(
+        &mut guard,
+        color_depth,
+        harness.config.ui.notifications,
+        accounts,
+    );
     let mut terminal = Terminal::new(CrosstermBackend::new(ansi16::Writer::new(
         io::stdout(),
         color_depth == ColorDepth::Ansi16,
     )))?;
+    signals.switches = switches;
+    signals.directory = directory;
+    signals.separate = separate;
     let result = run_loop_with_stream_and_notice(
         &mut terminal,
         harness,
         models,
-        EventStream::new(),
+        std::iter::repeat_with(EventStream::new),
         notice,
         registry,
         config_projection,
-        terminal_integration::Signals::new(guard.title.supported(), true)
-            .with_color_depth(color_depth),
+        signals,
+        exit_sender,
     )
     .await;
     // Ratatui's Drop may show its cursor. Finish that while terminal output
@@ -2324,6 +2588,7 @@ impl WakeSource {
 #[derive(Debug)]
 enum Wake {
     Terminal(Option<io::Result<TerminalEvent>>),
+    Queued(String),
     Completion(Option<(u64, Result<DispatchOutcome>)>),
     Activity(Result<Event, broadcast::error::RecvError>),
     Progress(Result<(), watch::error::RecvError>),
@@ -2355,7 +2620,12 @@ async fn cancel_stale_public_read(
         *tag = None;
     }
 }
-fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
+fn apply_public_read(
+    view: &mut View,
+    source_view: &str,
+    read: PublicRead,
+    output: &mut impl io::Write,
+) {
     if read.session != view.session
         || read.view != source_view
         || read.epoch != view.transcript_navigation.epoch
@@ -2368,8 +2638,9 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
         Ok(page) => match read.kind {
             PublicReadKind::Older => {
                 if view.transcript.install_older(page, &label) {
-                    view.transcript_navigation.scroll(-10);
+                    view.adjacent_page(selection::Direction::Older);
                 } else {
+                    view.transcript_navigation.selection.stepping = None;
                     view.notify("Transcript changed; return to the latest page");
                 }
             }
@@ -2378,14 +2649,25 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
             PublicReadKind::Newer { target, entry } => {
                 if page.next.as_ref() == Some(&target) {
                     if view.transcript.install_newer(page, entry, &label) {
-                        view.transcript_navigation.scroll(10);
+                        view.adjacent_page(selection::Direction::Newer);
+                    } else {
+                        view.transcript_navigation.selection.stepping = None;
+                        view.notify("Transcript changed · return to the latest page");
                     }
                 } else if let Some(cursor) = page.next {
                     view.transcript_navigation.newer_needed = true;
                     view.transcript_navigation.newer_scan = Some(Some(cursor));
                 } else {
+                    view.transcript_navigation.selection.stepping = None;
                     view.notify("Newer public page unavailable; return to the latest page");
                 }
+            }
+            PublicReadKind::Copy if page.session_id == read.session && page.view == source_view => {
+                view.copy_page(output, Transcript::from_page(page, &label));
+            }
+            PublicReadKind::Copy => {
+                view.transcript_navigation.selection.lookup = None;
+                view.notify("Public message source changed");
             }
             PublicReadKind::Search(query) => {
                 if let Some(search) = &mut view.transcript_search
@@ -2418,6 +2700,8 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
             }
         },
         Err(_) => {
+            view.transcript_navigation.selection.lookup = None;
+            view.transcript_navigation.selection.stepping = None;
             if let Some(search) = &mut view.transcript_search {
                 search.status = "Stale or unavailable public scan · restart search".into();
                 search.requested = false;
@@ -2435,6 +2719,7 @@ fn apply_public_read(view: &mut View, source_view: &str, read: PublicRead) {
 
 #[derive(Clone)]
 enum PublicReadKind {
+    Copy,
     Older,
     Newest,
     Restore,
@@ -2446,6 +2731,8 @@ enum PublicReadKind {
 }
 
 enum LoopWake {
+    History(std::result::Result<history::Loaded, tokio::task::JoinError>),
+    Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
     Instruction(Option<InstructionReviewRequest>),
     Context(Result<(), watch::error::RecvError>),
@@ -2761,10 +3048,14 @@ async fn apply_completion(
     if completed_generation != generation {
         return Ok(CompletionState::Stale);
     }
-    view.completion_signal_pending =
+    view.notification_pending =
         !view.focused && matches!(&message, Ok(DispatchOutcome::Turn(result)) if !result.reused);
 
     let activity = drain_activity(events, view, ACTIVITY_DRAIN_CAP);
+    view.drain_inputs();
+    let mut can_continue = message
+        .as_ref()
+        .is_ok_and(|result| result.keeps_queue(&view.session));
     let notices = {
         let mut harness = harness.lock().await;
         let recovery = harness.reconcile_compaction_notices().await;
@@ -2773,6 +3064,7 @@ async fn apply_completion(
         // the same terminal card state as the ordinary next dirty frame.
         view.refresh_tool_cards(harness.tool_card_feed().snapshot_for_session(&view.session));
         if let Err(error) = recovery {
+            can_continue = false;
             view.transcript.push((
                 "error".into(),
                 format!("Compaction checkpoint recovery remains unresolved: {error:#}"),
@@ -2795,6 +3087,30 @@ async fn apply_completion(
         });
     }
     match message {
+        Ok(DispatchOutcome::Workspace(_)) => {
+            view.notify("Use kuru --resume SESSION to open this workspace.");
+        }
+        Ok(DispatchOutcome::Account(feedback)) => {
+            view.account_feedback(feedback);
+            view.status = "Ready".into();
+            view.completion_locked = true;
+        }
+        Ok(DispatchOutcome::Shell(result)) => {
+            view.status = if let Some(result) = result {
+                let status = result.exit_code.map_or_else(
+                    || "Shell ended by signal".into(),
+                    |code| format!("Shell · exit {code}"),
+                );
+                view.transcript.push_shell(result.node_id, result.text);
+                view.show_scene = false;
+                view.scroll = 0;
+                view.transcript_navigation.follow();
+                status
+            } else {
+                "Cancelled shell · check effects before running again".into()
+            };
+            view.completion_locked = true;
+        }
         Ok(DispatchOutcome::Command(text)) => {
             if text.starts_with("Mode:")
                 || text.starts_with("Model:")
@@ -2831,7 +3147,9 @@ async fn apply_completion(
             session_id,
             boundaries,
             next,
+            cut,
         }) => {
+            view.boundary_cut = cut;
             view.session_boundaries = boundaries;
             view.session_boundaries_session = Some(session_id.clone());
             view.session_boundaries_next = next;
@@ -2888,13 +3206,11 @@ async fn apply_completion(
     if !notices.is_empty() {
         present_settled_compactions(events, view, notices);
     }
-    if let Some((input, cursor, chips)) = view.saved_input.take() {
-        view.input = input;
-        view.cursor = cursor;
-        view.paste_chips = chips;
-    }
     view.apply_runtime(project_runtime(harness).await);
     view.usage = Some(harness.lock().await.session_usage().await?);
+    if !can_continue {
+        view.withdraw_queue();
+    }
     view.settle();
     Ok(CompletionState::Settled {
         quit: false,
@@ -2966,11 +3282,12 @@ where
         terminal,
         harness,
         models,
-        input,
+        std::iter::once(input),
         None,
         commands::Registry::default(),
         None,
         terminal_integration::Signals::default(),
+        None,
     )
     .await
 }
@@ -2983,22 +3300,47 @@ async fn run_loop_with_stream_and_notice<B, S>(
     terminal: &mut Terminal<B>,
     harness: Harness,
     models: Vec<ModelInfo>,
-    mut input: S,
+    mut streams: impl Iterator<Item = S>,
     mut notice: Option<MemoryNotice>,
     registry: commands::Registry,
     config_projection: Option<ConfigDisplayProjection>,
-    mut terminal_signals: terminal_integration::Signals,
+    mut terminal_signals: terminal_integration::Signals<'_>,
+    mut exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<TerminalEvent>> + Unpin,
 {
+    let mut input = streams.next().context("open terminal input")?;
     let initial = project_initial_view(&harness).await?;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
+    if let Some(directory) = terminal_signals.directory.take() {
+        view.transcript.push(("kuru".into(), directory));
+        view.show_scene = false;
+    }
+    if let Some(separate) = &terminal_signals.separate {
+        view.transcript
+            .push(("kuru".into(), separate.text().to_owned()));
+        view.show_scene = false;
+    }
+    if let Some(draft) = terminal_signals
+        .switches
+        .as_deref_mut()
+        .and_then(|s| s.carry.take())
+    {
+        view.restore_workspace_draft(draft);
+    }
+    let account = terminal_signals.accounts.take().map(|terminal| {
+        view.account_feedback(terminal.notice);
+        terminal.account
+    });
+    let mut background = background::Probe::default();
     view.config_projection = config_projection;
-    view.theme = Theme::new(&harness.config.ui, terminal_signals.color_depth);
+    view.presentation = harness.config.ui.clone();
+    view.theme = Theme::new(&view.presentation, terminal_signals.color_depth);
+    view.hyperlinks = terminal_signals.hyperlinks;
     let permission_service = harness.permission_service();
     refresh_permission_state(&permission_service, &mut view)?;
     // Only `/status` reads this; a failed status read must not stop the chat.
@@ -3008,9 +3350,13 @@ where
     let mut progress = harness.subscribe_progress();
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
+    let tool_read_control = harness.tool_read_control();
+    let metrics = harness.metrics();
     let diff_reader = harness.file_checkpoint_diff_reader();
+    let mut scanner = mentions::Scanner::new(harness.mention_source());
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
     let mut diff_tag: Option<tool_cards::DiffResult> = None;
+    let mut history_read: Option<JoinHandle<history::Loaded>> = None;
     let mut public_read: Option<JoinHandle<PublicRead>> = None;
     let mut public_read_tag: Option<(String, String, u64)> = None;
     let mut tool_updates = tool_feed.subscribe();
@@ -3024,6 +3370,7 @@ where
     let mut instruction_rx: Option<mpsc::Receiver<InstructionReviewRequest>> = None;
     let mut pending_instruction: Option<InstructionReviewRequest> = None;
     let mut quit_pending = false;
+    let mut closing_notice = None;
     let mut generation = 0u64;
     let mut preview_fence = PreviewFence::default();
     let started = Instant::now();
@@ -3041,21 +3388,36 @@ where
         loop {
             cancel_stale_public_read(&mut public_read, &mut public_read_tag,
                 &view.session, &public_source.view, view.transcript_navigation.epoch).await;
+            dirty |= view.drain_inputs();
             if dirty {
+                scanner.update(&view);
+                if let Some(id) = view.history_request() {
+                    if history_read.is_none() {
+                        let harness = harness.clone();
+                        let session = view.session.clone();
+                        history_read = Some(tokio::spawn(async move {
+                            let memory = harness.lock().await.memory().clone();
+                            (id, memory.composer_history(&session).await)
+                        }));
+                    }
+                } else if let Some(read) = history_read.take() {
+                    read.abort();
+                    let _ = read.await;
+                }
                 view.refresh_tool_cards(tool_feed.snapshot_for_session(&view.session));
                 view.completion_metadata.retain(|id, _| view.transcript.items.iter().any(|item| &item.id == id));
-                while !view.busy && diff_job.is_none()
-                    && let Some((card, receipt)) = view.next_diff()
+                while diff_job.is_none()
+                    && let Some(request) = view.next_diff()
                 {
-                    let request = tool_cards::DiffResult {
-                        session: view.session.clone(), card, receipt,
-                        diff: kuru_connectors::CheckpointDiff::Unavailable { reason: "Checked file diff unavailable" },
-                    };
                     if let Some(reader) = diff_reader.clone() {
                         diff_tag = Some(request.clone());
                         diff_job = Some(tokio::task::spawn_blocking(move || {
                             let mut result = request;
-                            if let Ok(diff) = reader.read(&result.receipt) { result.diff = diff; }
+                            let checked = match result.cursor {
+                                Some(cursor) => reader.read_page(&result.receipt, cursor),
+                                None => reader.read(&result.receipt),
+                            };
+                            if let Ok(diff) = checked { result.diff = diff; }
                             result
                         }));
                     } else {
@@ -3073,6 +3435,8 @@ where
                         if search.requested { search.requested = false;
                             Some((PublicReadKind::Search(search.query.clone()), search.cursor.clone()))
                         } else { None }
+                    } else if let Some(lookup) = &view.transcript_navigation.selection.lookup {
+                        Some((PublicReadKind::Copy, lookup.cursor.clone()))
                     } else if view.transcript_navigation.newer_needed {
                         if let Some(target) = view.transcript.newer_target() {
                             let entry = view.transcript_navigation.newer_scan.take().flatten();
@@ -3098,12 +3462,14 @@ where
                 terminal_signals.present(
                     &mut io::stdout(),
                     &view.session,
-                    std::mem::take(&mut view.completion_signal_pending),
+                    std::mem::take(&mut view.notification_pending),
                 )?;
+                let mut targets = std::mem::take(&mut view.targets);
                 terminal
-                    .draw(|frame| draw(frame, &view))
+                    .draw(|frame| render::draw_with_targets(frame, &view, &mut targets))
                     .map_err(|error| anyhow::anyhow!("terminal draw: {error}"))?;
-                dirty = false;
+                view.targets = targets;
+                dirty = background.after_frame(&mut io::stdout(), terminal_signals.session.as_deref(), &mut view)?;
                 if preview_paint.pending {
                     preview_paint.painted(TokioInstant::now());
                 }
@@ -3111,10 +3477,23 @@ where
                     // This frame contains the status-line indicator. Persist
                     // only after it completed and before input is admitted.
                     notice.record().await?;
+                    if let Some(account) = &account {
+                        account.opened(harness.lock().await.memory()).await?;
+                    }
                 }
+                if let Some(separate) = terminal_signals.separate.take() {
+                    separate.record().await?;
+                }
+                // A captured native console answer can be ready immediately.
+                // Paint it even if animation and all input sources are idle.
+                if dirty { continue; }
             }
 
-            let wake = tokio::select! {
+            // After settlement, the next queued entry precedes any fresh
+            // terminal input. Both paths use the submission block below.
+            let wake = if let Some(text) = view.next_queued_input() {
+                LoopWake::Regular(Wake::Queued(text))
+            } else { tokio::select! {
                 request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
                 request = async { instruction_rx.as_mut().expect("guarded instruction receiver").recv().await }, if instruction_rx.is_some() => LoopWake::Instruction(request),
                 update = context.changed(), if context_open => LoopWake::Context(update),
@@ -3122,6 +3501,8 @@ where
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
                 page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
                 diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
+                history = async { history_read.as_mut().expect("guarded prompt read").await }, if history_read.is_some() => LoopWake::History(history),
+                names = scanner.next() => LoopWake::Mention(names),
                 wake = next_wake_with_progress(
                     &scheduler,
                     &mut input,
@@ -3136,11 +3517,13 @@ where
                     progress_open,
                     animation_at,
                 ) => LoopWake::Regular(wake),
-            };
+            }};
 
             let wake = match wake {
                 LoopWake::Approval(Some(request)) => {
-                    if view.busy && pending_approval.is_none() {
+                    if view.busy && pending_approval.is_none() && !request.reply.is_closed() {
+                        view.notification_pending = !view.focused;
+                        view.dismiss_theme_preview();
                         view.permission_prompt = Some(PermissionPrompt {
                             display: request.display.clone(),
                             whole_tool: request.scope.target().is_none(),
@@ -3156,7 +3539,9 @@ where
                     continue;
                 }
                 LoopWake::Instruction(Some(request)) => {
-                    if view.busy && pending_instruction.is_none() {
+                    if view.busy && pending_instruction.is_none() && !request.reply.is_closed() {
+                        view.notification_pending = !view.focused;
+                        view.dismiss_theme_preview();
                         view.instruction_prompt = Some(InstructionPrompt {
                             display: request.display.clone(),
                             persistent_allowed: request.persistent_allowed,
@@ -3196,6 +3581,11 @@ where
                     }
                     continue;
                 }
+                LoopWake::Mention(result) => {
+                    view.accept_names(result);
+                    dirty = true;
+                    continue;
+                }
                 LoopWake::ToolDiff(result) => {
                     diff_job = None;
                     let unavailable = diff_tag.take();
@@ -3203,235 +3593,87 @@ where
                     dirty = true;
                     continue;
                 }
+                LoopWake::History(result) => {
+                    history_read = None;
+                    match result {
+                        Ok((id, page)) => view.accept_history(id, page),
+                        Err(_) => {
+                            view.cancel_recall();
+                            view.notify("Project prompt history unavailable · try again");
+                        }
+                    }
+                    dirty = true;
+                    continue;
+                }
                 LoopWake::PublicRead(result) => {
                     public_read = None;
                     public_read_tag = None;
-                    if let Ok(read) = *result { apply_public_read(&mut view, &public_source.view, read); }
+                    if let Ok(read) = *result {
+                        apply_public_read(&mut view, &public_source.view, read, &mut io::stdout());
+                    } else {
+                        view.transcript_navigation.selection.lookup = None;
+                        view.transcript_navigation.selection.stepping = None;
+                        view.notify("Public message unavailable");
+                    }
                     dirty = true;
                     continue;
                 }
                 LoopWake::Regular(wake) => wake,
             };
 
-            match wake {
+            let (command, direct_shell) = match wake {
+                Wake::Queued(command) => {
+                    dirty = true;
+                    (Some(command), false)
+                }
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
-                    let (redraw, command) = view.terminal_event(event);
-                    dirty |= redraw;
-                    if let Some(command) = command {
-                        let registered = commands::parse(&command);
-                        let custom_prompt = view
-                            .command_registry
-                            .custom(&command)
-                            .map(|(entry, args)| commands::expand_custom(entry, args));
-                        let command_id = registered.map(|request| request.id);
-                        let no_args = registered.is_some_and(|request| request.args.is_empty());
-                        if let Some(answer) = match command.as_str() {
-                            "/instruction-once" => Some(InstructionReviewAnswer::Once),
-                            "/instruction-persist" => Some(InstructionReviewAnswer::Persist),
-                            "/instruction-deny" => Some(InstructionReviewAnswer::Deny),
-                            _ => None,
-                        } {
-                            if let Some(request) = pending_instruction.take() {
-                                let _ = request.reply.send(answer);
-                                view.instruction_prompt = None;
-                                dirty = true;
-                            }
-                        } else if let Some(answer) = match command.as_str() {
-                            "/approval-once" => Some(ApprovalAnswer::Once),
-                            "/approval-session" => Some(ApprovalAnswer::Session),
-                            "/approval-always" => Some(ApprovalAnswer::Always),
-                            "/approval-deny" => Some(ApprovalAnswer::Deny),
-                            _ => None,
-                        } {
-                            if let Some(request) = pending_approval.take() {
-                                let _ = request.reply.send(answer);
-                                view.permission_prompt = None;
-                                dirty = true;
-                            }
-                        } else if command_id == Some(CommandId::Permissions) && no_args && !view.busy {
-                            open_permission_inspector(&permission_service, &mut view)?;
-                            dirty = true;
-                        } else if command == "/permissions-revoke" && !view.busy {
-                            revoke_selected_permission(&permission_service, &mut view)?;
-                            dirty = true;
-                        } else if command == "/cancel" {
-                            // The worker may be awaiting this exact oneshot. Close
-                            // both ends before waiting for its cancelled result.
-                            pending_approval = None;
-                            approval_rx = None;
-                            view.permission_prompt = None;
-                            pending_instruction = None;
-                            instruction_rx = None;
-                            view.instruction_prompt = None;
-                            view.preview = None;
-                            view.calling_tool.clear();
-                            preview_fence.clear();
-                            preview_paint.clear();
-                            activity_open = activity_still_open(
-                                activity_open,
-                                cancel_operation(
-                                    &mut rx,
-                                    &mut events,
-                                    &mut view,
-                                    &harness,
-                                    &mut job,
-                                    &mut cancellation,
-                                    &mut generation,
-                                    &mut quit_pending,
-                                )
-                                .await?,
-                            );
-                            dirty = true;
-                        } else if command_id == Some(CommandId::Quit) && no_args {
-                            pending_approval = None;
-                            approval_rx = None;
-                            view.permission_prompt = None;
-                            pending_instruction = None;
-                            instruction_rx = None;
-                            view.instruction_prompt = None;
-                            view.preview = None;
-                            view.calling_tool.clear();
-                            preview_fence.clear();
-                            preview_paint.clear();
-                            if let Some(cancellation) = cancellation.take() {
-                                cancellation.cancel();
-                            }
-                            if let Some(job) = job.take() {
-                                let _ = job.await;
-                            }
-                            view.begin_operation();
-                            view.part_activity.clear();
-                            view.routes.clear();
-                            if let Some(read) = public_read.take() { read.abort(); let _ = read.await; }
-                            public_read_tag = None;
-                            view.status = "Closing session".into();
-                            quit_pending = true;
-                            generation = generation.wrapping_add(1);
-                            preview_fence.clear();
-                            let harness = harness.clone();
-                            let tx = tx.clone();
-                            job = Some(tokio::spawn(async move {
-                                let result = harness
-                                    .lock()
-                                    .await
-                                    .shutdown(true)
-                                    .await
-                                    .map(|()| DispatchOutcome::Command(String::new()));
-                                let _ = tx.send((generation, result)).await;
-                            }));
-                        } else if command_id == Some(CommandId::Help) && no_args {
-                            view.transcript.push(("help".into(), view.command_registry.help_text()));
-                            view.show_scene = false;
-                        } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
-                            view.clear_visible_conversation();
-                        } else if command_id == Some(CommandId::Status) && no_args && !view.busy {
-                            view.transcript.push(("status".into(), view.current_session_status()));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if command_id == Some(CommandId::Config) && no_args && !view.busy {
-                            view.transcript.push(("config".into(), format_config_inspection(&view)));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if !no_args
-                            && matches!(
-                                command_id,
-                                Some(
-                                    CommandId::Clear
-                                        | CommandId::Config
-                                        | CommandId::Help
-                                        | CommandId::Permissions
-                                        | CommandId::Quit
-                                        | CommandId::Status
-                                )
-                            )
-                            && !view.busy
-                        {
-                            view.transcript.push((
-                                "kuru".into(),
-                                format!(
-                                    "{} takes no arguments",
-                                    command.split_whitespace().next().unwrap_or("command")
-                                ),
-                            ));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if command.starts_with('/') && command_id.is_none() && custom_prompt.is_none() && !view.busy {
-                            view.transcript.push(("kuru".into(), "Unknown command; use /help".into()));
-                            view.show_scene = false;
-                            view.scroll = 0;
-                        } else if !view.busy {
-                            if command_id == Some(CommandId::Model) && no_args {
-                                view.open_picker(Picker::Models);
-                                continue;
-                            }
-                            if command_id == Some(CommandId::Effort) && no_args {
-                                view.open_picker(Picker::Efforts);
-                                continue;
-                            }
-                            if command_id == Some(CommandId::Mode) && no_args {
-                                view.open_picker(Picker::Modes);
-                                continue;
-                            }
-                            if !command.starts_with('/') || custom_prompt.is_some() {
-                                let submitted_session = view.session.clone();
-                                view.record_submitted_prompt(&submitted_session, &command);
-                                view.transcript.push(("user".into(), command.clone()));
-                                view.show_scene = false;
-                                view.scroll = 0;
-                                view.transcript_navigation.follow();
-                            }
-                            view.begin_operation();
-                            view.status = if command.starts_with('/') && custom_prompt.is_none() {
-                                "Updating session"
-                            } else {
-                                "Listening to the parts"
-                            }
-                            .into();
-                            view.part_activity.clear();
-                            view.routes.clear();
-                            generation = generation.wrapping_add(1);
-                            let turn_id = (!command.starts_with('/') || custom_prompt.is_some())
-                                .then(|| uuid::Uuid::new_v4().to_string());
-                            view.active_operation_id = turn_id.clone();
-                            view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
-                            if let Some(turn) = &turn_id {
-                                view.transcript.bind_user(&view.session, turn, &public_source.view);
-                            }
-                            if turn_id.is_some() {
-                                view.request_context = None;
-                                view.facing_context = None;
-                            }
-                            preview_fence.start(generation, turn_id.clone());
-                            preview_paint.clear();
-                            let harness = harness.clone();
-                            let tx = tx.clone();
-                            let models = view.models.clone();
-                            let command_registry = view.command_registry.clone();
-                            let operation_cancellation = CancellationToken::new();
-                            cancellation = Some(operation_cancellation.clone());
-                            let (approval_tx, receiver) = mpsc::channel(1);
-                            approval_rx = Some(receiver);
-                            let (instruction_tx, receiver) = mpsc::channel(1);
-                            instruction_rx = Some(receiver);
-                            job = Some(tokio::spawn(async move {
-                                let result = dispatch_controlled(
-                                    &mut *harness.lock().await,
-                                    &models,
-                                    &command,
-                                    &command_registry,
-                                    &operation_cancellation,
-                                    turn_id.as_deref(),
-                                    DispatchReviews {
-                                        permission: Some(ApprovalSender::new(approval_tx)),
-                                        instructions: Some(InstructionReviewSender::new(instruction_tx)),
-                                    },
-                                )
-                                .await;
-                                let _ = tx.send((generation, result)).await;
-                            }));
-                        }
+                    if quit_pending { continue; }
+                    if !view.busy && view.account.ready() && view.idle_composer()
+                        && matches!(event, TerminalEvent::Key(KeyEvent { code: KeyCode::Enter, kind: KeyEventKind::Press, modifiers, .. }) if modifiers.is_empty())
+                        && view.sends_context()
+                        && let Some(account) = &account && !account.current().await {
+                        view.account_feedback(crate::authentication::session::Feedback::signed_out(
+                            "ChatGPT login changed. Use /login to sign in."
+                        ));
                     }
+                    if external_editor::requested(&event) {
+                        view.memory_notice = None;
+                        if view.idle_composer() && let Some(data) = terminal_signals.private_data.clone() {
+                            // Dropping EventStream also shuts down its polling thread.
+                            drop(input);
+                            terminal.show_cursor().context("release terminal cursor")?;
+                            let draft = view.input.clone();
+                            terminal_signals.suspend()?;
+                            let result = tokio::task::spawn_blocking(move || external_editor::edit(&data, &draft))
+                                .await.unwrap_or(Err("Editor worker failed"));
+                            terminal_signals.resume(view.mouse_released)?;
+                            // Fullscreen resize invalidates the frame and picks up any
+                            // resize during editing without querying a terminal cursor.
+                            let area = terminal.size().context("size after editor")?;
+                            terminal.resize(area.into()).context("redraw after editor")?;
+                            input = streams.next().context("resume terminal input")?;
+                            view.advance_animation(started.elapsed());
+                            view.finish_editor(result);
+                        } else {
+                            view.notify("Editor needs an idle interactive composer");
+                        }
+                        dirty = true;
+                        continue;
+                    }
+                    let released = view.mouse_released;
+                    let (redraw, command, direct_shell) = if let Some(draft) = view.take_shell_draft(&event) {
+                        (true, Some(draft), true)
+                    } else {
+                        let (redraw, command) = background.input(&mut view, event);
+                        (redraw, command, false)
+                    };
+                    view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
+                    if released != view.mouse_released && let Some(session) = terminal_signals.session.as_deref() {
+                        session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
+                    }
+                    dirty |= redraw;
+                    (command, direct_shell)
                 }
                 Wake::Terminal(Some(Err(error))) => {
                     scheduler.served(WakeSource::Terminal);
@@ -3442,7 +3684,7 @@ where
                     input_open = false;
                     anyhow::bail!("terminal input closed");
                 }
-                Wake::Completion(Some(completion)) => {
+                Wake::Completion(Some(mut completion)) => {
                     scheduler.served(WakeSource::Completion);
                     if completion.0 == generation {
                         public_source = crate::public_transcript::Source::capture(&*harness.lock().await);
@@ -3456,6 +3698,35 @@ where
                         cancellation = None;
                         preview_fence.clear();
                         preview_paint.clear();
+                    }
+                    if completion.0 == generation && !quit_pending
+                        && terminal_signals.switches.is_some()
+                        && let Ok(DispatchOutcome::Workspace(destination)) = completion.1
+                    {
+                        // Workspace preflight reads a normal terminal. Stop the raw
+                        // input reader before offering any new trust decision.
+                        drop(input);
+                        terminal.show_cursor().context("release terminal cursor")?;
+                        terminal_signals.suspend()?;
+                        let switch = terminal_signals.switches.as_deref_mut().context("workspace switch unavailable")?;
+                        let source = harness.lock().await.memory().clone();
+                        match Box::pin(switch.launcher.transfer(&source, *destination)).await {
+                            Ok(next) => {
+                                switch.next = Some(next);
+                                switch.carry = Some(view.take_workspace_draft());
+                                if let Some(dispatch) = job.take() {
+                                    dispatch.await.context("workspace lookup task failed")?;
+                                }
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                terminal_signals.resume(view.mouse_released)?;
+                                let area = terminal.size().context("size after workspace review")?;
+                                terminal.resize(area.into()).context("redraw after workspace review")?;
+                                input = streams.next().context("resume terminal input")?;
+                                completion.1 = Err(error);
+                            }
+                        }
                     }
                     match apply_completion(
                         completion,
@@ -3474,12 +3745,15 @@ where
                             activity_closed,
                         } => {
                             activity_open = activity_still_open(activity_open, activity_closed);
+                            if let Some(message) = closing_notice.take() {
+                                view.notify(message);
+                            }
                             let size = terminal.size()?;
                             render::clamp_scroll(&mut view, size.into());
                             terminal_signals.present(
                                 &mut io::stdout(),
                                 &view.session,
-                                std::mem::take(&mut view.completion_signal_pending),
+                                std::mem::take(&mut view.notification_pending),
                             )?;
                             terminal.draw(|frame| draw(frame, &view))?;
                             return Ok(());
@@ -3493,6 +3767,7 @@ where
                             dirty = true;
                         }
                     }
+                    continue;
                 }
                 Wake::Completion(None) => {
                     scheduler.served(WakeSource::Completion);
@@ -3500,6 +3775,7 @@ where
                     if job.is_some() {
                         anyhow::bail!("TUI dispatch completion channel closed");
                     }
+                    continue;
                 }
                 Wake::Activity(Ok(event)) => {
                     scheduler.served(WakeSource::Activity);
@@ -3507,16 +3783,19 @@ where
                     view.event(event);
                     if settled_tool { refresh_permission_state(&permission_service, &mut view)?; }
                     dirty = true;
+                    continue;
                 }
                 Wake::Activity(Err(broadcast::error::RecvError::Lagged(count))) => {
                     scheduler.served(WakeSource::Activity);
                     view.activity
                         .push(format!("{count} activity events omitted"));
                     dirty = true;
+                    continue;
                 }
                 Wake::Activity(Err(broadcast::error::RecvError::Closed)) => {
                     scheduler.served(WakeSource::Activity);
                     activity_open = false;
+                    continue;
                 }
                 Wake::Progress(Ok(())) => {
                     scheduler.served(WakeSource::Progress);
@@ -3528,13 +3807,16 @@ where
                         view.preview = Some(snapshot);
                         preview_paint.mark();
                     }
+                    continue;
                 }
                 Wake::Progress(Err(_)) => {
                     scheduler.served(WakeSource::Progress);
                     progress_open = false;
+                    continue;
                 }
                 Wake::Animation => {
                     scheduler.served(WakeSource::Animation);
+                    dirty |= view.account.refresh_guide();
                     dirty |= view.advance_animation(started.elapsed())
                         || preview_paint.due(TokioInstant::now());
                     let delay = if view.busy {
@@ -3543,6 +3825,301 @@ where
                         Duration::from_millis(100)
                     };
                     animation_at = TokioInstant::now() + delay;
+                    continue;
+                }
+            };
+
+            if let Some(command) = command {
+                let registered = commands::parse(&command);
+                if let Some(control) = view.account_control(registered, account.as_ref()).await {
+                    dirty = true;
+                    if let accounts::Control::Run(account, action, guide) = control {
+                        view.begin_operation();
+                        view.active_operation_id = None;
+                        view.status = "Updating ChatGPT sign-in · Esc cancels".into();
+                        generation = generation.wrapping_add(1);
+                        let harness = harness.clone();
+                        let tx = tx.clone();
+                        let token = CancellationToken::new();
+                        cancellation = Some(token.clone());
+                        job = Some(tokio::spawn(async move {
+                            let feedback = account.run(action, &mut *harness.lock().await, &token, guide).await;
+                            let _ = tx.send((generation, Ok(DispatchOutcome::Account(feedback)))).await;
+                        }));
+                    }
+                    continue;
+                }
+                let custom_prompt = view
+                    .command_registry
+                    .custom(&command)
+                    .map(|(entry, args)| commands::expand_custom(entry, args));
+                let command_id = registered.map(|request| request.id);
+                let no_args = registered.is_some_and(|request| request.args.is_empty());
+                if let Some(answer) = match command.as_str() {
+                    "/instruction-once" => Some(InstructionReviewAnswer::Once),
+                    "/instruction-persist" => Some(InstructionReviewAnswer::Persist),
+                    "/instruction-deny" => Some(InstructionReviewAnswer::Deny),
+                    _ => None,
+                } {
+                    if let Some(request) = pending_instruction.take() {
+                        let _ = request.reply.send(answer);
+                        view.instruction_prompt = None;
+                        dirty = true;
+                    }
+                } else if let Some(answer) = match command.as_str() {
+                    "/approval-once" => Some(ApprovalAnswer::Once),
+                    "/approval-session" => Some(ApprovalAnswer::Session),
+                    "/approval-always" => Some(ApprovalAnswer::Always),
+                    "/approval-deny" => Some(ApprovalAnswer::Deny),
+                    _ => None,
+                } {
+                    if let Some(request) = pending_approval.take() {
+                        let _ = request.reply.send(answer);
+                        view.permission_prompt = None;
+                        dirty = true;
+                    }
+                } else if command_id == Some(CommandId::Permissions) && no_args && !view.busy {
+                    open_permission_inspector(&permission_service, &mut view)?;
+                    dirty = true;
+                } else if command == "/permissions-revoke" && !view.busy {
+                    revoke_selected_permission(&permission_service, &mut view)?;
+                    dirty = true;
+                } else if command == "/cancel-read" && view.busy {
+                    let stopped = view.selected_tool_card.as_deref()
+                        .is_some_and(|id| tool_read_control.cancel(id));
+                    view.notify(if stopped {
+                        "Cancellation requested for the selected read"
+                    } else {
+                        "Select a running parallel read with F6"
+                    });
+                    dirty = true;
+                } else if command == "/cancel" {
+                    // Signal first so closing a pending approval cannot race
+                    // cancellation and report an absent permission channel.
+                    if let Some(token) = cancellation.take() {
+                        token.cancel();
+                    }
+                    pending_approval = None;
+                    approval_rx = None;
+                    view.permission_prompt = None;
+                    pending_instruction = None;
+                    instruction_rx = None;
+                    view.instruction_prompt = None;
+                    view.preview = None;
+                    view.calling_tool.clear();
+                    preview_fence.clear();
+                    preview_paint.clear();
+                    activity_open = activity_still_open(
+                        activity_open,
+                        cancel_operation(
+                            &mut rx,
+                            &mut events,
+                            &mut view,
+                            &harness,
+                            &mut job,
+                            &mut cancellation,
+                            &mut generation,
+                            &mut quit_pending,
+                        )
+                        .await?,
+                    );
+                    // A cancellation can race a successful completion. The
+                    // user's stop still applies to every waiting entry and
+                    // the terminal should stay quiet.
+                    view.notification_pending = false;
+                    view.withdraw_queue();
+                    dirty = true;
+                } else if command_id == Some(CommandId::Quit) && no_args {
+                    pending_approval = None;
+                    approval_rx = None;
+                    view.permission_prompt = None;
+                    pending_instruction = None;
+                    instruction_rx = None;
+                    view.instruction_prompt = None;
+                    view.preview = None;
+                    view.calling_tool.clear();
+                    preview_fence.clear();
+                    preview_paint.clear();
+                    if let Some(cancellation) = cancellation.take() {
+                        cancellation.cancel();
+                    }
+                    if let Some(job) = job.take() {
+                        let _ = job.await;
+                    }
+                    view.drain_inputs();
+                    closing_notice = match std::mem::take(&mut view.queue).len() {
+                        0 => None,
+                        1 => Some("Closing session · 1 queued entry not sent".to_owned()),
+                        count => Some(format!("Closing session · {count} queued entries not sent")),
+                    };
+                    view.begin_operation();
+                    view.part_activity.clear();
+                    view.routes.clear();
+                    if let Some(read) = public_read.take() { read.abort(); let _ = read.await; }
+                    public_read_tag = None;
+                    view.status = closing_notice.clone().unwrap_or_else(|| "Closing session".into());
+                    view.active_operation_id = None;
+                    quit_pending = true;
+                    generation = generation.wrapping_add(1);
+                    preview_fence.clear();
+                    let harness = harness.clone();
+                    let tx = tx.clone();
+                    let exit_sender = exit_sender.take();
+                    let can_dream = view.account.ready();
+                    job = Some(tokio::spawn(async move {
+                        let result = crate::exit_dream::shutdown(
+                            &mut *harness.lock().await,
+                            can_dream,
+                            exit_sender,
+                            &CancellationToken::new(),
+                        )
+                            .await
+                            .map(|()| DispatchOutcome::Command(String::new()));
+                        let _ = tx.send((generation, result)).await;
+                    }));
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Theme) {
+                    view.theme_command(request.args);
+                } else if command_id == Some(CommandId::Copy) {
+                    if no_args {
+                        view.request_copy(&mut io::stdout(), terminal_signals.clipboard);
+                    } else {
+                        view.notify("/copy takes no arguments");
+                    }
+                } else if command_id == Some(CommandId::Help) && no_args {
+                    view.transcript.push(("help".into(), view.command_registry.help_text()));
+                    view.show_scene = false;
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Metrics) {
+                    view.transcript.push(("metrics".into(), crate::metrics::terminal(&metrics, request.args)));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if command_id == Some(CommandId::Clear) && no_args && !view.busy {
+                    view.clear_visible_conversation();
+                } else if command_id == Some(CommandId::Status) && no_args {
+                    view.transcript.push(("status".into(), view.current_session_status()));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if command_id == Some(CommandId::Config) && no_args {
+                    view.transcript.push(("config".into(), format_config_inspection(&view)));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if view.busy && command_id == Some(CommandId::Cost) && no_args {
+                    let usage = view.usage.as_ref().map(format_session_usage)
+                        .unwrap_or_else(|| "Usage unavailable".into());
+                    view.transcript.push(("kuru".into(), format!("Last settled usage\n{usage}")));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if view.busy && command_id == Some(CommandId::Parts) && no_args {
+                    let roster = view.parts.iter().map(|(id, name)| format!("{name} · {id}")).collect::<Vec<_>>().join("\n");
+                    view.transcript.push(("kuru".into(), format!("Active roster\n{roster}")));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if !no_args
+                    && matches!(
+                        command_id,
+                        Some(
+                            CommandId::Clear
+                                | CommandId::Config
+                                | CommandId::Help
+                                | CommandId::Permissions
+                                | CommandId::Quit
+                                | CommandId::Status
+                        )
+                    )
+                    && !view.busy
+                {
+                    view.transcript.push((
+                        "kuru".into(),
+                        format!(
+                            "{} takes no arguments",
+                            command.split_whitespace().next().unwrap_or("command")
+                        ),
+                    ));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if command.starts_with('/') && command_id.is_none() && custom_prompt.is_none() && !view.busy {
+                    view.transcript.push(("kuru".into(), "Unknown command; use /help".into()));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else if !view.busy {
+                    if command_id == Some(CommandId::Model) && no_args {
+                        view.open_picker(Picker::Models);
+                        continue;
+                    }
+                    if command_id == Some(CommandId::Effort) && no_args {
+                        view.open_picker(Picker::Efforts);
+                        continue;
+                    }
+                    if command_id == Some(CommandId::Mode) && no_args {
+                        view.open_picker(Picker::Modes);
+                        continue;
+                    }
+                    let prompt = !direct_shell && (!command.starts_with('/') || custom_prompt.is_some());
+                    if prompt {
+                        view.transcript.push(("user".into(), command.clone()));
+                        view.show_scene = false;
+                        view.scroll = 0;
+                        view.transcript_navigation.follow();
+                    }
+                    view.begin_operation();
+                    view.status = if direct_shell {
+                        "Running shell · Esc cancels"
+                    } else if prompt {
+                        "Listening to the parts"
+                    } else {
+                        "Updating session"
+                    }
+                    .into();
+                    view.part_activity.clear();
+                    view.routes.clear();
+                    generation = generation.wrapping_add(1);
+                    let turn_id = prompt.then(|| uuid::Uuid::new_v4().to_string());
+                    let inbox = turn_id.as_deref().map(|turn| view.queue.start(&view.session, turn));
+                    view.active_operation_id = turn_id.clone();
+                    view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
+                    if let Some(turn) = &turn_id {
+                        view.transcript.bind_user(&view.session, turn, &public_source.view);
+                    }
+                    if turn_id.is_some() {
+                        view.request_context = None;
+                        view.facing_context = None;
+                    }
+                    preview_fence.start(generation, turn_id.clone());
+                    preview_paint.clear();
+                    let harness = harness.clone();
+                    let tx = tx.clone();
+                    let models = view.models.clone();
+                    let command_registry = view.command_registry.clone();
+                    let boundary_cut = view.boundary_cut.take();
+                    let operation_cancellation = CancellationToken::new();
+                    cancellation = Some(operation_cancellation.clone());
+                    let (approval_tx, receiver) = mpsc::channel(1);
+                    approval_rx = Some(receiver);
+                    let (instruction_tx, receiver) = mpsc::channel(1);
+                    instruction_rx = Some(receiver);
+                    job = Some(tokio::spawn(async move {
+                        let approval = ApprovalSender::new(approval_tx);
+                        let result = if direct_shell {
+                            harness.lock().await.run_user_shell(
+                                &command[1..], &operation_cancellation, Some(&approval)
+                            ).await.map(DispatchOutcome::Shell)
+                        } else {
+                            dispatch_controlled(
+                                &mut *harness.lock().await,
+                                &models,
+                                &command,
+                                &command_registry,
+                                &operation_cancellation,
+                                turn_id.as_deref(),
+                                DispatchReviews {
+                                    inbox,
+                                    boundary_cut,
+                                    permission: Some(approval),
+                                    instructions: Some(InstructionReviewSender::new(instruction_tx)),
+                                },
+                            ).await
+                        };
+                        let _ = tx.send((generation, result)).await;
+                    }));
                 }
             }
         }
@@ -3557,6 +4134,11 @@ where
         read.abort();
         let _ = read.await;
     }
+    if let Some(read) = history_read {
+        read.abort();
+        let _ = read.await;
+    }
+    scanner.finish().await;
     if let Some(job) = diff_job.take() {
         let _ = job.await;
     }
@@ -3564,6 +4146,13 @@ where
     drop(approval_rx);
     drop(pending_instruction);
     drop(instruction_rx);
+    if result.is_ok()
+        && terminal_signals
+            .switches
+            .is_some_and(|switch| switch.next.is_some())
+    {
+        return harness.lock().await.shutdown(false).await;
+    }
     finish_loop(
         result,
         &mut job,
@@ -3595,6 +4184,8 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    inbox: Option<kuru_runtime::TurnInbox>,
+    boundary_cut: Option<kuru_memory::StateReadCut>,
     permission: Option<ApprovalSender>,
     instructions: Option<InstructionReviewSender>,
 }
@@ -3632,6 +4223,8 @@ async fn dispatch_controlled_inner(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        inbox,
+        boundary_cut,
         permission: approval,
         instructions: instruction_approval,
     } = reviews;
@@ -3667,6 +4260,8 @@ async fn dispatch_controlled_inner(
     }
     let args = registered.map_or("", |request| request.args);
     let feedback = match registered.map(|request| request.id) {
+        Some(CommandId::Theme) => anyhow::bail!("/theme requires an interactive terminal"),
+        Some(CommandId::Copy) => anyhow::bail!("/copy requires an interactive terminal"),
         Some(CommandId::Config) => anyhow::bail!("/config is a local read-only TUI command"),
         Some(CommandId::Parts) => serde_json::to_string_pretty(&harness.topology)?,
         Some(CommandId::Mode) => {
@@ -3760,6 +4355,7 @@ async fn dispatch_controlled_inner(
             serde_json::to_string_pretty(&harness.memory_revisions(20).await?)?
         }
         Some(CommandId::Cost) => format_session_usage(&harness.session_usage().await?),
+        Some(CommandId::Metrics) => crate::metrics::terminal(&harness.metrics(), args),
         Some(CommandId::Mcp) => match commands::parse_mcp(args)? {
             commands::McpRequest::Status { alias } => {
                 serde_json::to_string_pretty(&harness.mcp_oauth_status(alias).await?)?
@@ -3820,7 +4416,7 @@ async fn dispatch_controlled_inner(
             .join("\n"),
         Some(CommandId::FileCheckpoints) => {
             ensure!(args.is_empty(), "usage: /file-checkpoints");
-            serde_json::to_string_pretty(&harness.file_checkpoints(100)?)?
+            serde_json::to_string_pretty(&harness.file_checkpoints(100).await?)?
         }
         Some(CommandId::FileInspect) => {
             ensure!(
@@ -3829,7 +4425,8 @@ async fn dispatch_controlled_inner(
             );
             serde_json::to_string_pretty(
                 &harness
-                    .file_checkpoint(args)?
+                    .file_checkpoint(args)
+                    .await?
                     .context("file checkpoint does not exist")?,
             )?
         }
@@ -3859,10 +4456,11 @@ async fn dispatch_controlled_inner(
                 "usage: /file-prune ID [--discard-uncertain]"
             );
             let prior = harness
-                .file_checkpoint(id)?
+                .file_checkpoint(id)
+                .await?
                 .context("file checkpoint does not exist")?;
             ensure!(
-                harness.prune_file_checkpoint(id, discard)?,
+                harness.prune_file_checkpoint(id, discard).await?,
                 "file checkpoint disappeared before pruning"
             );
             if prior.state == kuru_connectors::CheckpointState::Applied {
@@ -3885,12 +4483,22 @@ async fn dispatch_controlled_inner(
             });
         }
         Some(CommandId::Resume) => {
-            ensure!(!args.is_empty(), "usage: /resume SESSION");
+            if args.is_empty() {
+                return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
+            }
             ensure!(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
             );
-            harness.resume_session(args).await?;
+            if let Some(selected) = harness.resume_or_redirect(args).await? {
+                let destination = crate::cli::session::Destination::resolve(
+                    harness.memory(),
+                    harness.workspace_project(),
+                    selected,
+                )
+                .await?;
+                return Ok(DispatchOutcome::Workspace(destination));
+            }
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
@@ -3915,8 +4523,11 @@ async fn dispatch_controlled_inner(
                 fields.next().is_none(),
                 "usage: /session-boundaries SESSION [PAGE]"
             );
-            let catalog = harness
-                .memory()
+            let cut = match (cursor.as_ref(), boundary_cut) {
+                (Some(_), Some(cut)) => cut,
+                _ => harness.memory().begin_state_read_cut().await?,
+            };
+            let catalog = cut
                 .session_catalog_record(session_id)
                 .await?
                 .context("session is absent from this project")?;
@@ -3924,8 +4535,7 @@ async fn dispatch_controlled_inner(
                 catalog.lifecycle_state == SessionLifecycleState::Active,
                 "restore this session before choosing a fork boundary"
             );
-            let page = harness
-                .memory()
+            let page = cut
                 .public_transcript_page(session_id, cursor.as_ref(), 128)
                 .await?;
             let next = page
@@ -3946,13 +4556,7 @@ async fn dispatch_controlled_inner(
                     PublicTranscriptEntry::Turn { record } => Some(SessionBoundary {
                         session_id: session_id.into(),
                         node_id: record.node_id.clone(),
-                        label: format!(
-                            "{} · {:?} · {} · {}",
-                            record.turn_id,
-                            record.settlement,
-                            record.speaker_id.as_deref().unwrap_or("unknown"),
-                            record.node_id
-                        ),
+                        label: boundary_label(&record),
                     }),
                     PublicTranscriptEntry::Legacy { .. } => None,
                 })
@@ -3964,6 +4568,12 @@ async fn dispatch_controlled_inner(
             return Ok(DispatchOutcome::SessionBoundaries {
                 session_id: session_id.into(),
                 boundaries,
+                cut: if next.is_some() {
+                    Some(cut)
+                } else {
+                    cut.close().await?;
+                    None
+                },
                 next,
             });
         }
@@ -3995,8 +4605,7 @@ async fn dispatch_controlled_inner(
                 .next()
                 .filter(|value| !value.is_empty())
                 .context("usage: /session-fork SESSION NODE [LABEL]")?;
-            let label = fields.next().unwrap_or("Fork").trim();
-            ensure!(!label.is_empty(), "fork label cannot be empty");
+            let label = fields.next().unwrap_or_default().trim();
             let child = harness.fork_session(session, node, label).await?;
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
@@ -4041,7 +4650,10 @@ async fn dispatch_controlled_inner(
             "Previous membership restored.".into()
         }
         Some(
-            CommandId::Clear
+            CommandId::Auth
+            | CommandId::Login
+            | CommandId::Logout
+            | CommandId::Clear
             | CommandId::Help
             | CommandId::Permissions
             | CommandId::Quit
@@ -4050,6 +4662,15 @@ async fn dispatch_controlled_inner(
             anyhow::bail!("this command requires the interactive view")
         }
         None => {
+            // Only an actual composer dispatch carries a turn identity here.
+            // Waiting entries, /retry and headless calls do not write history.
+            if turn_id.is_some() {
+                harness
+                    .memory()
+                    .append_composer_prompt(&harness.session.id, command)
+                    .await
+                    .context("save the submitted project prompt")?;
+            }
             let prompt = custom_prompt.as_deref().unwrap_or(command);
             let generated;
             let turn_id = if let Some(turn_id) = turn_id {
@@ -4062,16 +4683,28 @@ async fn dispatch_controlled_inner(
                 if let (Some(approval), Some(instruction_approval)) =
                     (approval.clone(), instruction_approval)
                 {
-                    harness
-                        .run_local_controlled_with_reviews(
-                            prompt,
-                            None,
-                            turn_id,
-                            cancellation,
-                            approval,
-                            instruction_approval,
-                        )
-                        .await?
+                    if let Some(inbox) = inbox {
+                        harness
+                            .run_interactive(
+                                prompt,
+                                &inbox,
+                                cancellation,
+                                approval,
+                                instruction_approval,
+                            )
+                            .await?
+                    } else {
+                        harness
+                            .run_local_controlled_with_reviews(
+                                prompt,
+                                None,
+                                turn_id,
+                                cancellation,
+                                approval,
+                                instruction_approval,
+                            )
+                            .await?
+                    }
                 } else if let Some(approval) = approval {
                     harness
                         .run_local_controlled_with_approval(
@@ -4094,6 +4727,8 @@ async fn dispatch_controlled_inner(
 }
 #[cfg(test)]
 mod tests {
+    mod editing;
+    mod message_selection;
     use super::*;
     use kuru_core::{
         ContextBudget, ContextEstimate, Framework, Message, MoneyEstimate, RelationshipKind,
@@ -4102,7 +4737,7 @@ mod tests {
     use kuru_runtime::{HookObservation, ToolObservation};
     use ratatui::backend::TestBackend;
 
-    fn progress(turn_id: &str, request_round: u32, seq: u64) -> FacingProgress {
+    pub(super) fn progress(turn_id: &str, request_round: u32, seq: u64) -> FacingProgress {
         FacingProgress {
             turn_id: turn_id.into(),
             request_round,
@@ -4187,6 +4822,7 @@ mod tests {
             settlement: kuru_memory::PublicTurnSettlement::Completed,
             user_entry: Some(Message::text("user", "question")),
             speaker_id: Some("stable-speaker".into()),
+            added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "answer")],
             record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
         };
@@ -4286,6 +4922,81 @@ mod tests {
             result_sha256: None,
             elapsed_ms: 1,
         }
+    }
+
+    #[test]
+    fn visibility_notice_is_answer_metadata_even_without_the_live_activity_feed() {
+        let mut view = fixture();
+        let speaker = view.parts[0].0.clone();
+        let notice = Event::from_wire_v2(
+            "visibility".into(),
+            speaker.clone(),
+            r#"{"source":"notes","rule":"restricted-stage"}"#.into(),
+        );
+        view.complete_turn(TurnOutput {
+            session: view.session.clone(),
+            speaker,
+            text: "Final answer".into(),
+            relationship: None,
+            input_tokens: 1,
+            output_tokens: 1,
+            limited: false,
+            limit_reasons: Some(vec![]),
+            response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
+            events: vec![notice.clone()],
+        });
+        assert!(view.activity.is_empty());
+        for width in [80, 120] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 35)).unwrap();
+            terminal.draw(|f| draw(f, &view)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            assert!(
+                text.contains("Withheld notes from Self") && text.contains("restricted-stage"),
+                "{text}"
+            );
+        }
+        view.event(notice);
+        assert!(view.activity[0].contains("withheld notes by restricted-stage"));
+        assert_eq!(view.transcript.len(), 1);
+        assert_eq!(view.transcript.iter().next().unwrap().1, "Final answer");
+    }
+
+    #[test]
+    fn speaker_activity_shows_each_rule_once_and_distinguishes_old_records() {
+        let mut view = fixture();
+        let selection = |evidence| Event::SpeakerSelection {
+            actor: "voice".into(),
+            reason: "maximum-activation".into(),
+            activation: Some(0.45),
+            evidence,
+        };
+        view.event(selection(Some(kuru_core::SelectionEvidence {
+            dynamic: "peers".into(),
+            rule: "maximum-activation".into(),
+            fallback: None,
+        })));
+        let line = view.activity.last().unwrap();
+        assert!(line.starts_with("peers · maximum-activation"));
+        assert!(line.ends_with("activation 0.45"));
+        view.show_scene = false;
+        assert!(rendered(&view).contains("peers · maximum-activation"));
+        assert_eq!(line.matches("maximum-activation").count(), 1);
+        view.event(selection(Some(kuru_core::SelectionEvidence {
+            dynamic: "designated".into(),
+            rule: "declared-fallback".into(),
+            fallback: Some(kuru_core::FallbackCause::Unavailable),
+        })));
+        let line = view.activity.last().unwrap();
+        assert!(line.contains("declared-fallback · unavailable"));
+        assert!(rendered(&view).contains("designated · fallback"));
+        view.event(selection(None));
+        assert!(view.activity.last().unwrap().contains("dynamic unrecorded"));
     }
 
     #[test]
@@ -4478,6 +5189,23 @@ mod tests {
     }
 
     #[test]
+    fn mode_activity_explains_defaults_and_departures_outside_the_transcript() {
+        let mut view = fixture();
+        view.transcript.clear();
+        view.event(Event::ModePolicy {
+            actor: "fixture".into(),
+            notice: kuru_core::declaration::ModeNotice {
+                defaults: [("roles.order".into(), "seed_order".into())].into(),
+                departures: [("peering.direct".into(), "runtime.equal_peers".into())].into(),
+            },
+        });
+        let status = view.activity.last().unwrap();
+        assert!(status.contains("peering.direct limited by runtime.equal_peers"));
+        assert!(status.contains("roles.order defaults to seed_order"));
+        assert!(view.transcript.is_empty());
+    }
+
+    #[test]
     fn compaction_live_and_late_queued_events_display_once_with_bounded_settlement_state() {
         let mut view = fixture();
         view.transcript.clear();
@@ -4660,7 +5388,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> View {
+    pub(super) fn fixture() -> View {
         View::from_initial(
             InitialViewData {
                 transcript: vec![].into(),
@@ -4680,7 +5408,346 @@ mod tests {
         )
     }
 
-    fn card_fixture(id: &str, ordinal: u64) -> Arc<kuru_runtime::ToolCard> {
+    #[test]
+    fn queue_requires_settlement_in_the_same_session_and_stops_at_pickers() {
+        let view = fixture();
+        let limited = DispatchOutcome::Turn(ControlledTurnOutput {
+            output: TurnOutput {
+                session: view.session.clone(),
+                speaker: "part".into(),
+                text: "limited".into(),
+                relationship: None,
+                input_tokens: 1,
+                output_tokens: 1,
+                limited: true,
+                limit_reasons: Some(vec![kuru_runtime::TurnLimitReason::PeerRounds]),
+                response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
+                events: vec![],
+            },
+            reused: false,
+        });
+        assert!(limited.keeps_queue(&view.session));
+        assert!(!limited.keeps_queue("another-session"));
+        assert!(DispatchOutcome::Command("saved".into()).keeps_queue(&view.session));
+        for boundary in [
+            DispatchOutcome::Sessions(vec![]),
+            DispatchOutcome::SessionBoundaries {
+                session_id: view.session.clone(),
+                boundaries: vec![],
+                next: None,
+                cut: None,
+            },
+            DispatchOutcome::Session {
+                initial: Box::new(InitialViewData {
+                    session: "different".into(),
+                    project: view.project.clone(),
+                    transcript: Transcript::default(),
+                    motion: false,
+                    runtime: runtime_snapshot(),
+                    usage: None,
+                }),
+                notice: "new session".into(),
+            },
+        ] {
+            assert!(!boundary.keeps_queue(&view.session));
+        }
+    }
+
+    #[test]
+    fn account_commands_complete_and_refuse_mutations_while_busy() {
+        for (prefix, command) in [
+            ("/aut", "/auth"),
+            ("/logi", "/login"),
+            ("/logo", "/logout"),
+            ("/login --d", "/login --device"),
+            ("/login --n", "/login --no-browser"),
+        ] {
+            let mut view = fixture();
+            assert!(
+                view.command_registry
+                    .help_text()
+                    .contains(command.split(' ').next().unwrap())
+            );
+            view.paste(prefix);
+            assert_eq!(view.key(key(KeyCode::Tab)), None);
+            assert_eq!(view.input, command);
+            view.begin_operation();
+            if command == "/auth" {
+                assert_eq!(view.submit_input().as_deref(), Some(command));
+            } else {
+                assert_eq!(view.submit_input(), None);
+                assert!(view.notice.as_deref().unwrap().contains("finish"));
+                assert_eq!(view.input, command);
+            }
+            assert_eq!(view.queue.len(), 0);
+        }
+    }
+
+    #[test]
+    fn account_hold_preserves_the_draft_when_login_is_abandoned() {
+        let mut view = fixture();
+        view.account_feedback(crate::authentication::session::Feedback::signed_out(
+            "Signed out",
+        ));
+        view.paste("a\nb\nc\n猫");
+        view.insert(" ending");
+        view.key(key(KeyCode::Left));
+        let expected = view.paste_chips.project(&view.input, view.cursor);
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(rendered(&view).contains("Your draft will stay"));
+        view.key(key(KeyCode::Char('/')));
+        view.insert("login");
+        assert_eq!(view.input, "/login");
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.paste_chips.project(&view.input, view.cursor), expected);
+        assert_eq!(view.input, "a\nb\nc\n猫 ending");
+        assert!(view.transcript.is_empty());
+    }
+
+    #[test]
+    fn account_review_requires_a_visible_complete_choice_and_ignores_pasted_answers() {
+        use crate::authentication::session::{Feedback, Gate};
+        let mut view = fixture();
+        let review = || Feedback {
+            gate: Some(Gate::Review),
+            review: Some("test-private-account".into()),
+            ..Feedback::default()
+        };
+        let draw_review = |view: &mut View, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut targets = Default::default();
+            terminal
+                .draw(|frame| render::draw_with_targets(frame, view, &mut targets))
+                .unwrap();
+            view.targets = targets;
+        };
+        view.account_feedback(review());
+        draw_review(&mut view, 24, 12);
+        assert!(!view.targets.account_review);
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(rendered(&view).contains("Sharing declined"));
+        view.account_feedback(review());
+        draw_review(&mut view, 80, 24);
+        assert!(view.targets.account_review);
+        assert!(rendered(&view).contains("test-private-account"));
+        assert!(!format!("{:?}", view.account).contains("test-private-account"));
+        assert_eq!(
+            view.terminal_event(TerminalEvent::Paste("/auth\n".into())),
+            (false, None)
+        );
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        view.terminal_event(TerminalEvent::Resize(24, 10));
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(rendered(&view).contains("Sharing declined"));
+        view.account_feedback(review());
+        draw_review(&mut view, 80, 24);
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/auth"));
+        assert!(view.input.is_empty() && view.transcript.is_empty());
+    }
+
+    #[test]
+    fn shell_draft_needs_an_explicit_idle_key_and_never_queues() {
+        let mut view = fixture();
+        let submit = key(queue::RUN_SHELL);
+        let press = TerminalEvent::Key(submit);
+        let pasted = TerminalEvent::Paste("!echo literal".into());
+        assert!(view.take_shell_draft(&pasted).is_none());
+        assert_eq!(view.terminal_event(pasted), (true, None));
+        for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+            let event = TerminalEvent::Key(KeyEvent { kind, ..submit });
+            assert!(view.take_shell_draft(&event).is_none());
+            assert!(view.terminal_event(event).1.is_none());
+        }
+        view.busy = true;
+        assert!(view.take_shell_draft(&press).is_none());
+        assert!(view.key(submit).is_none());
+        assert!(view.key(key(KeyCode::F(9))).is_none());
+        assert_eq!(view.queue.len(), 0);
+        view.busy = false;
+        view.picker = Some(Picker::Models);
+        assert!(view.take_shell_draft(&press).is_none());
+        view.picker = None;
+        assert_eq!(
+            view.take_shell_draft(&press).as_deref(),
+            Some("!echo literal")
+        );
+        assert!(view.input.is_empty());
+        view.insert("!  ");
+        assert!(view.take_shell_draft(&press).is_none());
+        assert!(view.key(submit).is_none());
+        assert_eq!(view.input, "!  ");
+    }
+
+    #[test]
+    fn queue_waiting_messages_can_be_edited_or_discarded_until_the_checkpoint() {
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        let mut view = fixture();
+        view.begin_operation();
+        let _inbox = view.queue.start(&view.session, "prompt-1");
+        view.insert("separate");
+        view.key(key(KeyCode::F(9)));
+        let paste = "first\nsecond\nthird\n猫";
+        view.paste(paste);
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.waiting(), 1);
+        assert_eq!(view.queue.selected(), Some((0, paste)));
+        view.key(alt('e'));
+        assert_eq!(view.input, paste);
+        assert!(
+            view.paste_chips
+                .project(&view.input, view.cursor)
+                .0
+                .contains("[paste")
+        );
+        view.key(key(KeyCode::Enter));
+        view.key(alt('d'));
+        assert_eq!(view.queue.waiting(), 0);
+        view.insert("fallback");
+        view.key(key(KeyCode::Enter));
+        view.insert("/model later");
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.waiting(), 1);
+        view.settle();
+        view.busy = false;
+        for expected in ["fallback", "separate", "/model later"] {
+            assert_eq!(view.next_queued_input().as_deref(), Some(expected));
+        }
+        view.begin_operation();
+        view.insert("during a dream");
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.waiting(), 0);
+        assert_eq!(view.queue.selected(), Some((0, "during a dream")));
+    }
+
+    #[test]
+    fn cross_worktree_resume_carries_drafts_without_dispatching_a_queue() {
+        let mut source = fixture();
+        source.begin_operation();
+        let paste = "first\nsecond\nthird\n猫";
+        for draft in [paste, "/model later"] {
+            source.paste(draft);
+            assert!(source.key(key(KeyCode::F(9))).is_none());
+        }
+        source.insert("unfinished");
+        let mut target = fixture();
+        target.restore_workspace_draft(source.take_workspace_draft());
+        assert_eq!(target.input, format!("{paste}\nunfinished"));
+        assert!(
+            target
+                .paste_chips
+                .project(&target.input, target.cursor)
+                .0
+                .contains("[paste")
+        );
+        assert_eq!(
+            target.transcript.last().unwrap().1,
+            "Withdrawn commands (not run)\n/model later"
+        );
+        assert!(target.next_queued_input().is_none());
+        target.insert("!");
+        assert_eq!(target.input, format!("{paste}!\nunfinished"));
+    }
+
+    #[test]
+    fn queue_controls_preserve_live_drafts_and_recover_commands_separately() {
+        let mut view = fixture();
+        view.begin_operation();
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        for command in [
+            "/help",
+            "/status",
+            "/copy",
+            "/parts",
+            "/cost",
+            "/metrics",
+            "/metrics json",
+            "/config",
+            "/quit",
+        ] {
+            view.insert(command);
+            assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some(command));
+        }
+        for command in ["/new", "/sessions", "/model", "/unknown", "/metrics other"] {
+            view.insert(command);
+            view.notice = None;
+            assert_eq!(view.key(key(KeyCode::Enter)), None);
+            assert!(view.notice.is_some());
+            assert_eq!(view.input, command);
+            view.input.clear();
+            view.cursor = 0;
+        }
+        assert_eq!(view.queue.len(), 0);
+        let paste = "first\nsecond\nthird\n猫";
+        for text in [paste, "drop this", "next", "/model later"] {
+            view.paste(text);
+            assert_eq!(view.key(key(KeyCode::F(9))), None);
+        }
+        assert!(view.next_queued_input().is_none());
+        view.paste(paste);
+        view.key(alt('e'));
+        assert_eq!(view.queue.len(), 4);
+        assert!(view.notice.as_deref().unwrap().contains("Empty the draft"));
+        view.key(alt('k'));
+        view.key(alt('k'));
+        view.key(alt('d'));
+        assert_eq!(view.queue.selected(), Some((1, "next")));
+        view.key(alt('j'));
+        view.key(alt('j'));
+        assert_eq!(view.queue.selected(), Some((0, paste)));
+        view.withdraw_queue();
+        assert_eq!(
+            view.transcript.last().unwrap().1,
+            "Withdrawn commands (not run)\n/model later"
+        );
+        assert_eq!(view.input, format!("{paste}\nnext\n{paste}"));
+        assert_eq!(&view.input[view.cursor..], format!("\n{paste}"));
+        let (visible, _) = view.paste_chips.project(&view.input, view.cursor);
+        assert_eq!(visible.matches("[paste").count(), 2);
+        assert!(visible.contains("\nnext\n"));
+        assert_eq!(view.queue.len(), 0);
+    }
+
+    #[test]
+    fn queue_drain_leaves_cursor_and_pastes_untouched_and_reserves_room_for_return() {
+        let mut view = fixture();
+        view.begin_operation();
+        let large = "a".repeat(composer::DRAFT_BYTE_LIMIT - 5);
+        view.paste(&large);
+        view.submit_input();
+        view.insert("live");
+        view.paste("x");
+        view.insert("z");
+        assert_eq!(view.input, "live");
+        view.withdraw_queue();
+        assert_eq!(view.input, format!("{large}\nlive"));
+        assert_eq!(view.input.len(), composer::DRAFT_BYTE_LIMIT);
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.queue.len(), 1);
+        view.insert("!");
+        assert!(view.input.is_empty());
+        view.busy = false;
+        assert_eq!(view.next_queued_input(), Some(format!("{large}\nlive")));
+        view.begin_operation();
+        for text in ["original", "/mode ifs", "next"] {
+            view.insert(text);
+            view.submit_input();
+        }
+        view.paste("a\nb\nc\nd");
+        view.insert("draft");
+        view.key(key(KeyCode::Left));
+        let original = view.paste_chips.project(&view.input, view.cursor);
+        view.busy = false;
+        for text in ["original", "/mode ifs", "next"] {
+            assert_eq!(view.next_queued_input().as_deref(), Some(text));
+            assert_eq!(view.paste_chips.project(&view.input, view.cursor), original);
+        }
+        assert!(view.next_queued_input().is_none());
+        assert_eq!(&view.input[view.cursor..], "t");
+    }
+
+    pub(super) fn card_fixture(id: &str, ordinal: u64) -> Arc<kuru_runtime::ToolCard> {
         Arc::new(kuru_runtime::ToolCard {
             id: id.into(),
             session_id: "plain-session".into(),
@@ -4692,6 +5759,7 @@ mod tests {
             name: "file_write".into(),
             ordinal,
             state: kuru_runtime::ToolCardState::Pending,
+            target: Some("notes.txt".into()),
             arguments: Some("{\"path\":\"notes.txt\"}".into()),
             output: None,
             private_content: false,
@@ -4750,7 +5818,7 @@ mod tests {
         view.clear_visible_conversation();
         view.refresh_tool_cards((vec![first], 0));
         assert!(view.tool_cards.is_empty());
-        view.select_tool_card();
+        view.select_tool_card(false);
         assert!(
             view.notice
                 .as_deref()
@@ -4818,26 +5886,18 @@ mod tests {
         for card in &mut view.tool_cards {
             card.expanded = true;
         }
-        assert_eq!(
-            view.next_diff(),
-            Some(("file".into(), "receipt-one".into()))
-        );
-        let result = tool_cards::DiffResult {
-            session: view.session.clone(),
-            card: "file".into(),
-            receipt: "receipt-one".into(),
-            diff: kuru_connectors::CheckpointDiff::Unavailable {
-                reason: "Checked file diff unavailable",
-            },
-        };
+        let result = view.next_diff().unwrap();
+        assert_eq!(result.card, "file");
+        assert_eq!(result.receipt, "receipt-one");
+        assert_eq!(result.cursor, None);
         let mut foreign = result.clone();
         foreign.session = "another-session".into();
         assert!(!view.accept_diff(foreign));
         assert!(view.accept_diff(result.clone()));
-        assert_eq!(
-            view.next_diff(),
-            Some(("second-file".into(), "receipt-two".into()))
-        );
+        let next = view.next_diff().unwrap();
+        assert_eq!(next.card, "second-file");
+        assert_eq!(next.receipt, "receipt-two");
+        assert_eq!(next.cursor, None);
         view.clear_visible_conversation();
         assert!(!view.accept_diff(result));
     }
@@ -4875,12 +5935,13 @@ mod tests {
             card.state = kuru_runtime::ToolCardState::Settled(kuru_runtime::ToolOutcome::Ok);
             card.output = Some("done\u{1b}[31m\u{7}".into());
             view.refresh_tool_cards((vec![Arc::new(card)], 2));
-            view.select_tool_card();
+            view.select_tool_card(false);
             view.toggle_tool_card();
-            view.tool_cards[0].diff = Some(kuru_connectors::CheckpointDiff::Available {
+            view.tool_cards[0].diff = Some(Arc::new(kuru_connectors::CheckpointDiff::Available {
                 text: "-before\n+after\n\\ No newline at end of file\n".into(),
                 truncated: false,
-            });
+                page: Default::default(),
+            }));
             let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
             terminal.draw(|frame| draw(frame, &view)).unwrap();
             let screen: String = terminal
@@ -4931,6 +5992,14 @@ mod tests {
                 (ToolCardState::Settled(ToolOutcome::Error), "Failed"),
                 (ToolCardState::Settled(ToolOutcome::Denied), "Denied"),
                 (ToolCardState::Settled(ToolOutcome::Cancelled), "Cancelled"),
+                (
+                    ToolCardState::Settled(ToolOutcome::NotStarted),
+                    "Not started",
+                ),
+                (
+                    ToolCardState::Settled(ToolOutcome::Unknown),
+                    "Outcome unknown",
+                ),
                 (ToolCardState::Interrupted, "Interrupted"),
             ] {
                 let mut view = fixture();
@@ -4948,7 +6017,7 @@ mod tests {
                 card.stderr = Some("stderr-prefix\u{7}".into());
                 card.preview_truncated = true;
                 view.refresh_tool_cards((vec![Arc::new(card)], 0));
-                view.select_tool_card();
+                view.select_tool_card(false);
                 view.toggle_tool_card();
                 let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
                 terminal.draw(|frame| draw(frame, &view)).unwrap();
@@ -4974,16 +6043,17 @@ mod tests {
                         "missing {text:?} at {width}: {screen}"
                     );
                 }
-                let missing = if state == ToolCardState::Pending {
-                    "Settled result not available yet"
-                } else {
-                    "No settled output available"
+                let missing = match state {
+                    ToolCardState::Pending => "Settled result not available yet",
+                    ToolCardState::Settled(ToolOutcome::Unknown) => "Check effects before retrying",
+                    _ => "No settled output available",
                 };
                 assert!(screen.contains(missing), "{screen}");
                 assert!(!screen.contains('\u{1b}') && !screen.contains('\u{7}'));
-                view.tool_cards[0].diff = Some(kuru_connectors::CheckpointDiff::Unavailable {
-                    reason: "Captured revision unavailable",
-                });
+                view.tool_cards[0].diff =
+                    Some(Arc::new(kuru_connectors::CheckpointDiff::Unavailable {
+                        reason: "Captured revision unavailable",
+                    }));
                 terminal.draw(|frame| draw(frame, &view)).unwrap();
                 let screen: String = terminal
                     .backend()
@@ -5006,6 +6076,11 @@ mod tests {
         head: Option<&str>,
     ) -> SessionSummary {
         SessionSummary {
+            workspace: kuru_runtime::SessionWorkspace {
+                directory: "/workspace/demo".into(),
+                checkout: "demo".into(),
+                status: kuru_runtime::WorkspaceStatus::Available,
+            },
             live_driver: None,
             live_presence_known: true,
             id: id.into(),
@@ -5023,9 +6098,116 @@ mod tests {
                 pending_node_id: None,
                 legacy_prefix: None,
                 fork_provenance: None,
+                workspace_origin: None,
                 record_format: kuru_memory::SESSION_CATALOG_RECORD_FORMAT.into(),
             },
         }
+    }
+
+    #[test]
+    fn session_picker_names_checked_moved_and_missing_workspaces() {
+        let mut view = fixture();
+        let mut moved = session_summary("left", SessionLifecycleState::Active, None);
+        moved.workspace.checkout = "枝 left".into();
+        moved.workspace.status = kuru_runtime::WorkspaceStatus::Moved;
+        let mut removed = session_summary("right", SessionLifecycleState::Active, None);
+        removed.workspace.checkout = "old\nname".into();
+        removed.workspace.status = kuru_runtime::WorkspaceStatus::Unavailable;
+        let id = uuid::Uuid::nil().to_string();
+        let mut live = session_summary(&id, SessionLifecycleState::Active, None);
+        live.catalog.label = "long session title ".repeat(4);
+        live.workspace.checkout = "project with spaces".into();
+        live.live_driver = Some(kuru_memory::LiveSessionDriver {
+            proof: kuru_memory::SessionDriverProof {
+                session_id: id,
+                claim_id: uuid::Uuid::from_u128(1),
+                service_generation: "generation".into(),
+            },
+            age_millis: 0,
+            reserved: false,
+        });
+        view.sessions = vec![
+            session_summary("root", SessionLifecycleState::Active, None),
+            live,
+            moved,
+            removed,
+        ];
+        view.open_picker(Picker::Sessions);
+        // The test backend reserves one extra cell for the wide character.
+        let frame = rendered(&view)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for label in [
+            "active · label-root · demo",
+            "live · project with spaces",
+            "moved 枝 left · label-left",
+            "unavailable old\\nname · label-right",
+        ] {
+            assert!(frame.contains(label), "missing {label} in {frame}");
+        }
+        view.query = "old".into();
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/resume right")
+        );
+    }
+
+    #[test]
+    fn session_picker_repeated_words_keep_exact_boundaries_and_a_private_draft() {
+        let mut view = fixture();
+        for ch in "/resume".chars() {
+            view.key(key(KeyCode::Char(ch)));
+        }
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/resume"));
+        let row = kuru_memory::PublicTurnRecord {
+            node_id: "a".repeat(64),
+            origin_session_id: "other".into(),
+            turn_id: "interrupted".into(),
+            kind: kuru_memory::PublicTurnKind::Primary,
+            continuation_of_node_id: None,
+            predecessor_node_id: None,
+            settlement: kuru_memory::PublicTurnSettlement::Interrupted,
+            user_entry: Some(Message::text(
+                "user",
+                format!("\n履歴\x07\t\rnew  {}", "z".repeat(4096)),
+            )),
+            speaker_id: Some("part-b".into()),
+            added_inputs: None,
+            terminal_entries: vec![Message::text("tool", "excluded payload")],
+            record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
+        };
+        let label = boundary_label(&row);
+        assert!(label.starts_with("part-b · interrupted · 履歴 new "));
+        assert!(label.ends_with('…') && label.chars().count() <= 128);
+        assert!(!label.contains("excluded") && !label.chars().any(char::is_control));
+        view.session_boundaries = ["first", "second"]
+            .into_iter()
+            .map(|node| SessionBoundary {
+                session_id: "other".into(),
+                node_id: node.into(),
+                label: label.clone(),
+            })
+            .collect();
+        view.insert("my draft");
+        view.open_picker(Picker::SessionBoundaries);
+        view.key(key(KeyCode::Char('履')));
+        view.key(key(KeyCode::Down));
+        view.key(key(KeyCode::Enter));
+        for key in ['f', 'r'] {
+            assert!(
+                view.key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL))
+                    .is_none()
+            );
+        }
+        assert!(view.transcript_search.is_none() && view.recall.is_none());
+        assert_eq!(
+            view.key(key(KeyCode::Enter)),
+            Some("/session-fork other second".into())
+        );
+        view.begin_operation();
+        assert_eq!(view.input, "my draft");
+        assert_eq!(view.cursor, view.input.len());
     }
 
     #[test]
@@ -5062,10 +6244,10 @@ mod tests {
             label: "turn-other · Completed · part-a · node-other".into(),
         }];
         view.open_picker(Picker::SessionBoundaries);
-        assert_eq!(
-            view.key(key(KeyCode::Enter)),
-            Some("/session-fork other node-other".into())
-        );
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert!(view.input.is_empty());
+        view.insert("new name");
+        assert_eq!(view.key(key(KeyCode::Esc)), None);
         assert_eq!(view.input, "retained draft");
 
         let cursor = kuru_memory::PublicTranscriptCursor {
@@ -5104,6 +6286,119 @@ mod tests {
         assert_eq!(view.key(key(KeyCode::Esc)), None);
         assert_eq!(view.input, "retained draft");
         assert_eq!(view.cursor, view.input.len());
+    }
+
+    #[test]
+    fn palette_uses_the_local_picker_values_and_replaces_only_the_active_argument() {
+        for (draft, filled) in [
+            ("/mode   ju", "/mode   jungian"),
+            ("/model d", "/model demo"),
+            ("/effort h", "/effort high"),
+            ("/focus au", "/focus auto"),
+        ] {
+            let mut view = fixture();
+            view.paste(&format!("{draft}zzz  猫 after"));
+            view.cursor = draft.len();
+            view.refresh_palette();
+            let before = view.input.clone();
+            assert_eq!(view.key(key(KeyCode::Down)), None);
+            assert_eq!(view.input, before);
+            assert_eq!(view.key(key(KeyCode::Enter)), None);
+            assert_eq!(view.input, format!("{filled}  猫 after"));
+            assert_eq!(view.cursor, filled.len());
+            assert_eq!(view.key(key(KeyCode::Esc)), None);
+            assert!(view.palette().is_none());
+            assert_eq!(view.input, format!("{filled}  猫 after"));
+        }
+        let mut view = fixture();
+        view.paste("/memory ");
+        let part = view.parts[0].0.clone();
+        assert_eq!(view.key(key(KeyCode::Tab)), None);
+        assert_eq!(view.input, format!("/memory {part}"));
+        assert_eq!(
+            view.key(key(KeyCode::Enter)),
+            Some(format!("/memory {part}"))
+        );
+        view.paste("/mode unlisted");
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/mode unlisted")
+        );
+    }
+
+    #[test]
+    fn palette_requires_deliberate_selection_and_keeps_other_surfaces_in_charge() {
+        let mut view = fixture();
+        view.paste("/mo");
+        view.key(key(KeyCode::Down));
+        assert_eq!(view.input, "/mo");
+        view.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/model"));
+        view.paste("/cop");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/copy");
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/copy"));
+        view.paste("/undo-d");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/undo-dream");
+        assert_eq!(
+            view.key(key(KeyCode::Enter)).as_deref(),
+            Some("/undo-dream")
+        );
+        view.paste("/qu");
+        view.key(key(KeyCode::Down));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/quit"));
+        view.paste("/expo");
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        assert_eq!(view.input, "/export ");
+        assert_eq!(view.palette().unwrap().hint, "PATH");
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/export "));
+        view.key(key(KeyCode::Up));
+        supply_history(&mut view, "/sta");
+        assert_eq!(view.input, "/sta");
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Char('t')));
+        assert!(view.palette().is_some());
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/status"));
+    }
+
+    #[test]
+    fn palette_scrolls_every_command_in_monochrome_and_obeys_the_shared_draft_limit() {
+        let mut view = fixture();
+        view.theme = Theme::new(&UiConfig::default(), ColorDepth::None);
+        view.busy = true;
+        view.paste("/");
+        for command in commands::BUILT_INS {
+            view.key(key(KeyCode::Down));
+            let mut terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+            terminal.draw(|frame| draw(frame, &view)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen = buffer
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            let policy = match view.command_registry.while_busy(command.name) {
+                commands::BusyAction::Now => "now",
+                commands::BusyAction::Queue => "queue",
+                commands::BusyAction::Refuse(_) => "refused",
+            };
+            assert!(
+                screen.contains(&format!("› {policy} {}", command.name)),
+                "{screen}"
+            );
+            assert_eq!(view.input, "/");
+        }
+        view.key(key(KeyCode::Esc));
+        view.key(key(KeyCode::Backspace));
+        view.paste(&"a".repeat(composer::DRAFT_BYTE_LIMIT - 5));
+        view.key(key(KeyCode::Enter));
+        view.paste("/qu");
+        assert_eq!(view.key(key(KeyCode::Tab)), None);
+        assert_eq!(view.input, "/qu");
+        assert_eq!(view.queue.len(), 1);
     }
 
     #[test]
@@ -5341,6 +6636,102 @@ mod tests {
     }
 
     #[test]
+    fn theme_preview_leaves_underlying_command_and_path_choices_alone() {
+        let mut view = fixture();
+        view.paste("/the");
+        assert!(view.palette().is_some());
+        view.key(key(KeyCode::F(1)));
+        view.paste("light");
+        assert!(view.palette().is_none());
+        view.key(key(KeyCode::Esc));
+        assert!(view.palette().is_some());
+        view.key(key(KeyCode::Tab));
+        assert_eq!(view.input, "/theme");
+        view = fixture();
+        view.key(key(KeyCode::Char('@')));
+        assert!(view.mentions.is_some());
+        view.key(key(KeyCode::F(1)));
+        view.paste("ember");
+        view.key(key(KeyCode::Enter));
+        assert!(view.mentions.is_some());
+        assert_eq!(view.input, "@");
+    }
+
+    #[test]
+    fn theme_preview_preserves_work_selection_and_queued_dispatch() {
+        let mut view = fixture();
+        for command in ["/theme", "/theme high-contrast-light"] {
+            assert_eq!(
+                view.command_registry.while_busy(command),
+                commands::BusyAction::Now
+            );
+        }
+        view.begin_operation();
+        view.active_operation_id = Some("active".into());
+        view.insert("next");
+        assert_eq!(view.submit_input(), None);
+        view.paste("1\n2\n3\n4");
+        view.insert("draft");
+        view.key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        let original = view.paste_chips.project(&view.input, view.cursor);
+        let selected = view.draft_selection().unwrap();
+        let before = view.theme.color(theme::Role::Background);
+        let opened = view.operation_start;
+        view.key(key(KeyCode::F(1)));
+        assert_eq!(view.picker, Some(Picker::Themes));
+        view.key(key(KeyCode::Down));
+        assert_ne!(view.theme.color(theme::Role::Background), before);
+        assert_eq!(view.presentation.theme.as_str(), "dark");
+        view.key(key(KeyCode::Esc));
+        assert_eq!(view.theme.color(theme::Role::Background), before);
+        view.theme_command("");
+        view.paste("contrast-light");
+        assert_eq!(view.options(), ["high-contrast-light"]);
+        view.key(key(KeyCode::Enter));
+        assert_eq!(view.presentation.theme.as_str(), "high-contrast-light");
+        view.theme_command("unknown-theme");
+        assert!(view.notice.as_ref().unwrap().contains("unknown-theme"));
+        assert_eq!(view.presentation.theme.as_str(), "high-contrast-light");
+        assert_eq!(view.operation_start, opened);
+        assert_eq!(view.active_operation_id.as_deref(), Some("active"));
+        assert_eq!(view.draft_selection(), Some(selected));
+        assert_eq!(view.paste_chips.project(&view.input, view.cursor), original);
+        view.theme_command("");
+        view.key(key(KeyCode::Up));
+        assert_eq!(view.next_queued_input(), None);
+        view.busy = false;
+        assert_eq!(view.next_queued_input().as_deref(), Some("next"));
+        assert_eq!(view.picker, Some(Picker::Themes));
+        view.dismiss_theme_preview();
+        assert!(view.picker.is_none());
+        assert_eq!(
+            view.theme.color(theme::Role::Background),
+            Some(ratatui::style::Color::Rgb(255, 255, 255))
+        );
+        assert_eq!(view.paste_chips.project(&view.input, view.cursor), original);
+        view.presentation = UiConfig::default();
+        view.theme_command("auto");
+        assert!(view.theme.automatic);
+        view.theme = Theme::new(&view.presentation, ColorDepth::None);
+        assert!(!view.theme.automatic);
+    }
+
+    fn theme_cases() -> impl Iterator<Item = (kuru_core::UiThemeName, ColorDepth)> {
+        kuru_core::UiThemeName::BUILTINS
+            .into_iter()
+            .flat_map(|name| {
+                [
+                    ColorDepth::Rgb,
+                    ColorDepth::Ansi256,
+                    ColorDepth::Ansi16,
+                    ColorDepth::None,
+                ]
+                .into_iter()
+                .map(move |depth| (name.clone(), depth))
+            })
+    }
+
+    #[test]
     fn theme_palettes_preserve_error_card_and_scene_text_at_practical_widths() {
         let mut view = fixture();
         view.motion = false;
@@ -5356,16 +6747,10 @@ mod tests {
             view.show_scene = scene;
             for width in [80, 120] {
                 let mut baseline = None;
-                for (name, depth) in [
-                    (kuru_core::UiThemeName::Dark, ColorDepth::Rgb),
-                    (kuru_core::UiThemeName::Light, ColorDepth::Rgb),
-                    (kuru_core::UiThemeName::Dark, ColorDepth::Ansi256),
-                    (kuru_core::UiThemeName::Light, ColorDepth::Ansi16),
-                    (kuru_core::UiThemeName::Dark, ColorDepth::None),
-                ] {
+                for (name, depth) in theme_cases() {
                     view.theme = Theme::new(
                         &UiConfig {
-                            theme: name,
+                            theme: name.clone(),
                             ..UiConfig::default()
                         },
                         depth,
@@ -5429,16 +6814,10 @@ mod tests {
 
         for width in [80, 120] {
             let mut baseline = None;
-            for (name, depth) in [
-                (kuru_core::UiThemeName::Dark, ColorDepth::Rgb),
-                (kuru_core::UiThemeName::Light, ColorDepth::Rgb),
-                (kuru_core::UiThemeName::Dark, ColorDepth::Ansi256),
-                (kuru_core::UiThemeName::Light, ColorDepth::Ansi16),
-                (kuru_core::UiThemeName::Dark, ColorDepth::None),
-            ] {
+            for (name, depth) in theme_cases() {
                 view.theme = Theme::new(
                     &UiConfig {
-                        theme: name,
+                        theme: name.clone(),
                         ..UiConfig::default()
                     },
                     depth,
@@ -5492,6 +6871,8 @@ mod tests {
     fn permission_prompt_preserves_draft_and_requires_visible_scope_for_remembering() {
         let mut view = fixture();
         view.busy = true;
+        view.insert("already waiting");
+        view.submit_input();
         view.permission_prompt = Some(PermissionPrompt {
             display: PermissionDisplay {
                 label: "native file write".into(),
@@ -5505,6 +6886,26 @@ mod tests {
         });
         view.key(key(KeyCode::Char('7')));
         assert_eq!(view.input, "7");
+        for review in ["permission", "instructions"] {
+            if review == "instructions" {
+                view.instruction_prompt = Some(InstructionPrompt {
+                    display: "review source".into(),
+                    persistent_allowed: true,
+                    scroll: 0,
+                });
+            }
+            for event in [
+                key(KeyCode::Enter),
+                key(KeyCode::F(9)),
+                KeyEvent::new(KeyCode::Char('e'), KeyModifiers::ALT),
+                KeyEvent::new(KeyCode::Char('d'), KeyModifiers::ALT),
+            ] {
+                assert_eq!(view.key(event), None);
+                assert_eq!(view.queue.selected(), Some((0, "already waiting")));
+                assert_eq!(view.input, "7");
+            }
+        }
+        view.instruction_prompt = None;
         assert_eq!(
             view.key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT)),
             Some("/approval-session".into())
@@ -6237,6 +7638,37 @@ mod tests {
         }
         assert_eq!(view.routes.len(), 6);
         assert_eq!(view.routes.last(), Some(&(from.clone(), to.clone())));
+        for (movement, kind) in [
+            (WorkMovement::Task(1), "task"),
+            (WorkMovement::Result(1), "result"),
+            (WorkMovement::Advice(1), "advice"),
+            (WorkMovement::Contribution, "contribution"),
+        ] {
+            view.event(Event::PeerWork {
+                actor: to.clone(),
+                route: kuru_runtime::WorkRoute {
+                    recipient: from.clone(),
+                    movement,
+                },
+            });
+            assert!(
+                view.activity
+                    .last()
+                    .unwrap()
+                    .contains(&format!("{kind} → "))
+            );
+            assert_eq!(view.routes.last(), Some(&(to.clone(), from.clone())));
+            assert_eq!(view.routes.len(), 6);
+        }
+        let activity = view.activity.clone();
+        view.event(Event::PeerWork {
+            actor: from.clone(),
+            route: kuru_runtime::WorkRoute {
+                recipient: from.clone(),
+                movement: WorkMovement::Contribution,
+            },
+        });
+        assert_eq!(view.activity, activity);
         view.event(Event::State {
             actor: to.clone(),
             report: kuru_runtime::StateReport {
@@ -6613,7 +8045,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect::<String>();
         assert!(text.contains("Models"));
-        assert!(text.contains("Enter selects"));
+        assert!(text.contains("↵ selects"));
     }
 
     #[test]
@@ -6767,6 +8199,7 @@ mod tests {
                     settlement: kuru_memory::PublicTurnSettlement::Completed,
                     user_entry: None,
                     speaker_id: speaker.map(Into::into),
+                    added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
                     record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
                 },
@@ -6999,7 +8432,7 @@ mod tests {
             kind,
             page,
         };
-        apply_public_read(view, "main", read);
+        apply_public_read(view, "main", read, &mut io::sink());
     }
 
     #[test]
@@ -7299,6 +8732,7 @@ mod tests {
                         kind: PublicReadKind::Newest,
                         page: Err(anyhow::anyhow!("obsolete read")),
                     },
+                    &mut io::sink(),
                 );
                 assert_eq!(
                     before,
@@ -7412,26 +8846,46 @@ mod tests {
         assert_ne!(view.parts, original_parts);
     }
 
+    fn supply_history(view: &mut View, text: &str) {
+        view.accept_history(
+            view.history_request().unwrap(),
+            Ok(kuru_memory::ComposerHistory {
+                prompts: vec![kuru_memory::ComposerPrompt {
+                    session_id: view.session.clone(),
+                    text: text.into(),
+                }],
+                limited: false,
+            }),
+        );
+    }
+
     #[test]
-    fn submitted_history_is_ephemeral_session_owned_and_cancel_restores_draft() {
+    fn submitted_history_respects_pending_input_session_switch_and_cancellation() {
         let mut view = fixture();
         view.input = "unsent draft".into();
         view.cursor = 4;
-        // Recording at dispatch is independent of later model completion.
-        view.record_submitted_prompt("plain-session", "needle prompt");
-        view.search_history((view.input.clone(), view.cursor, view.paste_chips.clone()));
-        view.key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        view.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        view.key(key(KeyCode::Char('n')));
+        let request = view.history_request().unwrap();
+        supply_history(&mut view, "needle prompt");
         assert_eq!(view.input, "needle prompt");
         view.key(key(KeyCode::Esc));
         assert_eq!(view.input, "unsent draft");
         assert_eq!(view.cursor, 4);
 
-        view.browse_history();
+        view.key(key(KeyCode::Up));
+        view.accept_history(request, Ok(Default::default()));
+        assert!(view.history_request().is_some());
+        supply_history(&mut view, "needle prompt");
         assert_eq!(view.input, "needle prompt");
         view.select_session("other-session".into());
         assert_eq!(view.input, "unsent draft");
         view.key(key(KeyCode::Up));
+        let stale = view.history_request().unwrap();
+        view.select_session("third-session".into());
+        view.accept_history(stale, Err(anyhow::anyhow!("private diagnostic")));
         assert_eq!(view.input, "unsent draft");
+        assert!(view.recall.is_none());
     }
 
     #[test]
@@ -7447,7 +8901,7 @@ mod tests {
             "👩‍💻"
         );
         for width in [80, 120] {
-            let (lines, x, y) = editor_layout(&view.input, view.cursor, width);
+            let (lines, x, y, _) = editor_layout(&view, width, 5);
             assert!(y < lines.len());
             assert!(x < width);
         }

@@ -790,11 +790,11 @@ fn generation_matches(reviewed: &ReviewGeneration, current: Option<&CheckedRecor
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn is_lower_hex(value: &str) -> bool {
+pub(crate) fn is_lower_hex(value: &str) -> bool {
     value
         .bytes()
         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))

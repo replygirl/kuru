@@ -36,17 +36,80 @@ use sqlx::{
 };
 use tokio::sync::watch;
 
+#[cfg(feature = "test-support")]
+#[path = "support/accounts.rs"]
+mod accounts;
+#[path = "support/batch_wave.rs"]
+mod batch_wave;
+#[path = "support/composer_shell.rs"]
+mod composer_shell;
+#[path = "support/editing.rs"]
+mod editing;
+#[path = "support/exit_dream.rs"]
+mod exit_dream;
+#[path = "support/external_editor.rs"]
+mod external_editor;
+#[path = "support/headless.rs"]
+mod headless;
+#[path = "support/highlight.rs"]
+mod highlight;
+#[path = "support/markdown.rs"]
+mod markdown;
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/mouse.rs"]
+mod mouse;
 #[path = "support/notice_https.rs"]
 mod notice_https;
+#[path = "support/queue.rs"]
+mod queue;
 #[path = "support/terminal.rs"]
 mod terminal;
+#[path = "support/tool_cards.rs"]
+mod tool_cards;
 use kuru_memory::test_budgets::OPERATION_TIMEOUT;
 use mcp_oauth_https::HttpsMcpFixture;
 use terminal::{FRAME_ALLOWANCE, IO_TIMEOUT, READY_TIMEOUT, Terminal, startup_timeout};
+
+// Check every entry in complete frames, allowing catalog growth and wrapping
+// to move commands across the ten-line scroll boundaries.
+fn inspect_help(terminal: &mut Terminal, entries: &[&str]) -> Result<()> {
+    terminal.command("/help", None)?;
+    terminal.wait_composer_frame(
+        &["Model, effort and mode selections", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    let mut missing = entries.to_vec();
+    let mut pages = 0;
+    loop {
+        let screen = terminal.screen();
+        missing.retain(|entry| !screen.contains(*entry));
+        if missing.is_empty() {
+            break;
+        }
+        ensure!(pages < 12, "entries missing from help: {missing:?}");
+        let previous = terminal.output.len();
+        terminal.send(b"\x1b[5~")?;
+        terminal.wait(
+            &format!("page help for {missing:?}"),
+            READY_TIMEOUT,
+            |tty| Ok(tty.completed_frame_after(previous) && tty.screen() != screen),
+        )?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
+        pages += 1;
+    }
+
+    if pages > 0 {
+        terminal.send(&b"\x1b[6~".repeat(pages))?;
+        terminal.wait_composer_frame(
+            &["Model, effort and mode selections", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+    }
+    Ok(())
+}
 
 /// Bound for a PTY child to exit after `/quit` (or after a fixture's own last
 /// step). `/quit` runs the runtime's `shutdown(true)` (src/ui.rs; kuru-runtime
@@ -110,7 +173,7 @@ async fn real_pty_theme_depth_and_no_color_preserve_the_completed_composer() -> 
     kuru_memory::test_support::closing(async {
         let sandbox = Sandbox::warmed().await?;
         let mut default_terminal = Terminal::spawn(sandbox.command("demo"), 35, 80)?;
-        default_terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        default_terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         ensure!(color_escapes(&default_terminal.output).rgb);
         ensure!(
             String::from_utf8_lossy(&default_terminal.output).contains("131;231;199"),
@@ -142,7 +205,7 @@ async fn real_pty_theme_depth_and_no_color_preserve_the_completed_composer() -> 
                 command.env("NO_COLOR", value);
             }
             let mut terminal = Terminal::spawn(command, 35, width)?;
-            terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             let colors = color_escapes(&terminal.output);
             if expected == "rgb" {
                 ensure!(
@@ -283,6 +346,17 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
                     async move {
                         requests.fetch_add(1, Ordering::SeqCst);
                         let instructions = request["instructions"].as_str().unwrap_or("");
+                        if instructions.contains("Phase: speak and act") && request["input"].to_string().contains("INTERRUPT_BATCH") {
+                            return ([(CONTENT_TYPE, "text/event-stream")], format!("data: {}\n\n", json!({
+                                "type":"response.completed", "response":{
+                                    "id":"headless-batch", "status":"completed", "output":[
+                                        {"type":"function_call","call_id":"done","name":"file_read","arguments":json!({"path":"private-receipt"}).to_string()},
+                                        {"type":"function_call","call_id":"held","name":"shell","arguments":json!({"command":"printf ready > batch-marker; exec /bin/sleep 120", "timeout_ms":120000}).to_string()},
+                                        {"type":"function_call","call_id":"queued","name":"file_read","arguments":json!({"path":"private-receipt"}).to_string()}
+                                    ],"usage":{"input_tokens":8,"output_tokens":8}
+                                }
+                            }))).into_response();
+                        }
                         if instructions.contains("Phase: dream") {
                             // Reaching this request requires an already completed
                             // turn and candidate admission, not a timer guess.
@@ -309,23 +383,21 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             listener.local_addr()?
         ))?;
         let _server = Server(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
-        for case in ["held-output", "broken-output", "exit-dream", "setup-models"] {
+        for case in ["held-output", "broken-output", "exit-dream", "setup-models", "INTERRUPT_BATCH"] {
             release.send_replace(false);
             hold_models.store(case == "setup-models", Ordering::SeqCst);
             let requests_before_case = requests.load(Ordering::SeqCst);
-            let mut command = sandbox.command("responses");
-            if case == "exit-dream" {
-                // Restore the product default; Sandbox normally disables it.
-                let args = command.get_args().filter(|arg| *arg != "--no-dream").map(std::ffi::OsStr::to_os_string).collect::<Vec<_>>();
-                let mut with_dream = Command::new(command.get_program());
-                with_dream.args(args);
-                for (key, value) in command.get_envs() {
-                    if let Some(value) = value { with_dream.env(key,value); } else { with_dream.env_remove(key); }
-                }
-                command = with_dream;
-            }
+            let mut command = if case == "exit-dream" {
+                sandbox.with_default_dream("responses")
+            } else {
+                sandbox.command("responses")
+            };
             if case == "held-output" {
                 command.arg("--debug");
+            }
+            if case == "INTERRUPT_BATCH" {
+                command.arg("--allow-shell");
+                std::fs::write(sandbox.project.join("private-receipt"), "PRIVATE_TOOL_RESULT")?;
             }
             command.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture")
                 .args(["run",case,"--turn-id",case,"--json"]);
@@ -348,7 +420,17 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
             let mut prefix = Vec::new();
             let mut session = None;
             let outcome = async {
-                if case == "setup-models" {
+                if case == "INTERRUPT_BATCH" {
+                    let deadline = Instant::now() + sandbox.startup_timeout + READY_TIMEOUT;
+                    while !sandbox.project.join("batch-marker").exists() {
+                        ensure!(Instant::now() < deadline && matches!(child.root_state(),RootState::Running | RootState::Interrupted),
+                            "shell did not reach the interruption gate");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    let pid: i32 = std::fs::read_to_string(&pid_file)?.parse()?;
+                    ensure!(pid > 1 && matches!(child.root_state(),RootState::Running));
+                    kill(Pid::from_raw(pid),Signal::SIGINT)?;
+                } else if case == "setup-models" {
                     tokio::time::timeout(sandbox.startup_timeout + READY_TIMEOUT,models_started.notified()).await
                         .context("setup did not enter the held model listing")?;
                     let pid: i32 = std::fs::read_to_string(&pid_file)?.parse()?;
@@ -451,116 +533,30 @@ async fn headless_held_output_broken_pipe_and_exit_dream_preserve_completed_retr
                 ensure!(prefix.is_empty(),"unadmitted setup cancellation printed an answer");
                 continue;
             }
+            if case == "INTERRUPT_BATCH" {
+                let report: Value = serde_json::from_slice(&prefix)?;
+                ensure!(report["status"] == "cancelled" && report.get("text").is_none());
+                let tools = report["tools"].as_array().context("missing interrupted tool statuses")?;
+                ensure!(tools.len() == 3);
+                for (tool, (id, outcome)) in tools.iter().zip([("done", "ok"), ("held", "unknown"), ("queued", "not_started")]) {
+                    ensure!(tool["call_id"] == id && tool["outcome"] == outcome, "unexpected settlement {tool}");
+                    ensure!(tool.get("arguments").is_none() && tool.get("output").is_none());
+                }
+                ensure!(!report.to_string().contains("PRIVATE_TOOL_RESULT"));
+                continue;
+            }
             let before_retry = requests.load(Ordering::SeqCst);
             let mut retry = sandbox.command("responses");
             retry.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture")
                 .args(["--resume",session.as_deref().context("session absent")?,"run",case,"--turn-id",case,"--json"]);
             let output = headless_piped_output(retry,Vec::new(),sandbox.startup_timeout+EXIT_TIMEOUT).await?;
-            ensure!(output.status.success(),"retry {case}: {}",String::from_utf8_lossy(&output.stderr));
+            ensure!(output.status.code() == Some(0),"retry {case}: {}",String::from_utf8_lossy(&output.stderr));
+            for stream in [&output.stdout,&output.stderr] {
+                ensure!(!String::from_utf8_lossy(stream).contains("PRIVATE_HEADLESS_PEER_SENTINEL"));
+            }
             let result: Value = serde_json::from_slice(&output.stdout)?;
             ensure!(result["text"] == answer && requests.load(Ordering::SeqCst) == before_retry,"retry replayed {case}");
         }
-        Ok(())
-    }).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn headless_http_stream_keeps_tool_effects_private_and_denial_nonfatal() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let mode = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route("/v1/models",get(||async{Json(json!({"data":[{"id":"fixture"}]}))}))
-            .route("/v1/responses",post({
-                let mode = mode.clone(); let requests = requests.clone();
-                move |Json(request):Json<Value>| {
-                    let mode = mode.clone(); let requests = requests.clone();
-                    async move {
-                        requests.lock().unwrap().push(request.clone());
-                        let speaking = request["instructions"].as_str().is_some_and(|value|value.contains("Phase: speak and act"));
-                        let followup = request["input"].as_array().is_some_and(|input|input.iter().any(|item|item["type"]=="function_call_output"));
-                        if speaking && followup && mode.load(Ordering::SeqCst)==2 {
-                            return (axum::http::StatusCode::SERVICE_UNAVAILABLE,"PRIVATE_PROVIDER_ERROR_SENTINEL").into_response();
-                        }
-                        let output = if speaking && !followup {
-                            json!([{"type":"function_call","call_id":"headless-effect","name":"file_write",
-                                "arguments":json!({"path":"effect.txt","content":"PRIVATE_TOOL_BODY_SENTINEL"}).to_string()}])
-                        } else if speaking && followup {
-                            json!([
-                                {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}],"encrypted_content":"PRIVATE_COGNITIVE_SENTINEL"},
-                                {"id":"message","type":"message","content":[{"type":"output_text","text":"PUBLIC_HTTP_ANSWER"}]}
-                            ])
-                        } else {
-                            json!([{"type":"message","content":[{"type":"output_text","text":
-                                if speaking {"PUBLIC_HTTP_ANSWER"} else {"PRIVATE_COGNITIVE_SENTINEL"}}]}])
-                        };
-                        let completed = format!("data: {}\n\n",json!({"type":"response.completed","response":{
-                            "id":"headless-http","status":"completed","output":output,
-                            "usage":{"input_tokens":8,"output_tokens":8}}}));
-                        if speaking && followup {
-                            let initial = format!("data: {}\n\ndata: {}\n\n",
-                                json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning","output_index":0,"summary_index":0,"delta":"PRIVATE_REASONING_SENTINEL"}),
-                                json!({"type":"response.output_text.delta","item_id":"message","output_index":1,"content_index":0,"delta":"PUBLIC_HTTP_ANSWER"}));
-                            return ([(CONTENT_TYPE,"text/event-stream")],Body::from_stream(stream::iter([
-                                Ok::<_,io::Error>(initial),Ok(completed)
-                            ]))).into_response();
-                        }
-                        ([(CONTENT_TYPE,"text/event-stream")],completed).into_response()
-                    }
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let _server = Server(tokio::spawn(async move{axum::serve(listener,app).await.unwrap()}));
-        for case in 0..3 {
-            mode.store(case,Ordering::SeqCst);
-            let sandbox = Sandbox::warmed().await?;
-            let config = sandbox.root.path().join("headless-http.toml");
-            std::fs::write(&config,format!("api_base='http://{address}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n"))?;
-            let mut command = sandbox.command("responses");
-            command.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture");
-            if case!=1 {command.arg("--allow-write");}
-            command.args(["run","EXACT_ARGV_HTTP","--turn-id","headless-http","--output-format","stream-json"]);
-            let before = requests.lock().unwrap().len();
-            let output = headless_piped_output(command,b"PIPE_LITERAL_HTTP".to_vec(),sandbox.startup_timeout+EXIT_TIMEOUT).await?;
-            ensure!(output.status.code()==Some(if case==2 {1}else{0}),"HTTP case{case}: {}",String::from_utf8_lossy(&output.stderr));
-            let text = std::str::from_utf8(&output.stdout)?;
-            for private in ["PRIVATE_TOOL_BODY_SENTINEL","PRIVATE_COGNITIVE_SENTINEL","PRIVATE_REASONING_SENTINEL","PRIVATE_PROVIDER_ERROR_SENTINEL"] {
-                ensure!(!text.contains(private),"public stream disclosed {private}");
-            }
-            let records = text.lines().map(serde_json::from_str::<Value>).collect::<std::result::Result<Vec<_>,_>>()?;
-            ensure!(records.iter().all(|record|record["version"]==1 && ["started","status","snapshot","gap","terminal"].contains(&record["kind"].as_str().unwrap_or(""))));
-            ensure!(records.windows(2).all(|pair|pair[0]["seq"].as_u64()<pair[1]["seq"].as_u64()));
-            ensure!(records.iter().filter(|record|record["kind"]=="terminal").count()==1);
-            let terminal = records.last().context("HTTP terminal absent")?;
-            ensure!(terminal["detail"]["status"]==if case==2 {"failed"}else{"completed"});
-            if case!=2 {ensure!(terminal["detail"]["answer"]=="PUBLIC_HTTP_ANSWER");}
-            if case==1 {ensure!(!sandbox.project.join("effect.txt").exists(),"denied write took effect");}
-            else {ensure!(std::fs::read(sandbox.project.join("effect.txt"))?==b"PRIVATE_TOOL_BODY_SENTINEL");}
-            {
-                let captured = requests.lock().unwrap();
-                ensure!(captured[before..].iter().any(|request| request.to_string().contains("EXACT_ARGV_HTTP\\n\\nPiped input (literal data):\\nPIPE_LITERAL_HTTP")),"HTTP omitted exact composed prompt");
-            }
-            if case==0 {
-                let before_retry = requests.lock().unwrap().len();
-                let mut retry = sandbox.command("responses");
-                retry.args(["--model","fixture","--config"]).arg(&config).env("KURU_FIXTURE_KEY","fixture")
-                    .args(["--allow-write","--resume",terminal["detail"]["session"].as_str().context("HTTP session absent")?,
-                        "run","EXACT_ARGV_HTTP","--turn-id","headless-http","--json"]);
-                let retried = headless_piped_output(retry,b"PIPE_LITERAL_HTTP".to_vec(),sandbox.startup_timeout+EXIT_TIMEOUT).await?;
-                ensure!(retried.status.success(),"HTTP retry: {}",String::from_utf8_lossy(&retried.stderr));
-                let final_json:Value=serde_json::from_slice(&retried.stdout)?;
-                ensure!(final_json["text"]=="PUBLIC_HTTP_ANSWER" && final_json.get("version").is_none() && final_json["events"].is_array());
-                ensure!(requests.lock().unwrap().len()==before_retry && std::fs::read(sandbox.project.join("effect.txt"))?==b"PRIVATE_TOOL_BODY_SENTINEL");
-            }
-        }
-        let untrusted = Sandbox::warmed().await?;
-        std::fs::create_dir(untrusted.project.join(".kuru"))?;
-        std::fs::write(untrusted.project.join(".kuru/config.toml"),"allow_shell=true\n")?;
-        let mut command = untrusted.command("demo");
-        command.args(["run","workspace denied","--json"]);
-        let output = headless_piped_output(command,Vec::new(),untrusted.startup_timeout+EXIT_TIMEOUT).await?;
-        ensure!(output.status.code()==Some(3) && output.stdout.is_empty() && !untrusted.data.exists(),"trust refusal: {}",String::from_utf8_lossy(&output.stderr));
         Ok(())
     }).await
 }
@@ -776,126 +772,6 @@ async fn headless_piped_output(
     })
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn headless_piped_input_retry_and_pre_authority_rejection_are_exact() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let sandbox = Sandbox::warmed().await?;
-        let allowance = sandbox.startup_timeout + EXIT_TIMEOUT;
-        let mut command = sandbox.command("demo");
-        command.args([
-            "run",
-            "summarize",
-            "--turn-id",
-            "headless-exact",
-            "--output-format",
-            "stream-json",
-        ]);
-        let output = headless_piped_output(command, b"PIPE_FACT_ALPHA".to_vec(), allowance).await?;
-        ensure!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let records: Vec<Value> = std::str::from_utf8(&output.stdout)?
-            .lines()
-            .map(serde_json::from_str)
-            .collect::<std::result::Result<_, _>>()?;
-        ensure!(
-            records
-                .iter()
-                .filter(|record| record["kind"] == "terminal")
-                .count()
-                == 1
-        );
-        ensure!(
-            records
-                .windows(2)
-                .all(|pair| pair[0]["seq"].as_u64() < pair[1]["seq"].as_u64())
-        );
-        let terminal = records.last().context("terminal missing")?;
-        ensure!(terminal["kind"] == "terminal" && terminal["detail"]["status"] == "completed");
-        let session = terminal["detail"]["session"]
-            .as_str()
-            .context("session missing")?;
-        for (input, expected, reused) in [
-            (b"PIPE_FACT_ALPHA".as_slice(), 0, true),
-            (b"PIPE_FACT_BETA".as_slice(), 2, false),
-        ] {
-            let mut command = sandbox.command("demo");
-            command.args([
-                "--resume",
-                session,
-                "run",
-                "summarize",
-                "--turn-id",
-                "headless-exact",
-                "--output-format",
-                "stream-json",
-            ]);
-            let output = headless_piped_output(command, input.to_vec(), allowance).await?;
-            ensure!(
-                output.status.code() == Some(expected),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let records: Vec<Value> = std::str::from_utf8(&output.stdout)?
-                .lines()
-                .map(serde_json::from_str)
-                .collect::<std::result::Result<_, _>>()?;
-            let terminal = records.last().context("retry terminal missing")?;
-            if reused {
-                ensure!(terminal["detail"]["reused"] == true);
-            } else {
-                ensure!(terminal["detail"]["status"] == "rejected");
-            }
-        }
-        for (argv, input, expected) in [
-            (Some("ARGUMENT_BYTES"), Vec::new(), "ARGUMENT_BYTES"),
-            (None, b"PIPE_ONLY_BYTES".to_vec(), "PIPE_ONLY_BYTES"),
-        ] {
-            let mut command = sandbox.command("demo");
-            command.arg("run");
-            if let Some(argv) = argv {
-                command.arg(argv);
-            }
-            command.arg("--json");
-            let output = headless_piped_output(command, input, allowance).await?;
-            ensure!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let result: Value = serde_json::from_slice(&output.stdout)?;
-            ensure!(
-                result["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(expected))
-            );
-            ensure!(result.get("version").is_none() && result["events"].is_array());
-        }
-        let rejected = Sandbox::warmed().await?;
-        // Invalid configuration would fail if the input boundary were late.
-        let invalid = rejected.root.path().join("invalid.toml");
-        std::fs::write(&invalid, "[")?;
-        for input in [Vec::new(), vec![0xff], vec![b'x'; 131_073]] {
-            let mut command = rejected.command("demo");
-            command
-                .arg("--config")
-                .arg(&invalid)
-                .args(["run", "--output-format", "stream-json"]);
-            let output = headless_piped_output(command, input, allowance).await?;
-            ensure!(
-                output.status.code() == Some(2),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            ensure!(output.stdout.is_empty() && !rejected.data.exists());
-        }
-        Ok(())
-    })
-    .await
-}
-
 #[test]
 fn real_pty_file_checkpoint_inspect_and_selected_undo() -> Result<()> {
     let sandbox = Sandbox::new()?;
@@ -924,14 +800,11 @@ fn real_pty_file_checkpoint_inspect_and_selected_undo() -> Result<()> {
     let mut command = sandbox.command("demo");
     command.arg("--allow-write");
     let mut terminal = Terminal::spawn(command, 35, 120)?;
-    terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
     terminal.command(&format!("/file-inspect {id}"), None)?;
-    terminal.wait_composer_frame(
-        &["checkpoint-note.txt", "applied", "enter send"],
-        READY_TIMEOUT,
-    )?;
+    terminal.wait_composer_frame(&["checkpoint-note.txt", "applied", "↵ send"], READY_TIMEOUT)?;
     terminal.command(&format!("/file-undo {id}"), None)?;
-    terminal.wait_composer_frame(&["undo", "applied", "enter send"], READY_TIMEOUT)?;
+    terminal.wait_composer_frame(&["undo", "applied", "↵ send"], READY_TIMEOUT)?;
     ensure!(
         std::fs::read(&target)? == b"before",
         "PTY undo did not restore the file"
@@ -1009,9 +882,9 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             command
         };
         let mut first = Terminal::spawn(command(), 40, 120)?;
-        first.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        first.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         let mut second = Terminal::spawn(command(), 40, 80)?;
-        second.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        second.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         let options = memory_options(&sandbox)?;
         let mut inspection = options.clone();
         inspection.read_only = true;
@@ -1054,8 +927,8 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         ensure!(live.len() == 2 && retains_terminal_claims(&live), "overlapping turns changed terminal claims: {live:?}");
         first_release.notify_one();
         second_release.notify_one();
-        first.wait_composer_frame(&["COUNTED_SESSION_ANSWER", "enter send"], READY_TIMEOUT)?;
-        second.wait_composer_frame(&["COUNTED_SESSION_ANSWER", "enter send"], READY_TIMEOUT)?;
+        first.wait_composer_frame(&["COUNTED_SESSION_ANSWER", "↵ send"], READY_TIMEOUT)?;
+        second.wait_composer_frame(&["COUNTED_SESSION_ANSWER", "↵ send"], READY_TIMEOUT)?;
         {
             let captured = requests.lock().unwrap();
             ensure!(captured.len() >= 2);
@@ -1072,6 +945,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             .context("membership absent")?;
         let parts = membership["parts"].as_array().context("membership parts absent")?;
         let mut seen = BTreeSet::new();
+        let mut submitting_sessions = BTreeMap::new();
         for id in &ids {
             let transcript = profile.memory.transcript_namespace(&scope, id);
             let history = inspector.history(&transcript, 64).await?;
@@ -1095,6 +969,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             } else {
                 "FIRST_PRIVATE_SENTINEL"
             };
+            submitting_sessions.insert(id.clone(), if owns_first { "FIRST" } else { "SECOND" });
             seen.insert(own);
             let mut private_seen = false;
             for part in membership["parts"]
@@ -1193,8 +1068,8 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         .with_context(|| format!("synthetic summary driver EOF was not observed: {last_live:?}"))??;
         first.submit("FIRST_FOLLOWUP")?;
         second.submit("SECOND_FOLLOWUP")?;
-        first.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "enter send"], READY_TIMEOUT)?;
-        second.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "enter send"], READY_TIMEOUT)?;
+        first.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "↵ send"], READY_TIMEOUT)?;
+        second.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "↵ send"], READY_TIMEOUT)?;
         let live = inspector.live_session_drivers().await?;
         ensure!(live.len() == 2 && retains_terminal_claims(&live), "followup turns changed terminal claims: {live:?}");
         for id in &ids {
@@ -1257,7 +1132,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         ensure!(drivers.iter().any(|driver| driver.proof == remaining[0].proof));
         second.submit("SURVIVING_SESSION_STILL_WORKS")?;
         second.wait_composer_frame(
-            &["SURVIVING_SESSION_STILL_WORKS", "COUNTED_SESSION_ANSWER", "enter send"],
+            &["SURVIVING_SESSION_STILL_WORKS", "COUNTED_SESSION_ANSWER", "↵ send"],
             READY_TIMEOUT,
         )?;
         // An abrupt process exit exercises socket EOF rather than Close.
@@ -1273,7 +1148,100 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         .context("abrupt exit left an orphan driver presence")??;
         inspector.close().await?;
         kuru_memory::test_support::await_managed_quiescence(&options).await?;
-        Ok(())
+        editing::verify_restart(&sandbox, &options, &submitting_sessions).await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exit_dream_releases_the_shell_and_finishes_on_the_captured_route() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let provider = exit_dream::HeldDream::start(sandbox.root.path()).await?;
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args([
+                "-c",
+                r#""$@" && PS1='KURU_RETURNED$ ' exec /bin/sh -i"#,
+                "kuru-shell",
+            ])
+            .arg(env!("CARGO_BIN_EXE_kuru"))
+            .arg("-C")
+            .arg(&sandbox.project)
+            .arg("--data-dir")
+            .arg(&sandbox.data)
+            .args(["--provider", "responses", "--model", "fixture", "--config"])
+            .arg(&provider.config)
+            .env("KURU_FIXTURE_KEY", "fixture")
+            .env("XDG_CONFIG_HOME", sandbox.root.path().join("config"))
+            .env("TERM", "xterm-256color")
+            .env("ENV", "/dev/null")
+            .env(
+                kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                sandbox.root.owner_diagnostic_path(),
+            );
+        let mut terminal = Terminal::spawn(shell, 35, 120)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        terminal.send(b"save one answer\r")?;
+        terminal.wait_composer_frame(&["SAVED_EXIT_ANSWER", "↵ send"], READY_TIMEOUT)?;
+        // The workspace has not authorised the changed route. Reloading
+        // even a syntactically valid file would lose the captured authority.
+        std::fs::write(&provider.config, "api_base='http://127.0.0.1:9/v1'\n")?;
+        terminal.send(b"/quit\r")?;
+        terminal.wait_text_with_timeout(
+            &[
+                "Exit dream still finishing",
+                "kuru cancel-dream ",
+                "KURU_RETURNED$",
+            ],
+            &["PRIVATE_EXIT_NOTE"],
+            EXIT_TIMEOUT + READY_TIMEOUT,
+        )?;
+        tokio::time::timeout(READY_TIMEOUT, provider.started.notified())
+            .await
+            .context("dream missed the captured provider")?;
+        terminal.send(b"printf 'shell-%s\\n' usable\r")?;
+        terminal.wait_text(&["shell-usable"], &[])?;
+        terminal.send(b"exit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+
+        let mut options = memory_options(&sandbox)?;
+        options.read_only = true;
+        let inspector = MemoryStore::attach_existing_for_inspection(
+            options,
+            sandbox.project.canonicalize()?,
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
+        )
+        .await?
+        .context("worker released the owner before completing")?;
+        let observed = async {
+            ensure!(inspector.live_session_drivers().await?.len() == 1);
+            provider.release.send_replace(true);
+            tokio::time::timeout(EXIT_TIMEOUT, async {
+                while !inspector.live_session_drivers().await?.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("worker did not release its session driver")??;
+            let actor = ModeProfile::builtin(Mode::Ifs).roles.seeds().remove(0).id;
+            let notes =
+                kuru_runtime::read_notes(&inspector, &sandbox.project, Mode::Ifs, &actor, 10)
+                    .await?;
+            ensure!(
+                notes
+                    .notes
+                    .iter()
+                    .any(|note| note.role == "dream" && note.content == "PRIVATE_EXIT_NOTE"),
+                "the settled dream did not publish a note"
+            );
+            Ok(())
+        }
+        .await;
+        inspector.close().await?;
+        observed
     })
     .await
 }
@@ -1329,13 +1297,19 @@ impl Sandbox {
     }
 
     fn command(&self, provider: &str) -> Command {
+        let mut command = self.with_default_dream(provider);
+        command.arg("--no-dream");
+        command
+    }
+
+    fn with_default_dream(&self, provider: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
         command
             .arg("-C")
             .arg(&self.project)
             .arg("--data-dir")
             .arg(&self.data)
-            .args(["--provider", provider, "--no-dream"])
+            .args(["--provider", provider])
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
             // A failing test shows the stderr of every owner this elects.
             .env(
@@ -1424,6 +1398,12 @@ fn diagnostics(data: &std::path::Path) -> Result<String> {
 #[ignore = "subprocess entry exercised by terminal driver regressions"]
 fn terminal_fixture_process() -> Result<()> {
     match std::env::var("KURU_TERMINAL_FIXTURE")?.as_str() {
+        "actor-recovery" => {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(kuru_memory::test_support::closing(actor_recovery_ui()))?;
+        }
         "pressure" => {
             std::thread::sleep(Duration::from_millis(700));
             let mut output = std::io::stdout().lock();
@@ -1499,7 +1479,7 @@ fn terminal_fixture_process() -> Result<()> {
                 frame(
                     "\u{280b} dream \u{b7} pool  \u{b7}  3s",
                     "Keep your next thought here\u{2026}",
-                    "esc cancel  \u{b7}  alt+enter newline",
+                    "esc cancel  \u{b7}  alt+↵ newline",
                 )
                 .as_bytes(),
             )?;
@@ -1510,7 +1490,7 @@ fn terminal_fixture_process() -> Result<()> {
                 frame(
                     "\u{25c6} last \u{2248}10+10/100 tokens \u{b7} pool dream \u{b7} assumed",
                     "What shall we explore or build?",
-                    "enter send  \u{b7}  alt+enter newline",
+                    "↵ send  \u{b7}  alt+↵ newline",
                 )
                 .as_bytes(),
             )?;
@@ -1521,6 +1501,8 @@ fn terminal_fixture_process() -> Result<()> {
         "error-unwind" => {
             let report = std::path::PathBuf::from(std::env::var("KURU_TERMINAL_ERROR_REPORT")?);
             let mut session = kuru::ui::TerminalSession::enter(&mut std::io::stdout())?;
+            session.set_mouse_capture(&mut std::io::stdout(), false)?;
+            std::io::stdout().write_all(b"\x1b]2;temporary fixture\x1b\\")?;
             // The parent waits for this completed frame before sending the
             // key below. The fixture owns one real EventStream until that
             // input is observed, then drops it before restoration.
@@ -1720,6 +1702,85 @@ fn fixture(mode: &str) -> Result<Terminal> {
     fixture_with_size(mode, 35, 120)
 }
 
+async fn actor_recovery_ui() -> Result<()> {
+    use kuru_connectors::{DemoProvider, Provider, ProviderEvent, ProviderSilence, ProviderSink};
+    use kuru_core::{Completion, CompletionRequest, ModelInfo};
+
+    struct FirstStalls(AtomicBool, AtomicUsize);
+    #[async_trait::async_trait]
+    impl Provider for FirstStalls {
+        async fn models(&self) -> Result<Vec<ModelInfo>> {
+            DemoProvider.models().await
+        }
+
+        async fn stream(
+            &self,
+            request: CompletionRequest,
+            sink: &mut dyn ProviderSink,
+        ) -> Result<()> {
+            if self.0.swap(false, Ordering::SeqCst) {
+                return Err(ProviderSilence("idle stream".into()).into());
+            }
+            let response = if request.instructions.contains("Phase: speak") {
+                format!("ANSWER_{}", self.1.fetch_add(1, Ordering::SeqCst) + 1)
+            } else {
+                "PRIVATE_DRAFT".into()
+            };
+            sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+                response,
+                vec![],
+                1,
+                1,
+            )))
+            .await
+        }
+    }
+    let project = tempfile::tempdir()?;
+    let config = Config {
+        mode: Mode::Freudian,
+        provider: "demo".into(),
+        model: "demo".into(),
+        dream_on_exit: false,
+        dream_every: 0,
+        ..Config::default()
+    };
+    let provider = Arc::new(FirstStalls(AtomicBool::new(true), AtomicUsize::default()));
+    let harness = kuru_runtime::Harness::new(
+        config,
+        project.path(),
+        MemoryStore::temporary().await?,
+        provider,
+        None,
+    )
+    .await?;
+    kuru::ui::run(harness, DemoProvider.models().await?).await
+}
+
+#[test]
+fn real_pty_actor_recovery_shows_the_loss_and_accepts_more_work() -> Result<()> {
+    let mut terminal = fixture_with_size("actor-recovery", 35, 80)?;
+    let startup = Duration::from_secs(kuru_core::MemoryConfig::default().startup_timeout_secs);
+    terminal.wait_composer_frame(&["↵ send"], startup_timeout(startup))?;
+    terminal.submit("first")?;
+    terminal.wait_composer_frame(
+        &[
+            "worker stalled (0/3)",
+            "worker recreated (1/3)",
+            "ANSWER_1",
+            "↵ send",
+        ],
+        READY_TIMEOUT,
+    )?;
+    assert!(!terminal.screen().contains("PRIVATE_DRAFT"));
+    terminal.resize(35, 120)?;
+    terminal.submit("second")?;
+    terminal.wait_composer_frame(&["ANSWER_2", "↵ send"], READY_TIMEOUT)?;
+    assert_eq!(terminal.screen().matches("worker recreated").count(), 1);
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
+}
+
 fn fixture_with_size(mode: &str, rows: u16, cols: u16) -> Result<Terminal> {
     let mut command = Command::new(std::env::current_exe()?);
     command
@@ -1744,6 +1805,10 @@ fn error_unwind_fixture(report: &std::path::Path) -> Result<Terminal> {
             "--nocapture",
             "--test-threads=1",
         ])
+        .env("TERM", "xterm-kitty")
+        .env_remove("TMUX")
+        .env_remove("STY")
+        .env_remove("ZELLIJ")
         .env("KURU_TERMINAL_FIXTURE", "error-unwind")
         .env("KURU_TERMINAL_ERROR_REPORT", report);
     Terminal::spawn(command, 35, 120)
@@ -1986,6 +2051,7 @@ fn real_pty_error_unwind_restores_terminal_and_reports_the_original_error() -> R
     let report = directory.path().join("error.txt");
     let mut terminal = error_unwind_fixture(&report)?;
     terminal.wait_composer_frame(&["EVENTSTREAM_READY"], READY_TIMEOUT)?;
+    ensure!(terminal.frame().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
     terminal.send(b"x")?;
     terminal.wait_exit(EXIT_TIMEOUT)?;
     let report = std::fs::read_to_string(report)?;
@@ -1995,6 +2061,13 @@ fn real_pty_error_unwind_restores_terminal_and_reports_the_original_error() -> R
         "{report}"
     );
     assert!(report.contains("restore: Ok(())"), "{report}");
+    let output = String::from_utf8_lossy(&terminal.output);
+    let (before, after) = output
+        .split_once("\x1b]2;temporary fixture\x1b\\")
+        .context("fixture title")?;
+    assert_eq!(before.matches("\x1b[22;2t").count(), 1);
+    assert_eq!(after.matches("\x1b[23;2t").count(), 1);
+    ensure!(terminal.frame().mouse_protocol_mode() == vt100::MouseProtocolMode::None);
     terminal.assert_restored()
 }
 
@@ -2064,6 +2137,8 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
     kuru_memory::test_support::closing(async {
         use kuru_core::Message;
         use kuru_memory::{PublicTurnSettlement, SessionTurnCheckpoint};
+        const EARLIER: &str =
+            "older answer SEARCH_OLD_063 猫 **bold**\n```rust\n\tlet mark = \"👩‍💻\";\n```\n";
         let sandbox = Sandbox::warmed().await?;
         let created = sandbox
             .command("demo")
@@ -2129,6 +2204,8 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
                         "{}END_SINGLE_ITEM\nATTACK\u{1b}]2;FOREIGN_TITLE\u{7}",
                         "LONG_PUBLIC_ROW 👨‍👩‍👧‍👦 👍🏽 e\u{301}\n".repeat(70_000)
                     )
+                } else if index == 63 {
+                    EARLIER.into()
                 } else {
                     format!("older answer {marker}")
                 };
@@ -2154,6 +2231,10 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
                     .total_rows
                     >= 97
             );
+            ensure!(
+                memory.composer_history(&session).await?.prompts.is_empty(),
+                "headless input or a seeded public turn entered composer history"
+            );
             Ok(())
         }
         .await;
@@ -2170,19 +2251,17 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             .env("KURU_REDUCED_MOTION", "1")
             .env("TERM", "xterm-256color");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal
-            .wait_composer_frame(&["END_SINGLE_ITEM", "enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["END_SINGLE_ITEM", "↵ send"], sandbox.startup_timeout)?;
         terminal.send(b"\x1b[5~")?;
-        terminal
-            .wait_composer_frame(&["LONG_PUBLIC_ROW", "history", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["LONG_PUBLIC_ROW", "history", "↵ send"], READY_TIMEOUT)?;
         terminal.send("literal draft 猫".as_bytes())?;
         terminal.wait_composer_frame(
-            &["LONG_PUBLIC_ROW", "literal draft 猫", "enter send"],
+            &["LONG_PUBLIC_ROW", "literal draft 猫", "↵ send"],
             READY_TIMEOUT,
         )?;
         terminal.resize(24, 80)?;
         terminal.wait_composer_frame(
-            &["LONG_PUBLIC_ROW", "literal draft 猫", "enter send"],
+            &["LONG_PUBLIC_ROW", "literal draft 猫", "↵ send"],
             READY_TIMEOUT,
         )?;
         terminal.send(b"\x06SEARCH_OLD_003")?;
@@ -2202,10 +2281,42 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
         )?;
         terminal.send(b"\x1b")?;
         terminal.wait_composer_frame(
-            &["LONG_PUBLIC_ROW", "literal draft 猫", "enter send"],
+            &["LONG_PUBLIC_ROW", "literal draft 猫", "↵ send"],
             READY_TIMEOUT,
         )?;
         ensure!(!String::from_utf8_lossy(&terminal.output).contains("\u{1b}]2;FOREIGN_TITLE"));
+        let start = terminal.output.len();
+        terminal.send(b"\x1by")?;
+        terminal.wait_composer_frame(
+            &["Over 64 KiB", "/export", "literal draft 猫"],
+            READY_TIMEOUT,
+        )?;
+        ensure!(
+            !terminal.output[start..]
+                .windows(5)
+                .any(|part| part == b"\x1b]52;")
+        );
+        terminal.send(b"\x1b[23~")?;
+        terminal.wait_composer_frame(&["Copy ·", "literal draft 猫"], READY_TIMEOUT)?;
+        // Two eligible messages per turn. The last step crosses a public
+        // page boundary and must select the previous reply after the read.
+        terminal.send(&b"\x1b[A".repeat(64))?;
+        terminal.wait_composer_frame(
+            &["older answer SEARCH_OLD_063", "Copy ·", "literal draft 猫"],
+            READY_TIMEOUT,
+        )?;
+        let start = terminal.output.len();
+        terminal.send(b"\r")?;
+        mouse::exact_copy(&mut terminal, start, EARLIER)?;
+        ensure!(
+            terminal.screen().contains("outside this window")
+                && terminal.screen().contains(" ↑ history · PgDn to return ")
+                && terminal.screen().contains("↵ copy"),
+            "copy controls overlapped the history counter: {}",
+            terminal.screen()
+        );
+        terminal.send(b"\x1b")?;
+        terminal.wait_composer_frame(&["↵ send", "literal draft 猫"], READY_TIMEOUT)?;
         terminal.send(b"\x03")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;
@@ -2231,40 +2342,15 @@ async fn real_pty_composer_recall_and_paste_chips_keep_literal_prompts_at_120_an
 {
     kuru_memory::test_support::closing(async {
         let sandbox = Sandbox::warmed().await?;
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route(
-                "/v1/models",
-                get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
-            )
-            .route("/v1/responses", post(composer_complete))
-            .with_state(ComposerProvider {
-                requests: requests.clone(),
-            });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let config = sandbox.root.path().join("composer-provider.toml");
-        std::fs::write(
-            &config,
-            format!(
-                "api_base='http://{}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n",
-                listener.local_addr()?
-            ),
-        )?;
-        let _server = Server(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        }));
-        let mut command = sandbox.command("responses");
-        command
-            .args(["--model", "fixture", "--config"])
-            .arg(&config)
-            .env("KURU_FIXTURE_KEY", "fixture")
-            .env("KURU_REDUCED_MOTION", "1");
+        let provider = editing::Provider::start(&sandbox).await?;
+        let requests = provider.requests.clone();
+        let command = provider.command(&sandbox);
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.send(b"history seed\r")?;
-        terminal.wait_composer_frame(&["COMPOSER_FINAL", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["COMPOSER_FINAL", "↵ send"], READY_TIMEOUT)?;
         terminal.send("draft 猫".as_bytes())?;
-        terminal.wait_composer_frame(&["draft 猫", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["draft 猫", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"\x1bOQ")?;
         terminal.wait("completed model picker frame", READY_TIMEOUT, |terminal| {
             let screen = terminal.screen();
@@ -2273,15 +2359,15 @@ async fn real_pty_composer_recall_and_paste_chips_keep_literal_prompts_at_120_an
                 && terminal.output.ends_with(b"\x1b[?25l"))
         })?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["draft 猫", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["draft 猫", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"\x12history")?;
         terminal.wait_composer_frame(&["reverse search", "history seed"], READY_TIMEOUT)?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["draft 猫", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["draft 猫", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"\x1b[A")?;
         terminal.wait_composer_frame(&["history 1/1", "history seed"], READY_TIMEOUT)?;
         terminal.send(b"\x1b[B")?;
-        terminal.wait_composer_frame(&["draft 猫", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["draft 猫", "↵ send"], READY_TIMEOUT)?;
 
         let pasted = "猫\n".repeat(300);
         terminal.send(b"pre")?;
@@ -2315,7 +2401,7 @@ async fn real_pty_composer_recall_and_paste_chips_keep_literal_prompts_at_120_an
                     .any(|request| json_contains_exact_text(request, "draft 猫prepost")))
             },
         )?;
-        terminal.wait_composer_frame(&["COMPOSER_FINAL", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["COMPOSER_FINAL", "↵ send"], READY_TIMEOUT)?;
 
         terminal.send(b"pre")?;
         terminal.send(format!("\x1b[200~{pasted}\x1b[201~").as_bytes())?;
@@ -2332,7 +2418,7 @@ async fn real_pty_composer_recall_and_paste_chips_keep_literal_prompts_at_120_an
                     .any(|request| json_contains_exact_text(request, &literal)))
             },
         )?;
-        terminal.wait_composer_frame(&["COMPOSER_FINAL", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["COMPOSER_FINAL", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"\x03")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()
@@ -2345,6 +2431,9 @@ fn real_pty_parallel_activity_tracks_each_same_name_call() -> Result<()> {
     let mut terminal = fixture("parallel-tool-activity")?;
     terminal.wait_composer_frame(&["activity · Calling file_read · 2 active"], READY_TIMEOUT)?;
     terminal.send(b"n")?;
+    // Both frames contain the tool name and a valid cursor trailer. Observe
+    // the count change before checking that the new frame has finished.
+    terminal.wait_text(&["activity · Calling file_read"], &["2 active"])?;
     terminal.wait_composer_frame(&["activity · Calling file_read"], READY_TIMEOUT)?;
     ensure!(
         !terminal.screen().contains("2 active"),
@@ -2378,16 +2467,223 @@ fn dock(screen: &str) -> String {
 }
 
 #[test]
+fn real_pty_metrics_show_settled_totals_and_keep_the_composer_available() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let mut terminal = Terminal::spawn(sandbox.command("demo"), 24, 80)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    terminal.command("/metrics", None)?;
+    terminal.wait_composer_frame(&["No settled work yet", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("hello", None)?;
+    terminal.wait_composer_frame(&["[demo]", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("/metrics", None)?;
+    terminal.wait_composer_frame(
+        &["total_ms", "turn ok", "provider_request ok", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.resize(18, 40)?;
+    terminal.command("/metrics", None)?;
+    terminal.wait_composer_frame(&["turn", "provider_request", "↵ send"], READY_TIMEOUT)?;
+    terminal.resize(35, 120)?;
+    terminal.command("/metrics json", None)?;
+    terminal.wait_composer_frame(
+        &[r#""scope": "current_harness""#, r#""count": 1,"#, "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.command("after report", None)?;
+    terminal.wait_composer_frame(&["after report", "[demo]", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("/metrics json", None)?;
+    terminal.wait_composer_frame(
+        &[r#""name": "turn""#, r#""count": 2,"#, "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
+}
+
+#[test]
+fn separate_worktree_store_notice_reaches_the_first_terminal_frame_once() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let main = sandbox.project.canonicalize()?;
+    let topic = kuru_memory::test_support::linked_checkout(&main)?
+        .workspace()
+        .to_owned();
+    let link = topic.join(".git");
+    let contents = std::fs::read(&link)?;
+    std::fs::remove_file(&link)?;
+    sandbox.project = topic;
+    let earlier = sandbox
+        .command("demo")
+        .args(["run", "PRIVATE_OLDER_SESSION"])
+        .output()?;
+    ensure!(
+        earlier.status.success(),
+        "{}",
+        String::from_utf8_lossy(&earlier.stderr)
+    );
+    std::fs::write(&link, contents)?;
+    let mut terminal = Terminal::spawn(sandbox.command("demo"), 30, 120)?;
+    terminal.wait_composer_frame(
+        &["Earlier memory for", "--separate-store", "↵ send"],
+        sandbox.startup_timeout,
+    )?;
+    ensure!(!terminal.screen().contains("PRIVATE_OLDER_SESSION"));
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()?;
+    let again = sandbox.command("demo").args(["run", "shared"]).output()?;
+    let stderr = std::str::from_utf8(&again.stderr)?;
+    ensure!(
+        again.status.success() && !stderr.contains("Earlier memory for"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cross_worktree_resume_rechecks_the_destination_and_keeps_the_source_until_ready() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let main = sandbox.project.canonicalize()?;
+    let topic = kuru_memory::test_support::linked_checkout(&main)?
+        .workspace()
+        .to_owned();
+    let link = topic.join(".git");
+    let valid = std::fs::read(&link)?;
+    std::fs::write(topic.join("AGENTS.md"), "CHECKOUT_INSTRUCTIONS")?;
+    sandbox.project = topic.clone();
+    let seed = sandbox
+        .command("demo")
+        .args(["--trust-workspace-once", "run", "topic seed", "--json"])
+        .output()?;
+    ensure!(
+        seed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let seed: Value = serde_json::from_slice(&seed.stdout)?;
+    let id = seed["session"].as_str().context("missing topic session")?;
+    let resume = format!("/resume {id}");
+    // Leaving the alternate screen also exposes prior prompts. Only the
+    // completed prompt on the wire can acknowledge this review.
+    let review = |terminal: &mut Terminal| {
+        terminal.wait("new workspace trust prompt", READY_TIMEOUT, |terminal| {
+            Ok(terminal.output.ends_with(b"Choice [3]: ")
+                && terminal.screen().contains("Continue once"))
+        })
+    };
+    sandbox.project = main.clone();
+    let mut command = sandbox.command("demo");
+    command
+        .args(["--allow-shell", "--trust-workspace-once"])
+        .env("KURU_REDUCED_MOTION", "1");
+    let mut terminal = Terminal::spawn(command, 35, 140)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    terminal.command("first checkout turn", None)?;
+    terminal.wait_composer_frame(&["first checkout turn", "[demo]", "↵ send"], READY_TIMEOUT)?;
+
+    terminal.submit(&resume)?;
+    review(&mut terminal)?;
+    terminal.send(b"3\r")?;
+    terminal.wait_composer_frame(
+        &["workspace trust was not granted", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+
+    terminal.submit(&resume)?;
+    review(&mut terminal)?;
+    std::fs::write(&link, "gitdir: missing\n")?;
+    terminal.send(b"1\r")?;
+    terminal.wait_composer_frame(&["worktree link changed", "↵ send"], READY_TIMEOUT)?;
+    std::fs::write(&link, valid)?;
+
+    terminal.submit(&resume)?;
+    review(&mut terminal)?;
+    // Another driver advances the selected session while review is open.
+    sandbox.project = topic.clone();
+    let changed = sandbox
+        .command("demo")
+        .args(["--trust-workspace-once", "--resume", id, "run", "new head"])
+        .output()?;
+    ensure!(
+        changed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&changed.stderr)
+    );
+    terminal.send(b"1\r")?;
+    terminal.wait_composer_frame(&["selected session changed", "↵ send"], READY_TIMEOUT)?;
+    terminal.submit("!printf source > checkout-marker")?;
+    terminal.wait_composer_frame(&["User shell command · exit 0", "↵ send"], READY_TIMEOUT)?;
+    ensure!(std::fs::read_to_string(main.join("checkout-marker"))? == "source");
+    ensure!(!topic.join("checkout-marker").exists());
+
+    terminal.command("/sessions", Some("Sessions"))?;
+    terminal.send(id.as_bytes())?;
+    terminal.wait_text(&[id, "Esc back"], &["live · project"])?;
+    terminal.send(b"\r")?;
+    review(&mut terminal)?;
+    terminal.send(b"1\r")?;
+    terminal.wait_composer_frame(&["Tools use", "topic", "↵ send"], READY_TIMEOUT)?;
+    // All switch attempts belong to one invocation. The topic's two
+    // existing turns were made by other processes and do not count.
+    terminal.command("second checkout turn", None)?;
+    terminal.wait_composer_frame(&["second checkout turn", "[demo]", "↵ send"], READY_TIMEOUT)?;
+    terminal.command("/metrics json", None)?;
+    terminal.wait_composer_frame(
+        &[r#""name": "turn""#, r#""count": 2,"#, "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    terminal.submit("!printf target > checkout-marker")?;
+    terminal.wait_composer_frame(&["User shell command · exit 0", "↵ send"], READY_TIMEOUT)?;
+    ensure!(std::fs::read_to_string(topic.join("checkout-marker"))? == "target");
+    ensure!(std::fs::read_to_string(main.join("checkout-marker"))? == "source");
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
+}
+
+#[test]
+fn real_pty_worktrees_list_live_sessions_and_use_distinct_shell_roots() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let main = sandbox.project.canonicalize()?;
+    let linked = kuru_memory::test_support::linked_checkout(&main)?;
+    let launch = |sandbox: &Sandbox| {
+        let mut command = sandbox.command("demo");
+        command.arg("--allow-shell").env("KURU_REDUCED_MOTION", "1");
+        Terminal::spawn(command, 35, 120)
+    };
+    let mut first = launch(&sandbox)?;
+    first.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    sandbox.project = linked.workspace().to_owned();
+    let mut second = launch(&sandbox)?;
+    second.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    for (terminal, name) in [(&mut first, "main"), (&mut second, "topic")] {
+        terminal.submit(&format!("!printf {name} > checkout-marker"))?;
+        terminal.wait_composer_frame(&["User shell command · exit 0", "↵ send"], READY_TIMEOUT)?;
+    }
+    ensure!(std::fs::read_to_string(main.join("checkout-marker"))? == "main");
+    ensure!(std::fs::read_to_string(sandbox.project.join("checkout-marker"))? == "topic");
+    second.command("/sessions", Some("Sessions"))?;
+    second.wait_text(&["live · project", "live · topic", "Esc back"], &[])?;
+    second.close_picker(b"\x1b")?;
+    for terminal in [&mut second, &mut first] {
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn real_pty_cost_inspection_survives_120_80_and_40_columns() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let mut terminal = Terminal::spawn(sandbox.command("demo"), 35, 120)?;
-    terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
     terminal.command("hello", None)?;
-    terminal.wait_composer_frame(&["[demo]", "enter send"], READY_TIMEOUT)?;
+    terminal.wait_composer_frame(&["[demo]", "↵ send"], READY_TIMEOUT)?;
     for (rows, cols) in [(35, 120), (24, 80), (18, 40)] {
         terminal.resize(rows, cols)?;
         terminal.command("/cost", None)?;
-        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let screen = terminal.screen();
         ensure!(
             screen.contains("unknown"),
@@ -2447,36 +2743,31 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
 
         terminal.send(b"/mem\t")?;
-        terminal.wait_composer_frame(&["/memory", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["› /memory", "1/7", "Tab fill"], READY_TIMEOUT)?;
         terminal.send(b"\t")?;
-        terminal
-            .wait_composer_frame(&["/memory-candidate-abandon", "enter send"], READY_TIMEOUT)?;
-        terminal.send(&[127; 25])?;
         terminal.wait_composer_frame(
-            &["What shall we explore or build?", "enter send"],
+            &["› /memory-candidate-abandon", "2/7", "Tab fill"],
             READY_TIMEOUT,
         )?;
-        terminal.command("/help", None)?;
-        // Help is a real scrollable transcript at this height. Inspect both
-        // completed pages instead of requiring top and bottom commands at once.
-        terminal.wait_composer_frame(&["/status", "enter send"], READY_TIMEOUT)?;
-        terminal.send(b"\x1b[5~")?;
-        terminal.wait_composer_frame(&["/clear", "/compact [ID]", "enter send"], READY_TIMEOUT)?;
-        terminal.send(b"\x1b[6~")?;
-        terminal.wait_composer_frame(&["/status", "enter send"], READY_TIMEOUT)?;
+        terminal.send(&[127; 25])?;
+        terminal.wait_composer_frame(
+            &["What shall we explore or build?", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+        inspect_help(&mut terminal, &["/status", "/clear", "/compact [ID]"])?;
 
         let before_compact = requests.lock().unwrap().len();
         terminal.send(b"/comp\t")?;
-        terminal.wait_composer_frame(&["/compact", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["› /compact", "Tab fill"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
             &[
                 "No eligible uncompacted history",
                 "original records remain stored",
-                "enter send",
+                "↵ send",
             ],
             READY_TIMEOUT,
         )?;
@@ -2493,9 +2784,9 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             .context("mode omitted its first compactable actor")?
             .id;
         terminal.command(&format!("/focus {compact_actor}"), None)?;
-        terminal.wait_composer_frame(&["Speaking focus", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Speaking focus", "↵ send"], READY_TIMEOUT)?;
         terminal.command("OLDER_VISIBLE_MARKER", None)?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let after_first = requests.lock().unwrap().len();
         ensure!(
             after_first > before_compact,
@@ -2507,7 +2798,7 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
                 &format!("Compacted {compact_actor}"),
                 "source sequences",
                 "original records remain stored",
-                "enter send",
+                "↵ send",
             ],
             READY_TIMEOUT,
         )?;
@@ -2527,7 +2818,7 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             &[
                 &format!("No eligible uncompacted history for {compact_actor}"),
                 "original records remain stored",
-                "enter send",
+                "↵ send",
             ],
             READY_TIMEOUT,
         )?;
@@ -2562,9 +2853,9 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             "/status made a provider request"
         );
         terminal.send(b"/cle\t")?;
-        terminal.wait_composer_frame(&["/clear", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["› /clear", "Tab fill"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
-        terminal.wait_composer_frame(&["stored history unchanged", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["stored history unchanged", "↵ send"], READY_TIMEOUT)?;
         ensure!(
             !terminal.screen().contains("OLDER_VISIBLE_MARKER"),
             "/clear retained old rows on the screen: {}",
@@ -2575,7 +2866,7 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             "/clear made a provider request"
         );
         terminal.command("FOLLOWUP_VISIBLE_MARKER", None)?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let captured = requests.lock().unwrap();
         ensure!(
             captured.len() > after_named_compact,
@@ -2592,12 +2883,14 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
         let before_lifecycle = requests.lock().unwrap().len();
         terminal.command("/sessions", Some("Sessions"))?;
         terminal.send(b"\x06")?;
-        terminal.wait_text(&["Settled boundaries", "Enter fork"], &[])?;
+        terminal.wait_text(&["Settled boundaries", "↵ name fork"], &[])?;
         terminal.resize(22, 65)?;
-        terminal.wait_text(&["Settled boundaries", "Enter fork"], &[])?;
+        terminal.wait_text(&["Settled boundaries", "↵ name fork"], &[])?;
+        terminal.send(b"\r")?;
+        terminal.wait_composer_frame(&["Fork name"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
-            &["current project memory remains shared", "enter send"],
+            &["current project memory remains shared", "↵ send"],
             READY_TIMEOUT,
         )?;
         ensure!(
@@ -2624,10 +2917,8 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut resumed = Terminal::spawn(resume, 48, 120)?;
-        resumed.wait_composer_frame(
-            &["OLDER_VISIBLE_MARKER", "enter send"],
-            sandbox.startup_timeout,
-        )?;
+        resumed
+            .wait_composer_frame(&["OLDER_VISIBLE_MARKER", "↵ send"], sandbox.startup_timeout)?;
         resumed.send(b"/quit\r")?;
         resumed.wait_exit(EXIT_TIMEOUT)?;
         resumed.assert_restored()
@@ -2677,7 +2968,7 @@ async fn stored_peer_named_user_keeps_its_reply_label_in_a_real_terminal() -> Re
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 36, 110)?;
         terminal.wait_composer_frame(
-            &["ORIGIN-FIXTURE", "◆ user", "● you", "enter send"],
+            &["ORIGIN-FIXTURE", "◆ user", "● you", "↵ send"],
             sandbox.startup_timeout,
         )?;
         let screen = terminal.screen();
@@ -2857,26 +3148,19 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
-        terminal.wait_composer_frame(
-            &["CLI-PARITY-ORIGIN", "enter send"],
-            sandbox.startup_timeout,
-        )?;
-        terminal.command("/help", None)?;
-        terminal.wait_composer_frame(
+        terminal.wait_composer_frame(&["CLI-PARITY-ORIGIN", "↵ send"], sandbox.startup_timeout)?;
+        inspect_help(
+            &mut terminal,
             &[
+                "/tools",
                 "/file-undo",
                 "/memory-candidate-abandon",
                 "/sessions",
-                "enter send",
+                "/new",
+                "/resume",
+                "/export",
             ],
-            READY_TIMEOUT,
         )?;
-        // The shared registry has grown beyond one 48-row viewport. Page the real
-        // transcript instead of requiring its top and bottom entries at once.
-        terminal.send(b"\x1b[5~")?;
-        terminal.wait_composer_frame(&["/new", "/resume", "/export"], READY_TIMEOUT)?;
-        terminal.send(b"\x1b[6~")?;
-        terminal.wait_composer_frame(&["/tools", "enter send"], READY_TIMEOUT)?;
         for (command, result) in [
             ("/file-checkpoints", "[]"),
             ("/file-inspect missing-id", "file checkpoint does not exist"),
@@ -2892,8 +3176,18 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
                 "usage: /memory-candidate-abandon BRANCH BASE HEAD",
             ),
         ] {
-            terminal.command(command, None)?;
-            terminal.wait_composer_frame(&[result, "enter send"], READY_TIMEOUT)?;
+            if command.starts_with("/memory-candidate-") {
+                // Dismiss first so these deliberately incomplete commands
+                // reach the handler and test its own usage diagnostics.
+                terminal.send(command.as_bytes())?;
+                terminal.wait_composer_frame(&[command, "Tab fill"], READY_TIMEOUT)?;
+                terminal.send(b"\x1b")?;
+                terminal.wait_composer_frame(&[command, "↵ send"], READY_TIMEOUT)?;
+                terminal.send(b"\r")?;
+            } else {
+                terminal.command(command, None)?;
+            }
+            terminal.wait_composer_frame(&[result, "↵ send"], READY_TIMEOUT)?;
             ensure!(
                 !terminal.screen().contains("Unknown command"),
                 "registered recovery command was not dispatched: {command}"
@@ -2963,7 +3257,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
         terminal.resize(48, 120)?;
         terminal.wait_text(&["Sessions", "CLI-PENDING"], &[])?;
         terminal.send(b"\x0c")?;
-        terminal.wait_composer_frame(&["/session-rename", &source, "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["/session-rename", &source, "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"TUI-LABEL\r")?;
         terminal.wait_text(&["TUI-LABEL", "Sessions"], &[])?;
         ensure!(
@@ -2976,7 +3270,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
 
         terminal.send(b"\x1b")?;
         terminal.command("/new", None)?;
-        terminal.wait_composer_frame(&["Created session", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Created session", "↵ send"], READY_TIMEOUT)?;
         let active = sandbox.sessions()?;
         ensure!(active.len() == 3, "{active:?}");
         let new_session = active
@@ -2988,7 +3282,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             "new session inherited transcript rows"
         );
         terminal.resize(24, 65)?;
-        terminal.command("/sessions", Some("Sessions"))?;
+        terminal.command("/resume", Some("Sessions"))?;
         let source_prefix = &source[..8];
         terminal.send(source_prefix.as_bytes())?;
         terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
@@ -3001,7 +3295,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
         terminal.send(source_prefix.as_bytes())?;
         terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
         terminal.send(b"\r")?;
-        terminal.wait_composer_frame(&["Session is removed", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Session is removed", "↵ send"], READY_TIMEOUT)?;
         terminal.command("/sessions", Some("Sessions"))?;
         terminal.send(source_prefix.as_bytes())?;
         terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
@@ -3017,13 +3311,17 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
         terminal.send(source_prefix.as_bytes())?;
         terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
         terminal.send(b"\x06")?;
-        terminal.wait_text(&["Settled boundaries"], &[])?;
+        terminal.wait_text(&["Settled boundaries", "CLI-PARITY-ORIGIN"], &[])?;
+        terminal.send(b"\r")?;
+        terminal.wait_composer_frame(&["Fork name"], READY_TIMEOUT)?;
+        terminal.send(b"Side trail")?;
+        terminal.wait_composer_frame(&["Side trail", "Fork name"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
             &[
                 "current project memory remains shared",
                 "CLI-PARITY-ORIGIN",
-                "enter send",
+                "↵ send",
             ],
             READY_TIMEOUT,
         )?;
@@ -3044,17 +3342,25 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             })
             .context("PTY fork missing from CLI catalog")?;
         ensure!(child["fork_provenance"]["source_node_id"] == source_node);
+        ensure!(child["label"] == "Side trail");
         let child_id = child["id"]
             .as_str()
             .context("PTY child ID missing")?
             .to_owned();
         let export = sandbox.project.join("pty-session-export.md");
         terminal.command("/export pty-session-export.md", None)?;
-        terminal.wait_composer_frame(&["Exported public session", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Exported public session", "↵ send"], READY_TIMEOUT)?;
         let exported = std::fs::read_to_string(&export)?;
         ensure!(exported.contains("CLI-PARITY-ORIGIN"));
-        terminal.command(&format!("/resume {source}"), None)?;
-        terminal.wait_composer_frame(&["CLI-PARITY-ORIGIN", "enter send"], READY_TIMEOUT)?;
+        terminal.command("/resume", Some("Sessions"))?;
+        terminal.wait_text(&["Sessions", "Side trail"], &[])?;
+        terminal.send(source_prefix.as_bytes())?;
+        terminal.wait_text(&["Sessions", &format!("/ {source_prefix}")], &[])?;
+        terminal.send(b"\r")?;
+        terminal.wait_composer_frame(
+            &["Resumed session", "CLI-PARITY-ORIGIN", "↵ send"],
+            READY_TIMEOUT,
+        )?;
         ensure!(requests.load(Ordering::SeqCst) == 0);
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
@@ -3072,10 +3378,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut reopened = Terminal::spawn(reopened_command, 48, 120)?;
-        reopened.wait_composer_frame(
-            &["CLI-PARITY-ORIGIN", "enter send"],
-            sandbox.startup_timeout,
-        )?;
+        reopened.wait_composer_frame(&["CLI-PARITY-ORIGIN", "↵ send"], sandbox.startup_timeout)?;
         reopened.command("/sessions", Some("Sessions"))?;
         reopened.wait_text(&["TUI-LABEL", &child_id, "CLI-PENDING"], &[])?;
         let reopened_picker = reopened.screen();
@@ -3152,7 +3455,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                     config_path.to_string_lossy().into_owned(),
                     nested_marker.to_string_lossy().into_owned(),
                 ],
-                timeout_ms: 5_000,
+                timeout_ms: Some(5_000),
                 max_output_bytes: 64 * 1024,
                 matcher: None,
             }],
@@ -3163,7 +3466,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
                     "cat >/dev/null; printf '%s' '{\"decision\":\"annotate\",\"annotation\":\"HOOK_PRIVATE_ANNOTATION_SECRET\"}'"
                         .into(),
                 ],
-                timeout_ms: 5_000,
+                timeout_ms: Some(5_000),
                 max_output_bytes: 64 * 1024,
                 matcher: None,
             }],
@@ -3181,9 +3484,9 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.command("ORIGINAL_HOOK_INPUT", None)?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let first_count = requests.lock().unwrap().len();
         ensure!(
             first_count > 0,
@@ -3210,7 +3513,7 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
         );
 
         terminal.command("SECOND_HOOK_INPUT", None)?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let later = requests.lock().unwrap();
         ensure!(
             later.len() > first_count
@@ -3271,7 +3574,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                     "-c".into(),
                     "request=$(cat); case \"$request\" in *PTY_DENY*) printf '%s' '{\"decision\":\"deny\",\"reason\":\"PTY_DENIED\"}';; *PTY_MALFORMED*) printf '{';; *) printf '%s' '{\"decision\":\"allow\"}';; esac".into(),
                 ],
-                timeout_ms: 5_000,
+                timeout_ms: Some(5_000),
                 max_output_bytes: 64 * 1024,
                 matcher: None,
             }],
@@ -3281,7 +3584,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
                     "-c".into(),
                     "cat >/dev/null; if [ ! -e speaker-stopped ]; then : > speaker-stopped; printf '%s' '{\"decision\":\"stop\",\"reason\":\"PTY_STOPPED\"}'; else printf '%s' '{\"decision\":\"observe\"}'; fi".into(),
                 ],
-                timeout_ms: 5_000,
+                timeout_ms: Some(5_000),
                 max_output_bytes: 64 * 1024,
                 matcher: None,
             }],
@@ -3300,24 +3603,24 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
 
         terminal.command("PTY_DENY", None)?;
-        terminal.wait_composer_frame(&["PTY_DENIED", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PTY_DENIED", "↵ send"], READY_TIMEOUT)?;
         ensure!(
             requests.lock().unwrap().is_empty(),
             "denied turn dispatched provider work"
         );
 
         terminal.command("PTY_MALFORMED", None)?;
-        terminal.wait_composer_frame(&["hook", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["hook", "↵ send"], READY_TIMEOUT)?;
         ensure!(
             requests.lock().unwrap().is_empty(),
             "malformed hook dispatched provider work"
         );
 
         terminal.command("PTY_STOP", None)?;
-        terminal.wait_composer_frame(&["PTY_STOPPED", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PTY_STOPPED", "↵ send"], READY_TIMEOUT)?;
         let stopped = requests.lock().unwrap().clone();
         ensure!(
             !stopped.is_empty(),
@@ -3332,7 +3635,7 @@ async fn real_pty_hook_refusals_and_speaker_stop_leave_the_session_usable() -> R
         ensure!(sandbox.project.join("speaker-stopped").exists());
 
         terminal.command("PTY_ALLOWED", None)?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let later = requests.lock().unwrap();
         ensure!(
             later.len() > stopped.len()
@@ -3394,7 +3697,7 @@ async fn hook_started_kuru_run_reaches_provider_without_reentering_hooks() -> Re
                     nested_stderr.to_string_lossy().into_owned(),
                     profile_destination,
                 ],
-                timeout_ms: 15_000,
+                timeout_ms: Some(15_000),
                 max_output_bytes: 64 * 1024,
                 matcher: None,
             }],
@@ -3448,7 +3751,7 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
         std::fs::create_dir_all(custom.parent().context("command parent")?)?;
         std::fs::write(
             &custom,
-            "---\nname: review\ndescription: Review this change\n---\nCUSTOM-PROMPT-SENTINEL\n",
+            "---\nname: review\ndescription: Review this change\n---\n!touch generated-shell # CUSTOM-PROMPT-SENTINEL\n",
         )?;
         let unapproved = sandbox
             .command("demo")
@@ -3491,12 +3794,13 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
         }));
         let mut command = sandbox.command("responses");
         command
+            .arg("--allow-shell")
             .args(["--model", "fixture", "--trust-workspace-once", "--config"])
             .arg(&config)
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.command("/help", None)?;
         terminal.wait_composer_frame(
             &["/review [arguments]", "Review this change"],
@@ -3508,15 +3812,18 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
             "---\nname: review\ndescription: Changed after startup\n---\nNEW-PROMPT-SENTINEL\n",
         )?;
         terminal.command("/not-registered", None)?;
-        terminal.wait_composer_frame(&["Unknown command", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Unknown command", "↵ send"], READY_TIMEOUT)?;
         ensure!(
             requests.lock().unwrap().len() == before,
             "unknown command reached provider"
         );
         terminal.send(b"/rev\t")?;
-        terminal.wait_composer_frame(&["/review", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(
+            &["› /review [arguments] · Review this change", "Tab fill"],
+            READY_TIMEOUT,
+        )?;
         terminal.send(b" literal $HOME $(echo no-execution)\r")?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let seen = requests.lock().unwrap();
         ensure!(
             seen[before..].iter().any(|request| {
@@ -3528,6 +3835,14 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
             "custom prompt and literal arguments were absent from the provider request"
         );
         drop(seen);
+        ensure!(!sandbox.project.join("generated-shell").exists());
+        terminal.send(b"\x1b[A")?;
+        terminal.wait_composer_frame(
+            &["history 1/1", "/review literal $HOME $(echo no-execution)"],
+            READY_TIMEOUT,
+        )?;
+        terminal.send(b"\x1b")?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let sessions = sandbox.sessions()?;
         ensure!(
             sessions.len() == 1 && sessions[0].turns == 1,
@@ -3535,6 +3850,10 @@ async fn real_pty_custom_command_uses_reviewed_catalog_and_literal_arguments() -
         );
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
+        let headless = sandbox.command("demo")
+            .args(["--allow-shell", "--trust-workspace-once", "run", "!touch headless-shell"])
+            .output()?;
+        ensure!(headless.status.success() && !sandbox.project.join("headless-shell").exists());
         terminal.assert_restored()
     })
     .await
@@ -3630,7 +3949,7 @@ async fn real_pty_skill_selection_reviews_body_before_provider_continuation() ->
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Select the review skill\r")?;
         terminal.wait_composer_frame(
             &[
@@ -3672,13 +3991,13 @@ async fn real_pty_skill_selection_reviews_body_before_provider_continuation() ->
 fn real_pty_status_bar_holds_all_six_session_facts_at_80_and_120_columns() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let mut terminal = Terminal::spawn(sandbox.command("demo"), 35, 120)?;
-    terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
     terminal.command("hello", None)?;
-    terminal.wait_composer_frame(&["[demo]", "enter send"], READY_TIMEOUT)?;
+    terminal.wait_composer_frame(&["[demo]", "↵ send"], READY_TIMEOUT)?;
     for (rows, cols) in [(35, 120), (24, 80)] {
         terminal.resize(rows, cols)?;
         terminal.command("/cost", None)?;
-        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let screen = terminal.screen();
         let standing = dock(&screen);
         for (element, token) in [
@@ -3823,12 +4142,12 @@ async fn real_pty_status_bar_renders_known_cost_from_priced_invocation() -> Resu
             .env("KURU_REDUCED_MOTION", "1")
             .env("KURU_TEST_MODEL_CATALOG_PATH", &catalog_override);
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Priced fixture turn\r")?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
 
         terminal.command("/cost", None)?;
-        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let cost_screen = terminal.screen();
         let total_input = parse_component_tokens(&cost_screen, "Input")?;
         let total_output = parse_component_tokens(&cost_screen, "Output")?;
@@ -3853,7 +4172,7 @@ async fn real_pty_status_bar_renders_known_cost_from_priced_invocation() -> Resu
         for (rows, cols) in [(35, 120), (24, 80)] {
             terminal.resize(rows, cols)?;
             terminal.command("/cost", None)?;
-            terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
             let screen = terminal.screen();
             let standing = dock(&screen);
             ensure!(
@@ -3950,12 +4269,12 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
             command
         };
         let mut terminal = Terminal::spawn(command(), 48, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.command("automatic compaction source", None)?;
-        terminal.wait_composer_frame(&["RESUMED_ORDINARY_RESPONSE", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["RESUMED_ORDINARY_RESPONSE", "↵ send"], READY_TIMEOUT)?;
         terminal.command("automatic compaction trigger", None)?;
         terminal.wait_composer_frame(
-            &["RESUMED_ORDINARY_RESPONSE", "Compacted", "source sequences", "enter send"],
+            &["RESUMED_ORDINARY_RESPONSE", "Compacted", "source sequences", "↵ send"],
             READY_TIMEOUT,
         )?;
         ensure!(
@@ -3966,7 +4285,7 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
         );
         terminal.resize(48, 80)?;
         terminal.wait_composer_frame(
-            &["Compacted", "source sequences", "original", "remain stored", "enter send"],
+            &["Compacted", "source sequences", "original", "remain stored", "↵ send"],
             READY_TIMEOUT,
         )?;
         ensure!(
@@ -3974,7 +4293,7 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
             "automatic notice disclosed the private summary"
         );
         terminal.resize(48, 120)?;
-        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let sessions = sandbox.sessions()?;
         ensure!(
             sessions.len() == 1 && sessions[0].turns == 2,
@@ -3994,7 +4313,7 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
             .count();
         ensure!(compact_requests > 0, "automatic compaction did not run");
         terminal.command("/cost", None)?;
-        terminal.wait_composer_frame(&["Session usage", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Session usage", "↵ send"], READY_TIMEOUT)?;
         let first_cost = terminal.screen();
         ensure!(
             parse_component_tokens(&first_cost, "Input")?
@@ -4013,7 +4332,7 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
         let mut resume = command();
         resume.args(["--resume", &session]);
         let mut resumed = Terminal::spawn(resume, 48, 120)?;
-        resumed.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        resumed.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         resumed.command("/status", None)?;
         resumed.wait_composer_frame(
             &[
@@ -4023,12 +4342,12 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
                     "Session usage · {} provider invocations",
                     before_resume.len()
                 ),
-                "enter send",
+                "↵ send",
             ],
             READY_TIMEOUT,
         )?;
         resumed.command("/cost", None)?;
-        resumed.wait_composer_frame(&["Session usage", "enter send"], READY_TIMEOUT)?;
+        resumed.wait_composer_frame(&["Session usage", "↵ send"], READY_TIMEOUT)?;
         let resumed_cost = resumed.screen();
         ensure!(
             parse_component_tokens(&resumed_cost, "Input")?
@@ -4043,7 +4362,7 @@ async fn resumed_pty_reports_automatic_compaction_cost_once_and_reuses_its_summa
         );
 
         resumed.command("resumed context uses the summary", None)?;
-        resumed.wait_composer_frame(&["RESUMED_ORDINARY_RESPONSE", "enter send"], READY_TIMEOUT)?;
+        resumed.wait_composer_frame(&["RESUMED_ORDINARY_RESPONSE", "↵ send"], READY_TIMEOUT)?;
         let after_resume = requests.lock().unwrap();
         ensure!(
             after_resume[before_resume.len()..].iter().any(|request| {
@@ -4229,13 +4548,13 @@ async fn headless_compaction_notices_keep_streams_clean_after_success_and_sigint
         command.args(["--model", "fixture", "--config"]).arg(&config)
             .env("KURU_FIXTURE_KEY", "fixture").env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 80)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.submit("accepted interactive compaction cancellation")?;
         tokio::time::timeout(sandbox.startup_timeout + READY_TIMEOUT, ordinary_started.notified()).await
             .context("interactive ordinary request did not follow accepted compaction")?;
         terminal.send(b"\x1b")?;
         terminal.wait_composer_frame(
-            &["Compacted", "source sequences", "remain stored", "Cancelled", "enter send"],
+            &["Compacted", "source sequences", "remain stored", "Cancelled", "↵ send"],
             READY_TIMEOUT,
         )?;
         ensure!(
@@ -4254,7 +4573,11 @@ async fn headless_compaction_notices_keep_streams_clean_after_success_and_sigint
 fn real_pty_reports_actual_optional_context_omission_without_erasing_history() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let sentinel = "older-context-remains-stored";
-    let long_prompt = format!("{sentinel} {}", "x".repeat(12_000));
+    // Allow the full current tool catalog but force the older input
+    // to exceed the window on its own, as in the headless fixture.
+    const WINDOW: usize = 8192;
+    let long_prompt = format!("{sentinel} {}", "x".repeat(WINDOW * 2));
+    assert!(kuru_core::estimated_tokens_for_bytes(long_prompt.len() as u64) > WINDOW as u64);
     let first = sandbox
         .command("demo")
         .args(["run", &long_prompt, "--json"])
@@ -4270,7 +4593,7 @@ fn real_pty_reports_actual_optional_context_omission_without_erasing_history() -
         .context("first run has no session")?;
     let config_path = sandbox.root.path().join("config/kuru/config.toml");
     let config = format!(
-        "assumed_context_window_tokens = 4000\ncontext_output_reserve_tokens = 256\n{}",
+        "assumed_context_window_tokens = {WINDOW}\ncontext_output_reserve_tokens = 256\n{}",
         std::fs::read_to_string(&config_path)?
     );
     std::fs::write(config_path, config)?;
@@ -4278,9 +4601,9 @@ fn real_pty_reports_actual_optional_context_omission_without_erasing_history() -
     let mut command = sandbox.command("demo");
     command.args(["--resume", session]);
     let mut terminal = Terminal::spawn(command, 35, 120)?;
-    terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
     terminal.command("short follow-up", None)?;
-    terminal.wait_composer_frame(&["omitted", "enter send"], READY_TIMEOUT)?;
+    terminal.wait_composer_frame(&["omitted", "↵ send"], READY_TIMEOUT)?;
     let screen = terminal.screen();
     ensure!(screen.contains("older public"), "{screen}");
     ensure!(screen.contains("stored history is unchanged"), "{screen}");
@@ -4420,9 +4743,9 @@ fn smoke(sandbox: &Sandbox, reduced: bool, full: bool, expect_notice: bool) -> R
         assert_creating_kept(&terminal.output)?;
     }
     let expected = if expect_notice {
-        vec!["KURU", "enter send", "Memory ready ·"]
+        vec!["KURU", "↵ send", "Memory ready ·"]
     } else {
-        vec!["KURU", "enter send"]
+        vec!["KURU", "↵ send"]
     };
     terminal.wait_text_with_timeout(
         &expected,
@@ -4483,18 +4806,18 @@ fn smoke(sandbox: &Sandbox, reduced: bool, full: bool, expect_notice: bool) -> R
     // Observe the complete draft frame after focus loss, including its cursor
     // trailer, before checking animation. Text can precede the final flush.
     terminal.send(b"\x1b[Ofocus draft")?;
-    terminal.wait_composer_frame(&["focus draft", "enter send"], READY_TIMEOUT)?;
+    terminal.wait_composer_frame(&["focus draft", "↵ send"], READY_TIMEOUT)?;
     let settled = terminal.output.len();
     terminal.read_for(Duration::from_millis(400))?;
     terminal.assert_no_output_since(settled, "unfocused terminal is animating")?;
     terminal.send(b"\x1b[I")?;
     terminal.send(&[127; 11])?;
-    terminal.wait_text(&["What shall we explore or build?", "enter send"], &[])?;
+    terminal.wait_text(&["What shall we explore or build?", "↵ send"], &[])?;
 
     if full {
         terminal.command("/help", None)?;
         terminal.command("/tools", None)?;
-        terminal.wait_composer_frame(&["\"mcp\": []", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["\"mcp\": []", "↵ send"], READY_TIMEOUT)?;
         let resume = terminal.pause_for(Duration::from_secs(1))?;
         terminal.command("hello from a terminal", None)?;
         drop(resume);
@@ -4515,13 +4838,12 @@ fn smoke(sandbox: &Sandbox, reduced: bool, full: bool, expect_notice: bool) -> R
         terminal.submit("/dream")?;
         terminal.wait_dream_settled(sandbox.startup_timeout)?;
         terminal.command("/unknown", None)?;
-        terminal
-            .wait_composer_frame(&["Unknown command; use /help", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Unknown command; use /help", "↵ send"], READY_TIMEOUT)?;
         terminal.resize(20, 65)?;
         terminal.send(b"\x1b[200~pasted text\x1b[201~")?;
-        terminal.wait_text(&["pasted text", "enter send"], &[])?;
+        terminal.wait_text(&["pasted text", "↵ send"], &[])?;
         terminal.send(b"\x01\r")?;
-        terminal.wait_text(&["What shall we explore or build?", "enter send"], &[])?;
+        terminal.wait_text(&["What shall we explore or build?", "↵ send"], &[])?;
     }
     terminal.wait_idle()?;
     let resume = terminal.pause_for(Duration::from_secs(1))?;
@@ -4554,7 +4876,7 @@ fn real_pty_redirected_standard_error_still_shows_the_sentence_on_the_terminal()
         };
     }
     let mut terminal = Terminal::spawn(command, 35, 120)?;
-    terminal.wait_composer_frame(&["KURU", "enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
     let startup = primary_screen_bytes(&terminal.output)?;
     ensure!(
         contains_bytes(startup, OPENING.as_bytes()),
@@ -4606,7 +4928,7 @@ fn real_pty_marker_lines_never_share_a_row_with_the_sentence() -> Result<()> {
         |terminal| Ok(contains_bytes(&terminal.output, WAITING.as_bytes())),
     )?;
     held.release()?;
-    terminal.wait_composer_frame(&["KURU", "enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
     let startup = primary_screen_bytes(&terminal.output)?;
     // A marker comes before the sentence it introduces.
     for (event, sentence) in [("open-start", OPENING), ("waiting-ownership", WAITING)] {
@@ -4720,7 +5042,7 @@ fn real_pty_first_launch_shows_the_creating_sentence_while_the_template_builds()
             "the creating sentence is not on the screen while the template builds"
         );
         assert_creating_kept(&terminal.output)?;
-        terminal.wait_composer_frame(&["KURU", "enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
         let startup = primary_screen_bytes(&terminal.output)?;
         assert_creating_kept(startup)?;
         assert_sentence_erased(startup)?;
@@ -4862,17 +5184,17 @@ async fn real_pty_cancels_manual_compaction_before_later_identities() -> Result<
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.command(&format!("/focus {actor}"), None)?;
-        terminal.wait_composer_frame(&["Speaking focus", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Speaking focus", "↵ send"], READY_TIMEOUT)?;
         terminal.command("manual compact cancellation source", None)?;
-        terminal.wait_composer_frame(&["FRESH_RESPONSE_MARKER", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["FRESH_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
         let before = requests.load(Ordering::SeqCst);
 
         started.store(false, Ordering::SeqCst);
         release.send(false)?;
         terminal.send(b"/compact")?;
-        terminal.wait_composer_frame(&["/compact", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["› /compact", "Tab fill"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait(
             "manual compact provider request started",
@@ -4880,10 +5202,8 @@ async fn real_pty_cancels_manual_compaction_before_later_identities() -> Result<
             |_| Ok(started.load(Ordering::SeqCst)),
         )?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(
-            &["Cancelled", "turn interrupted", "enter send"],
-            READY_TIMEOUT,
-        )?;
+        terminal
+            .wait_composer_frame(&["Cancelled", "turn interrupted", "↵ send"], READY_TIMEOUT)?;
         release.send(true)?;
         terminal.read_for(Duration::from_millis(250))?;
         ensure!(
@@ -4898,7 +5218,7 @@ async fn real_pty_cancels_manual_compaction_before_later_identities() -> Result<
                 "source sequences",
                 "; original",
                 "records remain stored.",
-                "enter send",
+                "↵ send",
             ],
             READY_TIMEOUT,
         )?;
@@ -5308,7 +5628,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
             .env("KURU_FIXTURE_KEY", FIXTURE_SECRET)
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 50, 160)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.command("/tools", None)?;
         terminal.wait_composer_frame(
             &[
@@ -5336,7 +5656,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
             );
         }
         terminal.command("Exercise the mixed MCP batch", None)?;
-        terminal.wait_composer_frame(&["MCP_MIXED_FINAL", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["MCP_MIXED_FINAL", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;
@@ -5405,14 +5725,14 @@ fn real_pty_mcp_oauth_status_uses_the_shared_command_family_without_network() ->
         )
         .env("KURU_REDUCED_MOTION", "1");
     let mut terminal = Terminal::spawn(command, 45, 150)?;
-    terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
     terminal.command("/mcp status auth", None)?;
     terminal.wait_composer_frame(
         &[
             "\"alias\": \"auth\"",
             "\"state\": \"disabled\"",
             "\"availability\": \"disabled\"",
-            "enter send",
+            "↵ send",
         ],
         READY_TIMEOUT,
     )?;
@@ -5500,9 +5820,9 @@ async fn real_pty_mcp_device_login_status_logout_matches_cli() -> Result<()> {
             .env("KURU_TEST_MCP_CA_PEM", &oauth.ca_path)
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 50, 160)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.command("/mcp login --device secure", None)?;
-        terminal.wait_composer_frame(&["Signed in to MCP secure.", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Signed in to MCP secure.", "↵ send"], READY_TIMEOUT)?;
         ensure!(
             String::from_utf8_lossy(&terminal.output).contains("TEST-CODE"),
             "device login did not show its public user code"
@@ -5521,20 +5841,16 @@ async fn real_pty_mcp_device_login_status_logout_matches_cli() -> Result<()> {
         );
 
         terminal.command("/mcp status secure", None)?;
-        terminal
-            .wait_composer_frame(&["\"state\": \"authorized\"", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["\"state\": \"authorized\"", "↵ send"], READY_TIMEOUT)?;
         assert_eq!(cli_status()?["state"], "authorized");
         terminal.command("/mcp logout secure", None)?;
-        terminal.wait_composer_frame(&["\"local_deleted\": true", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["\"local_deleted\": true", "↵ send"], READY_TIMEOUT)?;
         assert_eq!(oauth.revocations.load(Ordering::SeqCst), 1);
         terminal.command("/mcp status secure", None)?;
-        terminal.wait_composer_frame(
-            &["\"state\": \"login_required\"", "enter send"],
-            READY_TIMEOUT,
-        )?;
+        terminal
+            .wait_composer_frame(&["\"state\": \"login_required\"", "↵ send"], READY_TIMEOUT)?;
         assert_eq!(cli_status()?["state"], "login_required");
-        terminal.command("/help", None)?;
-        terminal.wait_composer_frame(&["/mcp", "enter send"], READY_TIMEOUT)?;
+        inspect_help(&mut terminal, &["/mcp"])?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;
@@ -5649,7 +5965,7 @@ async fn real_pty_mcp_refusals_keep_composer_and_other_aliases_idle() -> Result<
             .env("KURU_TEST_MCP_CLIENT_SECRET", SECRET)
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 50, 160)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         let cases = [
             (
                 "/mcp status missing",
@@ -5687,7 +6003,7 @@ async fn real_pty_mcp_refusals_keep_composer_and_other_aliases_idle() -> Result<
         ];
         for (request, expected) in cases {
             terminal.command(request, None)?;
-            terminal.wait_composer_frame(&[expected, "enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&[expected, "↵ send"], READY_TIMEOUT)?;
             ensure!(
                 unrelated_stdio.started()? == 0,
                 "{request} started an unrelated STDIO MCP"
@@ -5701,8 +6017,7 @@ async fn real_pty_mcp_refusals_keep_composer_and_other_aliases_idle() -> Result<
                 "{request} sent a provider request"
             );
         }
-        terminal.command("/help", None)?;
-        terminal.wait_composer_frame(&["/mcp", "enter send"], READY_TIMEOUT)?;
+        inspect_help(&mut terminal, &["/mcp"])?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         ensure!(
@@ -5769,12 +6084,26 @@ async fn permission_complete(
     let speaking = request["instructions"]
         .as_str()
         .is_some_and(|text| text.contains("Phase: speak and act"));
+    permission_response(state, request, speaking)
+}
+
+async fn deliberate_permission(
+    State(state): State<PermissionProvider>,
+    Json(request): Json<Value>,
+) -> Response {
+    let acts = request["instructions"].as_str().is_some_and(|text| {
+        text.contains("Phase: deliberate") && text.contains("You are Reality (role ego,")
+    });
+    permission_response(state, request, acts)
+}
+
+fn permission_response(state: PermissionProvider, request: Value, acts: bool) -> Response {
     let continued = request["input"].as_array().is_some_and(|items| {
         items
             .iter()
             .any(|item| item["type"] == "function_call_output")
     });
-    let output = if !speaking || continued {
+    let output = if !acts || continued {
         json!([{"type":"message","content":[{"type":"output_text","text":"PERMISSION_FINAL"}]}])
     } else {
         json!([{"type":"function_call","call_id":"permission-fixture", "name":state.tool,
@@ -5839,10 +6168,10 @@ async fn real_pty_tool_cards_expand_checked_recorded_diffs_at_120_and_80() -> Re
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
             let mut terminal = Terminal::spawn(command, rows, columns)?;
-            terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             terminal.submit("edit this note")?;
             terminal.wait_composer_frame(
-                &["file_write", "Complete", "PERMISSION_FINAL", "F6 select"],
+                &["file_write", "Complete", "PERMISSION_FINAL", "F6 next"],
                 READY_TIMEOUT,
             )?;
             ensure!(
@@ -5901,7 +6230,7 @@ async fn real_pty_tool_cards_expand_checked_recorded_diffs_at_120_and_80() -> Re
             ensure!(!terminal.screen().contains("checked recorded file diff"));
             terminal.resize(rows, if columns == 120 { 80 } else { 120 })?;
             terminal.wait_composer_frame(
-                &["file_write", "PERMISSION_FINAL", "enter send"],
+                &["file_write", "PERMISSION_FINAL", "↵ send"],
                 READY_TIMEOUT,
             )?;
             terminal.send(b"/quit\r")?;
@@ -5911,6 +6240,42 @@ async fn real_pty_tool_cards_expand_checked_recorded_diffs_at_120_and_80() -> Re
         Ok(())
     })
     .await
+}
+
+#[test]
+fn real_pty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation() -> Result<()> {
+    for (cols, single) in [(80, false), (120, true)] {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args(batch_wave::CHILD)
+            .env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 30, cols)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
+        terminal.submit("start the wave")?;
+        terminal.wait_composer_frame(
+            &[
+                "web_fetch",
+                "Pending",
+                "file_read",
+                "Complete",
+                "F8 stop read",
+            ],
+            READY_TIMEOUT,
+        )?;
+        if single {
+            terminal.send(b"\x1b[17~\x1b[19~")?;
+            terminal
+                .wait_composer_frame(&["WAVE_CONTINUED", "Cancelled", "↵ send"], READY_TIMEOUT)?;
+        } else {
+            terminal.send(b"\x1b")?;
+            terminal.wait_composer_frame(&["Cancelled", "Complete", "↵ send"], READY_TIMEOUT)?;
+        }
+        batch_wave::check(&terminal.screen(), single)?;
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5956,9 +6321,9 @@ async fn real_pty_tool_cards_keep_safe_partial_preview_after_owned_shell_cancell
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.submit("run the held shell")?;
-        terminal.wait_composer_frame(&["shell", "Pending", "F6 select"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["shell", "Pending", "F6 next"], READY_TIMEOUT)?;
         terminal.send(b"\x1b[17~\x1b[18~")?;
         // Pending was observed before expansion; its header can now be above
         // the viewport. The cancel hint proves this safe preview is still live.
@@ -5967,11 +6332,11 @@ async fn real_pty_tool_cards_keep_safe_partial_preview_after_owned_shell_cancell
             READY_TIMEOUT,
         )?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["Cancelled", "CARD_SAFE", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Outcome unknown", "CARD_SAFE", "↵ send"], READY_TIMEOUT)?;
         ensure!(!String::from_utf8_lossy(&terminal.output).contains("sk-proj-abcdefgh01234567"));
         ensure!(!terminal.screen().contains("PERMISSION_FINAL"));
         terminal.resize(35, 120)?;
-        terminal.wait_composer_frame(&["Cancelled", "CARD_SAFE", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Outcome unknown", "CARD_SAFE", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()
@@ -5990,12 +6355,17 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
         ] {
             let sandbox = Sandbox::warmed().await?;
             let marker = sandbox.project.join("literal[1].txt");
+            let handler = if remembered {
+                post(permission_complete)
+            } else {
+                post(deliberate_permission)
+            };
             let app = Router::new()
                 .route(
                     "/v1/models",
                     get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
                 )
-                .route("/v1/responses", post(permission_complete))
+                .route("/v1/responses", handler)
                 .with_state(PermissionProvider {
                     tool: "file_write".into(),
                     arguments: json!({"path":"literal[1].txt","content":"approved"}).to_string(),
@@ -6019,11 +6389,7 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
             let mut terminal = Terminal::spawn(command, dimensions.0, dimensions.1)?;
-            terminal.wait_text_with_timeout(
-                &["KURU", "enter send"],
-                &[],
-                sandbox.startup_timeout,
-            )?;
+            terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
             terminal.send(b"Permission fixture turn\r")?;
             terminal.wait_composer_frame(
                 &[
@@ -6039,9 +6405,17 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
             terminal.send(answer)?;
             terminal.wait("permission choice settled", READY_TIMEOUT, |terminal| {
                 let screen = terminal.screen();
-                Ok(!screen.contains("Permission request") && screen.contains("enter send"))
+                Ok(!screen.contains("Permission request") && screen.contains("↵ send"))
             })?;
             ensure_eq_marker(&marker, granted)?;
+            if !remembered {
+                let card = if granted {
+                    "Reality · Complete"
+                } else {
+                    "Reality · Denied"
+                };
+                terminal.wait_composer_frame(&[card, "PERMISSION_FINAL"], READY_TIMEOUT)?;
+            }
             terminal.send(b"/permissions\r")?;
             if remembered {
                 terminal.wait_text(&["Selected exact scope", "literal[1].txt"], &[])?;
@@ -6108,7 +6482,7 @@ async fn fresh_resume_continue_and_fork_processes_reset_session_only_file_author
         };
 
         let mut first = spawn(None)?;
-        first.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        first.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         first.send(b"PERMISSION-ORIGINAL-TURN\r")?;
         first.wait_composer_frame(
             &["Permission request", "literal[1].txt", "esc cancel"],
@@ -6116,12 +6490,12 @@ async fn fresh_resume_continue_and_fork_processes_reset_session_only_file_author
         )?;
         ensure!(!marker.exists(), "initial file write preceded approval");
         first.send(b"2")?;
-        first.wait_composer_frame(&["PERMISSION_FINAL", "enter send"], READY_TIMEOUT)?;
+        first.wait_composer_frame(&["PERMISSION_FINAL", "↵ send"], READY_TIMEOUT)?;
         ensure_eq_marker(&marker, true)?;
         first.send(b"/permissions\r")?;
         first.wait_text(&["Selected exact scope", "literal[1].txt"], &[])?;
         first.send(b"\x1b")?;
-        first.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        first.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         first.send(b"/quit\r")?;
         first.wait_exit(EXIT_TIMEOUT)?;
         first.assert_restored()?;
@@ -6149,13 +6523,13 @@ async fn fresh_resume_continue_and_fork_processes_reset_session_only_file_author
         ] {
             let mut terminal = spawn(selector)?;
             terminal.wait_composer_frame(
-                &["PERMISSION-ORIGINAL-TURN", "enter send"],
+                &["PERMISSION-ORIGINAL-TURN", "↵ send"],
                 sandbox.startup_timeout,
             )?;
             terminal.send(b"/permissions\r")?;
             terminal.wait_text(&["No session or always grants"], &[])?;
             terminal.send(b"\x1b")?;
-            terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
             terminal.send(format!("PERMISSION-{label}-TURN\r").as_bytes())?;
             terminal.wait_composer_frame(
                 &["Permission request", "literal[1].txt", "esc cancel"],
@@ -6166,7 +6540,7 @@ async fn fresh_resume_continue_and_fork_processes_reset_session_only_file_author
                 "{label} reused the previous process grant"
             );
             terminal.send(b"4")?;
-            terminal.wait_composer_frame(&["PERMISSION_FINAL", "enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&["PERMISSION_FINAL", "↵ send"], READY_TIMEOUT)?;
             ensure!(!marker.exists(), "{label} denied file write still ran");
             terminal.send(b"/quit\r")?;
             terminal.wait_exit(EXIT_TIMEOUT)?;
@@ -6195,13 +6569,13 @@ async fn fresh_resume_continue_and_fork_processes_reset_session_only_file_author
             .context("forked child missing")?;
         let mut terminal = spawn(Some(("--resume", child)))?;
         terminal.wait_composer_frame(
-            &["PERMISSION-ORIGINAL-TURN", "enter send"],
+            &["PERMISSION-ORIGINAL-TURN", "↵ send"],
             sandbox.startup_timeout,
         )?;
         terminal.send(b"/permissions\r")?;
         terminal.wait_text(&["No session or always grants"], &[])?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         terminal.send(b"PERMISSION-FORK-TURN\r")?;
         terminal.wait_composer_frame(
             &["Permission request", "literal[1].txt", "esc cancel"],
@@ -6212,7 +6586,7 @@ async fn fresh_resume_continue_and_fork_processes_reset_session_only_file_author
             "fork inherited the previous process grant"
         );
         terminal.send(b"4")?;
-        terminal.wait_composer_frame(&["PERMISSION_FINAL", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PERMISSION_FINAL", "↵ send"], READY_TIMEOUT)?;
         ensure!(!marker.exists(), "fork denied file write still ran");
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
@@ -6360,7 +6734,7 @@ async fn real_pty_nested_read_and_search_activate_only_used_subtrees() -> Result
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Nested path reads\r")?;
         terminal.wait_composer_frame(
             &["Workspace instruction review", "src/AGENTS.md"],
@@ -6451,13 +6825,14 @@ async fn real_pty_nested_instruction_review_is_separate_and_precedes_write() -> 
                 .arg(&config)
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
+            command
+                .env("TERM", "xterm-ghostty")
+                .env_remove("TMUX")
+                .env_remove("STY")
+                .env_remove("ZELLIJ");
             let mut terminal = Terminal::spawn(command, 35, 120)?;
-            terminal.wait_text_with_timeout(
-                &["KURU", "enter send"],
-                &[],
-                sandbox.startup_timeout,
-            )?;
-            terminal.send(b"Nested instruction turn\r")?;
+            terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
+            terminal.send(b"\x1b[ONested instruction turn\r")?;
             terminal.wait_composer_frame(
                 &[
                     "Workspace instruction review",
@@ -6468,8 +6843,23 @@ async fn real_pty_nested_instruction_review_is_separate_and_precedes_write() -> 
                 READY_TIMEOUT,
             )?;
             ensure!(!marker.exists(), "nested write ran before workspace review");
+            let request = "\x1b]9;Kuru is ready\x1b\\\x07";
+            assert_eq!(
+                String::from_utf8_lossy(&terminal.output)
+                    .matches(request)
+                    .count(),
+                1
+            );
+            terminal.send(b"\x1b[I")?;
             terminal.send(answer)?;
-            terminal.wait_text(&["NESTED_FINAL"], &["Workspace instruction review"])?;
+            terminal.wait_composer_frame(&["NESTED_FINAL", "↵ send"], READY_TIMEOUT)?;
+            ensure!(!terminal.screen().contains("Workspace instruction review"));
+            assert_eq!(
+                String::from_utf8_lossy(&terminal.output)
+                    .matches(request)
+                    .count(),
+                1
+            );
             ensure!(
                 !marker.exists(),
                 "pre-discovery write must replan or be denied"
@@ -6559,7 +6949,7 @@ async fn real_pty_shell_permission_cancel_closes_reply_and_preserves_draft() -> 
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"First shell turn\r")?;
         terminal.wait_composer_frame(
             &[
@@ -6578,9 +6968,9 @@ async fn real_pty_shell_permission_cancel_closes_reply_and_preserves_draft() -> 
             "shell ran while permission reply was pending"
         );
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["Cancelled", "Next draft", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Cancelled", "Next draft", "↵ send"], READY_TIMEOUT)?;
         ensure!(
-            terminal.screen().contains("shell") && terminal.screen().contains("F6 select"),
+            terminal.screen().contains("shell") && terminal.screen().contains("F6 next"),
             "cancelled card missing: {}",
             terminal.screen()
         );
@@ -6601,13 +6991,10 @@ async fn real_pty_shell_permission_cancel_closes_reply_and_preserves_draft() -> 
         terminal.send(b"\x1b4")?;
         terminal.wait("denied shell settled", READY_TIMEOUT, |terminal| {
             Ok(!terminal.screen().contains("Permission request")
-                && terminal.screen().contains("enter send"))
+                && terminal.screen().contains("↵ send"))
         })?;
         ensure!(!marker.exists(), "denied shell created a marker");
-        terminal.wait_composer_frame(
-            &["shell", "Denied", "F6 select", "enter send"],
-            READY_TIMEOUT,
-        )?;
+        terminal.wait_composer_frame(&["shell", "Denied", "F6 next", "↵ send"], READY_TIMEOUT)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()
@@ -6653,7 +7040,7 @@ async fn real_pty_long_literal_permission_scope_survives_resize_and_inspection()
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 48)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Long literal path turn\r")?;
         terminal.wait_composer_frame(
             &[
@@ -6680,7 +7067,7 @@ async fn real_pty_long_literal_permission_scope_survives_resize_and_inspection()
         terminal.send(b"\x1b2")?;
         terminal.wait("long-path grant settled", READY_TIMEOUT, |terminal| {
             Ok(!terminal.screen().contains("Permission request")
-                && terminal.screen().contains("enter send"))
+                && terminal.screen().contains("↵ send"))
         })?;
         ensure_eq_marker(&marker, true)?;
         terminal.send(b"/permissions\r")?;
@@ -6910,7 +7297,7 @@ async fn real_pty_activity_line_tracks_a_streaming_tool_call() -> Result<()> {
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Call a tool\r")?;
         terminal.wait("selected provider request started", READY_TIMEOUT, |_| {
             Ok(started.load(Ordering::SeqCst))
@@ -6929,7 +7316,7 @@ async fn real_pty_activity_line_tracks_a_streaming_tool_call() -> Result<()> {
             "tool arguments were rendered: {streaming}"
         );
         release.send(true)?;
-        terminal.wait_composer_frame(&["FINAL_PUBLIC", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["FINAL_PUBLIC", "↵ send"], READY_TIMEOUT)?;
         let settled = terminal.screen();
         ensure!(
             !settled.contains("Calling tool") && !settled.contains("Calling state_report"),
@@ -6985,7 +7372,7 @@ async fn real_pty_previews_delayed_native_selected_stream_at_three_sizes() -> Re
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         let prompt = format!(
             "Stream to the user\n{}",
             (0..40)
@@ -7089,8 +7476,7 @@ async fn real_pty_previews_delayed_native_selected_stream_at_three_sizes() -> Re
             |terminal| Ok(terminal.completed_frame_after(before_focus)),
         )?;
         release.send(true)?;
-        terminal
-            .wait_composer_frame(&["FINAL_PUBLIC", "NEXT_DRAFT", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["FINAL_PUBLIC", "NEXT_DRAFT", "↵ send"], READY_TIMEOUT)?;
         ensure!(
             terminal
                 .output
@@ -7156,21 +7542,21 @@ async fn real_pty_cancels_provisional_stream_then_retries_only_completed_answer(
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"First turn\r")?;
         terminal.wait("selected provider request started", READY_TIMEOUT, |_| {
             Ok(selected_started.load(Ordering::SeqCst))
         })?;
         terminal.wait_composer_frame(&["VISIBLE_LIVE_TAIL", "VISIBLE_SUMMARY"], READY_TIMEOUT)?;
         terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["Turn interrupted", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["Turn interrupted", "↵ send"], READY_TIMEOUT)?;
         let cancelled = terminal.screen();
         ensure!(
             !cancelled.contains("VISIBLE_LIVE_TAIL") && !cancelled.contains("VISIBLE_SUMMARY"),
             "cancelled preview remained visible: {cancelled}"
         );
         terminal.send(b"Second turn\r")?;
-        terminal.wait_composer_frame(&["FRESH_AFTER_CANCEL", "enter send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["FRESH_AFTER_CANCEL", "↵ send"], READY_TIMEOUT)?;
         ensure_eq_selected_requests(&selected_requests, 2)?;
         terminal.send(b"/retry\r")?;
         terminal.wait_composer_frame(
@@ -7234,7 +7620,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "enter send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Slow request\r")?;
         terminal.wait("provider started", READY_TIMEOUT, |_| {
             Ok(started.load(Ordering::SeqCst))
@@ -7249,7 +7635,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
                 "Turn interrupted",
                 "no completed answer was committed",
                 "Next thought",
-                "enter send",
+                "↵ send",
             ],
             &[],
         )?;
@@ -7271,7 +7657,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
                 "Stored result reused",
                 "Turn interrupted",
                 "FRESH_RESPONSE_MARKER",
-                "enter send",
+                "↵ send",
             ],
             &[],
         )?;
@@ -7286,7 +7672,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
                 "FRESH_RESPONSE_MARKER",
                 "32 input tokens",
                 "20 output tokens",
-                "enter send",
+                "↵ send",
             ],
             &[],
         )?;
@@ -7340,7 +7726,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
                 "Turn interrupted",
                 "no completed answer was committed",
                 "FRESH_RESPONSE_MARKER",
-                "enter send",
+                "↵ send",
             ],
             &[],
             sandbox.startup_timeout,
@@ -7560,7 +7946,7 @@ async fn preferences_session(
     let mut terminal = Terminal::spawn(command, 38, 130)?;
     terminal.wait("initial selections", sandbox.startup_timeout, |terminal| {
         let screen = terminal.screen().to_lowercase();
-        Ok(screen.contains("enter send") && expected.iter().all(|value| screen.contains(value)))
+        Ok(screen.contains("↵ send") && expected.iter().all(|value| screen.contains(value)))
     })?;
     let rejected_index = if let Some(prior_sessions) = prior_sessions {
         let created = sandbox
@@ -7591,7 +7977,7 @@ async fn preferences_session(
         }
         terminal.wait("selection rendered", READY_TIMEOUT, |terminal| {
             let screen = terminal.screen();
-            Ok(screen.contains("enter send")
+            Ok(screen.contains("↵ send")
                 && (!reject
                     || (screen.contains("memory service write outcome is uncertain")
                         && !screen.contains("not-a-kuru-mode"))))
@@ -7786,7 +8172,7 @@ async fn update_notice_https_bounds_cache_and_restored_120_80_terminal() -> Resu
             let before = peer.requests().len();
             let mut terminal =
                 Terminal::spawn(notice_command(&sandbox, &peer, "/redirect"), 30, width)?;
-            terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             terminal.wait("completed update cache", READY_TIMEOUT, |_| {
                 Ok(notice_cache(&sandbox)?.is_some())
             })?;
@@ -7817,7 +8203,7 @@ async fn update_notice_https_bounds_cache_and_restored_120_80_terminal() -> Resu
             std::fs::remove_file(sandbox.data.join("update/notice.json"))?;
             let before = peer.requests().len();
             let mut terminal = Terminal::spawn(notice_command(&sandbox, &peer, path), 30, 80)?;
-            terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             terminal.wait("bounded failed check", READY_TIMEOUT, |_| {
                 Ok(notice_cache(&sandbox)?.is_some())
             })?;
@@ -7835,7 +8221,7 @@ async fn update_notice_https_bounds_cache_and_restored_120_80_terminal() -> Resu
             ensure!(after > before && after <= before + 6);
             // A real second interactive start proves failure caching too.
             let mut cached = Terminal::spawn(notice_command(&sandbox, &peer, path), 30, 80)?;
-            cached.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            cached.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             cached.send(b"/quit\r")?;
             cached.wait_exit(EXIT_TIMEOUT)?;
             assert_notice_restored(&cached, false)?;
@@ -7874,7 +8260,7 @@ async fn update_notice_held_response_quit_aborts_without_cache_or_exit_wait() ->
         let sandbox = Sandbox::warmed().await?;
         let peer = notice_https::NoticeHttps::start(sandbox.root.path()).await?;
         let mut terminal = Terminal::spawn(notice_command(&sandbox, &peer, "/held"), 30, 120)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         tokio::time::timeout(READY_TIMEOUT, peer.held.notified()).await?;
         // The server sends nothing, including no response headers. The client
         // must release it while normal terminal teardown still completes.
@@ -7950,7 +8336,7 @@ async fn update_notice_excluded_commands_and_nonterminal_stderr_have_no_effect()
             }
         }
         let mut terminal = Terminal::spawn(launch, 30, 80)?;
-        terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         assert_notice_restored(&terminal, false)?;
@@ -7973,29 +8359,29 @@ async fn real_pty_recall_search_cycles_and_refuses_paste_without_changing_litera
                 .args(["--mode", "freudian", "-c", "max_rounds=1"])
                 .env("KURU_REDUCED_MOTION", "1");
             let mut terminal = Terminal::spawn(command, 30, columns)?;
-            terminal.wait_composer_frame(&["enter send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             let oldest = "recall oldest 猫";
             let newest = "recall newest 日本語";
             for (index, prompt) in [oldest, newest].into_iter().enumerate() {
                 terminal.send(prompt.as_bytes())?;
-                terminal.wait_composer_frame(&[prompt, "enter send"], READY_TIMEOUT)?;
+                terminal.wait_composer_frame(&[prompt, "↵ send"], READY_TIMEOUT)?;
                 terminal.send(b"\r")?;
                 terminal.wait_composer_frame(
-                    &[&format!("{} turns", index + 1), "enter send"],
+                    &[&format!("{} turns", index + 1), "↵ send"],
                     READY_TIMEOUT,
                 )?;
             }
             let draft = "literal draft e\u{301} 猫";
             terminal.send(draft.as_bytes())?;
-            terminal.wait_composer_frame(&[draft, "enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&[draft, "↵ send"], READY_TIMEOUT)?;
             for (key, prompt, label) in [
                 (b"\x1b[A".as_slice(), newest, "history 1/2"),
                 (b"\x1b[A".as_slice(), oldest, "history 2/2"),
                 (b"\x1b[A".as_slice(), oldest, "history 2/2"),
                 (b"\x1b[B".as_slice(), newest, "history 1/2"),
-                (b"\x1b[B".as_slice(), draft, "enter send"),
+                (b"\x1b[B".as_slice(), draft, "↵ send"),
                 (b"\x1b[A".as_slice(), newest, "history 1/2"),
-                (b"\x1b".as_slice(), draft, "enter send"),
+                (b"\x1b".as_slice(), draft, "↵ send"),
             ] {
                 terminal.send(key)?;
                 terminal.wait_composer_frame(&[prompt, label], READY_TIMEOUT)?;
@@ -8015,13 +8401,13 @@ async fn real_pty_recall_search_cycles_and_refuses_paste_without_changing_litera
                 READY_TIMEOUT,
             )?;
             terminal.send(b"\x1b")?;
-            terminal.wait_composer_frame(&[draft, "enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&[draft, "↵ send"], READY_TIMEOUT)?;
             terminal.send(b"\x12oldest")?;
             terminal.wait_composer_frame(&["reverse search", oldest, "1/1"], READY_TIMEOUT)?;
             terminal.send(b"\r")?;
-            terminal.wait_composer_frame(&[oldest, "enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&[oldest, "↵ send"], READY_TIMEOUT)?;
             terminal.send(b"\r")?;
-            terminal.wait_composer_frame(&["3 turns", "enter send"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&["3 turns", "↵ send"], READY_TIMEOUT)?;
             terminal.send(b"/quit\r")?;
             terminal.wait_exit(EXIT_TIMEOUT)?;
             terminal.assert_restored()?;

@@ -19,6 +19,9 @@ use tokio::{
     sync::Notify,
 };
 
+mod logout;
+mod progress;
+
 pub(super) fn jwt(account: &str, expiry: u64) -> String {
     format!(
         "e30.{}.c2ln",
@@ -91,10 +94,8 @@ impl Fixture {
             manager,
         }
     }
-    /// A refresh sends its token POST inside its allowance, `http_timeout`
-    /// (auth.rs:244-245,293-297; reqwest timeout http.rs:98). A browser login
-    /// sends it after reading the callback under `CALLBACK_TIMEOUT`
-    /// (login.rs:52,75); the bound covers that longer chain.
+    /// Bound fixture setup, allowing one local callback read and the
+    /// expected issuer dispatch. This is independent of transfer duration.
     async fn arrived(&self, count: usize) {
         tokio::time::timeout(CALLBACK_TIMEOUT + self.manager.inner.http_timeout, async {
             loop {
@@ -162,12 +163,8 @@ fn callback(login: &BrowserLogin) -> (u16, String, HashMap<String, String>) {
     let redirect = url::Url::parse(&query["redirect_uri"]).unwrap();
     (redirect.port().unwrap(), query["state"].clone(), query)
 }
-/// The callback socket closes when `BrowserLogin::run` drops it. For a valid
-/// callback that is after the request read (`CALLBACK_TIMEOUT`, login.rs:52),
-/// the token exchange (`http_timeout`, http.rs:98), the reply write
-/// (`CALLBACK_TIMEOUT`, login.rs:235) and `activate`'s lease (`http_timeout`,
-/// auth.rs:521-526). `test_issuer` keeps `http_timeout = IO_TIMEOUT`
-/// (auth.rs:119). Invalid callbacks close after the read and the write alone.
+/// This fixture sends a single request and expects a small local reply.
+/// Include time for the issuer and activation when the callback is valid.
 async fn callback_request(port: u16, target: &str, method: &str, host: &str) -> String {
     let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
         .await
@@ -520,6 +517,10 @@ async fn native_auth_browser_busy_port_expiry_and_inflight_cancel_are_owned() {
     .unwrap();
     Arc::get_mut(&mut other.inner).unwrap().callback_port = port;
     let error = other.begin_browser().await.err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<LoginIssue>(),
+        Some(&LoginIssue::CallbackUnavailable)
+    );
     assert!(error.to_string().contains("--device"));
     let task = tokio::spawn(login.finish());
     let client = tokio::spawn(async move {
@@ -713,7 +714,7 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
         record.revision = random(32).unwrap();
         lease.write(&record).unwrap();
     }
-    let budget = OperationBudget::new(Duration::from_secs(5));
+    let budget = OperationBudget::new();
     let current = fixture
         .manager
         .resolve_for_operation(&observed, &budget)
@@ -724,7 +725,7 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
     assert_eq!(fixture.count(), 0);
     assert!(budget.begin_rotation(Duration::from_secs(5)).is_err());
 
-    let next_budget = OperationBudget::new(Duration::from_secs(5));
+    let next_budget = OperationBudget::new();
     let next_start = fixture.manager.credentials_snapshot().await.unwrap();
     assert_eq!(
         fixture
@@ -769,7 +770,7 @@ async fn native_auth_refresh_rejection_and_account_change_never_retry_or_echo_to
             None,
         ),
     ] {
-        let fixture = Fixture::new(vec![reply]).await;
+        let fixture = Fixture::new(vec![reply, Reply::json(json!({}))]).await;
         fixture.seed().await;
         let old = fixture
             .manager
@@ -787,7 +788,19 @@ async fn native_auth_refresh_rejection_and_account_change_never_retry_or_echo_to
         assert!(fixture.manager.refresh_rejected(&old).await.is_err());
         assert!(!fixture.manager.status().await.unwrap().authenticated);
         assert_eq!(fixture.count(), 1);
-        fixture.manager.logout().await.unwrap();
+        assert_eq!(
+            fixture
+                .manager
+                .logout_with_cancel(std::future::pending())
+                .await
+                .unwrap(),
+            ChatGptRevocation::Unknown
+        );
+        assert_eq!(fixture.count(), 2);
+        assert_eq!(
+            fixture.state.requests.lock().unwrap()[1].path,
+            "/oauth/revoke"
+        );
         assert!(
             !String::from_utf8(fixture.bytes())
                 .unwrap()
@@ -795,6 +808,10 @@ async fn native_auth_refresh_rejection_and_account_change_never_retry_or_echo_to
         );
     }
 }
+
+// Loopback port zero has no listener. Binding to zero allocates a different
+// port, so a parallel fixture cannot receive these real refused requests.
+const REFUSED_ISSUER: &str = "http://127.0.0.1:0";
 
 #[tokio::test]
 async fn refresh_preparation_failure_and_connect_refusal_preserve_credentials() {
@@ -821,10 +838,8 @@ async fn refresh_preparation_failure_and_connect_refusal_preserve_credentials() 
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let manager = AuthManager::test_issuer(temp.path().join("data"), project, &issuer).unwrap();
+    let manager =
+        AuthManager::test_issuer(temp.path().join("data"), project, REFUSED_ISSUER).unwrap();
     manager
         .seed_test_session("old-access", "old-refresh", "account-one")
         .await
@@ -850,10 +865,8 @@ async fn caller_loss_during_proved_unsent_backoff_rolls_back_before_lease_releas
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let mut manager = AuthManager::test_issuer(temp.path().join("data"), project, &issuer).unwrap();
+    let mut manager =
+        AuthManager::test_issuer(temp.path().join("data"), project, REFUSED_ISSUER).unwrap();
     let gate = manager.pause_refresh(RefreshPhase::BeforeSecond);
     manager
         .seed_test_session("old-access", "old-refresh", "account-one")
@@ -894,10 +907,16 @@ async fn caller_loss_during_proved_unsent_backoff_rolls_back_before_lease_releas
 
 #[tokio::test]
 async fn owned_refresh_gate_retries_once_after_safe_refusal_and_publishes() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    // This endpoint needs a real port for the successful retry. Retain the
+    // same socket across the refused attempt and the transition to listen.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = reserved.local_addr().unwrap();
+    assert!(
+        tokio::net::TcpListener::bind(address).await.is_err(),
+        "a concurrent fixture acquired the refused issuer port"
+    );
     let issuer = format!("http://{address}");
-    drop(listener);
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -921,7 +940,7 @@ async fn owned_refresh_gate_retries_once_after_safe_refusal_and_publishes() {
         let cleanup = clean_up_refresh_after_gate_timeout(refresh, &manager).await;
         panic!("refresh did not reach the retry gate; {cleanup}");
     }
-    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    let listener = reserved.listen(1).unwrap();
     let mut server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut bytes = Vec::new();
@@ -1077,7 +1096,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
     fixture.seed().await;
     let original = fixture.bytes();
     let observed = fixture.manager.credentials_snapshot().await.unwrap();
-    let budget = OperationBudget::new(Duration::from_secs(5));
+    let budget = OperationBudget::new();
     let expired = budget.begin_rotation(Duration::ZERO).unwrap();
     assert!(
         fixture
@@ -1092,10 +1111,8 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
     std::fs::create_dir(&project).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let issuer = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let mut manager = AuthManager::test_issuer(temp.path().join("data"), project, &issuer).unwrap();
+    let mut manager =
+        AuthManager::test_issuer(temp.path().join("data"), project, REFUSED_ISSUER).unwrap();
     let gate = manager.pause_refresh(RefreshPhase::BeforeSecond);
     manager
         .seed_test_session("old-access", "old-refresh", "account-one")
@@ -1103,7 +1120,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
         .unwrap();
     let before = manager.inner.store.read().unwrap().unwrap();
     let observed = manager.credentials_snapshot().await.unwrap();
-    let budget = OperationBudget::new(Duration::from_secs(15));
+    let budget = OperationBudget::new();
     let allowance = budget.begin_rotation(Duration::from_secs(10)).unwrap();
     let mut refresh = {
         let manager = manager.clone();
@@ -1209,10 +1226,13 @@ async fn native_proxy_connect_is_counted_separately_from_token_posts() {
 #[tokio::test]
 async fn native_auth_logout_waits_for_owned_rotation_and_cannot_be_resurrected() {
     let gate = Arc::new(Notify::new());
-    let fixture = Fixture::new(vec![Reply {
-        gate: Some(gate.clone()),
-        ..Reply::json(tokens("account-one"))
-    }])
+    let fixture = Fixture::new(vec![
+        Reply {
+            gate: Some(gate.clone()),
+            ..Reply::json(tokens("account-one"))
+        },
+        Reply::json(json!({})),
+    ])
     .await;
     fixture.seed().await;
     let old = fixture
@@ -1225,13 +1245,36 @@ async fn native_auth_logout_waits_for_owned_rotation_and_cannot_be_resurrected()
     let refresh = tokio::spawn(async move { manager.refresh_rejected(&copy).await });
     fixture.arrived(1).await;
     let manager = fixture.manager.clone();
-    let logout = tokio::spawn(async move { manager.logout().await });
+    tokio::time::pause();
+    let logout =
+        tokio::spawn(async move { manager.logout_with_cancel(std::future::pending()).await });
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(fixture.count(), 1);
+    assert!(!logout.is_finished());
+    tokio::time::resume();
     gate.notify_one();
     refresh.await.unwrap().unwrap();
-    logout.await.unwrap().unwrap();
+    assert_eq!(
+        logout.await.unwrap().unwrap(),
+        ChatGptRevocation::Acknowledged
+    );
     assert!(!fixture.manager.status().await.unwrap().authenticated);
     assert!(fixture.manager.refresh_rejected(&old).await.is_err());
-    assert_eq!(fixture.count(), 1);
+    assert_eq!(fixture.count(), 2);
+    let requests = fixture.state.requests.lock().unwrap();
+    let revoke = &requests[1];
+    assert_eq!(revoke.path, "/oauth/revoke");
+    assert_eq!(revoke.method, Method::POST);
+    assert_eq!(revoke.headers["content-type"], "application/json");
+    assert!(!revoke.headers.contains_key("authorization"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&revoke.body).unwrap(),
+        json!({
+            "token":"synthetic-refresh",
+            "token_type_hint":"refresh_token",
+            "client_id":"app_EMoamEEZ73f0CkXaXp7hrann"
+        })
+    );
     assert!(
         !String::from_utf8(fixture.bytes())
             .unwrap()
@@ -1346,6 +1389,7 @@ async fn refresh_publication_reply_loss_and_read_failure_reconcile_exact_state()
 async fn native_auth_expiry_rotates_and_logout_fences_pending_browser_login() {
     let fixture = Fixture::new(vec![
         Reply::json(tokens("account-one")),
+        Reply::json(json!({})),
         Reply::json(tokens("account-one")),
     ])
     .await;
@@ -1386,13 +1430,12 @@ async fn native_auth_expiry_rotates_and_logout_fences_pending_browser_login() {
     .await;
     assert!(received.starts_with("HTTP/1.1 200"));
     assert!(received.contains("Authorization received; return to Kuru for the result."));
-    assert!(
-        task.await
-            .unwrap()
-            .unwrap_err()
-            .to_string()
-            .contains("authentication changed")
+    let error = task.await.unwrap().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<LoginIssue>(),
+        Some(&LoginIssue::Superseded)
     );
+    assert!(error.to_string().contains("authentication changed"));
     assert_eq!(fixture.bytes(), original);
     assert!(!fixture.manager.status().await.unwrap().authenticated);
 }
@@ -1601,13 +1644,10 @@ async fn token_exchange(manager: &AuthManager) -> Result<()> {
 #[tokio::test]
 async fn auth_transport_failures_distinguish_refused_from_stalled_without_echo() {
     let refused = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let closed = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
     // A refusal returns as soon as the reset arrives, but Windows retries a
     // loopback SYN for about 2 s first. Give the refused case a 5 s budget
     // (under BOUND) so its connect error cannot lose a race to the timeout.
-    let manager = short_timeout_manager(&refused, &closed, Duration::from_secs(5));
+    let manager = short_timeout_manager(&refused, REFUSED_ISSUER, Duration::from_secs(5));
     let post_refused = post(&manager).await.unwrap_err();
     let exchange_refused = token_exchange(&manager).await.unwrap_err();
     assert_eq!(
@@ -1618,8 +1658,8 @@ async fn auth_transport_failures_distinguish_refused_from_stalled_without_echo()
         exchange_refused.to_string(),
         "OpenAI token exchange request could not connect"
     );
-    assert_redacted(&post_refused, &closed);
-    assert_redacted(&exchange_refused, &closed);
+    assert_redacted(&post_refused, REFUSED_ISSUER);
+    assert_redacted(&exchange_refused, REFUSED_ISSUER);
 
     let stalled = tempfile::tempdir().unwrap();
     let (issuer, task) = stalled_issuer(None).await;

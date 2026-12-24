@@ -379,12 +379,7 @@ impl UsageLedger {
     async fn change(&self, change: Change) -> Result<()> {
         self.store.writable()?;
         let guard = self.store.shared.write.clone().lock_owned().await;
-        // One write budget, taken once this write holds the write lock and
-        // before its first pool acquisition, bounds the reconciliation read
-        // before its pending record, its acquisition, the write and its
-        // session's return.
-        let deadline = write_deadline();
-        crate::pool::within_until(deadline, self.store.resolve_uncertain())
+        crate::pool::within(QUERY_TIMEOUT, self.store.resolve_uncertain())
             .await
             .context("usage ledger write deadline exceeded")??;
         // Read only after reconciliation, which may have re-derived it.
@@ -397,17 +392,17 @@ impl UsageLedger {
             .clone()
             .ok_or(UsageLedgerStateChanged)?;
         let store = self.store.clone();
-        tokio::spawn(async move {
+        crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
             let operation = Uuid::new_v4().to_string();
-            let (mut connection, id) = write_session(&store.pool, deadline).await?;
+            let (mut connection, id) = write_session(&store.pool).await?;
             *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
                 receipt: Receipt::UsageOperation(operation.clone()),
             });
-            let result = crate::pool::within_until(
-                deadline,
+            let result = crate::pool::within(
+                QUERY_TIMEOUT,
                 apply_change(&mut connection, &operation, &validated, change),
             )
             .await;
@@ -416,7 +411,7 @@ impl UsageLedger {
                 // session is clean and the outcome receipted.
                 Ok(Ok(None)) => {
                     *store.shared.uncertain.lock().expect("uncertain lock") = None;
-                    connection.settle_receipted(deadline).await;
+                    connection.settle_receipted(QUERY_TIMEOUT).await;
                     Ok(())
                 }
                 // Committed: the session is clean and the outcome receipted.
@@ -428,7 +423,7 @@ impl UsageLedger {
                         .usage_validated
                         .lock()
                         .expect("usage validated lock") = Some(produced);
-                    connection.settle_receipted(deadline).await;
+                    connection.settle_receipted(QUERY_TIMEOUT).await;
                     Ok(())
                 }
                 Ok(Err(error)) if error.is::<UsageLedgerStateChanged>() => {
@@ -465,16 +460,17 @@ impl UsageLedger {
     }
 }
 
-/// Establish the permanent branch only during writable project open.
-pub(super) async fn establish(store: &MemoryStore) -> Result<()> {
-    store.writable()?;
-    let _guard = store.shared.write.lock().await;
-    store.resolve_uncertain().await?;
+/// A newer ledger closes the whole store before candidate cleanup or a main
+/// upgrade. Reuse this checked pool on the ordinary current-schema path.
+pub(super) async fn preflight(
+    server: &Server,
+    main: &MemoryPool,
+) -> Result<Option<Arc<MemoryPool>>> {
     let exists: Vec<String> = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT name FROM dolt_branches WHERE BINARY name = BINARY ? LIMIT 2")
             .bind(BRANCH)
-            .fetch_all(store.pool.as_ref()),
+            .fetch_all(main),
     )
     .await
     .context("usage ledger branch inspection deadline exceeded")??;
@@ -483,6 +479,24 @@ pub(super) async fn establish(store: &MemoryStore) -> Result<()> {
         "usage ledger branch identity is ambiguous"
     );
     if exists.is_empty() {
+        return Ok(None);
+    }
+    let pool = server.pool(BRANCH).await?;
+    migrations::check_usage_version(&pool).await?;
+    Ok(Some(pool))
+}
+
+/// Establish the permanent branch only during writable project open.
+pub(super) async fn establish(
+    store: &MemoryStore,
+    existing: Option<Arc<MemoryPool>>,
+) -> Result<()> {
+    store.writable()?;
+    let _guard = store.shared.write.lock().await;
+    store.resolve_uncertain().await?;
+    let pool = if let Some(pool) = existing {
+        pool
+    } else {
         let base = revision(&store.pool).await?;
         crate::pool::within(
             QUERY_TIMEOUT,
@@ -493,8 +507,8 @@ pub(super) async fn establish(store: &MemoryStore) -> Result<()> {
         )
         .await
         .context("usage ledger branch creation deadline exceeded")??;
-    }
-    let pool = store.shared.server.pool(BRANCH).await?;
+        store.shared.server.pool(BRANCH).await?
+    };
     store.shared.server.open_milestone(Event::UsagePool);
     // Pre-upgrade validation: an invalid ledger is never migrated.
     validate_branch_state(pool.as_ref()).await?;
@@ -680,8 +694,7 @@ async fn record_validation(
     pool: &Arc<MemoryPool>,
     check: &BoundCheck,
 ) -> Result<()> {
-    let deadline = write_deadline();
-    let (mut connection, id) = owned_connection(pool, deadline).await?;
+    let (mut connection, id) = owned_connection(pool).await?;
     *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
         pool: pool.clone(),
         connection: id,
@@ -690,12 +703,13 @@ async fn record_validation(
             state_hash: check.state_hash.clone(),
         },
     });
-    let result = crate::pool::within_until(deadline, async {
+    let result = crate::pool::within(QUERY_TIMEOUT, async {
         let mut transaction = connection.begin().await?;
+        crate::pool::advanced();
         let head: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
-            .fetch_one(&mut *transaction)
+            .fetch_one(Observed(&mut transaction))
             .await?;
-        let current = state_hash(&mut *transaction).await?;
+        let current = state_hash(Observed(&mut transaction)).await?;
         if head != check.head || current != check.state_hash {
             transaction.rollback().await?;
             return Ok(false);
@@ -703,7 +717,7 @@ async fn record_validation(
         sqlx::query("CALL DOLT_COMMIT('--allow-empty', '--message', ?, '--author', ?)")
             .bind(record_message(&check.state_hash))
             .bind(AUTHOR)
-            .fetch_all(&mut *transaction)
+            .fetch_all(Observed(&mut transaction))
             .await?;
         transaction.commit().await?;
         Ok::<_, anyhow::Error>(true)
@@ -945,7 +959,8 @@ async fn apply_change(
     change: Change,
 ) -> Result<Option<String>> {
     let mut transaction = connection.begin().await?;
-    let current = state_hash(&mut *transaction).await?;
+    crate::pool::advanced();
+    let current = state_hash(Observed(&mut transaction)).await?;
     if current != validated {
         transaction.rollback().await?;
         return Err(UsageLedgerStateChanged.into());
@@ -1091,7 +1106,7 @@ async fn apply_change(
         return Ok(None);
     }
     let version: i32 = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
-        .fetch_one(&mut *transaction)
+        .fetch_one(Observed(&mut transaction))
         .await?;
     ensure!(
         version == migrations::USAGE_CURRENT_VERSION,
@@ -1100,15 +1115,15 @@ async fn apply_change(
     sqlx::query("INSERT INTO operations (id, label) VALUES (?, ?)")
         .bind(operation)
         .bind("usage ledger v1")
-        .execute(&mut *transaction)
+        .execute(Observed(&mut transaction))
         .await?;
     // The content this write produced, including its own uncommitted puts;
     // `state` is independent of the `operations` receipt.
-    let produced = state_hash(&mut *transaction).await?;
+    let produced = state_hash(Observed(&mut transaction)).await?;
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
         .bind(write_message(operation, &produced))
         .bind(AUTHOR)
-        .fetch_all(&mut *transaction)
+        .fetch_all(Observed(&mut transaction))
         .await?;
     transaction.commit().await?;
     Ok(Some(produced))
@@ -1154,7 +1169,7 @@ async fn read_state_tx(
     Ok(
         sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
             .bind(key.as_bytes())
-            .fetch_optional(&mut **transaction)
+            .fetch_optional(Observed(transaction))
             .await?,
     )
 }
@@ -1175,7 +1190,7 @@ async fn put_state_tx<T: Serialize>(
     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
         .bind(key.as_bytes())
         .bind(encoded)
-        .execute(&mut **transaction)
+        .execute(Observed(transaction))
         .await?;
     Ok(())
 }
@@ -1246,7 +1261,7 @@ async fn session_has_records_tx(
     Ok(sqlx::query(sql)
         .bind(low)
         .bind(high)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(Observed(transaction))
         .await?
         .is_some())
 }
@@ -2085,7 +2100,7 @@ mod tests {
         let start = start("resumed", "invocation-1");
         let operation = Uuid::new_v4().to_string();
         let before = validated(&store).context("open validated nothing")?;
-        let (mut connection, id) = owned_connection(&ledger.store.pool, write_deadline()).await?;
+        let (mut connection, id) = owned_connection(&ledger.store.pool).await?;
         let produced = apply_change(
             &mut connection,
             &operation,
@@ -2120,7 +2135,7 @@ mod tests {
         let ledger = store.usage_ledger()?;
         let before = validated(&store).context("open validated nothing")?;
         let operation = Uuid::new_v4().to_string();
-        let (mut connection, id) = owned_connection(&ledger.store.pool, write_deadline()).await?;
+        let (mut connection, id) = owned_connection(&ledger.store.pool).await?;
         {
             let mut transaction = connection.begin().await?;
             put_state_tx(
@@ -2630,7 +2645,8 @@ mod tests {
             .fetch_all(usage_pool.as_ref())
             .await?;
         drop(usage_pool);
-        let error = match establish(&store).await {
+        let existing = preflight(&store.shared.server, &store.pool).await?;
+        let error = match establish(&store, existing).await {
             Ok(()) => {
                 store.close().await?;
                 bail!("establish activated an invalid usage ledger");
@@ -3392,67 +3408,7 @@ mod tests {
         store.close().await
     }
 
-    enum PlanArg<'a> {
-        Bytes(&'a [u8]),
-        Text(Option<&'a str>),
-        Int(i64),
-    }
-
-    /// `EXPLAIN PLAN` for `sql` with `args` bound through sqlx as production
-    /// binds them. Dolt 2.3.5 prepares `EXPLAIN` with zero parameters and has
-    /// no `EXPLAIN` for an executed statement, so the bound values reach the
-    /// planner as session variables set by one bound `SET`, in place of each
-    /// `?`. A `LIMIT ?` takes its integer literally: Dolt refuses a variable
-    /// there.
-    async fn explain_bound(pool: &MemoryPool, sql: &str, args: &[PlanArg<'_>]) -> Result<String> {
-        ensure!(
-            sql.matches('?').count() == args.len(),
-            "argument count does not match {sql}"
-        );
-        let mut pieces = sql.split('?');
-        let mut explained = format!("EXPLAIN PLAN {}", pieces.next().unwrap_or_default());
-        let mut variables = Vec::new();
-        let mut bound = Vec::new();
-        for (n, (arg, piece)) in args.iter().zip(pieces).enumerate() {
-            match arg {
-                PlanArg::Int(value) if explained.ends_with("LIMIT ") => {
-                    explained.push_str(&value.to_string());
-                }
-                arg => {
-                    let variable = format!("@kuru_plan_{n}");
-                    explained.push_str(&variable);
-                    variables.push(format!("{variable} = ?"));
-                    bound.push(arg);
-                }
-            }
-            explained.push_str(piece);
-        }
-        let mut connection = pool.acquire().await?;
-        let set = format!("SET {}", variables.join(", "));
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(set));
-        for arg in bound {
-            query = match arg {
-                PlanArg::Bytes(value) => query.bind(*value),
-                PlanArg::Text(value) => query.bind(*value),
-                PlanArg::Int(value) => query.bind(*value),
-            };
-        }
-        query.execute(&mut *connection).await?;
-        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(explained))
-            .fetch_all(&mut *connection)
-            .await?;
-        Ok(rows
-            .iter()
-            .map(|row| row.try_get::<String, _>(0))
-            .collect::<sqlx::Result<Vec<_>>>()?
-            .join("\n"))
-    }
-
-    /// The node names of an `EXPLAIN PLAN` tree, without the tree drawing.
-    fn plan_nodes(plan: &str) -> impl Iterator<Item = &str> {
-        plan.lines()
-            .map(|line| line.trim_start_matches(|c: char| c.is_whitespace() || "└├│─".contains(c)))
-    }
+    use crate::store::plans::{PlanArg, explain_bound, plan_nodes};
 
     fn plan_bytes(bytes: &[u8]) -> String {
         let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
@@ -3634,7 +3590,7 @@ mod tests {
         // A value the scan would refuse (a marker under another session's
         // key) is refused inside the write transaction, before its INSERT.
         let head = revision(pool.as_ref()).await?;
-        let (mut connection, _) = owned_connection(&pool, write_deadline()).await?;
+        let (mut connection, _) = owned_connection(&pool).await?;
         let mut transaction = connection.begin().await?;
         let refused = put_state_tx(
             &mut transaction,
@@ -4213,7 +4169,7 @@ mod tests {
             state_hash: live.clone(),
         };
         let finished = || async {
-            let (_, id) = owned_connection(&pool, write_deadline()).await?;
+            let (_, id) = owned_connection(&pool).await?;
             Ok::<_, anyhow::Error>(id)
         };
 

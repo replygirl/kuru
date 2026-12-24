@@ -119,19 +119,25 @@ guessed attribution.
 
 ### Requirement: Stable speaker selection
 
-The runtime SHALL preserve existing caller-target and active-focus precedence.
+The runtime SHALL apply the mode's declared precedence for a caller target,
+a live focus and automatic selection. The four original profiles SHALL prefer
+the caller target, then the live focus. In automatic selection they SHALL
+consider only successful deliberators. Current activation outranks an absent
+report even at zero. Tied maxima SHALL favor the previous completed speaker.
+With no current activation the built-ins SHALL use authored order.
 
-#### Scenario: Choose a speaker for a turn
-- **WHEN** Kuru evaluates the parts and relationships eligible to speak
-- **THEN** For automatic selection it SHALL choose only among successful deliberating
-  peers, prefer the greatest reported activation, and retain the previous
-  completed speaker when that peer shares the greatest activation.
-- **AND** When a cold
+#### Scenario: Resolve a tie without a previous speaker
+- **WHEN** a cold tie needs a deterministic choice
+- **THEN** When a cold
   tie remains, it SHALL choose the first eligible identity in the built-in mode's
   authored part order: Self first for IFS, Connection for polyvagal, Desire for
-  Freudian and Continuity for Jungian, then each mode's next authored identity. Only when no authored identity is an eligible tied candidate SHALL stable
-  ascending ID order decide.
-- **AND** Turn count MUST NOT change these tie-breaks. The last
+  Freudian and Continuity for Jungian, then each mode's next authored identity.
+  Only when no authored identity is an eligible tied candidate SHALL stable
+  ascending ID order decide. Turn count MUST NOT change these tie-breaks.
+
+#### Scenario: Resume a session and explain the selection
+- **WHEN** a completed speaker may inform another choice
+- **THEN** The last
   completed speaker SHALL persist with session state and old sessions without that
   value SHALL remain readable. Selection reasons SHALL identify the actual rule in
   the event trace without changing existing speaker-event meaning or peer
@@ -193,6 +199,38 @@ journal replay.
 - **WHEN** an old journal contains raw structured or textual event detail
 - **THEN** replay applies the current projection before any event leaves the runtime without rewriting historical revisions.
 
+### Requirement: Bounded actor recovery
+
+The runtime SHALL detect an ended or stalled active part or relationship worker, release its permit and restore the same identity, namespace, provider and session permits before later work. It MUST allow at most three replacements per continuously registered identity in one harness and zero automatic redispatches. On exhaustion the identity SHALL remain active and report why it is unavailable.
+
+#### Scenario: Lost response
+- **WHEN** an actor ends during a provider request
+- **THEN** the invocation remains unreplayed, its durable history and usage evidence survive, the next request can reach the same identity and unrelated peers receive none of its private history.
+
+#### Scenario: Progress and silence
+- **WHEN** a provider stops making progress during streaming or a sizing probe, or an actor reports a typed memory operation deadline
+- **THEN** the lost operation releases capacity and triggers recovery while ongoing progress, a wait for a parallel permit, a permission prompt, cancellation and ordinary provider errors consume no replacement count.
+
+#### Scenario: Delayed accounting
+- **WHEN** the provider has delivered an event and its observer is recording usage
+- **THEN** provider silence starts again when the observer returns, and an accounting failure keeps its own typed cause.
+
+#### Scenario: Repeated loss
+- **WHEN** the third replacement of the same worker is lost
+- **THEN** further requests report its unavailability and reason, other identities can still answer and membership and role coverage remain intact.
+
+#### Scenario: Recovery barriers
+- **WHEN** an actor has ended before or during an aborted turn drain, owner loss cleanup or shutdown
+- **THEN** observed task termination satisfies its barrier and cleanup still awaits the remaining workers and checks memory outcomes.
+
+### Requirement: Sustained per-session parallelism
+
+Each session SHALL retain its own configured `max_parallel` bound on actor provider calls across turns and consultations. Interruptions and failures MUST release permits before later work can consume them.
+
+#### Scenario: Concurrent sessions under load
+- **WHEN** sessions on one project repeatedly mix successful turns, failures, cancellation and consultation with enough runnable peers
+- **THEN** each independently reaches its configured bound, never exceeds it and can saturate again after interruptions.
+
 ### Requirement: Screen final dream additions
 
 After any hook rewrite and before candidate promotion, the planner SHALL deterministically check each proposed peer name and tendency. It MUST reject reserved person and application voices, impersonation of a peer or relationship, concealed text, borrowed runtime framing, and documented claims of control over peers, tools, budgets, instructions, people or another peer's private memory.
@@ -214,3 +252,57 @@ After any hook rewrite and before candidate promotion, the planner SHALL determi
 #### Scenario: All additions rejected
 - **WHEN** all proposed additions fail screening
 - **THEN** topology remains unchanged, other dream work may complete and later peer requests exclude those additions.
+
+### Requirement: Turn-local activation governs each speaking decision
+
+The profile SHALL declare how a participant establishes activation, whether
+and how an earlier value fades, a fallback when no value is established,
+and whether the speaker may pass. Earlier activation SHALL influence a choice
+only alongside current evidence for that identity from the same mode and
+session. Only a completed turn MAY publish evidence for later turns. A prior
+or missing report MUST NOT independently count as a current value.
+
+#### Scenario: Observe each choice before dispatch
+- **WHEN** a participant is chosen to speak
+- **THEN** Every dispatched choice SHALL have one speaker selection event with its
+  reason and applicable numeric evidence. The speaker-selected hook MAY stop
+  each choice before publication and dispatch. It MUST NOT substitute a speaker.
+
+#### Scenario: Stale and absent reports
+
+- **WHEN** a participant reports zero during deliberation while another has only an earlier high report
+- **THEN** the automatic maximum among reports belongs to the current reporter, including after resume.
+
+#### Scenario: No evidence
+
+- **WHEN** no participating identity supplies evidence this turn and no direction applies
+- **THEN** the mode's fallback applies and the event distinguishes missing activation from zero.
+
+#### Scenario: Fading after completed turns
+
+- **WHEN** two profiles apply different fading rules to the same prior and current evidence
+- **THEN** their effective rankings can differ reproducibly without waiting for time to pass.
+
+#### Scenario: A speaker passes
+
+- **WHEN** a valid report by the speaker changes the leading identity and the profile allows passing
+- **THEN** the runtime checks the next identity and hook, records that choice, uses the new actor's own context and shares the existing budgets. The final speaker appears in the settled session, transcript and output.
+
+#### Scenario: A speaker holds
+
+- **WHEN** the same change occurs under a fixed-speaker profile
+- **THEN** the initial speaker continues with no additional selection event.
+
+### Requirement: Active relationships constrain addressed work
+
+An active relationship SHALL apply its declared side, direction and addressing restrictions to member and outside traffic in addition to live identity, visibility, delivery and tool checks. The sender MUST learn of refusal. A change of side MUST preserve the canonical ID, namespace and existing relationship history. The declared lifetime, accepted cues and current reports SHALL feed activation and the normal facing order without introducing another selection or a privileged actor.
+
+#### Scenario: Reverse and release a directed edge
+
+- **WHEN** an active directed pair exchanges messages in both directions and subsequently changes sides
+- **THEN** the disallowed sender learns of the refusal, reversing the sides reverses the allowed direction without changing identity, and release removes the temporary restriction.
+
+#### Scenario: A relationship yields
+
+- **WHEN** a current cue or state report satisfies a declared lifecycle condition
+- **THEN** the corresponding activation, yield or end takes effect under the mode's stated precedence and completed-session rules.

@@ -30,19 +30,71 @@ fi
 # Shared dependency changes can affect every crate. Otherwise compile and
 # test the owners, including both sides of a cross-package move.
 shared=false
-if changed Cargo.toml Cargo.lock .cargo rust-toolchain.toml; then shared=true; fi
+dependency_owners=
+if changed .cargo rust-toolchain.toml; then
+    shared=true
+elif changed Cargo.toml Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml'; then
+    dependency_owners=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" --cargo)
+    if [[ -z $dependency_owners ]]; then shared=true; fi
+fi
+reach=
+consumers=
+if ! "$shared"; then
+    reach=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head")
+    consumers=$(cut -d' ' -f1 <<< "$reach" | sort -u)
+fi
 for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     project=${manifest%/Cargo.toml}
     [[ $project =~ ^(apps|packages)/[a-z0-9-]+$ && -f $manifest ]] || exit 1
-    if "$shared" || changed "$project" || {
+    if "$shared" || changed "$project" || grep -Fxq "$project" <<< "$dependency_owners" || {
         [[ $project == packages/kuru-delivery ]] && changed .github/workflows scripts
     }; then
         checks+=("//$project:lint")
         tests+=("//$project:test")
-    elif changed clippy.toml; then
-        checks+=("//$project:lint")
+    else
+        if grep -Fxq "$project" <<< "$consumers"; then tests+=("//$project:test"); fi
+        if changed clippy.toml; then checks+=("//$project:lint"); fi
     fi
 done
 if ((${#checks[@]})); then tools+=(rust); fi
 checks+=(cospec:validate cospec:managed:check)
-printf 'tools=%s\nchecks=%s\ntests=%s\n' "${tools[*]}" "${checks[*]}" "${tests[*]-}"
+# Even a test without cfg annotations can depend on native filesystem,
+# process or terminal behavior. Tooling-only diffs keep their Linux checks.
+hosts='["ubuntu-latest"]'
+if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed 'apps/kuru-tui' 'packages/*/*.rs' \
+        'packages/*/Cargo.toml' 'packages/*/mise.toml' 'packages/*/tests' \
+        packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
+    hosts='["ubuntu-latest","macos-latest","windows-latest"]'
+fi
+printf 'hosts=%s\n' "$hosts"
+# A shared build change affects the linked binaries and their instrumented
+# forms, even if no application source lines changed.
+printf 'shared=%s\n' "$shared"
+printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
+# Let the runner estimate the same selection it will execute. Reuse the
+# workspace walk across owners. A large fallback needs its own worker too.
+small=()
+large=()
+for ((i=0; i<${#tests[@]}; i++)); do
+    task=${tests[i]}
+    count=$(bash "$(dirname "$0")/pr-tests.sh" "$base" "$head" "$task" --count <<< "$reach")
+    if ((count >= 200)); then large+=("$task"); else small+=("$task"); fi
+done
+groups=$(( (${#small[@]} + 3) / 4 ))
+workers=$(( groups + ${#large[@]} ))
+if ((workers == 0)); then workers=1; fi
+printf 'batches=['
+for ((i=0; i<workers; i++)); do
+    batch=()
+    if ((i < groups)); then
+        for ((j=i; j<${#small[@]}; j+=groups)); do
+            batch+=("${small[j]}")
+        done
+    elif ((i - groups < ${#large[@]})); then
+        batch+=("${large[i-groups]}")
+    fi
+    if ((i)); then printf ','; fi
+    # Only the validated task addresses above enter this string.
+    printf '{"id":%d,"tests":"%s"}' "$((i+1))" "${batch[*]-}"
+done
+printf ']\n'

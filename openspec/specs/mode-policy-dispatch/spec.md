@@ -7,33 +7,16 @@ Make mode roles, peering, flow and facing govern actual runtime decisions while 
 
 ### Requirement: Policy-owned runtime dispatch preserves built-in behavior
 
-The runtime SHALL consume the validated Roles, Peering, Flow, and Facing
-components of the selected built-in profile for fresh topology seeds, required
-role coverage, deliberation recipients, direct peer and relationship admission,
-one-hop consultation, shared contributions, and speaker selection.
-
-#### Scenario: Dispatch a built-in mode
-- **WHEN** the runtime consults the active profile for a decision
-- **THEN** It SHALL
-  validate every policy result against live topology, actual pending inputs,
-  nonself active edges, canonical relationships, and eligible speaker rules
-  before the corresponding event publication, mail enqueue, provider request, or
-  state change.
-- **AND** When the caller supplies a valid explicit target, the initial
-  recipient set SHALL be exactly that target and Facing SHALL preserve its
-  precedence; a policy result that redirects it SHALL be rejected.
-- **AND** The runtime SHALL retain provider and tool execution, P6 permission evaluation,
-  P7 accounting, budgets, cancellation, exact retry, persistence-before-
-  publication, and equal-peer authority.
+The runtime SHALL validate Roles, Peering, Flow and Facing decisions against the live topology, genuine pending input, nonself active edges, canonical relationships and eligible actors before any effect. A valid target is the sole initial recipient. Mode precedence governs later target and focus decisions. The runtime retains provider and tool execution, accounting, budgets, permission, cancellation, exact retry, persistence before publication and equal authority.
 
 #### Scenario: Four built-in golden dispatches
 
 - **WHEN** deterministic turns exercise target, focus, activation, continuity,
-  cold ties, peer delivery, relationships, and one-hop consultation in each of
+  cold ties, peer delivery, relationships, consultation and authorized peer work in each of
   the four built-in modes
 - **THEN** normalized requests, recipients, contributions, speaker/reason,
-  limits, event sequence, and durable outcome match the pre-extraction golden
-  baseline, apart from approved earlier phase representations.
+  activation evidence, limits, event sequence and durable outcome match the
+  reviewed current-turn baseline for that mode, with workspace tools available to each participant.
 
 #### Scenario: Rejected peer policy edge
 
@@ -50,28 +33,19 @@ one-hop consultation, shared contributions, and speaker selection.
 
 #### Scenario: A policy redirects an explicit target
 
-- **WHEN** a policy selects a different initial recipient or speaker for a
-  valid explicit target
+- **WHEN** a policy selects a different initial recipient for a valid
+  explicit target or violates its own declared speaker precedence
 - **THEN** the runtime refuses that selection before sending the targeted
   input to an unrelated actor.
 
+#### Scenario: A mode favors activation over focus
+
+- **WHEN** an automatic-first mode receives valid current evidence from a different eligible draft
+- **THEN** the runtime admits its declared choice and still validates the live actor before dispatch.
+
 ### Requirement: Mode dispatch policy seams are effective and bounded
 
-The runtime SHALL permit an internal test-only validated profile injection for
-an existing mode without adding a shipping mode, configuration, UI control, or
-general policy executor.
-
-#### Scenario: Apply a policy at its owning boundary
-- **WHEN** the runtime evaluates a mode-specific dispatch rule
-- **THEN** An alternate Roles policy SHALL affect fresh seed and
-  required-role validation; an alternate Flow policy SHALL affect initial
-  selection only among eligible active identities and later selection only from
-  actual pending input; and an alternate
-  Facing policy SHALL affect the eligible speaking actor, reason, and resulting
-  provider request.
-- **AND** A policy MUST NOT invent a recipient outside those validated
-  sets, fan out consultation,
-  appoint a supervisor, grant tool authority, or bypass runtime validation.
+The runtime SHALL accept internal test profiles for existing modes without adding a shipping mode or policy executor. Roles govern seeds and coverage. Flow determines order, eligible participation, direct recipients and sharing. Facing selects an eligible speaking actor and reason. The runtime SHALL constrain later recipients to actual pending work, validate every edge and refuse invented identities, supervisor authority or bypasses of a permission or budget.
 
 #### Scenario: Alternate facing selection
 
@@ -114,3 +88,47 @@ After the selected mode policy returns and the runtime validates an eligible spe
 
 - **WHEN** a hook attempts to replace the selected speaker or reason
 - **THEN** runtime validation rejects the result before speaker publication or dispatch and preserves the mode policy and topology
+
+### Requirement: Added input at a scheduled request
+
+The runtime SHALL offer waiting messages at an existing deliberation batch or speaking request, including the request following settled tools. The flow policy chooses among those recipients, subject to explicit input visibility. Apply pre-turn checks and rewrite provenance under the same operation. Preserve budgets, active requests and external effects. The turn MUST never pause to await user input.
+
+#### Scenario: Mode-directed delivery
+- **WHEN** two policies select different eligible recipients for the same correction
+- **THEN** only each policy's chosen next requests receive the correction. Invalid recipients never receive it. No additional part, round, tool call or budget is granted.
+
+#### Scenario: Tool in progress
+- **WHEN** a message arrives while a tool is running
+- **THEN** the tool settles once. The next eligible request includes the checked message alongside its ordinary results.
+
+#### Scenario: Deny or rewrite
+- **WHEN** the pre-turn hook denies or rewrites text
+- **THEN** denial leaves the current turn running without that message. A rewrite sends only the replacement, including on later history reads. Original text remains the public user entry.
+
+### Requirement: Equal workspace execution and bounded handoff
+
+Every acting part SHALL use the same hook, instruction-review, permission, cancellation and settlement path. The runtime SHALL debit transfers and calls against one turn budget, release actor permits while awaiting peers, preserve deterministic mutation order and deliver results as declared. The speaker receives only admitted contributions with their true senders. Passing work or a speaking role MUST NOT expose another actor's private history or confer execution authority.
+
+#### Scenario: A peer acts before selection
+- **WHEN** a built-in part outside the eventual speaking role requests a permitted file change
+- **THEN** the permission engine evaluates the request and the change, event and journal identify the acting part in each built-in mode.
+
+#### Scenario: A different order
+- **WHEN** a validated mode selects a speaker without first collecting drafts
+- **THEN** it uses the eligible active recipients and real current evidence, makes no preliminary deliberation calls and invents no draft or report.
+
+#### Scenario: Multiple hops at concurrency one
+- **WHEN** a part passes work to another, which acts and passes work to a third
+- **THEN** the turn completes without holding an actor permit across the wait, the configured destination receives the result and the budget includes both transfers and each action. Repeating the script reproduces order, senders, results and events.
+
+#### Scenario: Shared budget and permissions
+- **WHEN** any actor attempts a denied, approval-required or over-budget operation
+- **THEN** denial wins for all actors, a headless approval request returns the structured permission-required result and exhausted tool capacity prevents further execution with a reported limit.
+
+#### Scenario: A turn is cancelled
+- **WHEN** cancellation reaches an actor awaiting work, a provider or a native tool
+- **THEN** every outstanding wait settles, no further work dispatches and owned children are reaped. A progressing task has no independent wall-clock cutoff.
+
+#### Scenario: A speaking request changes hands
+- **WHEN** a mode changes the speaker or the inputs declared for that speaker
+- **THEN** the runtime builds a fresh request with only the authorized contributions, current evidence and the actor's own private context. Each shared item names its genuine sender.

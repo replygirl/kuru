@@ -1,11 +1,6 @@
-use std::collections::VecDeque;
-
 use unicode_segmentation::UnicodeSegmentation;
 
-pub(super) const DRAFT_BYTE_LIMIT: usize = 131_072;
-const HISTORY_PER_SESSION_LIMIT: usize = 32;
-const HISTORY_TOTAL_LIMIT: usize = 128;
-const HISTORY_BYTE_LIMIT: usize = 524_288;
+pub(super) const DRAFT_BYTE_LIMIT: usize = kuru_memory::MAX_COMPOSER_INPUT_BYTES;
 const PASTE_CHIP_THRESHOLD: usize = 512;
 const PASTE_CHIP_LIMIT: usize = 32;
 
@@ -21,7 +16,37 @@ pub(super) struct PasteChips {
     chips: Vec<PasteChip>,
 }
 
+fn paste_label(original: &str) -> String {
+    let lines = original.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    format!("[paste · {} bytes · {lines} lines]", original.len())
+}
+
 impl PasteChips {
+    /// Undo the compact labels, snapping clicks inside one to its nearest
+    /// edge. Expanded pastes already have their literal byte positions.
+    pub(super) fn original_cursor(&self, input: &str, mut index: usize) -> usize {
+        for chip in self.chips.iter().filter(|chip| !chip.expanded) {
+            if index <= chip.start {
+                break;
+            }
+            let Some(text) = input.get(chip.start..chip.end) else {
+                continue;
+            };
+            let width = paste_label(text).len();
+            let offset = index - chip.start;
+            if offset < width {
+                index = if offset < width / 2 {
+                    chip.start
+                } else {
+                    chip.end
+                };
+                break;
+            }
+            index = index - width + text.len();
+        }
+        grapheme_at_or_after(input, index.min(input.len()))
+    }
+
     pub(super) fn snap_cursor(&self, input: &str, cursor: usize) -> usize {
         grapheme_at_or_after(input, cursor)
     }
@@ -41,16 +66,49 @@ impl PasteChips {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn collapsed_starting_at(&self, cursor: usize) -> Option<&PasteChip> {
         self.chips
             .iter()
             .find(|chip| !chip.expanded && chip.start == cursor)
     }
 
+    #[cfg(test)]
     pub(super) fn collapsed_ending_at(&self, cursor: usize) -> Option<&PasteChip> {
         self.chips
             .iter()
             .find(|chip| !chip.expanded && chip.end == cursor)
+    }
+
+    /// A compact chip is one visible unit. If an edge is joined to
+    /// surrounding text, choose the complete outer grapheme boundary.
+    pub(super) fn motion_target(&self, input: &str, cursor: usize, target: usize) -> usize {
+        let Some(chip) = self
+            .chips
+            .iter()
+            .find(|chip| !chip.expanded && chip.start < target && target < chip.end)
+        else {
+            return grapheme_at_or_after(input, target);
+        };
+        if target < cursor {
+            grapheme_at_or_before(input, chip.start)
+        } else {
+            grapheme_at_or_after(input, chip.end)
+        }
+    }
+
+    pub(super) fn projected_index(&self, input: &str, cursor: usize) -> usize {
+        let mut position = cursor;
+        for chip in self
+            .chips
+            .iter()
+            .filter(|chip| !chip.expanded && chip.start < cursor)
+        {
+            if let Some(text) = input.get(chip.start..chip.end) {
+                position = position - (cursor.min(chip.end) - chip.start) + paste_label(text).len();
+            }
+        }
+        position
     }
 
     pub(super) fn toggle_at(&mut self, input: &str, cursor: usize) -> bool {
@@ -134,6 +192,24 @@ impl PasteChips {
         self.chips.clear();
     }
 
+    /// Presentation stays bounded even when several queued drafts return.
+    /// Extra spans remain fully visible as their original literal text.
+    pub(super) fn append(&mut self, other: Self, offset: usize) {
+        let remaining = PASTE_CHIP_LIMIT - self.chips.len();
+        self.chips
+            .extend(other.chips.into_iter().take(remaining).map(|mut chip| {
+                chip.start += offset;
+                chip.end += offset;
+                chip
+            }));
+    }
+
+    pub(super) fn prepend(&mut self, mut earlier: Self, offset: usize) {
+        earlier.chips.truncate(PASTE_CHIP_LIMIT - self.chips.len());
+        earlier.append(std::mem::take(self), offset);
+        *self = earlier;
+    }
+
     pub(super) fn project(&self, input: &str, cursor: usize) -> (String, usize) {
         let mut visible = String::with_capacity(input.len().min(DRAFT_BYTE_LIMIT));
         let mut projected_cursor = 0;
@@ -157,11 +233,7 @@ impl PasteChips {
                 }
             } else {
                 let original = &input[chip.start..chip.end];
-                let lines = original.bytes().filter(|byte| *byte == b'\n').count() + 1;
-                visible.push_str(&format!(
-                    "[paste · {} bytes · {lines} lines]",
-                    original.len()
-                ));
+                visible.push_str(&paste_label(original));
                 if cursor > chip.start && cursor <= chip.end {
                     projected_cursor = visible.len();
                 }
@@ -176,58 +248,17 @@ impl PasteChips {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub(super) struct SubmittedHistory {
-    entries: VecDeque<(String, String)>,
-    bytes: usize,
-}
-
-impl SubmittedHistory {
-    pub(super) fn record(&mut self, session: &str, prompt: &str) -> bool {
-        if prompt.is_empty() || prompt.len() > DRAFT_BYTE_LIMIT {
-            return false;
-        }
-        self.bytes += prompt.len();
-        self.entries
-            .push_back((session.to_owned(), prompt.to_owned()));
-        let mut evicted = false;
-        while self
-            .entries
-            .iter()
-            .filter(|(entry_session, _)| entry_session == session)
-            .count()
-            > HISTORY_PER_SESSION_LIMIT
-        {
-            let oldest_in_session = self
-                .entries
-                .iter()
-                .position(|(entry_session, _)| entry_session == session)
-                .unwrap();
-            let (_, old) = self.entries.remove(oldest_in_session).unwrap();
-            self.bytes -= old.len();
-            evicted = true;
-        }
-        while self.entries.len() > HISTORY_TOTAL_LIMIT || self.bytes > HISTORY_BYTE_LIMIT {
-            if let Some((_, old)) = self.entries.pop_front() {
-                self.bytes -= old.len();
-                evicted = true;
-            }
-        }
-        evicted
-    }
-
-    pub(super) fn matches(&self, session: &str, query: &str) -> Vec<String> {
-        self.entries
-            .iter()
-            .rev()
-            .filter(|(entry_session, prompt)| entry_session == session && prompt.contains(query))
-            .map(|(_, prompt)| prompt.clone())
-            .collect()
-    }
-}
-
 pub(super) fn grapheme_at_or_after(text: &str, cursor: usize) -> usize {
     let cursor = cursor.min(text.len());
+    // The most frequent case is typing at the end of a long draft.
+    if cursor == 0
+        || cursor == text.len()
+        || (text.as_bytes()[cursor - 1].is_ascii()
+            && text.as_bytes()[cursor].is_ascii()
+            && &text.as_bytes()[cursor - 1..=cursor] != b"\r\n")
+    {
+        return cursor;
+    }
     for (start, grapheme) in text.grapheme_indices(true) {
         if start >= cursor {
             return start;
@@ -237,6 +268,15 @@ pub(super) fn grapheme_at_or_after(text: &str, cursor: usize) -> usize {
         }
     }
     text.len()
+}
+
+pub(super) fn grapheme_at_or_before(text: &str, cursor: usize) -> usize {
+    let edge = grapheme_at_or_after(text, cursor);
+    if edge > cursor {
+        previous_grapheme(text, edge)
+    } else {
+        edge
+    }
 }
 
 pub(super) fn previous_grapheme(text: &str, cursor: usize) -> usize {
@@ -324,38 +364,6 @@ mod tests {
         let joined_start = previous_grapheme(input, joined_end);
         assert_eq!(&input[joined_start..joined_end], "👩‍💻");
         assert_eq!(next_grapheme(input, 0), "e\u{301}".len());
-    }
-
-    #[test]
-    fn submitted_history_is_session_scoped_and_eviction_is_explicit() {
-        let mut history = SubmittedHistory::default();
-        assert!(!history.record("a", "alpha"));
-        assert!(!history.record("b", "bravo"));
-        assert_eq!(history.matches("a", ""), vec!["alpha"]);
-        assert_eq!(history.matches("b", ""), vec!["bravo"]);
-        for i in 0..HISTORY_PER_SESSION_LIMIT {
-            history.record("a", &format!("alpha-{i}"));
-        }
-        assert_eq!(history.matches("a", "").len(), HISTORY_PER_SESSION_LIMIT);
-        assert!(!history.matches("a", "").contains(&"alpha".to_owned()));
-        assert_eq!(history.matches("b", ""), vec!["bravo"]);
-
-        let mut bounded = SubmittedHistory::default();
-        for index in 0..HISTORY_TOTAL_LIMIT + 1 {
-            bounded.record(&format!("session-{index}"), &format!("prompt-{index}"));
-        }
-        assert_eq!(bounded.entries.len(), HISTORY_TOTAL_LIMIT);
-        assert!(bounded.matches("session-0", "").is_empty());
-
-        let mut byte_bounded = SubmittedHistory::default();
-        let maximum = "x".repeat(DRAFT_BYTE_LIMIT);
-        for index in 0..4 {
-            byte_bounded.record(&format!("session-{index}"), &maximum);
-        }
-        assert_eq!(byte_bounded.bytes, HISTORY_BYTE_LIMIT);
-        byte_bounded.record("session-4", "new");
-        assert!(byte_bounded.matches("session-0", "").is_empty());
-        assert!(byte_bounded.bytes <= HISTORY_BYTE_LIMIT);
     }
 
     #[test]

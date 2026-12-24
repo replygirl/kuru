@@ -145,20 +145,23 @@ Session export SHALL stream one selected session's complete captured public tran
 
 ### Requirement: Deterministic resume and continue
 
-Exact resume SHALL accept only a stored nonremoved session in the canonical project and MUST acquire its checked driver claim before actor/provider/tool work.
-
-#### Scenario: Select the session for the next invocation
-- **WHEN** a person asks Kuru to resume or continue prior work
-- **THEN** `--continue` SHALL select the most recently updated nonremoved session by durable catalog order, with a stable identity tie-break, and SHALL fail clearly when none exists. A busy selected session MUST produce an actionable refusal rather than silently select another session. Every ordinary new process invocation without an explicit selector MUST create a fresh session.
-- **AND** Every new process invocation, including resume, continue and a forked session, MUST start a new permission-grant session and MUST NOT inherit session-only grants. Distinct sessions MAY be driven concurrently; a second surface for the same driven session MUST be refused.
+Exact resume MUST select a nonremoved session in the canonical project and obtain its checked driver before actor, provider or tool work. `--continue` MUST select the most recently updated nonremoved session of the opened workspace by durable catalog order with a stable identity tie-break. A session MAY only run on its checked workspace. Every new invocation MUST start a fresh permission-grant session.
 
 #### Scenario: Continue chooses the durable latest session
-- **WHEN** multiple stored sessions exist, including a newer removed session
-- **THEN** continue deterministically selects the most recently updated ordinary session and does not restore or select the removed session.
+- **WHEN** the project contains newer removed sessions and newer sessions from another checkout
+- **THEN** continue deterministically selects the most recently updated active session of the opened workspace and never restores a removed session.
+
+#### Scenario: Continue finds no match
+- **WHEN** no active session belongs to the opened directory
+- **THEN** continue fails clearly and points to the project's other sessions. Earlier rows without a workspace count only for the project's own directory.
 
 #### Scenario: Resume does not inherit authority
-- **WHEN** a fresh process resumes or continues a session whose previous process held session-only tool permission
+- **WHEN** a fresh process resumes, continues or runs a fork whose previous process held session-only tool permission
 - **THEN** the transcript and session mode resume after checked claim acceptance but the permission requires fresh admission under the new process.
+
+#### Scenario: Fresh and concurrent sessions
+- **WHEN** ordinary new invocations have no explicit selector
+- **THEN** each creates a fresh session, distinct sessions may run concurrently and a second driver for the same session is refused.
 
 #### Scenario: Busy explicit selector
 - **WHEN** resume or continue selects a session driven by another process
@@ -208,3 +211,102 @@ Session selection SHALL prepare and validate its target without changing the sel
 #### Scenario: Lifecycle command races a live driver
 - **WHEN** another caller attempts rename, fork or removal against a driven session through the managed memory API
 - **THEN** the owner refuses the unauthorized mutation before effects or receipt, even if the caller bypasses the TUI, and the driver keeps its exact session and history.
+
+### Requirement: Repeatable complete session traversals
+
+Each listing, export and fork boundary traversal SHALL read one captured project revision through completion despite concurrent writes. Listing MUST use matching label, order, mode and runtime state. Presence is a separate live observation. A captured traversal MUST NOT grant a driver or authorize a write.
+
+#### Scenario: Live writes between pages
+- **WHEN** another session commits between pages or before the listing joins its runtime metadata
+- **THEN** the listing, export and boundary rows each cover exactly their captured revision with no new record, omitted prefix or mixed state
+
+### Requirement: Progressing public history
+
+A validated public traversal or fork SHALL have no fixed elapsed limit while advancing. A stalled query, broken chain or cycle MUST fail. Publication MUST still validate current ownership, source and settlement and commit at most one child per request.
+
+#### Scenario: Deep and concurrent forks
+- **WHEN** independent requests select the oldest, middle or newest settled turn, including on another fork
+- **THEN** each successful child has exactly the selected public prefix and distinct identity, and an interrupted write reconciles to that single child or no child
+
+### Requirement: One session picker with named forks
+
+Bare `/resume` and `/sessions` SHALL open the same picker. Exact resume MUST remain available. Picker boundaries SHALL show bounded public words and speaker when present. A person can choose a name before creation or accept a source-derived default. Listings SHALL present readable single-line names and keep stable identities for actions.
+
+#### Scenario: Browse and name without losing the draft
+- **WHEN** a person opens the picker over an unsent draft, chooses a settled turn and enters a name
+- **THEN** the new session shows that name on the next listing and explains the shared project memory, and cancelling the editor leaves the draft and source unchanged
+
+### Requirement: User shell evidence in session history
+
+Each completed composer command SHALL append one distinct settled user evidence record to its checked session, preserving recognizable-secret filtering of command and output before storage or projection. It SHALL have a stable occurrence identity, no assistant speaker or pending turn and no impact on turn counts. Subsequent prompts SHALL see the labelled entry through ordinary public visibility and context limits.
+
+#### Scenario: Repeat and resume
+
+- **WHEN** a command is repeated with the same output and the user reopens or forks the session
+- **THEN** each occurrence keeps its own identity and session provenance on the public chain. Neither produces an actor tool message, private history, prompt recall entry or new speaker.
+
+#### Scenario: Prompt after evidence
+
+- **WHEN** a person's next prompt follows a command, including the first prompt of a session
+- **THEN** public context can show the bounded, labelled user command and result under the mode policy. Neither raw recognizable secrets nor a provider tool-call identity enter context.
+
+#### Scenario: Checked publication
+
+- **WHEN** a stale driver submits evidence, publication is uncertain or an incompatible peer tries to read the new record
+- **THEN** checked ownership and compatibility failures prevent mistaken success. A confirmed append advances the public head with the matching user row atomically, and recovery never re-executes the command.
+
+### Requirement: Ordered additions on a pending public turn
+
+The checked session checkpoint SHALL attach each accepted message to the exact pending node before any model request carries it. Record the original text and request boundary once in order, independently of initial or continuation admission. Preserve earlier markers, speaker, settlement, private rewrite provenance and the existing retry identity. Keep older records readable. Older readers MUST refuse an unsupported format intact.
+
+#### Scenario: Acknowledgement and replay
+- **WHEN** an accepted checkpoint is retried, cancelled, loses its reply or the turn later fails
+- **THEN** the message is never added again or automatically sent as fresh input. Unproved outcomes remain explicit. Unsent messages are recoverable.
+
+#### Scenario: Reopen and copy
+- **WHEN** a completed turn with additions is resumed, forked, exported or retried exactly
+- **THEN** the public addition appears at its original place in that turn, labelled as added. No second prompt admission, provider request or tool call is needed to replay a completed answer.
+
+#### Scenario: Mixed revisions
+- **WHEN** one session holds ordinary records beside turns with additions
+- **THEN** ordinary records retain their original encoding. A reader that understands only the old format cannot read and silently replace a turn containing additions.
+
+### Requirement: Durable session workspace identity
+
+Creation and fork in a checked workspace MUST include that workspace's origin in the same catalog transaction as the new session. The origin SHALL be immutable across later mutations and participate in exact driver selection. A stored path MUST NOT supply filesystem, configuration or permission authority. Catalogs and historical exports MUST preserve older records without assigning a guessed identity.
+
+#### Scenario: Fork at the caller's checkout
+- **WHEN** a session started in one checkout is forked into another checked workspace of the same project
+- **THEN** the child records the destination origin and its public fork boundary, while the source retains its own origin and generation.
+
+#### Scenario: Reject a mismatched workspace
+- **WHEN** creation is requested with a changed directory or a workspace belonging to a different project
+- **THEN** creation fails before any new catalog record or revision becomes visible.
+
+#### Scenario: Upgrade a catalog with earlier sessions
+- **WHEN** the owner upgrades a project with existing sessions
+- **THEN** their catalog, public history and older revisions remain readable with absent workspace metadata and a record requiring an origin cannot silently lose it.
+
+### Requirement: Session workspace labels
+
+The session list and picker SHALL identify the workspace of every displayed session. An unavailable checkout MUST remain visible for inspection, export and fork into the caller's workspace. Missing or substituted workspaces MUST NOT authorize session execution in another directory.
+
+#### Scenario: Checkout disappears or moves
+- **WHEN** the repository record and matching checkout move together or the linked directory disappears
+- **THEN** the listing shows the checked new location or identifies the missing checkout. A failed selection keeps the original driver and tools.
+
+### Requirement: Checked cross-workspace resume
+
+An exact CLI or TUI resume in another available worktree SHALL name and use the session's verified workspace. Kuru MUST review that workspace's own configuration, instructions, tools, grants and account destination before dispatch. The target MUST match the current project, store, live generation and selected catalog row. Refusal MUST preserve an existing terminal's active session.
+
+#### Scenario: An invocation crosses checkouts
+- **WHEN** a session stored in another checkout is selected by ID or through the picker
+- **THEN** the tool root, configuration, commands, instructions, file checkpoints and trust belong to the target. Explicit invocation overrides remain in force. A one-time source approval and source grants confer no target permission.
+
+#### Scenario: Changed or denied destination
+- **WHEN** a target disappears, its Git identity or catalog changes, or the target review is refused
+- **THEN** no substitute workspace, driver, store or provider may proceed. A running terminal keeps its original claim and authority.
+
+#### Scenario: Successful terminal handoff
+- **WHEN** a reviewed target is admitted while the terminal already holds another session
+- **THEN** the former session releases its claim after the new admission. New subscriptions use the selected session. Unsent input stays available without becoming a turn.

@@ -32,13 +32,15 @@ Kuru SHALL classify a native ChatGPT authentication, catalog, or inference respo
 
 ### Requirement: Explicit bounded ChatGPT subscription canary
 
-Kuru SHALL provide an operator-invoked `kuru canary --model MODEL` for the fixed ChatGPT subscription route.
+Kuru SHALL provide an operator-invoked `kuru canary --model MODEL` for the fixed ChatGPT subscription route. It MUST use only native Kuru credentials, one bounded no-tool prompt and the ordinary connector progress checks. It MUST NOT activate workspace tools, open or mutate project memory, fall back to the API-key route or become a prerequisite for login, inference, CI or release.
 
-#### Scenario: Exercise the live subscription route
-- **WHEN** a maintainer deliberately opts into the ChatGPT canary
-- **THEN** It MUST use only Kuru's native ChatGPT credentials, one bounded Kuru-owned no-tool prompt, and a bounded end-to-end deadline; it MUST NOT activate workspace tools, open or mutate project memory, or fall back to the Responses API-key route.
-- **AND** Its versioned sanitized JSON report MUST identify the observed stages and one of `verified`, `incompatible`, or `unverified`; exit codes MUST be 0, 3, and 2 respectively, while ordinary CLI misuse retains exit 1.
-- **AND** A canary that was not run or could not conclude because of credentials, network, account, or provider-operational state MUST be reported as unverified when a report is requested. The canary MUST NOT be a prerequisite for normal login, inference, CI, or release.
+#### Scenario: Report the observation
+- **WHEN** a canary report is requested
+- **THEN** its versioned sanitized JSON identifies the stages observed and reports verified (exit 0), incompatible (3) or unverified (2). CLI misuse still exits 1. An unrun or inconclusive check, including network, credential, account or provider trouble, remains unverified.
+
+#### Scenario: Slow compatible provider
+- **WHEN** the catalog and response keep advancing beyond ninety seconds
+- **THEN** the canary uses the completed evidence without a separate total time limit
 
 #### Scenario: Successful limited observation
 - **WHEN** an explicit canary receives a valid catalog and completed compatible no-tool response

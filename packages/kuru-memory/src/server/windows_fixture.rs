@@ -65,6 +65,7 @@ pub(crate) async fn partial_readiness(
     prepare_directory(&options.directory, false)?;
     let directory = fs::canonicalize(&options.directory)?;
     let request = Request {
+        observe_progress: false,
         expected_instance: None,
         binary: options.binary,
         directory: directory.clone(),

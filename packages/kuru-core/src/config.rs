@@ -4,6 +4,7 @@ use std::{
     io::{ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -40,9 +41,9 @@ pub const MAX_HOOK_INVOCATIONS: usize = 1024;
 pub const MAX_HOOK_TOTAL_MS: u64 = 600_000;
 pub const MAX_HOOK_ANNOTATION_BYTES: usize = 1024 * 1024;
 
-const fn default_hook_timeout_ms() -> u64 {
-    5_000
-}
+// Detect a stalled request, command or response only when the user has not
+// selected an explicit total duration.
+const DEFAULT_HOOK_IDLE: Duration = Duration::from_secs(5);
 
 const fn default_hook_output_bytes() -> usize {
     64 * 1024
@@ -51,65 +52,12 @@ const fn default_hook_output_bytes() -> usize {
 const fn default_hook_invocations() -> usize {
     256
 }
-const fn default_hook_total_ms() -> u64 {
-    120_000
-}
 const fn default_hook_annotation_bytes() -> usize {
     256 * 1024
 }
 
-/// Presentation choices contain no terminal implementation or workspace authority.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum UiThemeName {
-    #[default]
-    Dark,
-    Light,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub struct UiConfig {
-    pub theme: UiThemeName,
-    /// Hexadecimal RGB values for named semantic presentation roles.
-    pub palette: BTreeMap<String, String>,
-}
-
-const UI_ROLES: [&str; 13] = [
-    "background",
-    "surface",
-    "raised",
-    "border",
-    "text",
-    "muted",
-    "accent",
-    "secondary",
-    "warning",
-    "info",
-    "error",
-    "scene_ghost",
-    "scene_trace",
-];
-
-impl UiConfig {
-    fn validate(&self) -> Result<()> {
-        for (role, value) in &self.palette {
-            ensure!(
-                UI_ROLES.contains(&role.as_str()),
-                "ui.palette has an unknown role"
-            );
-            ensure!(
-                value.len() == 7
-                    && value.starts_with('#')
-                    && value.as_bytes()[1..]
-                        .iter()
-                        .all(|byte| byte.is_ascii_hexdigit()),
-                "ui.palette.{role} must be a #RRGGBB colour"
-            );
-        }
-        Ok(())
-    }
-}
+mod ui;
+pub use ui::{ThemeCatalog, UiConfig, UiNotifications, UiThemeName};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -142,7 +90,9 @@ fn deserialize_matcher<'de, D: serde::Deserializer<'de>>(
 pub struct HookCommand {
     pub command: String,
     pub args: Vec<String>,
-    pub timeout_ms: u64,
+    /// Optional elapsed-time limit. Omission uses bounded I/O inactivity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
     pub max_output_bytes: usize,
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -156,10 +106,18 @@ impl Default for HookCommand {
         Self {
             command: String::new(),
             args: Vec::new(),
-            timeout_ms: default_hook_timeout_ms(),
+            timeout_ms: None,
             max_output_bytes: default_hook_output_bytes(),
             matcher: None,
         }
+    }
+}
+
+impl HookCommand {
+    /// Explicit command limit or, by default, the maximum silence interval.
+    pub fn timeout_or_idle(&self) -> Duration {
+        self.timeout_ms
+            .map_or(DEFAULT_HOOK_IDLE, Duration::from_millis)
     }
 }
 
@@ -197,7 +155,9 @@ impl HookEvent {
 #[serde(default, deny_unknown_fields)]
 pub struct LifecycleHooks {
     pub max_invocations: usize,
-    pub max_total_ms: u64,
+    /// Optional shared active-hook budget for one operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_total_ms: Option<u64>,
     pub max_annotation_bytes: usize,
     pub pre_turn: Vec<HookCommand>,
     pub post_turn: Vec<HookCommand>,
@@ -210,7 +170,7 @@ impl Default for LifecycleHooks {
     fn default() -> Self {
         Self {
             max_invocations: default_hook_invocations(),
-            max_total_ms: default_hook_total_ms(),
+            max_total_ms: None,
             max_annotation_bytes: default_hook_annotation_bytes(),
             pre_turn: Vec::new(),
             post_turn: Vec::new(),
@@ -252,7 +212,8 @@ impl LifecycleHooks {
             "hooks.max_invocations must be between 1 and {MAX_HOOK_INVOCATIONS}"
         );
         ensure!(
-            (1..=MAX_HOOK_TOTAL_MS).contains(&self.max_total_ms),
+            self.max_total_ms
+                .is_none_or(|ms| (1..=MAX_HOOK_TOTAL_MS).contains(&ms)),
             "hooks.max_total_ms must be between 1 and {MAX_HOOK_TOTAL_MS}"
         );
         ensure!(
@@ -304,7 +265,8 @@ impl LifecycleHooks {
                     "hook arguments must be at most 4096 bytes without NUL characters"
                 );
                 ensure!(
-                    (1..=MAX_HOOK_TIMEOUT_MS).contains(&hook.timeout_ms),
+                    hook.timeout_ms
+                        .is_none_or(|ms| (1..=MAX_HOOK_TIMEOUT_MS).contains(&ms)),
                     "hook timeout_ms must be between 1 and {MAX_HOOK_TIMEOUT_MS}"
                 );
                 ensure!(
@@ -743,7 +705,7 @@ pub struct MemoryConfig {
     pub cache_dir: Option<PathBuf>,
     pub offline: bool,
     pub startup_timeout_secs: u64,
-    /// Retain an unused checked memory owner for sequential standalone calls.
+    /// Legacy compatibility field. The owner retires on the last settled detach.
     pub service_idle_timeout_secs: u64,
 }
 
@@ -893,6 +855,7 @@ pub struct ConfigSnapshot {
     base_instruction_paths: BTreeSet<PathBuf>,
     instruction_body: String,
     prompt_catalog: PromptCatalog,
+    themes: ThemeCatalog,
     selected_material: Vec<PromptMaterial>,
     user_prompt_root: Option<PathBuf>,
     directory_exclusion: Option<Arc<DirectoryExclusion>>,
@@ -1114,7 +1077,34 @@ struct InstructionClaimEntry<'a> {
     content: &'a str,
 }
 
+enum WorkspaceSources {
+    Discover(Option<Arc<DirectoryExclusion>>),
+    UserMemoryOnly,
+}
+
 impl ConfigSnapshot {
+    /// A cross-project maintenance command must not inherit any one
+    /// repository's configuration, instructions, skills or prompt commands.
+    /// The invoking directory still bounds the managed-policy path check.
+    pub fn user_memory(
+        user: Option<&Path>,
+        workspace: &Path,
+        managed: Option<&Path>,
+    ) -> Result<MemoryConfig> {
+        Ok(Self::parse_with_sources_inner(
+            user,
+            None,
+            workspace,
+            None,
+            None,
+            managed,
+            &[],
+            InvocationOverrides::default(),
+            WorkspaceSources::UserMemoryOnly,
+        )?
+        .memory)
+    }
+
     pub fn parse(
         user: Option<&Path>,
         workspace: &Path,
@@ -1169,7 +1159,7 @@ impl ConfigSnapshot {
             managed,
             built_in_commands,
             overrides,
-            None,
+            WorkspaceSources::Discover(None),
         )
     }
 
@@ -1198,7 +1188,7 @@ impl ConfigSnapshot {
             managed,
             built_in_commands,
             overrides,
-            Some(exclusion),
+            WorkspaceSources::Discover(Some(exclusion)),
         )
     }
 
@@ -1212,7 +1202,7 @@ impl ConfigSnapshot {
         managed: Option<&Path>,
         built_in_commands: &[&str],
         overrides: InvocationOverrides,
-        directory_exclusion: Option<Arc<DirectoryExclusion>>,
+        sources: WorkspaceSources,
     ) -> Result<Self> {
         let workspace = workspace
             .canonicalize()
@@ -1221,28 +1211,41 @@ impl ConfigSnapshot {
             return Err(config_error("read", &workspace));
         }
         let mut instruction_cache = BTreeMap::new();
+        let (capture, prompt_catalog, ancestors, directory_exclusion) = match sources {
+            WorkspaceSources::UserMemoryOnly => (
+                InstructionCapture::new(),
+                PromptCatalog::default(),
+                Vec::new(),
+                None,
+            ),
+            WorkspaceSources::Discover(exclusion) => (
+                capture_instruction_sources(
+                    &workspace,
+                    &[],
+                    &mut instruction_cache,
+                    exclusion.as_deref(),
+                )?,
+                PromptCatalog::discover(
+                    &workspace,
+                    user_prompt_root,
+                    built_in_commands,
+                    exclusion.as_deref(),
+                )?,
+                ancestor_directories(&workspace).map_err(|_| config_error("read", &workspace))?,
+                exclusion,
+            ),
+        };
         let InstructionCapture {
             sources: instruction_sources,
             rendered: instructions,
             notices: instruction_notices,
             ..
-        } = capture_instruction_sources(
-            &workspace,
-            &[],
-            &mut instruction_cache,
-            directory_exclusion.as_deref(),
-        )?;
+        } = capture;
         let base_instruction_paths = instruction_sources
             .iter()
             .map(|source| source.path.clone())
             .collect();
         let base_instruction_cache_paths = instruction_cache.keys().cloned().collect();
-        let prompt_catalog = PromptCatalog::discover(
-            &workspace,
-            user_prompt_root,
-            built_in_commands,
-            directory_exclusion.as_deref(),
-        )?;
         let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
         let mut merged =
             toml::Value::try_from(Config::default()).expect("default config serializes");
@@ -1291,9 +1294,7 @@ impl ConfigSnapshot {
         if let Some(path) = user {
             layers.push((path.to_path_buf(), true, false));
         }
-        for directory in
-            ancestor_directories(&workspace).map_err(|_| config_error("read", &workspace))?
-        {
+        for directory in ancestors {
             layers.push((directory.join(".kuru/config.toml"), false, true));
         }
         let discovered_local = match discovered_local {
@@ -1371,7 +1372,11 @@ impl ConfigSnapshot {
         } else {
             (None, BTreeMap::new())
         };
+        let mut themes =
+            ThemeCatalog::capture(user_prompt_root, &workspace, directory_exclusion.as_deref());
+        themes.locked = constraints.iter().any(|(key, _)| key == &["ui", "theme"]);
         let provisional = Self {
+            themes,
             workspace,
             merged,
             origins,
@@ -1400,10 +1405,12 @@ impl ConfigSnapshot {
         };
         let (value, value_origins) =
             provisional.value_with_preferences(&ProjectPreferences::default())?;
-        let config: Config = value
+        let mut config: Config = value
             .clone()
             .try_into()
             .map_err(|error| config_type_error(provisional.workspace(), &value, &error))?;
+        config.ui.themes = provisional.themes.clone();
+        config.ui.validate_theme()?;
         config
             .memory
             .validate()
@@ -1936,9 +1943,10 @@ impl ConfigSnapshot {
 
     pub fn finalize(&self, preferences: &ProjectPreferences) -> Result<Config> {
         let (value, _) = self.value_with_preferences(preferences)?;
-        let config: Config = value
+        let mut config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
+        config.ui.themes = self.themes.clone();
         config
             .validate()
             .map_err(|_| config_error("validation", self.workspace()))?;
@@ -2040,6 +2048,9 @@ impl ConfigSnapshot {
 }
 
 impl Config {
+    /// Provider spellings accepted in configuration and invocation overrides.
+    pub const PROVIDERS: [&'static str; 3] = ["codex", "responses", "demo"];
+
     /// Decide a checked invocation. The caller must have validated the physical
     /// workspace root, protected paths and file target before using this result.
     pub fn permission_decision(
@@ -2125,7 +2136,7 @@ impl Config {
             }
         }
         ensure!(
-            matches!(self.provider.as_str(), "codex" | "responses" | "demo"),
+            Self::PROVIDERS.contains(&self.provider.as_str()),
             "provider must be codex, responses, or demo"
         );
         nonempty("model", &self.model, 256)?;
@@ -2346,6 +2357,7 @@ fn validate_mcp_header_name(name: &str) -> Result<()> {
                 | "content-length"
                 | "content-type"
                 | "host"
+                | "last-event-id"
                 | "mcp-protocol-version"
                 | "mcp-session-id"
                 | "te"
@@ -2384,6 +2396,10 @@ fn validate_mcp_oauth(oauth: &McpOAuthConfig) -> Result<()> {
         ensure!(
             parsed.scheme() == "https",
             "MCP OAuth client metadata URL must use HTTPS"
+        );
+        ensure!(
+            metadata_url.len() <= 2048 && parsed.path() != "/",
+            "MCP OAuth client metadata URL requires a non-root document path and at most 2048 bytes"
         );
     }
     ensure!(
@@ -3952,6 +3968,30 @@ mod memory_tests {
         assert!(config.offline);
         assert!(!config.cache_dir.as_ref().unwrap().exists());
         assert!(!config.dolt_binary.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn user_memory_respects_managed_policy_without_workspace_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("project");
+        let user = directory.path().join("user.toml");
+        let managed = directory.path().join("managed.toml");
+        std::fs::create_dir_all(project.join(".kuru")).unwrap();
+        std::fs::write(project.join(".kuru/config.toml"), "[invalid").unwrap();
+        std::fs::write(project.join("AGENTS.md"), [0xff]).unwrap();
+        std::fs::write(&user, "[memory]\nstartup_timeout_secs = 17").unwrap();
+        std::fs::write(
+            &managed,
+            "[defaults.memory]\noffline = true\n[constraints.memory]\noffline = true",
+        )
+        .unwrap();
+        let settings = || ConfigSnapshot::user_memory(Some(&user), &project, Some(&managed));
+        let memory = settings().unwrap();
+        assert!(memory.offline);
+        assert_eq!(memory.startup_timeout_secs, 17);
+        assert!(Config::load_memory(Some(&user), &project, None).is_err());
+        std::fs::write(&user, "[memory]\noffline = false").unwrap();
+        assert!(settings().is_err());
     }
 
     #[test]

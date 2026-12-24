@@ -10,6 +10,7 @@ accepted work has settled.
 ```sh
 kuru memory inventory
 kuru memory import [--source-scope SCOPE]
+kuru memory import --all-projects
 kuru memory status
 kuru memory history
 kuru memory candidates --limit 16
@@ -31,6 +32,12 @@ open Dolt projects, activate workspace configuration or trust, or print legacy
 rows. An unresolved inventory is incomplete evidence; preserve the source and
 inspect it rather than treating absent rows as proof that no data exists.
 
+Inventory and exact scope checks continue while SQLite advances through the
+source. A 30-second gap in scan progress stops the read. A locked database
+can fail sooner. Close older writers and retry after a stall. The inventory
+still refuses more than 250,000 rows, 1,024 scopes or a name over 1,024 bytes.
+Both checks require ordinary `messages` and `state` tables.
+
 `kuru memory import` explicitly imports the exact current-project scope shown
 by inventory. Use `--source-scope SCOPE` only to select a different inventoried
 scope for a moved project. Import refuses ambiguous or changed sources,
@@ -41,6 +48,33 @@ consistent snapshot, and returns a bounded receipt with source and target
 scopes, counts, snapshot digest, and resulting revision. SQLite may rebuild its
 SHM sidecar while taking a snapshot; SHM bytes are not promised to remain
 identical. Imported content and receipts remain private project data.
+
+Run `kuru memory inventory` to see which legacy projects are present. To
+import them together, close older clients and run
+`kuru memory import --all-projects`. Each project keeps its original identity.
+Kuru applies user memory settings and managed policy. It skips workspace
+configuration, `--config`, and `-c` overrides. Select another data directory
+with `--data-dir` if needed. Use `--source-scope` separately for a moved project.
+
+The command returns JSON. An absent source returns `null`. If the inventory
+exceeds its limits, the whole command stops before the first import.
+Otherwise, `scopes` contains one result per project and `unresolved_rows`
+counts rows that could not be attributed.
+
+| Status | Meaning |
+| --- | --- |
+| `imported` | The validated receipt gives the row counts, revision and snapshot digest. |
+| `already_active` | The existing project was left alone. |
+| `suppressed` | A previous purge prevents re-import. |
+| `unresolved` | Kuru could not verify the destination safely. |
+| `refused` | The listed reason prevented this import. Other projects can proceed. |
+| `unconfirmed` | The operation may have taken effect. Check inventory and the project before retrying. |
+| `not_attempted` | An interrupt stopped new imports. |
+
+Ctrl+C lets the current import settle and sets `interrupted`. The command
+exits nonzero on interruption, unresolved rows, a refusal or uncertain work.
+Preserve the SQLite file and WAL, review the report, then run the command
+again to pick up eligible projects. Active projects are skipped.
 
 Status identifies the current project store, branch and revision. History lists
 committed memory updates in Dolt graph order, newest first; timestamps do not
@@ -71,6 +105,11 @@ base, and head, settles any retained typed outcome, and rechecks all three under
 the owner before transition. Changed, active, historical, ambiguous, or
 uncertain refs remain intact. There is no public candidate promotion, merge, or
 automatic replay/abandonment command.
+
+If the CLI loses the abandonment reply, it asks the owner once for the exact
+request outcome. Only confirmed abandonment counts as success. If the owner
+cannot prove the result, inspect the ref with
+`kuru memory candidate-status BRANCH` before deciding on any further action.
 
 `kuru memory purge --yes` is the explicit destructive control for one canonical
 project. It removes that project's managed current Dolt store, revision history,
@@ -237,34 +276,77 @@ will try again on a later start." when the stage is receipted, otherwise the
 not-retried notice quoted below. A service started on behalf of a command has no
 terminal and reports none.
 
+The client and owner each report their own private protocol version. If Kuru
+reports an incompatible memory service after an upgrade, finish the other
+project sessions with the matching executable and let the previous owner
+exit, then reopen the project. This check takes place before a session claim.
+It requires no edits to project data, service records or locks.
+
+For a linked Git worktree, the memory service checks the worktree's Git file
+and the repository's matching return record. It uses the main checkout's
+corresponding directory as the project, or the bare repository when there is
+no main checkout. A branch-only subdirectory has a project identity even
+when that path is absent from the main checkout. The service leaves the
+missing directory untouched. Git itself need not be installed.
+
+The owner's endpoint, the native session locks and the backup's project
+identity all refer to that same project. Each session driver separately
+checks its own workspace. Changing a worktree link cannot transfer a session
+claim or a file permission to another directory.
+
+Project memory commands identify the selected directory on standard error.
+If the Git records disagree, Kuru warns you before using the opened
+directory's independent memory. Removing a checkout leaves the shared
+history intact. Running `kuru memory purge --yes` inside a linked worktree
+removes the whole shared project's memory, including its other checkouts'
+sessions. [Session selection](usage.md) keeps every session's tools local.
+See [earlier worktree stores](#earlier-worktree-stores) for memory saved
+before sharing.
+
 Writable runtime commands attach to the private project memory service with
 independent session driver claims. Attachments do not own the service process
-and an inspection handle cannot stop it. When the last attachment closes and
-accepted work has drained, the service remains available for
-`memory.service_idle_timeout_secs` (default 30, range 0–300). Successive standalone
-commands within that interval reuse the checked service and its Dolt engine.
-Each new attachment prevents idle retirement; final detach begins a fresh
-interval. Zero selects immediate retirement. Explicit maintenance retires an
-unused owner without waiting for that interval. At retirement the service stops
-accepting, retires its endpoint, reaps its exact Dolt child and only then releases
-lifecycle authority. A later command starts a successor after shutdown completes.
+and an inspection handle cannot stop it. A client can leave without affecting
+the others. After the last attachment closes, the service finishes any work it
+already accepted and shuts down immediately. It stops accepting connections,
+retires its endpoint, reaps its exact Dolt child and only then releases
+lifecycle authority. A later standalone command starts a successor after
+shutdown completes. The old `memory.service_idle_timeout_secs` setting has no
+effect on this sequence.
 
-A service that a command started waits for that command to attach before it may
-retire, so another client that attaches and detaches first does not end it. If
-the command never attaches, for example because it died first, the service keeps
-serving other clients and exits at its first empty moment once
-`memory.startup_timeout_secs` has passed since it published its endpoint, with a
-warning in its log. A command that starts while the previous service is still
-shutting down waits for that shutdown, shows the waiting sentence while it does,
-and then starts or attaches to a successor, within the same timeout; meeting a
-retiring service is not an error in itself. If the shutdown outlasts the timeout, the error says the previous
-service was still shutting down. If a successor's record replaces the endpoint
+A new service waits for the command that started it to attach. Other clients can
+come and go during that wait. If the command exits or stops waiting before it
+attaches, its private startup pipe closes. The published service then shuts down
+as soon as all other clients and accepted work have finished. If the command
+stalls or is an older client without a pipe, the service logs a warning and
+retires once empty after `memory.startup_timeout_secs` of silence since it
+published its endpoint.
+
+Once a command wins election it gets a fresh startup interval to wait for
+the previous service to release its owner lock. It shows the waiting
+sentence during shutdown and then starts or attaches to a successor.
+If the lock stays held, the error names the previous service's shutdown.
+If a successor's record replaces the endpoint
 record after a command reads it and before the command verifies it, the command
 treats the endpoint as not yet published and keeps waiting as it does for any
 unpublished endpoint; a replacement that is not a private regular file is still
 refused. On Windows as on Unix, a held record that the replacement unlinks
 reads as unlinked rather than as an access denial, so a command whose held
 record was replaced reads it as not yet published on both platforms.
+
+For ordinary reads and writes the owner detects 30 seconds of SQL
+inactivity. Successive queries, fetched rows and checked connection
+changes can keep an operation moving for longer. The client waits up to
+35 seconds for a reply or fresh progress from its own operation. Another
+session's activity cannot extend that wait. A progress report never proves
+that a write committed.
+
+If a write reply disappears, Kuru checks the original request's exact
+receipt. A matching main-view or usage receipt can confirm success before
+the writer returns. Otherwise, recovery waits while the registered writer
+makes progress. If that worker goes silent, Kuru can report the write as
+still in flight. A missing receipt cannot establish failure while a worker
+may still be running. Further writes stay blocked until the outcome is
+known.
 
 A writable session keeps at least one attachment across a cancelled or failed
 memory call. Kuru does not resend the request; the reply is still recovered from
@@ -279,16 +361,20 @@ while this read-only command was disconnected; run the command again". Read-only
 commands never start a service, and a writable command's service retires as soon
 as the command exits.
 
-This covers the cases where the client can keep the service. Three cases it does
-not cover fail the next call with a truthful error instead of hiding the fault:
-the service closes a live client's only connection on its own, for example after
-a malformed request frame; the replacement connection is refused (the service is
-at its attachment limit, or is settling an explicit candidate abandonment) and
-the service then ends the abandoned connection after its 35-second operation
-timeout; and a call dropped outside an async runtime, which opens no
-replacement until the next call. An explicit candidate abandonment issued from
-the same session in the moments after a cancelled call can be refused as active
-until the cancelled request finishes; running it again succeeds.
+A cancelled request can still leave the next call disconnected in three
+cases.
+
+- The service closes a live client's only connection, for example after
+  a malformed request frame.
+- The owner refuses the replacement while at its attachment limit or
+  settling an explicit candidate abandonment, then ends the abandoned
+  transfer after 35 seconds of silence.
+- A call drops outside an async runtime, so the next call must open the
+  replacement itself.
+
+Immediately after cancellation, explicit candidate abandonment from
+the same session may report an active client. It can proceed once the
+cancelled request finishes.
 
 After the first conversation/runtime command (`kuru run`, `kuru dream`,
 `kuru undo-dream`, the TUI, or `kuru serve`) opens a writable project store, the
@@ -308,8 +394,11 @@ selected active note retains prior Dolt revisions.
 
 `memory.offline` remains accepted for configuration compatibility; bundled engine
 provisioning always works offline. An explicit `memory.dolt_binary` is an optional
-development override and must report the supported exact version. The authoritative
-engine and platform pins live in `packages/kuru-memory/support/dolt-assets.json`.
+development override and must report the supported exact version. During a fresh
+installation or an override check, Kuru observes bounded output, pipe closure
+and process exit. A silent probe fails and Kuru retains its private files until
+the probe exits. The authoritative engine and platform pins live in
+`packages/kuru-memory/support/dolt-assets.json`.
 Provider access is configured independently; `--provider demo` needs no inference
 service. Build-time preparation is described in
 [development](development.md#bundled-engine-build-inputs).
@@ -317,6 +406,40 @@ service. Build-time preparation is described in
 Fresh `--help`, `--version`, `config` and `update` do not provision a memory engine.
 Reading saved project preferences requires an existing store. See
 [configuration](configuration.md) for data-directory and startup options.
+
+## Earlier worktree stores
+
+If a verified linked checkout already has memory at its own directory,
+Kuru announces it once when you start a session there. New conversations
+use shared project memory. The earlier store keeps its original data and
+history. Kuru never merges the two.
+
+Run these commands inside that checkout. For another worktree, replace
+`.` with an absolute directory or a path below `-C`. Parent components
+(`..`) are refused. The selector names a workspace, so you do not need
+the private database path.
+
+```sh
+kuru memory --separate-store . status
+kuru memory --separate-store . history
+kuru sessions --separate-store .
+kuru sessions --separate-store . export SESSION_ID --output conversation.md
+kuru memory --separate-store . export --output earlier.json
+kuru memory --separate-store . backup /private/backups/earlier
+kuru memory verify /private/backups/earlier
+```
+
+Inspection reads the existing supported schema without upgrading it.
+The session list includes removed entries and their lifecycle state.
+To use the old history as a project again, [restore the verified
+backup](#backup-and-recovery) into an absent target with `--remap-project`.
+Choose a fresh directory if the shared project already has memory.
+
+To remove only the earlier store and its managed history, run
+`kuru memory --separate-store . purge --yes`. Check the named directory
+carefully. Omitting `--separate-store .` selects the whole shared project.
+Keep the checkout available until you finish these operations. A missing
+or unverified Git link cannot select a separate store.
 
 ## Existing SQLite data
 
@@ -392,11 +515,25 @@ keeps the original topology bytes unchanged. Malformed input or a conflicting
 destination refuses the whole upgrade. Legacy project-wide focus is not assigned
 to a session. Historical candidates retain their schema.
 
+Schema 11 adds a nullable workspace origin to the session catalog. A checked
+creation or fork records the starting directory and native identity together
+with the new session. A fork keeps the source transcript boundary and records
+its own destination. Later catalog updates preserve the origin. The migration
+leaves earlier sessions and their revision history intact, with no inferred
+directory identity. Export and backup may include local directory names.
+These records grant no access to files or tools.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
 only its own reader. Page bounds do not limit the number of retained identities;
 individual larger records remain subject to the existing service envelope.
+
+The session list, public export and settled-turn picker each use one
+committed revision throughout their reads. Other sessions may continue
+writing. A fork keeps the selected public prefix and uses the project's
+current memory. Private histories and topology stay with the project.
+Only completed reads count as progress during a long predecessor walk.
 
 Writable opens apply compatible Dolt schema upgrades in order before making a
 store available. Each step is built on an isolated internal branch and reaches
@@ -405,6 +542,14 @@ schema are validated. Failed or interrupted attempts remain preserved for
 inspection; Kuru does not reset or delete them during startup. A read-only open
 reports an older supported schema without changing it, and an unknown future or
 inconsistent schema fails without modifying the store.
+
+If Kuru reports `newer_memory_schema`, keep the project directory and backup
+intact and open them with a newer Kuru. The message identifies the project
+schema or the independently versioned usage ledger, the version found and the
+highest supported version. Opening memory stops before upgrades or recovery.
+Restoring a newer backup leaves the target absent. A running memory service
+advertising a newer project version also refuses admission before any session
+request. Reinstalling an older executable cannot downgrade the data.
 
 Startup also stops when retained migration attempts are ambiguous or exceed its
 bounded inventory. It preserves those branches and reports the condition for
@@ -470,7 +615,8 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 10 with their publication records, state versions and split topology storage.
+schema 11 with publication records, state versions, split topology storage and
+support for session workspace identities.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
 record, the database identity record, and the supervisor protocol. An old dream
@@ -562,9 +708,8 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. The release that adds schema 10
-is one of these: the first new project after updating builds the template
-once, running every schema step once.
+old templates stay, as old engine versions do. After the update to schema 11,
+the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 
 A template is built only by the holder of its key's exclusive lock, and is
@@ -705,6 +850,17 @@ runtime caches are excluded. Verification restores a separate private image and
 checks its native graph, refs, supported schemas and stored values. Inventory and
 hash checks alone are insufficient.
 
+A slow backup can take longer than four hours while work advances. During
+copy and validation, Kuru watches for four hours without checked progress,
+including changes in the size of the private copy, native output and
+completed SQL work. The attached service also reports progress while hashing
+the captured image. These signals contain no memory contents.
+
+If the connection fails before publication, the owner cancels the operation
+and retains its private stage through cleanup. If the final reply goes missing
+after publication, run `kuru memory verify PATH` on that destination to check
+the result. Kuru never automatically replays the backup.
+
 Restore into an absent memory target. For the same canonical workspace, select a
 separate data directory; for another workspace, explicitly select remapping:
 
@@ -744,15 +900,18 @@ inspection that meets a service that is still shutting down waits, within
 released its owner lock, then opens locally; it does not read through the
 retiring service's engine. Normal
 runtime command exit awaits attachment cleanup, including when the command
-reports an error; its service starts its idle interval once its last attachment
-closes, and explicit maintenance can retire it without waiting for that interval.
+reports an error. The service may still be finishing accepted work and reaping
+Dolt after the command exits.
 Migration, recovery, purge, and other maintenance use explicit quiescence gates
 and hold the lifecycle lock through directory activation, so an active database
-cannot be moved underneath another process. Maintenance that meets a service
-still starting or shutting down waits for it, within the longer of
-`memory.startup_timeout_secs` and the service's own shutdown allowance (about 32
-seconds: pool drain, engine stop and reap, and a final drain), and then fails
-naming the still-active service.
+cannot be moved underneath another process. Maintenance waits for election,
+then for the owner to release its lock. Each wait uses the longer of
+`memory.startup_timeout_secs` and the allowance for an unchanged lock
+(about 32 seconds). A verified acceptance of retirement starts a fresh
+interval to observe actual release. A busy service with active clients
+can refuse maintenance sooner. A service that keeps releasing connections
+may still be shutting down when a separate command stops waiting for its
+lock. Let it finish before retrying.
 
 Within Kuru, dropping or explicitly closing a managed memory view releases that
 client attachment; it never abandons a candidate or kills the shared owner. If a

@@ -87,6 +87,22 @@ fn driver_proof() -> crate::SessionDriverProof {
     }
 }
 
+fn workspace_origin() -> Box<crate::project::WorkspaceOrigin> {
+    serde_json::from_value(json!({
+        "started_in": {"text": "/worktree"},
+        "workspace": vec![1; 24],
+        "link": {
+            "name": {"text": "checkout"},
+            "record": vec![2; 24],
+            "checkout": vec![3; 24],
+            "bare": false,
+            "depth": 0,
+            "projected": vec![4; 24]
+        }
+    }))
+    .expect("typed workspace origin sample")
+}
+
 fn driver_targets() -> Vec<crate::SessionDriverTarget> {
     vec![
         crate::SessionDriverTarget::Absent("session".into()),
@@ -117,7 +133,8 @@ fn driver_targets() -> Vec<crate::SessionDriverTarget> {
                 shares_current_project_memory: true,
                 record_format: "session_fork.v1".into(),
             }),
-            record_format: "session_catalog.v1".into(),
+            workspace_origin: Some(workspace_origin()),
+            record_format: "session_catalog.v2".into(),
         })),
     ]
 }
@@ -234,6 +251,9 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             after_exclusive: 0,
             limit: 1,
         },
+        ViewOperation::ComposerHistory {
+            session_id: "session".into(),
+        },
         ViewOperation::SessionCatalogPage {
             lifecycle_state: Some(crate::SessionLifecycleState::Active),
             cursor: Some(crate::SessionCatalogCursor {
@@ -250,6 +270,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             session_id: "session".into(),
             mode: Mode::Ifs,
             label: "label".into(),
+            workspace_origin: Some(workspace_origin()),
         },
         ViewOperation::RenameSession {
             session_id: "session".into(),
@@ -270,6 +291,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             source_node_id: "node".into(),
             child_session_id: "child".into(),
             label: "label".into(),
+            workspace_origin: Some(workspace_origin()),
         },
         ViewOperation::PublicTranscriptPage {
             session_id: "session".into(),
@@ -529,6 +551,22 @@ pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
                 "snapshot": HANDLE, "prefix": "prefix/", "after": [1],
             }))?),
         },
+        ServiceCall::StateReadCutCatalog {
+            handle: HANDLE,
+            lifecycle_state: Some(crate::SessionLifecycleState::Active),
+            cursor: None,
+            limit: 16,
+        },
+        ServiceCall::StateReadCutSession {
+            handle: HANDLE,
+            session_id: "session".into(),
+        },
+        ServiceCall::StateReadCutTranscript {
+            handle: HANDLE,
+            session_id: "session".into(),
+            cursor: None,
+            limit: 64,
+        },
         ServiceCall::CloseStateReadCut { handle: HANDLE },
         ServiceCall::Backup {
             target: "private-backup".into(),
@@ -615,6 +653,9 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("begin_state_read_cut", false, None),
     ("state_read_cut_get", false, None),
     ("state_read_cut_page", false, None),
+    ("state_read_cut_catalog", false, None),
+    ("state_read_cut_session", false, None),
+    ("state_read_cut_transcript", false, None),
     ("close_state_read_cut", false, None),
     ("backup", true, None),
     ("view.append", true, Some("view.append")),
@@ -634,6 +675,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.history_window", false, None),
     ("view.session_history_window", false, None),
     ("view.session_history_window_after", false, None),
+    ("view.composer_history", false, None),
     ("view.session_catalog_page", false, None),
     ("view.session_catalog_record", false, None),
     ("view.create_session", true, Some("view.create_session")),
@@ -740,7 +782,10 @@ fn every_operation_contract_decides_receipt_and_reply_budget() -> Result<()> {
         );
     }
     assert_eq!(ReplyBudget::Operation.deadline(), OPERATION_TIMEOUT);
-    assert_eq!(ReplyBudget::Backup.deadline(), crate::backup::SQL_TIMEOUT);
+    assert_eq!(
+        ReplyBudget::Backup.deadline(),
+        crate::backup::BACKUP_IDLE + OPERATION_TIMEOUT
+    );
     for (typed, _) in TYPED_PROOFS {
         ensure!(
             calls.iter().any(|(label, _)| label == typed),
@@ -895,6 +940,14 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             )?,
         ),
         (
+            "turn_boundary",
+            serde_variants::<crate::TurnBoundary>("TurnBoundary", unknown_unit())?,
+        ),
+        (
+            "public_turn_kind",
+            serde_variants::<crate::store::PublicTurnKind>("PublicTurnKind", unknown_unit())?,
+        ),
+        (
             "public_turn_settlement",
             serde_variants::<crate::store::PublicTurnSettlement>(
                 "PublicTurnSettlement",
@@ -1035,6 +1088,18 @@ fn content_block_samples() -> Vec<kuru_core::ContentBlock> {
 fn session_turn_checkpoint_samples() -> Vec<crate::SessionTurnCheckpoint> {
     use crate::SessionTurnCheckpoint;
     vec![
+        SessionTurnCheckpoint::AddInputs {
+            expected_generation: 0,
+            turn_id: "turn".into(),
+            expected_node_id: "node".into(),
+            expected_count: 0,
+            before: crate::TurnBoundary::Deliberation(1),
+            rewritten: vec![false],
+        },
+        SessionTurnCheckpoint::ShellEvidence {
+            expected_generation: 0,
+            occurrence_id: "command".into(),
+        },
         SessionTurnCheckpoint::Admit {
             expected_generation: 0,
             turn_id: "turn".into(),
@@ -1420,10 +1485,21 @@ fn wire_surface() -> Result<String> {
         shape(&serde_json::to_value(confirmation)?)
     ));
     lines.push(format!(
+        "projection turn_additions {}",
+        shape(&serde_json::to_value(crate::TurnAdditions {
+            after_terminal_entries: 0,
+            entries: vec![crate::TurnAddition {
+                before: crate::TurnBoundary::Speaking(1),
+                text: "correction".into(),
+                rewritten: true,
+            }],
+        })?)
+    ));
+    lines.push(format!(
         "projection backup_result {}",
         shape(&serde_json::to_value(crate::BackupResult {
             dataset_root: "a".repeat(32),
-            schema_version: 10,
+            schema_version: 11,
             refs: 1,
         })?)
     ));

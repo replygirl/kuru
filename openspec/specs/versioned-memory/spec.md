@@ -1243,13 +1243,11 @@ definition digest.
 
 ### Requirement: Pooled SQL session reuse
 
-Kuru SHALL return a pooled memory SQL session to its pool before the next statement of the same task acquires one, so sequential statements on a pool reuse an idle authenticated session instead of authenticating a new one.
+Kuru SHALL return a reusable pooled SQL session inline before the task's next statement. A durable writer MUST reuse a session only after receipted success without a session-state change. Other writes MUST end the session before reconciliation. A return that stalls MUST close the connection and preserve any receipted success. Reuse MUST preserve authentication, identity checks, acquisition bounds and the prohibition on replaying a timed-out acquisition.
 
-#### Scenario: Lease a pooled SQL connection
-- **WHEN** the memory layer acquires, uses or returns a session from the pool
-- **THEN** A durable write session SHALL return to its pool only after the write's receipted success; any other outcome MUST end the session before outcome reconciliation, exactly as the uncertain-write fence requires. A store write that changes session state MUST end its session instead of returning it.
-- **AND** Returning a session MUST be bounded by the budget of the work it served: a receipted write's return by what remains of that write's own budget, and a new pool's first connection by its pool creation's budget. A return that exceeds its bound MUST close the connection instead of pooling it, and MUST NOT turn a receipted write's success into an error.
-- **AND** Reuse MUST NOT skip the identity checks a new connection runs, change any acquire bound other than as the diagnosed memory pool acquisition timeout requirement states, or retry a timed-out acquire.
+#### Scenario: Session state changes
+- **WHEN** a committed writer selected another branch or set a session variable
+- **THEN** it ends the connection even with a durable receipt
 
 #### Scenario: Sequential statements on a fresh pool
 - **WHEN** a task runs several statements and a read transaction one after another on a pool that holds one idle session
@@ -1264,30 +1262,42 @@ Kuru SHALL return a pooled memory SQL session to its pool before the next statem
 - **THEN** its SQL session has ended before the outcome is reconciled, and the pool no longer holds it
 
 #### Scenario: Receipted write whose return outlasts its budget
-- **WHEN** a receipted write's session return does not finish within that write's budget
-- **THEN** the write succeeds once its budget ends, and its connection is closed instead of held by the pool
+- **WHEN** a receipted write's session return stalls through a statement interval after the receipt
+- **THEN** the write remains successful and its connection closes when the return interval ends
 
 #### Scenario: First connection whose return outlasts its pool attempt
-- **WHEN** a pool created after memory is open has a first connection return that does not finish within its pool creation's budget
-- **THEN** the creation fails at that budget, the connection is closed, and no pool is retained for the branch
-- **WHEN** a pool created while memory is opening has a first connection return that does not finish by its pool attempt's deadline
+- **WHEN** a pool created after memory is open has a first connection return that stalls for a full statement interval after successful authentication
+- **THEN** the creation fails, the connection closes and no pool is retained for the branch
+- **WHEN** a pool created while memory is opening has a first connection return that stalls for a full opening silence interval after successful authentication
 - **THEN** the pool still opens, that connection is closed, and identity verification authenticates its own connection under its own deadline
 
 ### Requirement: Diagnosed memory pool acquisition timeout
 
-Once memory is open, a memory pool acquisition SHALL be bounded by the remaining budget of the statement or operation it serves, never by a separate shorter window.
+Each pool's lifetime SQLx acquisition ceiling MUST equal the statement interval. A pending acquisition SHALL respect the remaining interval of its work and any earlier explicit deadline. The first acquisition while opening retains its startup bound. Authenticated checkout, rows, completed statements and release MAY renew inactivity checks. Only measurable progress may renew a wait. An acquisition failure before dispatch MUST NOT make a write uncertain.
 
-#### Scenario: Diagnose a stalled acquisition
-- **WHEN** a memory operation waits for a pooled database connection
-- **THEN** Each pool's lifetime acquisition ceiling MUST equal the memory statement budget, and no acquisition bound MUST be set above the budget it serves. A pool's first acquisition while memory is opening keeps the bound derived from the startup budget.
-- **AND** A pool created after memory is open SHALL run its first acquisition, first connection return and identity verification under one creation budget.
-- **AND** A receipt-bearing write SHALL take one write budget before its pool acquisition, and that budget SHALL cover the acquisition, its identity statement, any validation before its pending record, its apply and its session return, so these end within one statement budget from before the acquisition.
-- **AND** A store mutation, session catalog write, candidate creation or usage ledger change SHALL take that budget once it holds the store's write lock, so it also covers every read before its pending record.
-- **AND** A candidate promotion merge, status transition, deletion or session exclusion, and a usage validation record, SHALL take its budget at its acquisition; their earlier reads keep their own statement budgets.
-- **AND** The wait for the write lock, those earlier reads, a multi-write candidate operation's other writes and session retirement, and reconciliation after a write that ends without its receipt are outside the write budget; reconciliation stays on the uncertain-write fence's own path.
-- **AND** A memory pool acquisition that reaches its bound SHALL fail with a bounded, secret-free diagnostic that names the pool's branch; which bound ended the wait (the statement budget or the pool ceiling), that budget and the share of it left when the acquisition began; whether the wait was for connections held by Kuru work, for a new connection in Kuru's identity callback, or with no new connection reaching that callback (an idle-connection check, a release in flight, or a TCP or MySQL handshake that did not finish, which Kuru cannot tell apart); the pool's maximum, size, idle and checked-out counts; the elapsed wait; the connections that entered the identity callback since the pool opened and during the wait; and, only when a connection entered the callback during the wait, its latest phase.
-- **AND** The diagnostic MUST reach the caller's error chain and MUST NOT include SQL text, credentials, endpoints or paths. A budget that expires after the acquisition completed MUST NOT be reported as an acquisition timeout. An acquisition that fails before its first statement MUST NOT make a write uncertain.
-- **AND** An authored identity rejection MUST end the acquisition at once with its cause, never as a timeout, and MUST fail every later acquisition on that pool for the pool's life. An acquisition still pending past the slow-acquire threshold MUST leave a diagnostics record, and that threshold MUST NOT decide any acquisition's outcome.
+#### Scenario: An acquisition reaches its bound
+- **WHEN** a pending checkout ends at the statement interval or the pool ceiling
+- **THEN** the caller's error chain includes a bounded diagnostic naming the branch, ending bound, budget, remaining share at checkout, wait class, maximum, size, idle and checked-out counts, elapsed wait and authentication callback counts since pool creation and during this wait. Only a callback entered during the wait contributes its phase. The diagnostic excludes SQL text, credentials, endpoints and paths.
+
+#### Scenario: A callback was never reached
+- **WHEN** a connection was being checked, released or authenticated over TCP and MySQL but no new identity callback began
+- **THEN** the diagnostic reports that common observation without claiming which step stalled
+
+#### Scenario: Diagnostic sampling
+- **WHEN** an acquisition remains pending past the slow-acquire threshold
+- **THEN** Kuru logs its wait but the threshold cannot decide success or failure
+
+#### Scenario: Long productive operation
+- **WHEN** a mutation, session catalog update, usage change or candidate creation completes successive preflight reads after acquiring the writer guard
+- **THEN** each completed step renews the interval, including receipt and schema checks, the candidate head and the base. Checkout, connection identity, validation, transactional results, release and the new candidate's pool creation each retain a full inactivity check. No individual stall may last indefinitely.
+
+#### Scenario: Candidate and usage maintenance
+- **WHEN** promotion, status transition, deletion, exclusion, private reconciliation or usage validation reads or writes data
+- **THEN** productive steps have their own inactivity checks. Unchanged session observations do not extend retirement. The write guard, pending evidence and reconciliation after ending an uncertain session retain their existing order.
+
+#### Scenario: Branch pool after open
+- **WHEN** a branch pool is created after opening
+- **THEN** the first acquisition, first connection return and each verified identity query renew the statement interval. A stalled step fails creation without publishing the pool.
 
 #### Scenario: Contended pool
 - **WHEN** every connection of a pool is held and another acquisition reaches its bound
@@ -1319,7 +1329,7 @@ Once memory is open, a memory pool acquisition SHALL be bounded by the remaining
 
 #### Scenario: Contended receipt-bearing write
 - **WHEN** a receipt-bearing write waits for a pool connection
-- **THEN** that wait is charged to the one write budget taken before its acquisition, and the acquisition, identity statement, any validation before its pending record and apply end within that budget; for a store mutation, session catalog write, candidate creation or usage ledger change, a wait of a read before its pending record is charged to the same budget
+- **THEN** the acquisition ends on success, explicit refusal or silence. A completed earlier read cannot consume its interval. After dispatch, an unproved outcome still requires the exact receipt and uncertainty fence.
 
 #### Scenario: Identity rejection on a retained pool
 - **WHEN** a new connection of an open pool is rejected by the identity callback with an authored mismatch
@@ -1502,3 +1512,51 @@ A verified restored activation SHALL distinguish target canonical storage identi
 
 - **WHEN** the target later creates another backup
 - **THEN** the manifest distinguishes its immediate source storage authority from the original SQL/history provenance, and another restore creates fresh authority again
+
+### Requirement: Startup observes verified engine progress
+
+An owned engine start MUST wait through advancing bootstrap and opening pool work. Each stalled phase MUST fail or close its stalled connection under its existing safeguards. A progress report MUST NOT authorize access or replace an authenticated final response. The supervisor MUST retain its lifecycle lease until the owned Dolt process has been reaped.
+
+#### Scenario: Observed private startup
+- **WHEN** an opener requests progress over its private supervisor channel
+- **THEN** only increasing completion counts extend the readiness wait. A repeated, malformed or decreasing count is refused. Requests without this option retain one terminal response.
+
+#### Scenario: Foreign or silent engine
+- **WHEN** a reserved port is taken by another listener, or the owned engine stalls
+- **THEN** an unverified connection cannot extend startup. Only an owned premature exit with the precise port collision diagnostic permits a bounded retry. The failure retains the last relevant mismatch or stalled phase.
+
+#### Scenario: Opening authentication
+- **WHEN** readiness consumed most of a window before the initial authenticated probe or an opening pool starts
+- **THEN** the completed step allows a fresh startup window. An authored identity rejection remains terminal and ordinary post-open pool budgets are unchanged.
+
+#### Scenario: Startup cancellation
+- **WHEN** the parent disappears or the private channel fails
+- **THEN** the supervisor cleans up its owned child before releasing its lease, without treating a prior progress count as readiness.
+
+### Requirement: Newer data has an actionable refusal
+
+An observed project or usage schema above the executable's supported maximum SHALL produce a distinct newer-memory refusal before data access, migration or activation. User diagnostics MUST identify the affected schema, both versions, unchanged data and the need for a newer Kuru. Direct opens, the checked private service and backup verification or restore MUST preserve this condition.
+
+#### Scenario: Older executable opens newer data
+- **WHEN** the executable finds a newer committed project schema or usage ledger
+- **THEN** it exits unsuccessfully with the named diagnostic and leaves branches, revisions and working sets unchanged.
+
+#### Scenario: Newer peer or backup
+- **WHEN** a checked service advertises a newer schema or an incoming backup contains one
+- **THEN** the client reports the same refusal without admitting a session or publishing the backup.
+
+### Requirement: Earlier worktree stores stay independent
+
+A verified linked workspace with an earlier store at its exact directory SHALL announce that store once during session launch. Sessions MUST keep using shared project memory. A person naming the separate store MUST be able to inspect and export its current records, revisions and session catalog, or confirm its independent purge. Inspection MUST NOT initialize, migrate, repair or merge that store.
+
+#### Scenario: A conversation after linking
+- **WHEN** a user starts and continues a session after the directory becomes a verified worktree
+- **THEN** Kuru offers a command for the prior store. After the notice is delivered the same launch path does not repeat it. No prior row enters the shared project or changes in the separate store.
+
+#### Scenario: Historical inspection
+- **WHEN** the user names a worktree's separate store to read status, history or sessions or to export memory or a conversation
+- **THEN** Kuru identifies the directory, validates the existing supported schema, and uses read-only access. It refuses mutation, session admission, missing scope, invalid identity and unrelated paths.
+
+#### Scenario: Independent removal
+- **WHEN** the user names the separate store and explicitly confirms its purge
+- **THEN** Kuru acquires the corresponding maintenance and native cleanup authority and purges only that scope. The shared project and existing backups survive.

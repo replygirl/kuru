@@ -1,10 +1,9 @@
 //! Windows consumers share the platform's single atomic process boundary.
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path, time::Duration};
+use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
 use anyhow::{Context, Result};
-use kuru_platform::windows::process::{self, NativeChild, NativeSpawnSpec};
-pub(crate) const CLEANUP: Duration = Duration::from_secs(5);
+use kuru_platform::windows::process::{self, NativeSpawnSpec};
 
 pub(crate) fn configured(
     program: &str,
@@ -40,13 +39,4 @@ pub(crate) fn configured_finite(
         environment,
     )
     .context("cannot resolve configured Windows hook command")
-}
-
-pub(crate) async fn stop(child: &mut NativeChild) -> Result<()> {
-    child.terminate()?;
-    child
-        .wait(CLEANUP)
-        .await
-        .context("Windows subprocess tree did not terminate")?;
-    Ok(())
 }

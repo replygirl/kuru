@@ -299,19 +299,24 @@ invalid. Unmatched entries start no process, consume no hook budget and
 produce no observation. Remaining entries keep their configured ordinals.
 Changing an effective repository matcher requires workspace review again.
 
-Each event accepts at most 16 commands. A command accepts at most 64 arguments;
-its timeout is 1–120,000 milliseconds and its stdout limit is 1–262,144 bytes.
-The defaults are 5,000 milliseconds and 65,536 bytes. A request is at most
+Each event accepts at most 16 commands. A command accepts at most 64 arguments
+and a stdout limit of 1–262,144 bytes (default 65,536). A request is at most
 256 KiB, stderr capture is at most 64 KiB, and one annotation is at most 16 KiB.
-Each conversation or standalone dream operation also permits 1–1,024 hook
-invocations (default 256), 1–600,000 milliseconds of shared active hook time
-(default 120,000), and 1–1,048,576 aggregate annotation bytes (default 262,144).
-Overlapping commands consume the shared wall-time budget once; time spent in
-provider inference or ordinary tools does not consume it. Cleanup after timeout
-or cancellation still holds the owned hook process and consumes active time.
-Exhausted pre or speaker budgets prevent dispatch; exhausted post or annotation
-budgets record a separate failure and leave settled work unchanged. A
-higher-priority configuration layer replaces an
+
+By default a hook can run while it exchanges bounded request or response bytes.
+Five seconds without progress causes a failure. Set `timeout_ms` (1–120,000)
+for an elapsed-time limit on the command, even if it is producing output.
+Explicitly setting 5,000 therefore has a different effect from omitting it.
+This distinction participates in workspace review.
+
+Each conversation or standalone dream operation permits 1–1,024 hook invocations
+(default 256) and 1–1,048,576 aggregate annotation bytes (default 262,144).
+There is no aggregate time limit unless you set `hooks.max_total_ms`
+(1–600,000). This optional budget counts active hook time, including cleanup,
+once across overlapping commands. Provider inference and ordinary tool time
+do not consume it. Exhausted pre or speaker budgets prevent dispatch.
+Exhausted post or annotation budgets record a separate failure and leave
+settled work unchanged. A higher-priority configuration layer replaces an
 event's complete command array in normal TOML layering order.
 
 Commands run in declaration order. `pre_turn` may allow, deny, or rewrite the
@@ -379,12 +384,12 @@ after one request, bounds and drains output, and owns the child process tree
 through success, failure, timeout, cancellation, or caller loss. A turn, a dream,
 and tool-host shutdown wait for owned hook trees to be reaped, including trees
 whose callers were cancelled, before they return and before the project writer
-lease can be released. Cleanup that cannot be confirmed is reported. After a
-hook's own process exits, Kuru drains its output only until the hook deadline. A
-descendant that left the owned process group while holding the output open
-fails the hook instead of delaying the turn. This is not an
-OS sandbox: an approved command runs with the user's filesystem, process, and
-network authority. Hook protocol handling never invokes another lifecycle hook.
+lease can be released. Kuru reports a stalled launch or cleanup and retains
+ownership until it can confirm settlement. After a hook exits, Kuru requires
+complete output within any configured deadline. A pipe held open without
+progress for five seconds fails the hook. Kuru does not sandbox hook commands.
+An approved command runs with the user's filesystem, process, and network authority.
+Hook protocol handling never invokes another lifecycle hook.
 A Kuru run started by an owned hook command keeps ordinary trust, admission,
 provider, and tool checks but suppresses lifecycle-hook dispatch for that nested
 process, preventing the hook chain from starting itself again. Owned hook
@@ -400,10 +405,10 @@ hook that explicitly runs the system's stock Windows PowerShell
 that edition reconstructs its standard module paths. Hooks do not receive the
 built-in shell tool's `$PSHOME` module bootstrap, which is specific to that
 tool. A cold stock PowerShell 5.1 start, such as the first hook after sign-in or
-on a fresh profile, can exceed the 5,000-millisecond default. Set `timeout_ms`
+on a fresh profile, can exceed five seconds of silence. Set `timeout_ms`
 on each Windows hook that runs stock PowerShell to allow for its cold start (up
-to the 120,000-millisecond maximum), and keep the operation's `max_total_ms`
-large enough for the hooks it runs.
+to the 120,000-millisecond maximum). If you set `max_total_ms`, allow enough
+active time for all hooks in the operation.
 See [hook protocol](protocols.md#lifecycle-hook-protocol) for the exact request
 and decision shapes.
 
@@ -579,9 +584,11 @@ surfaces provider validation errors; it does not select an arbitrary audio or
 embedding model from that catalog.
 
 `max_rounds` is 1–64, `max_tool_calls` 1–1024 and `max_parallel` 1–64.
-`max_parallel` bounds both peer work and concurrently running independent native
-read calls; permission or instruction decisions can still force a call onto the
-serial foreground path.
+`max_parallel` applies separately in each session. It bounds both peer work and
+concurrently running independent native reads. Permission or instruction
+decisions can still force a call onto the serial foreground path. Waiting for
+a permit or a permission answer does not consume the
+[worker replacement allowance](architecture.md#peer-and-relationship-state).
 `max_parts` must fit the built-in topology and cannot exceed 128.
 `dream_every = 0` disables periodic dreaming; explicit and session-end dreaming
 remain separate. Set `dream_on_exit = false` to disable exit dreaming.
@@ -600,8 +607,14 @@ credential store, and tokens do not belong in TOML or project files.
 
 `kuru auth` prints redacted local status without creating credentials or opening
 project memory. It does not prove that a live model request will succeed.
-`kuru logout` clears Kuru's stored ChatGPT credentials; it does not change an
-API key supplied by the environment. Kuru refreshes its own session when needed;
+`kuru logout` requests [revocation](protocols.md#openai-authentication-and-models)
+and signs out locally. Environment API keys stay unchanged.
+The [terminal account controls](usage.md#authentication-and-service-commands)
+use the same operations. A private `destinations` directory stores opaque
+account approvals bound to the canonical project and its physical memory
+store. They stay outside the grant, transcript and memory backup. Signing
+out leaves these approvals intact. Restoring a store requires fresh review.
+Kuru refreshes its own session when needed;
 if refresh fails or its outcome is uncertain, follow the error's sign-in guidance.
 
 The `responses` provider uses the API key from `api_key_env`, which defaults to
@@ -651,6 +664,12 @@ Resolved values are limited to 16 KiB each and 64 KiB across one server.
 Resolved values stay out of configuration, status, diagnostics, and discovery
 cache records.
 
+Leave `Last-Event-ID` out of `header_env`. Kuru sets it when resuming an
+interrupted Streamable HTTP response by GET, using the same endpoint and
+headers. A session-bound HTTP 404 triggers one new session and a fresh tool
+listing. An expired tool call still fails and is never replayed. See the
+[MCP protocol](protocols.md#mcp) for limits and cancellation.
+
 Enabled OAuth aliases require HTTPS and one configured `client_id`, one
 `client_metadata_url`, or advertised dynamic registration. Configured scopes are
 a ceiling over challenge/metadata authority. OAuth rejects static
@@ -659,6 +678,16 @@ headers are sent only to the protected resource. Alias credentials are
 generation-bound native secret-store records with no plaintext fallback. Browser
 and advertised device login, redacted status, and local deletion are exposed by
 the `mcp` command family; remote revocation is a separate reported outcome.
+
+To use a public metadata client, replace `client_id` in the example with
+`client_metadata_url = "https://client.example.com/kuru.json"` and omit
+`client_secret_env`. Supply a non-root HTTPS document path with a URL of at
+most 2048 bytes. Host a JSON document listing `client_name`, `client_id` equal
+to that exact URL and `redirect_uris` including
+`http://127.0.0.1/oauth/callback`. Kuru chooses a loopback port for each
+browser login. The issuer must allow this port to vary and advertise
+`client_id_metadata_document_supported`. Without that advertisement, Kuru
+refuses login before authorization, even if dynamic registration is available.
 
 Servers default to `enabled = true`. A disabled server is reported without
 resolving its headers, starting its process, connecting, or loading cached tools.
@@ -719,7 +748,6 @@ cache. These optional settings control the extracted runtime:
 [memory]
 offline = false
 startup_timeout_secs = 30
-service_idle_timeout_secs = 30
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
@@ -737,28 +765,25 @@ directories that share a `cache_dir` share it. With `dolt_binary` set, new
 projects are built without the template. Corrupt existing caches fail without
 automatic repair. If activating a verified engine fails, the error reports the retained private
 staging directory for inspection; Kuru does not automatically retry that move.
-The idle timeout is 0–300 seconds (default 30). After the last checked attachment
-has closed and all its operations have settled, the project memory service keeps
-its engine available for that interval. Successive standalone `kuru run` calls
-can reuse it without restarting Dolt. An active attachment prevents idle
-retirement; its final detach starts a fresh interval. Zero selects immediate
-retirement. Explicit maintenance can retire an unused service immediately,
-without waiting for the interval. Retention owns memory only, not a provider or
-conversation driver.
 
-The startup timeout is 1–300 seconds (default 30). When a command starts its
-project's memory service, the timeout means "no progress for this long", not a
-limit on the whole start: the command keeps waiting while the service it started
-makes progress, and gives up only after this many seconds without any. The
-first period starts when the service is started, and there is no overall cap. A
-service makes progress when its open begins a new stage or completes a bounded
-step of work: a stage of the open, an engine start or check it reaches, each
-8 MiB of extracting or verifying the bundled engine, or one completed migration
-step. Time alone, waiting for a lock and retrying never count. Each engine start
-inside the service is still limited to this many seconds, so a single engine
-start that takes longer still fails. The wait ends with one of four errors, each
-naming the last stage the service reported, its progress count and the time
-since its last progress:
+The project memory service and Dolt shut down as soon as the last client
+detaches and all accepted work finishes. Overlapping commands share the
+checked service. A later standalone command starts a fresh one and uses the
+same stored history. Existing files may keep `memory.service_idle_timeout_secs`
+(integer 0–300, default 30). Kuru still validates the key for compatibility.
+Its value has no effect on shutdown.
+
+The startup timeout is 1–300 seconds (default 30). A command that starts a
+project's memory service keeps waiting as long as the service makes progress.
+The first interval starts at spawn. Each new stage, each 8 MiB extracted or
+verified and each completed migration step starts a fresh interval. Engine
+startup follows the same rule. Progress includes acquiring the lifecycle
+lease, preparing the store, completing database setup steps and authenticating
+the opening connections. Waiting for a lock, retrying a connection or hearing
+from a server that owns another directory never extends the wait.
+
+If the wait fails, each of the four errors names the last stage reported,
+the progress count and the time since the last progress.
 
 - `memory service readiness deadline exceeded` after the timeout passed with no
   progress; it also reports how the wait was split: election, owner probe, spawn
@@ -772,16 +797,19 @@ since its last progress:
   reported that its open, or its startup after opening the database, failed,
   followed by the reason it recorded.
 
-Waiting to become the project's only starter, a command that starts while the
-previous memory service is still shutting down, and an inspection command
-waiting for a starting service each stay limited to this timeout from the
-command's start, whatever progress is made. So when two commands start the same
-cold project together and its service takes longer than the timeout, the
-command that started it keeps waiting and attaches, and the other fails with
-`memory service election deadline exceeded`. A service whose starting command never
-attaches exits by itself once this timeout has passed since its endpoint was
-published, when no client is attached. See [memory storage](memory.md) for
-migration, revision inspection and backups, or
+A command gets one startup interval to become the project's starter. Once
+it wins election it gets a fresh interval to wait for a previous service
+to release ownership. Inspection also gets one fresh interval when it
+first checks the owner lock. Repeated checks never extend the wait. If two
+commands start a cold project together, only the starter can rely on the
+new service's progress. The second command can still fail with
+`memory service election deadline exceeded`.
+
+If the starting command leaves before attaching, its private pipe closes.
+The service retires after the last client leaves and accepted work finishes.
+If the starter stalls or predates the pipe, the service detects silence
+from endpoint publication. See [memory storage](memory.md) for migration,
+revision inspection and backups, or
 [development](development.md#bundled-engine-build-inputs) for build-input settings.
 
 Writes and shell execution require an effective allow rule, the corresponding
@@ -810,13 +838,13 @@ keeps `.kuru/config.local.toml` personal; a tracked local file is rejected.
 Managed constraints may lock `update.notice = false`; conflicting personal
 values are rejected under the normal managed-policy rules.
 
-Only interactive mode with terminal stderr checks for a newer stable host
-release. Kuru makes a bounded HTTPS GET to
+Automatic notices require interactive mode with terminal stderr.
+Kuru makes a bounded HTTPS GET to
 `https://github.com/replygirl/kuru/releases/latest/download/SHA256SUMS`, with the
 fixed `kuru-update-notice` user agent and no account, project, provider,
 authentication or telemetry data. HTTPS redirects and system proxy settings
 are honored; GitHub and the proxy can observe the connecting IP address.
-The request is bounded to five seconds and the manifest to 64 KiB.
+The request stops after five seconds without a read. The manifest is limited to 64 KiB.
 
 A private `<data-directory>/update/notice.json` stores only bounded version,
 time and fixed outcome facts. Both successful and failed checks are cached for
@@ -830,15 +858,69 @@ or Homebrew when they own the installation.
 
 Notices never install, download a candidate, invoke a provider or change memory.
 They are suppressed for headless `run`, pure inspection, fixed account commands,
-`update`, `serve` and internal modes, and when stderr is not a terminal. There is
-no update-check command.
+`update`, `serve` and internal modes, and when stderr is not a terminal.
+
+`kuru doctor --online` explicitly requests the same manifest regardless of
+the automatic notice preference and leaves the cache untouched. It also
+requests the selected provider's model catalog when credentials and
+applicable workspace approval are present. Plain `kuru doctor` stays offline.
+
+## Terminal notifications and titles
+
+After your terminal reports losing focus, Kuru signals when a new turn
+finishes successfully or stops for permission or workspace instruction
+review. A review and the later answer are separate events. Returning to Kuru
+silences future signals until you leave again. If focus events never reach
+Kuru, it stays quiet. Failed or cancelled turns and stored replies from
+`/retry` stay quiet too.
+
+Choose a setting in your user configuration. For example, add
+`notifications = "bell"` under `[ui]` to keep just the bell.
+
+| Value | What the terminal receives |
+| --- | --- |
+| `desktop` (default) | A bell and, on recognized terminals, a desktop notification request reading “Kuru is ready” |
+| `bell` | Only the terminal bell |
+| `off` | Neither signal |
+
+The message is fixed. It contains no conversation, tool, file or session
+details. On Unix, Kuru recognizes kitty, Ghostty, iTerm2 and WezTerm from
+the terminal type or program. Unknown terminals and native Windows consoles
+use the bell alone. Your terminal and desktop settings determine whether
+you hear a sound or see a popup.
+
+In tmux, focus reports require `focus-events`. Kuru can wrap the desktop
+request for a recognized outer terminal. Forwarding also depends on the
+tmux [passthrough setting](https://github.com/tmux/tmux/wiki/FAQ). Kuru
+leaves your multiplexer settings alone. Screen and Zellij use only the bell.
+
+Titles are independent. On direct Unix terminals advertising `xterm`,
+`xterm-256color`, `xterm-kitty`, `xterm-ghostty`, `alacritty` or
+`alacritty-direct`, Kuru saves and restores the title on the terminal stack.
+On Windows it uses the native console title if it can retain the original.
+The temporary title reads `Kuru |` followed by a short, sanitized session
+ID. Other terminals keep their existing titles. Headless `kuru run`
+sends no title or notification.
 
 ## Terminal presentation
 
-The interactive terminal uses the existing dark palette by default. Select the
-light palette with `ui.theme = "light"`; `dark` and `light` are the supported
-names. Presentation settings do not grant workspace authority or change provider
-selection.
+Use `ui.theme` to choose `dark` (the default), `light`,
+`high-contrast-dark`, `high-contrast-light`, `ember` (warm tones on a
+dark background) or `auto`. All five fixed themes include truecolor,
+256-color and 16-color palettes. Presentation settings grant no workspace
+authority and leave provider selection unchanged.
+
+`auto` opens in dark colors. After the first frame an interactive Unix
+terminal in the xterm, screen or tmux family receives one OSC 11 background
+query. A light reply switches the palette to `light`. There is no startup
+wait. A terminal or multiplexer that omits the reply keeps the dark palette.
+Windows uses the original console background when available. Noninteractive
+commands use the dark fallback for `auto` and send no query.
+
+Press F1 or enter `/theme` to preview choices, even during a turn. Type a
+filter, move with the arrow keys, press Enter to apply the highlight or
+Escape to restore your colors. `/theme ember` applies Ember directly.
+Changes last for this run. A managed `ui.theme` constraint locks selection.
 
 ```toml
 [ui]
@@ -847,12 +929,63 @@ theme = "light"
 [ui.palette]
 accent = "#0F766E"
 error = "#B91C1C"
+keyword = "#6D28D9"
 ```
+
+For a personal theme, create `themes/paper.toml` beside your user
+`config.toml`, for example `~/.config/kuru/themes/paper.toml` on Linux.
+Set `ui.theme = "paper"` in your configuration or enter `/theme paper`.
+
+```toml
+base = "light"
+
+[palette]
+background = "#E2EDE8"
+accent = "#134E4A"
+keyword = "#6B21A8"
+```
+
+The optional `base` selects a fixed built-in palette and defaults to `dark`.
+Inline `ui.palette` values take precedence over the theme file. Theme names
+start with a lowercase ASCII letter and may contain up to 48 lowercase ASCII
+letters, digits, hyphens or underscores. Built-in names are reserved.
+
+Kuru reads each `NAME.toml` once at startup, up to 16 KiB per file. A
+folder with more than 64 entries disables user themes for that run. Use ordinary UTF-8 files. Links, workspace
+files and private state are excluded. An invalid file is omitted from the
+picker. Select its name directly to see the file and failing entry. Restart
+after editing. The configuration schema checks name syntax and Kuru checks
+that the selected name is installed.
 
 Palette overrides accept `#RRGGBB` values for `background`, `surface`, `raised`,
 `border`, `text`, `muted`, `accent`, `secondary`, `warning`, `info`, `error`,
 `scene_ghost`, and `scene_trace`. Unknown roles and malformed values are rejected.
 These leaves follow normal configuration precedence and managed constraints.
+
+[Labelled code fences](interface.md#reading-fenced-code) also accept the
+following optional token overrides. Each inherits the resolved role shown
+here, including any override of that role.
+
+| Token role | Inherits from |
+| --- | --- |
+| `comment`, `punctuation` | `muted` |
+| `keyword` | `secondary` |
+| `string` | `accent` |
+| `number` | `warning` |
+| `type`, `function` | `info` |
+| `variable` | `text` |
+| `operator` | `error` |
+
+If a token and the raised code background would be identical at the terminal's
+color depth, Kuru uses a visible fallback foreground for that token.
+
+Supported labels include Rust, Python, JavaScript, TypeScript, JSX, TSX, Go,
+Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, SQL, shell, PowerShell, JSON, YAML,
+TOML, HTML, XML, CSS, Markdown, Dockerfile, Makefile and diff. Labels such as
+`rs`, `py`, `ts`, `sh` and `yml` also work. A draft can use an open fence while
+the label remains visible in the retained source. Missing or unknown labels,
+unclosed settled blocks and blocks exceeding 64 KiB or 4 KiB per line use
+the plain code style.
 
 A nonempty `NO_COLOR` disables color regardless of theme. Otherwise Kuru uses
 truecolor when advertised by `COLORTERM`, 256 colors for a compatible `TERM`,

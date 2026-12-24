@@ -56,7 +56,7 @@ pub(super) async fn response(
     loop {
         let chunk = tokio::time::timeout(idle, response.chunk())
             .await
-            .context("Responses stream exceeded idle timeout")?
+            .map_err(|_| crate::ProviderSilence("Responses stream exceeded idle timeout".into()))?
             .map_err(|error| diagnostics::transport(operation, error))?;
         let Some(chunk) = chunk else {
             sink.emit(ProviderEvent::Failed {

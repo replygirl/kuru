@@ -70,6 +70,8 @@ URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 | `clap` | `4.6.7` | [sparse index](https://index.crates.io/cl/ap/clap) |
 | `tempfile` | `3.27.0` | [sparse index](https://index.crates.io/te/mp/tempfile) |
 | `unicode-width` | `0.2.2` | [sparse index](https://index.crates.io/un/ic/unicode-width) |
+| `similar` | `3.3.0` | [sparse index](https://index.crates.io/si/mi/similar) |
+| `pulldown-cmark` | `0.13.6` | [sparse index](https://index.crates.io/pu/ll/pulldown-cmark) |
 | `url` | `2.5.9` | [sparse index](https://index.crates.io/3/u/url) |
 | `cap-std` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-std) |
 | `cap-fs-ext` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-fs-ext) |

@@ -2,12 +2,16 @@
 mod actor;
 mod bus;
 mod context_compaction;
+mod development;
 mod dream;
 mod engine;
 mod event;
+mod metrics;
 mod progress;
 pub mod server;
+mod tool_batches;
 mod tool_cards;
+mod tool_results;
 mod topology_state;
 
 pub use bus::PeerMessage;
@@ -15,16 +19,19 @@ pub use dream::{DreamProposal, DreamReport, undo_dream};
 pub use engine::{
     CancellationToken, ControlledTurnOutput, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
-    INTERRUPTION_TEXT, NotesView, ResponseOutcome, Session, SessionSummary, Topology,
-    TurnInputMismatch, TurnOutput, forget_note, project_scope, read_notes, turn_was_cancelled,
+    INTERRUPTION_TEXT, InputOutcome, InputTicket, NotesView, ResponseOutcome, Session,
+    SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
+    UserShellEvidence, WorkspaceStatus, forget_note, project_scope, read_notes, turn_was_cancelled,
 };
 pub use event::{
-    CompactionNotice, Event, HookObservation, StateReport, ToolObservation, ToolOutcome,
-    TurnLimitReason,
+    ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, StateReport,
+    ToolObservation, ToolOutcome, TurnLimitReason, WorkMovement, WorkRoute,
 };
+pub use metrics::{OperationMetric, OperationMetrics};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,
+    ToolReadControl,
 };
 
 #[cfg(test)]
@@ -88,6 +95,9 @@ mod mode_memory_tests;
 mod mode_consolidation_tests;
 
 #[cfg(test)]
+mod development_tests;
+
+#[cfg(test)]
 mod progress_tests;
 
 #[cfg(test)]
@@ -98,6 +108,9 @@ mod accounting_tests;
 
 #[cfg(test)]
 mod completion_window_tests;
+
+#[cfg(test)]
+mod actor_recovery_tests;
 
 #[cfg(test)]
 mod step_timings;

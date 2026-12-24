@@ -627,8 +627,18 @@ fn template_key_tracks_schema_engine_statements_and_format_only() {
         })
     );
     let [main, usage] = migrations::template_key_definitions();
-    assert_eq!(main.len(), 9, "every main definition is keyed");
-    assert_eq!(usage.len(), 3, "every usage definition is keyed");
+    // The initial tables are v1. Every subsequent version needs exactly
+    // one keyed transition, including the newest migration on each branch.
+    for (definitions, version, registry) in [
+        (main, migrations::CURRENT_VERSION, "main"),
+        (usage, migrations::USAGE_CURRENT_VERSION, "usage"),
+    ] {
+        assert_eq!(
+            definitions.len(),
+            usize::try_from(version - 1).unwrap(),
+            "every {registry} definition is keyed"
+        );
+    }
 }
 
 /// Every statement that writes on a store's creation path comes from a

@@ -197,8 +197,9 @@ fn scan(root: &Path, directory: &Path, errors: &mut BTreeSet<String>) -> Result<
         if kind.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
             let text =
                 fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+            let path = relative(root, &path);
+            super::blocking::check(&path, &text, errors)?;
             for (line, attribute, fault) in rejected_attributes(&text) {
-                let path = relative(root, &path);
                 errors.insert(match fault {
                     Fault::Module => format!(
                         "{path}:{line}: `{attribute}` switches off every disallowed-methods ban for a whole crate or module; expect clippy::disallowed_methods on the reviewed statement instead"

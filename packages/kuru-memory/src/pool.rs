@@ -34,15 +34,15 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
-use futures::{TryStreamExt, future::BoxFuture, stream::BoxStream};
+use anyhow::{Context, Result};
+use futures::{TryFutureExt, TryStreamExt, future::BoxFuture, stream::BoxStream};
 use sqlx::{
     Database, Either, Execute, Executor, MySql, MySqlConnection, MySqlPool, SqlStr,
     mysql::{MySqlQueryResult, MySqlRow, MySqlStatement, MySqlTypeInfo},
     pool::{PoolConnection, PoolOptions},
 };
 use sqlx_core::transaction::TransactionManager;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, error::Elapsed, sleep_until, timeout_at};
 
 use crate::server::ConnectionObservation;
 
@@ -62,7 +62,55 @@ tokio::task_local! {
 struct BudgetScope {
     deadline: Instant,
     budget: Duration,
+    /// Shortest enclosing silence interval. An explicit deadline disables
+    /// observation for its entire subtree, including repeated probes.
+    renewal: Option<Duration>,
     slot: Arc<InFlightSlot>,
+}
+
+impl BudgetScope {
+    /// Snapshot the actual bound for a nested query or a pending checkout.
+    fn current(&self) -> Self {
+        let mut current = self.clone();
+        if let Some(window) = self.renewal
+            && let Some(step) = self.slot.latest.lock().ok().and_then(|latest| *latest)
+            && step + window > self.deadline
+        {
+            current.deadline = step + window;
+            current.budget = window;
+        }
+        current
+    }
+
+    async fn expired(&self) -> BudgetElapsed {
+        let mut deadline = self.deadline;
+        loop {
+            sleep_until(deadline).await;
+            let current = self.current();
+            if current.deadline <= Instant::now() {
+                return self.slot.elapsed(current.budget);
+            }
+            deadline = current.deadline;
+        }
+    }
+}
+
+/// A completed step advances the current work, including its enclosing
+/// SQL scopes and this client's managed request. No timer per result row.
+pub(crate) fn advanced() {
+    let observed = BUDGET_SCOPE.try_with(|scope| {
+        if scope.renewal.is_none() {
+            return false;
+        }
+        let Ok(mut latest) = scope.slot.latest.lock() else {
+            return false;
+        };
+        *latest = Some(Instant::now());
+        true
+    });
+    if observed.unwrap_or(true) {
+        crate::service::rpc::progress::advanced();
+    }
 }
 
 /// The acquisition a budget scope's work is waiting on, if any. Each
@@ -72,6 +120,7 @@ struct BudgetScope {
 struct InFlightSlot {
     next: AtomicU64,
     current: StdMutex<Option<(u64, InFlightAcquire)>>,
+    latest: StdMutex<Option<Instant>>,
 }
 
 struct InFlightAcquire {
@@ -107,8 +156,8 @@ impl InFlightSlot {
     }
 }
 
-/// Run memory statement or operation work under `budget`, as
-/// `tokio::time::timeout` does, in a budget scope the pool funnel reads: an
+/// Run memory work with a silence interval renewed by productive SQL
+/// steps. The pool funnel observes the same bound. An
 /// acquisition inside it is bounded by what remains of the earliest enclosing
 /// budget, and an expiry during that acquisition is reported as its typed
 /// [`PoolAcquireTimedOut`]. As with `timeout`, the deadline is taken when the
@@ -124,19 +173,26 @@ pub fn within<F: Future>(
     scoped(
         Instant::now() + budget,
         budget,
+        Some(budget),
         Box::pin(work),
         std::future::pending(),
     )
 }
 
-/// [`within`] for work whose budget is a deadline, as
-/// `tokio::time::timeout_at` does.
+/// An explicit deadline. Use it for condition probes whose SQL result
+/// can leave the condition unchanged. Only the caller can report progress.
 pub fn within_until<F: Future>(
     deadline: Instant,
     work: F,
 ) -> impl Future<Output = Result<F::Output, BudgetElapsed>> {
     let budget = deadline.saturating_duration_since(Instant::now());
-    scoped(deadline, budget, Box::pin(work), std::future::pending())
+    scoped(
+        deadline,
+        budget,
+        None,
+        Box::pin(work),
+        std::future::pending(),
+    )
 }
 
 /// [`within`] whose scope also ends, through the same expiry path, as soon as
@@ -147,44 +203,46 @@ pub(crate) fn within_or<F: Future>(
     work: F,
     expire: impl Future<Output = ()>,
 ) -> impl Future<Output = Result<F::Output, BudgetElapsed>> {
-    scoped(Instant::now() + budget, budget, Box::pin(work), expire)
+    scoped(
+        Instant::now() + budget,
+        budget,
+        Some(budget),
+        Box::pin(work),
+        expire,
+    )
 }
 
 async fn scoped<F: Future>(
     deadline: Instant,
     budget: Duration,
-    work: std::pin::Pin<Box<F>>,
+    renewal: Option<Duration>,
+    mut work: std::pin::Pin<Box<F>>,
     expire: impl Future<Output = ()>,
 ) -> Result<F::Output, BudgetElapsed> {
-    let scope = match BUDGET_SCOPE.try_with(BudgetScope::clone) {
-        Ok(enclosing) if enclosing.deadline <= deadline => enclosing,
-        Ok(enclosing) => BudgetScope {
-            deadline,
-            budget,
-            slot: enclosing.slot,
-        },
+    let scope = match BUDGET_SCOPE.try_with(BudgetScope::current) {
+        Ok(mut enclosing) => {
+            enclosing.renewal = enclosing.renewal.min(renewal);
+            if deadline < enclosing.deadline {
+                enclosing.deadline = deadline;
+                enclosing.budget = budget;
+            }
+            enclosing
+        }
         Err(_) => BudgetScope {
             deadline,
             budget,
+            renewal,
             slot: Arc::default(),
         },
     };
-    let slot = scope.slot.clone();
-    let (deadline, budget) = (scope.deadline, scope.budget);
     // The work is polled first, as `tokio::time::timeout` polls its future
-    // before its delay.
-    let expired = async {
-        tokio::select! {
-            biased;
-            () = sleep_until(deadline) => {}
-            () = expire => {}
-        }
-        slot.elapsed(budget)
-    };
+    // before its delay. Keep it alive while diagnosing an interrupted
+    // checkout, even after select drops the unselected futures.
     tokio::select! {
         biased;
-        output = BUDGET_SCOPE.scope(scope, work) => Ok(output),
-        elapsed = expired => Err(elapsed),
+        output = BUDGET_SCOPE.scope(scope.clone(), &mut work) => Ok(output),
+        elapsed = scope.expired() => Err(elapsed),
+        () = expire => Err(scope.slot.elapsed(scope.current().budget)),
     }
 }
 
@@ -291,6 +349,35 @@ impl fmt::Debug for MemoryPool {
     }
 }
 
+/// SQLx wakes the close future at completion. While it stays pending,
+/// sample only this closed pool. Progress on one branch must never extend
+/// a stalled sibling, even when their caller shares an outer SQL scope.
+async fn observe_drain(
+    closing: impl Future<Output = ()>,
+    remaining: impl Fn() -> u32,
+    silence: Duration,
+) -> Result<(), Elapsed> {
+    tokio::pin!(closing);
+    let mut fewest = remaining();
+    let mut deadline = Instant::now() + silence;
+    let sample = (silence / 4).max(Duration::from_millis(1));
+    loop {
+        let result = timeout_at(deadline.min(Instant::now() + sample), &mut closing).await;
+        if result.is_ok() {
+            advanced();
+            return result;
+        }
+        let count = remaining();
+        if count < fewest {
+            fewest = count;
+            deadline = Instant::now() + silence;
+            advanced();
+        } else if Instant::now() >= deadline {
+            return result;
+        }
+    }
+}
+
 impl MemoryPool {
     pub(crate) fn new(pool: MySqlPool, branch: &str, observation: ConnectionObservation) -> Self {
         Self {
@@ -323,14 +410,14 @@ impl MemoryPool {
             })
     }
 
-    /// Begin a read transaction on one session; commit or rollback returns the
-    /// session inline. The acquisition and `BEGIN` share one statement budget
-    /// (`QUERY_TIMEOUT`), nested in any enclosing budget scope; the
-    /// transaction's statements keep their own budgets.
+    /// Begin a read transaction on one session. Checkout and `BEGIN`
+    /// each renew the enclosing wait. Commit or rollback returns the
+    /// session inline.
     pub async fn begin(&self) -> Result<MemoryTransaction> {
         within(crate::store::QUERY_TIMEOUT, async {
             let mut session = self.acquire().await?;
             <MySql as Database>::TransactionManager::begin(&mut *session, None).await?;
+            advanced();
             Ok::<_, anyhow::Error>(MemoryTransaction {
                 session: Some(session),
             })
@@ -346,6 +433,15 @@ impl MemoryPool {
     /// close future before awaiting any, so no sibling pool keeps admitting.
     pub fn close(&self) -> impl std::future::Future<Output = ()> + '_ {
         self.pool.close()
+    }
+
+    /// Calling `close` here, before returning the future, fences admission
+    /// even when a group of pools is waiting to be drained together.
+    pub(crate) fn close_observed(
+        &self,
+        silence: Duration,
+    ) -> impl Future<Output = Result<(), Elapsed>> + '_ {
+        observe_drain(self.close(), || self.size(), silence)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -401,7 +497,7 @@ impl MemoryPool {
         }
         let started = Instant::now();
         let authenticated_before = self.observation.authenticated();
-        let scope = BUDGET_SCOPE.try_with(BudgetScope::clone).ok();
+        let scope = BUDGET_SCOPE.try_with(BudgetScope::current).ok();
         let _pending =
             PendingAcquire::register(self, scope.as_ref(), started, authenticated_before);
         let acquiring = async {
@@ -435,6 +531,7 @@ impl MemoryPool {
                     );
                 }
                 self.checked_out.fetch_add(1, Ordering::SeqCst);
+                advanced();
                 Ok(PooledSession {
                     connection: Some(connection),
                     checked_out: self.checked_out.clone(),
@@ -611,6 +708,7 @@ impl PooledSession {
             let returning = connection.return_to_pool();
             self.checked_out.fetch_sub(1, Ordering::SeqCst);
             returning.await;
+            advanced();
         }
     }
 
@@ -666,15 +764,31 @@ pub struct MemoryTransaction {
 impl MemoryTransaction {
     pub async fn commit(mut self) -> Result<()> {
         let mut session = self.session.take().expect("open memory transaction");
-        <MySql as Database>::TransactionManager::commit(&mut *session).await?;
-        session.release().await;
+        within(
+            crate::store::QUERY_TIMEOUT,
+            <MySql as Database>::TransactionManager::commit(&mut *session),
+        )
+        .await
+        .context("memory transaction commit deadline exceeded")??;
+        advanced();
+        within(crate::store::QUERY_TIMEOUT, session.release())
+            .await
+            .context("memory transaction return deadline exceeded")?;
         Ok(())
     }
 
     pub async fn rollback(mut self) -> Result<()> {
         let mut session = self.session.take().expect("open memory transaction");
-        <MySql as Database>::TransactionManager::rollback(&mut *session).await?;
-        session.release().await;
+        within(
+            crate::store::QUERY_TIMEOUT,
+            <MySql as Database>::TransactionManager::rollback(&mut *session),
+        )
+        .await
+        .context("memory transaction rollback deadline exceeded")??;
+        advanced();
+        within(crate::store::QUERY_TIMEOUT, session.release())
+            .await
+            .context("memory transaction return deadline exceeded")?;
         Ok(())
     }
 }
@@ -703,6 +817,53 @@ impl DerefMut for MemoryTransaction {
     }
 }
 
+/// Observe results on an already checked-out connection, including when
+/// SQLx drains a multi-row query inside a transaction. Forward SQLx's
+/// original streams and errors without buffering or issuing more SQL.
+#[derive(Debug)]
+pub(crate) struct Observed<'c>(pub(crate) &'c mut MySqlConnection);
+
+impl<'c> Executor<'c> for Observed<'c> {
+    type Database = MySql;
+
+    fn fetch_many<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> BoxStream<'e, std::result::Result<Either<MySqlQueryResult, MySqlRow>, sqlx::Error>>
+    where
+        'c: 'e,
+        E: 'q + Execute<'q, MySql>,
+    {
+        Box::pin(self.0.fetch_many(query).inspect_ok(|_| advanced()))
+    }
+
+    fn fetch_optional<'e, 'q: 'e, E>(
+        self,
+        query: E,
+    ) -> BoxFuture<'e, std::result::Result<Option<MySqlRow>, sqlx::Error>>
+    where
+        'c: 'e,
+        E: 'q + Execute<'q, MySql>,
+    {
+        Box::pin(self.0.fetch_optional(query).inspect_ok(|_| advanced()))
+    }
+
+    fn prepare_with<'e>(
+        self,
+        sql: SqlStr,
+        parameters: &'e [MySqlTypeInfo],
+    ) -> BoxFuture<'e, std::result::Result<MySqlStatement, sqlx::Error>>
+    where
+        'c: 'e,
+    {
+        Box::pin(
+            self.0
+                .prepare_with(sql, parameters)
+                .inspect_ok(|_| advanced()),
+        )
+    }
+}
+
 /// Mirrors SQLx's `impl Executor for &Pool`, through the funnel and with an
 /// inline release after each statement.
 impl<'p> Executor<'p> for &'_ MemoryPool {
@@ -718,7 +879,7 @@ impl<'p> Executor<'p> for &'_ MemoryPool {
         let pool = self.clone();
         Box::pin(sqlx_core::try_stream! {
             let mut session = pool.statement_session().await?;
-            let mut stream = (&mut *session).fetch_many(query);
+            let mut stream = Observed(&mut session).fetch_many(query);
             while let Some(value) = stream.try_next().await? {
                 r#yield!(value);
             }
@@ -738,7 +899,7 @@ impl<'p> Executor<'p> for &'_ MemoryPool {
         let pool = self.clone();
         Box::pin(async move {
             let mut session = pool.statement_session().await?;
-            let row = (&mut *session).fetch_optional(query).await?;
+            let row = Observed(&mut session).fetch_optional(query).await?;
             session.release().await;
             Ok(row)
         })
@@ -755,7 +916,7 @@ impl<'p> Executor<'p> for &'_ MemoryPool {
         let pool = self.clone();
         Box::pin(async move {
             let mut session = pool.statement_session().await?;
-            let statement = (&mut *session).prepare_with(sql, parameters).await?;
+            let statement = Observed(&mut session).prepare_with(sql, parameters).await?;
             session.release().await;
             Ok(statement)
         })
@@ -1225,6 +1386,151 @@ mod tests {
         assert!(scoped.waiting.window <= budget);
         assert!(scoped.remaining <= scoped.waiting.window);
         ensure_secret_free(&scoped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_pool_renews_only_on_its_own_decreasing_count() -> Result<()> {
+        let gap = crate::store::QUERY_TIMEOUT;
+        let began = Instant::now();
+        let remaining = std::cell::Cell::new(4_u32);
+        let closing = async {
+            for next in [3, 2, 1, 0] {
+                tokio::time::sleep(gap / 2).await;
+                remaining.set(next);
+            }
+            tokio::time::sleep(gap / 2).await;
+        };
+        let active = observe_drain(closing, || remaining.get(), gap);
+        let stalled = async {
+            // Even zero remaining connections cannot replace the terminal
+            // close future, and sibling progress earns this wait nothing.
+            let result = observe_drain(std::future::pending(), || 0, gap).await;
+            assert!(result.is_err());
+            assert!(began.elapsed() < gap + gap / 2);
+        };
+        let (finished, ()) = within(gap, async { tokio::join!(active, stalled) }).await?;
+        finished?;
+        assert!(began.elapsed() >= gap * 2 + gap / 2);
+
+        let began = Instant::now();
+        let sample = std::cell::Cell::new(1_u32);
+        let fluctuating = || {
+            let count = sample.get();
+            sample.set(3 - count);
+            count
+        };
+        assert!(
+            tokio::time::timeout(
+                gap * 2,
+                observe_drain(std::future::pending(), fluctuating, gap)
+            )
+            .await?
+            .is_err()
+        );
+        assert!(began.elapsed() < gap + gap / 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn constructing_a_group_drain_stops_admission_before_polling() -> Result<()> {
+        let pools = ["main", "candidate"].map(|branch| {
+            let pool = sqlx::mysql::MySqlPoolOptions::new()
+                .connect_lazy_with(sqlx::mysql::MySqlConnectOptions::new());
+            MemoryPool::fixture(pool, branch)
+        });
+        let drains = pools
+            .each_ref()
+            .map(|pool| pool.close_observed(crate::store::QUERY_TIMEOUT));
+        assert!(pools.iter().all(MemoryPool::is_closed));
+        for drain in drains {
+            drain.await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn advancing_sql_steps_renew_their_own_scopes_only() -> Result<()> {
+        let gap = crate::store::QUERY_TIMEOUT;
+        let began = Instant::now();
+        let stalled = async {
+            let error = within(gap, std::future::pending::<()>()).await.unwrap_err();
+            assert_eq!(error.budget, gap);
+            assert!(error.acquire.is_none());
+            assert!(began.elapsed() < gap * 2);
+        };
+        let working = within(gap, async {
+            for _ in 0..5 {
+                within(gap * 2, async {
+                    tokio::time::sleep(gap / 2).await;
+                    advanced();
+                })
+                .await?;
+            }
+            Ok::<_, BudgetElapsed>(())
+        });
+        let (completed, ()) = tokio::join!(working, stalled);
+        completed??;
+        assert!(began.elapsed() > gap * 2);
+
+        // The last productive step gives a full interval even when a
+        // shorter nested query follows a long wait in the parent.
+        let began = Instant::now();
+        let error = within(gap, async {
+            tokio::time::sleep(gap * 3 / 4).await;
+            within(gap / 2, async {
+                advanced();
+                std::future::pending::<()>().await;
+            })
+            .await
+        })
+        .await?
+        .unwrap_err();
+        assert_eq!(error.budget, gap / 2);
+        assert!(began.elapsed() >= gap + gap / 4);
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn explicit_deadline_ignores_progress_in_a_sibling() -> Result<()> {
+        let gap = crate::store::QUERY_TIMEOUT;
+        within(gap, async {
+            let began = Instant::now();
+            let fixed = within_until(began + gap / 2, std::future::pending::<()>());
+            let advancing = async {
+                for _ in 0..5 {
+                    tokio::time::sleep(gap / 4).await;
+                    advanced();
+                }
+            };
+            tokio::select! {
+                result = fixed => {
+                    assert_eq!(result.unwrap_err().budget, gap / 2);
+                    assert!(began.elapsed() >= gap / 2 && began.elapsed() < gap);
+                }
+                () = advancing => panic!("sibling activity extended the fixed deadline"),
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unchanged_condition_probes_never_extend_their_parent() {
+        let gap = crate::store::QUERY_TIMEOUT;
+        let began = Instant::now();
+        let result = within(gap, async {
+            for _ in 0..8 {
+                within_until(Instant::now() + gap, async {
+                    tokio::time::sleep(gap / 3).await;
+                    advanced();
+                })
+                .await?;
+            }
+            Ok::<_, BudgetElapsed>(())
+        })
+        .await;
+        assert!(matches!(result, Err(_) | Ok(Err(_))));
+        assert!(began.elapsed() >= gap && began.elapsed() < gap + gap / 2);
     }
 
     /// A nested scope ends at the earliest enclosing deadline and reports

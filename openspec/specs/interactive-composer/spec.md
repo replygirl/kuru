@@ -1,7 +1,7 @@
 # interactive-composer Specification
 
 ## Purpose
-The interactive composer edits and submits canonical multiline prompts in the terminal with grapheme-safe navigation, temporary per-session recall, literal-preserving paste controls, and bounded scrolling.
+The interactive composer edits and submits canonical multiline prompts in the terminal with grapheme-safe navigation, reversible selection edits, project prompt recall, literal-preserving paste controls, and bounded scrolling.
 
 ## Requirements
 
@@ -15,20 +15,26 @@ The interactive composer SHALL move, insert, and delete at extended grapheme-clu
 
 ### Requirement: Bounded selected-session prompt recall
 
-The TUI SHALL provide navigation and Ctrl-R search over prompts dispatched from the currently selected session during the current application lifetime.
-
-#### Scenario: Recall a submitted prompt
-- **WHEN** a person browses or searches the selected session's prompt history
-- **THEN** History SHALL be in memory only, bounded per session and across sessions by entry count and bytes, and MUST NOT read or mutate durable transcripts, private peer histories, or memory storage. The session captured when a prompt is dispatched SHALL own its history entry even if the selected view changes before the response settles.
-- **AND** Entering, browsing, or cancelling recall/search SHALL preserve the unsent draft and cursor until the user explicitly accepts a recalled prompt; eviction SHALL be visible and MUST NOT alter the active draft.
+The composer SHALL recall submitted prompts across runs of this project,
+offering the selected session first. Ctrl-R SHALL search literal text in both
+directions, highlight a match without relying on color, identify its session
+and distinguish no match, loading and unavailable history. Limits MUST be
+visible. A late result MUST NOT change a cancelled draft or another session.
 
 #### Scenario: Cancel reverse search with an unsent draft
+
 - **WHEN** a user starts Ctrl-R with an unsent draft, browses matches, and cancels
-- **THEN** the exact draft, cursor, and paste presentation return with no additional prompt dispatch or durable write.
+- **THEN** the exact draft, cursor, selection and paste presentation return with no additional prompt dispatch or durable write.
 
 #### Scenario: Recall after changing sessions
+
 - **WHEN** a user dispatches prompts in two sessions and then recalls from each selected session
-- **THEN** each recall list contains only prompts dispatched while that session was selected, regardless of later asynchronous response settlement.
+- **THEN** each list starts with that session's prompts followed by prompts from other active sessions. Origin follows dispatch even if the answer settles later.
+
+#### Scenario: Search while history arrives
+
+- **WHEN** the user types a query before the project read completes
+- **THEN** the current query determines the highlighted preview or a plain no-match state. Only explicit acceptance replaces the saved draft.
 
 ### Requirement: Literal-preserving paste chips
 
@@ -72,3 +78,168 @@ The composer SHALL keep the cursor visible within the input viewport after editi
 #### Scenario: Dismiss an unavailable approval choice
 - **WHEN** an approval prompt disables choices 2 and 3, the user presses those keys, denies with 4, then types a digit
 - **THEN** the disabled choices neither grant approval nor change the draft, and the later digit is inserted after the prompt is dismissed.
+
+### Requirement: Ordered unsent input during terminal work
+
+The terminal SHALL preserve shell drafts for idle submission. Enter offers an ordinary message to a running prompt. F9 queues it for a separate turn. During other work both keys queue. Show order, previews, waiting state, keys and selection. Support discard and take-back. Keep unsent text out of memory, prompt history, review and model requests. After success, including limited turns, dispatch waiting messages before the queue and new submissions.
+
+#### Scenario: Review takes priority
+- **WHEN** an instruction or permission review is pending
+- **THEN** queue controls and submission leave the draft and all waiting entries in place, and approval scope is checked again on each later dispatch.
+
+#### Scenario: Separate queued turns
+- **WHEN** two prompts were queued for separate turns and another draft is being edited
+- **THEN** each dispatches in order with its own turn and review scope, preserving the unsent draft, pasted text and cursor.
+
+#### Scenario: Withdraw an entry
+- **WHEN** a person selects a waiting entry and discards it or takes it back
+- **THEN** it leaves the queue without dispatch and take-back puts its literal text before the draft. Commands require an empty draft for take-back.
+
+#### Scenario: Stop draining
+- **WHEN** work fails, is cancelled, switches the session or account, or opens a picker
+- **THEN** messages return in order before the live draft, commands appear in full as withdrawn notices, and no further entry runs automatically.
+
+#### Scenario: Quit
+- **WHEN** the person quits with waiting entries
+- **THEN** the closing status reports the unsent count, no waiting entry starts and no queue is persisted.
+
+#### Scenario: Two ways to send
+- **WHEN** a person uses F9 then Enter on different messages during a held model request
+- **THEN** a visible waiting addition precedes the separate queued message. Only the Enter submission may enter the running turn. Slash commands follow the command registry and never join.
+
+#### Scenario: No eligible request remains
+- **WHEN** the current turn completes before an offered message can enter
+- **THEN** the message starts its own turn once ahead of the separate queue. On cancellation or failure unsent messages return to the draft with their paste data.
+
+#### Scenario: Hook refuses the addition
+- **WHEN** the configured pre-turn check denies a waiting message
+- **THEN** the reason is visible, the original draft returns for editing and the turn continues. The refused message reaches neither a request nor the queue.
+
+### Requirement: File mentions insert path text only
+
+Typing a mention trigger in the composer SHALL offer a bounded, fuzzy-ranked file and directory picker. Browsing and dismissal MUST preserve the draft and its paste spans. Selection MUST insert just the delimited project-relative path at the trigger, using forward slashes and a trailing slash for directories. Atomic paste events MUST remain literal. The picker SHALL indicate ongoing indexing, empty results, omissions, unreadable entries and incomplete listings.
+
+#### Scenario: Select a path
+- **WHEN** the user types the trigger, narrows the list with noncontiguous characters and selects a result
+- **THEN** the draft contains the chosen path with clear boundaries, surrounding text remains unchanged, and submitting sends no file contents.
+
+#### Scenario: Cancel while working
+- **WHEN** an active turn is running and the user dismisses the picker
+- **THEN** the draft and turn are unchanged and the next ordinary cancel remains available.
+
+#### Scenario: Retain literal input
+- **WHEN** the user pastes an atomic text event containing the trigger or chooses to type a literal trigger
+- **THEN** the composer can send that literal text and the picker cannot silently rewrite it.
+
+#### Scenario: Respect editor capacity
+- **WHEN** inserting a path would exceed the shared input limit
+- **THEN** insertion is rejected visibly without losing any draft bytes.
+
+### Requirement: Word movement and visible draft selection
+
+The composer SHALL support word motion and deletion, Shift selection,
+replacement, deletion, cut and copy across wrapped and multiline text.
+All positions MUST respect complete graphemes. Selection MUST remain visible
+with color and motion disabled. Ctrl+C SHALL keep its cancel and quit roles.
+Only a deliberate clipboard action may send the selected literal.
+
+#### Scenario: Select and replace across lines
+
+- **WHEN** a person extends a selection across wrapping, a joined emoji, combining marks and line endings and types
+- **THEN** only the highlighted source range changes. No partial grapheme remains.
+
+#### Scenario: Select a compact paste
+
+- **WHEN** a selected range intersects a compact paste
+- **THEN** a destructive edit or clipboard action reveals the literal before acting. A failed cut preserves the draft.
+
+### Requirement: Grouped reversible edits
+
+Bounded composer undo and redo SHALL restore exact bytes, paste metadata,
+selection and cursor across typing, erasure, replacement, paste, chip
+removal, completion and accepted recall. Adjacent edits of one kind SHALL
+group deterministically independent of typing speed. New edits invalidate
+redo. Submission and session switches MUST clear prior edit history.
+
+#### Scenario: Correct an entire edit
+
+- **WHEN** a person accepts a completion, replaces text and undoes both edits
+- **THEN** each undo reverses one logical edit. Redo restores those edits without changing the queue.
+
+#### Scenario: Cancel or switch
+
+- **WHEN** the person cancels work or changes sessions while a draft exists
+- **THEN** the unsent draft survives. Earlier submitted or other-session text cannot return through undo.
+
+### Requirement: Private external draft editing
+
+The interactive CLI SHALL allow Ctrl+O to edit the full literal idle draft through a private file outside file-tool access. It SHALL choose a nonempty VISUAL, then EDITOR, including arguments, then a named native default. Only the invocation environment may choose that command. A validated changed save SHALL replace the draft as one undoable edit without submitting. The CLI MUST remove staging on return, retain the draft on failure and visibly explain the outcome.
+
+#### Scenario: Edit a compact paste
+
+- **WHEN** VISUAL with arguments and EDITOR are both set, and Ctrl+O is pressed with a collapsed paste and an active selection
+- **THEN** VISUAL receives the complete original bytes. The edited multiline draft remains unsubmitted and undo restores the original paste and selection.
+
+#### Scenario: Select the editor or default
+
+- **WHEN** VISUAL is absent
+- **THEN** a configured EDITOR wins. With neither variable configured, Kuru identifies and launches Notepad on Windows or nano or vi on Unix.
+
+#### Scenario: Protect a failed draft
+
+- **WHEN** the program is missing, exits unsuccessfully, is interrupted or leaves invalid text, an unsafe file or a save exceeding the draft or queued-byte limit
+- **THEN** no replacement or partial import occurs. The input, cursor, paste metadata and previous edits remain usable. Temporary files are cleaned up and a cleanup failure is itself reported.
+
+#### Scenario: Keep the editor idle
+
+- **WHEN** work is active or a modal control owns input
+- **THEN** pressing the key cannot launch an editor, accept a choice or submit the draft.
+
+### Requirement: Explicit composer shell submission
+
+The interactive terminal SHALL treat a nonempty command after a leading ! in the user's own idle draft as a direct shell request only on explicit submission. It SHALL provide visible help, permission review, cancellation and bounded redacted feedback. It MUST keep shell drafts out of prompt dispatch, queued messages and literal prompt recall.
+
+#### Scenario: Idle submission
+
+- **WHEN** the person submits a draft beginning with ! at the idle composer
+- **THEN** only the rest of the draft requests shell authority. Completion shows labelled user command, stdout, stderr and exit status. No provider request or turn starts.
+
+#### Scenario: Text from another source
+
+- **WHEN** command expansion, a repository instruction, skill, model, queued message, headless or piped input yields leading !
+- **THEN** it gains no shell escape. Pasting or editing a draft cannot by itself submit it.
+
+#### Scenario: Console paste with a return
+
+- **WHEN** the Windows console delivers a pasted shell line and a carriage return even under an existing allow
+- **THEN** the return stays as a newline in the draft. Only an explicit idle F9 press submits it, with an adjacent hint. On terminals with bracketed paste, only a separate Enter press can submit the draft.
+
+#### Scenario: Busy or empty command
+
+- **WHEN** the draft has no command after ! or is submitted while work is active
+- **THEN** the text stays in the composer for correction or later explicit submission. It never runs automatically.
+
+#### Scenario: Cancellation and return
+
+- **WHEN** the user cancels a permission question or a running shell operation
+- **THEN** the terminal shows the outcome or cleanup uncertainty without echoing raw command text and restores a usable composer after cleanup.
+
+### Requirement: Sign in without leaving a conversation
+
+A signed-out subscription terminal SHALL open with login guidance and keep refused prompts editable. Browser, manual browser and device sign-in SHALL show usable guidance in transient UI. Escape MUST cancel a pending authorization and release callback resources. Authentication material, identifiers, URLs and codes MUST stay out of conversation history, part memory, exports and diagnostics.
+
+#### Scenario: Draft and local controls
+- **WHEN** a person submits text while signed out
+- **THEN** no turn starts, local controls stay usable, and after sign-in the person can send that draft in the same process and session.
+
+#### Scenario: Interrupted or unsuccessful authorization
+- **WHEN** authorization is declined, expired, superseded, cancelled, unable to bind or otherwise unsuccessful
+- **THEN** the terminal shows fixed recovery guidance, preserves any current grant and returns waiting messages to the draft.
+
+#### Scenario: Failed desktop handoff
+- **WHEN** launch of the browser fails or is disabled
+- **THEN** the URL stays visible for manual use, and Kuru never owns or terminates the browser.
+
+#### Scenario: Input during login
+- **WHEN** messages arrive before login completes
+- **THEN** ordinary approved success sends them in order, while a different account or missing permission returns them unsent for an explicit decision.

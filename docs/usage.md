@@ -3,8 +3,8 @@
 Run `kuru --provider demo` to explore the terminal without provider credentials.
 The executable includes the verified Dolt engine, so the first demo conversation
 works offline with an empty cache. See [memory storage](memory.md) for local
-extraction and storage details. Choose the
-default `codex` provider after Kuru's own ChatGPT sign-in with `kuru login`, or
+extraction and storage details. Open `kuru` and use `/login` for the default
+`codex` provider, sign in beforehand with `kuru login`, or
 set `OPENAI_API_KEY` and select `--provider responses --model MODEL_ID`.
 The selected model and effort are visible in the
 composer beside their shortcuts; `kuru models` prints the provider's current catalog.
@@ -13,22 +13,41 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 
 | Control | Action |
 | --- | --- |
-| Enter | Send the input |
+| Enter (↵) | Accept a selection, send while idle, add to a running turn or queue during other work |
+| `!command` while idle | Run your command with Enter on Unix or F9 on Windows |
+| F9 during work | Queue an ordinary prompt for a later turn |
+| `@` at the start of a word | Find a project file or directory |
+| F10 in file suggestions | Include or hide ignored entries |
+| Alt+J / Alt+K | Select the next / previous waiting entry |
+| Alt+D / Alt+E | Discard the selected entry / return it for editing |
 | Alt+Enter | Insert a newline |
+| Ctrl or Alt with Left / Right | Move by word. Alt+B and Alt+F also work |
+| Ctrl or Alt with Backspace / Delete | Erase one word backward / forward |
+| Shift with movement | Select draft text across wrapped rows and lines |
+| Alt+Y / Ctrl+X with selected text | Copy / cut to the terminal clipboard |
+| Ctrl+Z / Ctrl+Y | Undo / redo grouped draft edits |
+| Ctrl+O while idle | Edit the whole draft in your external editor and return without submitting |
+| Up at the first row while idle | Browse submitted prompts, with this session first |
+| Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
+| F1 or `/theme [NAME]` | Preview themes or apply a named palette for this run |
 | F2 / F3 / F4 | Select model / effort / framework |
 | F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
 | 1 / 2 / 3 / 4 (or Alt+1–4) | Answer a tool prompt: once / session / always / deny |
 | Type / paste in a picker | Filter the available choices |
-| Escape | Close a picker or cancel active work |
+| Escape | Close suggestions or a picker, then cancel active work |
 | Ctrl+C | Cancel active work; quit while idle |
 | Page Up / Page Down | Scroll the transcript |
-| Tab / Shift+Tab | Cycle matching slash-command names before their arguments |
+| Up / Down in suggestions | Move the highlight without editing |
+| Tab / Shift+Tab | Fill or cycle commands and local argument values |
 | `/help` | Show commands |
+| `/auth` | Check local ChatGPT status and review sharing this project's context |
+| `/login [--device\|--no-browser]` | Sign in to ChatGPT without leaving the session |
+| `/logout` | Sign out of ChatGPT across Kuru processes using this data directory |
 | `/clear` | Clear this terminal's visible conversation while retaining stored history and session identity |
 | `/new` | Start a new public session using the current project memory |
-| `/sessions` | Open the session picker; Enter resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
+| `/resume`, `/sessions` | Open the session picker. ↵ resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
 | `/resume SESSION_ID` | Resume one exact active session |
-| `/export [PATH]` | Export the current public session as Markdown |
+| `/export PATH` | Export the current public session as Markdown |
 | `/status` | Show local session, project, memory directory, selections, turns, and known usage without a provider call |
 | `/tools` | Inspect filtered tools and disabled/live/stale/degraded MCP aliases without a provider call |
 | `/mcp login [--device\|--no-browser] ALIAS` | Sign in to one OAuth-enabled MCP alias |
@@ -49,12 +68,19 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-status` | Inspect the project's managed memory status |
 | `/memory-history` | Inspect committed memory revisions |
 | `/cost` | Inspect this session's reported usage and estimated API cost |
+| `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
 | `/dream` | Run bounded memory/topology consolidation |
 | `/undo-dream` | Restore the previous topology change |
 | `/quit` | End the session |
 
 Supported relationship kinds are `protection`, `polarization` and `alliance`.
+The four reference profiles let a relationship speak for three completed
+turns. Use `/focus auto` to release it early. Activating the same kind with
+the same members in another order reuses the relationship and its history.
+A framework may assign sides in the order you give, restrict messages while
+the relationship is active or change focus on a cue or a current state report.
+A refused message returns an explanation to its sender.
 Use `/parts` to find unambiguous identities; roles containing multiple members
 need a unique name or ID. The human user can inspect private memories; parts
 receive only the memory available to their own identity.
@@ -65,6 +91,14 @@ the race, Kuru displays that answer. Otherwise it adds the fixed marker `Turn
 interrupted; no completed answer was committed.` The marker survives later turns
 and session resume without claiming that external work was absent or rolled back.
 
+To keep the turn running, select a running parallel read with F6 and stop
+only that call with F8. The calling part receives one result per call in the
+original order. After an interruption, completed and failed results remain
+in that part's session history. Check any effect marked unknown before
+trying it again. An interrupted `run --json` batch can emit a status report
+with a `tools` array of per-call outcomes and no answer. Check the exit code
+first. A blocked output destination can leave a partial or missing report.
+
 `/retry` addresses only the last durably retained local submission. It reuses the
 same turn ID, exact prompt and target. A completed turn returns its stored result
 without another provider or tool call and without adding another displayed pair.
@@ -74,12 +108,50 @@ refuses the retry and explains that entering a new prompt starts new work. Kuru
 never retries automatically and does not provide an arbitrary turn-history
 browser.
 
-Tab completion changes only the command name before the first argument; editing
-the draft starts a new completion cycle. `/clear` drops rendered conversation rows
-from this terminal, not durable turns, usage, or the current session. A resumed
+During a turn, press Enter to add a correction at the next model request.
+Requests and tools already running finish normally. The row above the model
+controls shows `Waiting to join` until the message enters the turn. If Kuru
+finishes first, the correction starts the next turn ahead of queued messages.
+Press F9 for a separate turn. During compaction or a dream, either key queues.
+
+While a message is waiting, take it back to edit before your draft or discard
+it. Take back a command only into an empty draft. The queue and draft share
+128 KiB. Wait for any review prompt to clear before submitting text.
+
+`/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+Session changes, `/login`, `/logout` and other pickers must wait until idle. Other commands join the
+queue. Each result, even a limited answer, starts the next entry with its
+own permission checks. Cancellation, failure, switching sessions or opening
+a session picker restores queued messages above your draft and lists withdrawn
+commands. Quitting drops waiting entries and reports how many were unsent.
+
+Start a draft with `/` to see commands, usage and descriptions. Matching ignores
+case and hyphens. An exact name comes first, followed by prefixes, later words
+in names and then words in descriptions. During work, each row says whether the
+command runs now, queues or is refused. Opening and browsing the list is local.
+
+Use Up and Down to choose. Tab fills only the name, keeping existing arguments.
+Tab and Shift+Tab cycle until you edit. Enter runs the highlighted command once
+or waits for a required argument. A description match needs an explicit selection.
+For commands that quit, remove or reverse saved work, type the full name or move
+the highlight to it. Otherwise Enter only fills the name.
+
+After a space, the composer hints at the remaining arguments. For a known model,
+effort, mode or part, press Tab or move to a value and press Enter to fill just
+that argument. Press Enter again to submit. With no selection, Enter submits
+what you typed. Escape dismisses suggestions and keeps your text. A second
+Escape cancels active work.
+
+`/clear` drops rendered conversation rows in this terminal. A resumed
 session still has its stored history. `/status` reports the current local view,
 including a `Memory:` line with the project's escaped memory directory; it does
 not ask the provider for an update.
+
+Speaker activity identifies the selection dynamic, rule, any fallback
+and the measured activation when available. A completed turn's JSON
+trace preserves the choice. A headless public stream reports just the
+public identifiers in `detail.selection` on selecting and completion.
+See the [stream record format](../apps/kuru-docs/reference/commands.md).
 
 The first time Kuru opens a project's memory, the status line above the composer
 shows `Memory ready · kept until removed · /status · "DIRECTORY"`. It stays until
@@ -103,6 +175,103 @@ Malformed or oversized entries are omitted with a bounded notice. See
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
+
+## Run your own command
+
+Start an idle draft with `!` and your command, such as `!git status --short`.
+Press Enter on macOS or Linux. On Windows press F9. Windows consoles can
+deliver pasted returns as individual keys, so Enter keeps a newline in a
+shell draft. Busy commands stay in the composer for explicit submission.
+A leading space lets you send a prompt that starts with an exclamation mark.
+
+Kuru asks the ordinary shell permission question unless a rule or grant
+already resolves it. A deny rule stops execution. Once covers just this
+invocation. Session and Always can also authorize later shell requests
+from parts. Esc or Ctrl+C cancels the request or stops the owned Unix
+process group or Windows Job. A process that leaves it can survive.
+An uncertain cleanup or save does not undo the command. Check its effects
+before running it again.
+
+Commands use `sh` or stock Windows PowerShell in the project root with
+closed input and captured output. Use your own terminal for interactive
+programs. The built-in shell passes a limited set of command search,
+home, temporary, locale and standard platform paths. It omits other
+exports, provider keys, proxy settings and inherited `PSModulePath`.
+**Commands are not sandboxed.** They can access files and networks with
+your permissions. Direct commands skip actor lifecycle hooks.
+
+A command starts no model turn. Kuru saves a labelled user entry with the
+command, exit status and bounded output. Later prompts can include it
+under the mode's public history policy. The filter removes recognizable
+secrets from commands and output before storage. It can miss secrets.
+Avoid putting sensitive values in commands or printing them.
+
+## Edit and recall prompts
+
+Press Ctrl+O in an idle composer to edit the full draft, including text
+inside compact paste chips. Save and exit to return. Review the draft and
+press Enter to send it, or Ctrl+Z to undo the import.
+
+Kuru uses `VISUAL`, then `EDITOR`, from the environment that started the
+app. Set either to a program name or absolute path with optional arguments.
+Quote paths containing spaces. For an editor that otherwise returns
+immediately, use its wait option, for example `VISUAL="code --wait"`.
+With neither variable set, Kuru names and opens Notepad on Windows or
+`nano` or `vi` on Unix. Project settings cannot select this program.
+The editor process must stay open until you finish. If a Windows launcher
+hands the file to an existing app and exits, use a command that waits.
+
+Kuru stages a private file outside project file tools. Use a trusted
+foreground editor. It runs as you and may keep its own history or backups.
+Save as UTF-8 within the 128 KiB composer limit. Both LF and Windows CRLF
+line endings are preserved. A launch failure,
+interruption, nonzero exit or invalid save keeps the original draft.
+
+Typing, pasting or deleting replaces the highlighted selection. A compact paste
+expands before an edit, cut or copy changes or sends its hidden contents.
+Repeat the action after review. Without a selection, Ctrl+X removes the paste
+at the caret. A clipboard request can carry up to 64 KiB. The terminal might
+ignore it. Undo restores a cut. Ctrl+C still cancels or quits.
+
+Ctrl+R searches for literal, case-sensitive text. Up and Down cycle matches.
+Enter accepts a draft for editing. Escape restores the previous draft.
+The footer reports the session ID prefix and says when the window is limited.
+Kuru reads up to 32 recent submissions from the current session first, then
+other active sessions in the same project, up to 128 prompts and 512 KiB total.
+
+A dispatched prompt is private project memory, including its pasted text or
+the original custom command. Kuru remembers an addition when it enters the
+turn, including the original wording of any text a hook rewrote.
+Pending queue entries, local controls, retries,
+scripted turns and replies stay out of recall. Removing a session hides it
+from subsequent searches until restored. Treat full [memory exports and
+backups](memory.md) as private. Purging project memory removes stored prompts.
+
+## Mention a project path
+
+Type `@` at the start of the draft or after whitespace. Try `@rvbk` to
+find `src/river_bank.rs`. Letters can be separated and case does not matter.
+Use Up and Down or Page Up and Page Down to choose a row. Enter or Tab replaces
+just the query with the project-relative path. A directory ends in `/`.
+Names with spaces, quotes or non-ASCII characters get double quotes with JSON
+escaping. Review the draft before sending or queuing it.
+
+Escape keeps the exact characters you typed, including a literal `@`. This
+works during a turn too. A second Escape cancels the turn. An address like
+`me@example.org` does not open the list. A bracketed paste stays literal.
+Windows delivers pasted text as keystrokes, so a pasted `@` can open the
+picker and a following Enter can select a result. Check the draft first.
+
+Kuru looks under the tool root, including hidden files. F10 also includes
+ignored entries. Links, protected names, private state and explicit read or
+list denials stay out. An ask rule allows the name to appear. Browsing names
+creates no grant and activates no nested instructions. Only the path text goes
+into your message. A part that needs the contents must request a separate
+tool read, with all normal checks.
+
+The list stops at 10,000 entries or 1 MiB of path names. Check the picker
+for omissions, unreadable entries or truncation. Dismiss and reopen to scan
+again. If a path would exceed the shared 128 KiB limit, the draft stays intact.
 
 ## Usage and context
 
@@ -187,6 +356,12 @@ Motion stays on by default.
 ornament static. The actual operation timer still updates. No special icon font
 is required.
 
+F1 opens a live theme preview. Use Up or Down, then Enter to apply or
+Escape to go back. This keeps your draft intact and works during a turn.
+`/theme ember` applies a named palette for this run. See
+[terminal presentation](configuration.md#terminal-presentation) to
+choose a default, make your own theme or match your terminal background.
+
 F2, F3 and F4 display the current value beside its shortcut in the composer.
 Pickers accept typed or pasted filters and keep your unsent draft. F4 previews
 the selected framework in wider panes; Enter applies it. The effort picker always
@@ -225,15 +400,54 @@ name `tool-calls` and `peer-rounds` separately; an empty model response is the
 separate `empty` response outcome. `limited` remains for compatibility, and an
 older limited record whose specific cause was not stored reports
 `legacy-unspecified`. Session listing does not create a new session. `--resume`
-selects the exact ID; `--continue` selects the latest nonremoved session by
-durable catalog order. Removing a session hides it from ordinary listing and
+selects the exact ID. `--continue` selects the latest nonremoved session that
+started in the directory you opened, using durable catalog order. If none
+matches, use `kuru sessions` to review other sessions in the project.
+Removing a session hides it from ordinary listing and
 resume, but preserves its ID, transcript and revision history for restoration.
 No session command deletes project memory. A fresh process asks again for
 session-only tool grants.
 
+Confirmed Git worktrees share project memory. Each session keeps its own
+checkout for tools, file checkpoints, configuration, instructions, trust and
+permission grants. `kuru sessions` includes a `workspace` object with the
+directory, checkout label and status. The picker names the checkout and
+marks moved or unavailable workspaces. An older session with no recorded
+workspace belongs to the project's original directory. You can still export
+or fork a session whose checkout disappeared. A fork runs in the directory
+where you made it. See [project memory](memory.md) for storage boundaries.
+If Kuru reports [earlier worktree memory](memory.md#earlier-worktree-stores),
+list its sessions with `kuru sessions --separate-store DIRECTORY`.
+
+When you select a session from a different checkout, Kuru names its directory
+and checks its configuration, instructions and permissions before switching.
+Explicit command-line settings still apply. A one-time trust choice covers
+only the directory where you made it. For a headless resume, review
+`kuru -C DESTINATION trust approve` first if the destination needs approval.
+If review fails, the current terminal keeps its original session. On a
+successful switch unsent messages return to the draft.
+
+For `kuru run`, provide a nonblank argument, piped UTF-8 or both. With both
+sources Kuru inserts `\n\nPiped input (literal data):\n` between them. The
+128 KiB limit includes this separator. Use `--json` for the final object
+or `--output-format stream-json` for versioned JSON lines. An exact retry
+can change the output format. Select the original session with `--resume`
+or, if it is still the latest in this directory, `--continue`. Use the same `--turn-id`
+(1–128 UTF-8 bytes, nonblank, no controls) and the exact original input.
+Kuru checks local access and credentials, returns a completed result without
+provider requests, tool execution or exit dreaming, and refuses to replay
+possibly dispatched work. If a historical ID exceeds that limit, inspect
+session history. Shortening an ID can create a new request.
+See the [exit status table](../apps/kuru-docs/reference/commands.md#headless-input-and-output).
+
 Each public turn has a durable boundary ID. `kuru sessions` reports the latest
-settled `head_node_id`, and the terminal session picker lets you choose an older
-settled boundary with Ctrl+F and Page Down. Forking copies the public conversation
+settled `head_node_id`. Open `/resume` or `/sessions`, filter by ID or label,
+then press Ctrl+F on a session to see public words and the speaker at each
+settled turn. Page Down shows older turns. Press ↵ to name the fork, then ↵
+again to create it. Esc cancels naming and restores the draft. Leaving the
+name blank or omitting CLI `--label` uses the source label and ID.
+
+Forking copies the public conversation
 prefix through that completed or terminally interrupted boundary into a new
 session. Pending work cannot be a fork boundary. The fork and its source then
 grow independently, while both use current shared project memory; forking does
@@ -249,14 +463,16 @@ stdout. This export omits private actor and relationship
 histories, reasoning summaries, notes and candidate branches. Use `kuru memory export` for a complete
 memory export. `kuru sessions`, `/export`, `kuru sessions export`, `kuru run --json`,
 `kuru memory export` and the fork-boundary picker identify speakers by their
-stored identity, not the display name shown in the transcript. P11 still admits one conversation driver per project; simultaneous
-drivers and live-session presence arrive with the separate concurrent-session
-work.
+stored identity. Each listing, export or walk through the boundary picker reads
+one committed revision. Other sessions can keep writing during that work.
+Reopen the picker to see newer turns. Live presence is sampled separately and
+Kuru checks the current driver and catalog before switching sessions. Each
+session has one driver at a time.
 
 The returned event trace freezes with the response. Periodic dreaming runs as
 later maintenance, so its activity or failure cannot remove a completed answer.
-Exit dreaming has a finite deadline; Kuru still attempts actor and tool cleanup
-when the 30-second deadline or the dream itself fails.
+An exit dream can finish after the shell returns. It has no overall time
+limit. Provider failure or cancellation ends it through the usual cleanup.
 
 Each serialized event remains exactly `{ "kind", "actor", "detail" }`, while
 the runtime and terminal consume typed, projected event values. A settled tool
@@ -299,7 +515,23 @@ merge, replay, or automatically abandon a candidate.
 `kuru --resume SESSION_ID undo-dream` restores the previous accepted topology.
 Periodic dreaming follows `dream_every`; session-end dreaming follows
 `dream_on_exit`. `--no-dream` disables automatic dreaming for that invocation.
-The CLI prints a completed answer before performing any configured exit dream.
+
+After normal quit with completed work or a fresh successful `kuru run`, Kuru
+hands the exit dream to a separate Kuru process. The shell returns after
+handoff, without waiting for inference. A notice on stderr gives the exact
+`kuru cancel-dream ID` command. Run it from any directory on the same machine
+as the same user. It waits for the worker to finish cleanup. The ID expires
+with that dream. Before the foreground command returns, Ctrl-C during Run
+delivery cancels the handoff and leaves the saved answer intact. Reusing a
+completed turn ID starts no new dream.
+
+The worker keeps that session busy while it runs. It uses the captured
+workspace, instructions, model and provider route, with no interactive
+approval prompts. If the session, workspace, live memory owner or login
+changes before admission, Kuru refuses the handoff. The worker can incur
+provider usage after the shell returns. A later failure cannot change an
+already delivered exit status. Inspect `kuru memory history` for published
+changes and `kuru memory candidates` for retained work after an interruption.
 
 ## Workspace tools
 
@@ -364,14 +596,49 @@ bytes causes undo to conflict instead of overwriting it.
 
 ## Authentication and service commands
 
+When the subscription is signed out, local commands still work. If you
+submit a prompt, type `/login` at the prompt to keep that text while you
+sign in. Use `/login --device` for a device code or `/login --no-browser`
+to open the displayed URL yourself. Esc cancels a pending login. After
+sign-in, press Enter to send your retained draft. Messages submitted during
+sign-in queue automatically. Cancellation, failure or an account change
+returns them unsent. If discovery fails, `/model` retries the subscription
+listing without requiring another login.
+
+Kuru remembers the first ChatGPT destination of a new, empty project. It
+asks before sending existing conversations or project memory to an unknown
+account, including on resume, in a new session, after restore or when an
+older store has no destination record. Check the account, then press Right
+and Enter to approve it for this project. Enter alone or Esc declines.
+The conversation stays readable. Use `/auth` to review again.
+
+An unconfirmed headless run exits with code 3. After any memory startup
+notices, its final stderr line is a JSON object containing
+`error: chatgpt_destination_unconfirmed` and the next step. Open `kuru`
+with the same project and data directory and review the account there.
+Signing in and listing models do not send a conversation.
+
+`/auth` shows local authentication, account, expiry and API-key availability.
+`/logout` takes effect without a confirmation. It leaves Kuru open, reports
+revocation separately and leaves environment keys intact. Keep codes and
+login URLs private. These details appear only in the temporary account panel.
+
+`kuru doctor` checks local evidence. Add `--online` to request a model
+listing from the selected, authorized route and independently check the latest
+release manifest. Doctor sends no prompt, refreshes no credentials and does
+not install anything. Both modes accept `--json`. A new version alone leaves
+the exit code at zero. See the [condition index](../apps/kuru-docs/guide/troubleshooting.md#online-checks)
+for the meaning of `provider_catalog` and `release`.
+
 `login` starts browser sign-in for ChatGPT subscription access.
 `login --no-browser` prints the URL for you to open; `login --device` uses device
 authorization. `auth` prints redacted local authentication status as JSON, and
-`logout` clears Kuru's ChatGPT credentials. These commands manage Kuru's own
+`logout` requests revocation of the stored ChatGPT grant and reports the
+remote result separately from local sign-out. These commands manage Kuru's own
 private auth store without a Codex executable or another application's tokens.
 After successful sign-in, Kuru lists available subscription models. A listing
-failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Every ordinary
-startup and `kuru models` fetches the current provider catalog, including newly
+failure preserves sign-in and offers `kuru --provider codex models` retry guidance. Ordinary
+authorized startup and `kuru models` fetch the current provider catalog, including newly
 advertised models; no application update is needed to discover them.
 See [authentication configuration](configuration.md#authentication) for storage
 and API-key provider selection.
@@ -396,6 +663,9 @@ output item's ID, kind, position and text length, never its text. It does not en
 `RUST_LOG`, capture prompts, tool arguments/results, credentials, or remote error
 text, and it does not change command stdout or TUI rendering. These files are
 operational diagnostics, not conversation history or semantic turn events.
+One background writer preserves record order and drains at command shutdown.
+If the disk falls behind, the queue retains the newest records that fit in
+256 KiB, the size of the ring.
 A turn's tool call refused before dispatch, because its name was not offered for
 that request and phase or because a `pre_tool` hook denied it, failed or returned
 an invalid rewrite, leaves one `kuru.tool` record. That record carries the
@@ -404,3 +674,23 @@ name, arguments or a hook's reason.
 For native provider requests, debug records pair the local input-token estimate
 and final body byte length with the provider's reported input and cached subset;
 they do not record the request body or imply that a matching prefix was cached.
+
+## Operation metrics
+
+Use `/metrics` for a table or `/metrics json` for a versioned snapshot.
+Interactive chat, `run`, `dream` and `serve` also accept `--metrics text` or
+`--metrics json` for a final report on standard error. For instance,
+`kuru run "hello" --json --metrics json` keeps the answer on standard output.
+Look for the report line with `"scope":"current_harness"` among any other
+standard-error messages.
+
+Kuru sums `count` and whole milliseconds (`elapsed_ms`) by `name` and `outcome`
+for new turns (`turn`), tool receipts (`tool_call`), logical completions
+(`provider_request`), additional native completion sends (`provider_retry`) and
+consolidations (`dream`). Overlapping durations can exceed wall time. Settled
+work across session switches counts, and an exact replay adds no work. These
+in-memory totals survive diagnostic rotation and reset on the next invocation.
+The usage ledger and `/cost` provide token and price information, the turn
+journal supports safe retry and `kuru doctor` checks installation health.
+See the [metric definitions](../apps/kuru-docs/reference/commands.md#operation-metrics)
+and [version 1 JSON schema](../apps/kuru-docs/public/metrics.v1.schema.json).

@@ -36,6 +36,7 @@ pub(super) enum ItemId {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum MessageSlot {
     User,
+    Added(usize),
     Terminal(usize),
 }
 
@@ -55,7 +56,9 @@ pub(super) enum Position {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Navigation {
     pub(super) position: Position,
+    pub(super) selection: super::selection::Selection,
     pub(super) pending_rows: i64,
+    pub(super) card_focus: bool,
     pub(super) match_byte: Option<(ItemId, usize)>,
     pub(super) older_needed: bool,
     pub(super) newer_needed: bool,
@@ -67,12 +70,15 @@ pub(super) struct Navigation {
 
 impl Navigation {
     pub(super) fn scroll(&mut self, rows: i64) {
+        self.card_focus = false;
         self.pending_rows = self.pending_rows.saturating_add(rows);
     }
 
     pub(super) fn follow(&mut self) {
+        self.end_selection();
         self.position = Position::FollowTail;
         self.pending_rows = 0;
+        self.card_focus = false;
         self.match_byte = None;
         self.older_needed = false;
         self.newer_needed = false;
@@ -81,8 +87,10 @@ impl Navigation {
     }
 
     pub(super) fn reset(&mut self) {
+        self.selection = Default::default();
         self.position = Position::FollowTail;
         self.pending_rows = 0;
+        self.card_focus = false;
         self.match_byte = None;
         self.older_needed = false;
         self.newer_needed = false;
@@ -97,6 +105,8 @@ impl Navigation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Origin {
     Person,
+    Added,
+    Shell,
     Reply,
     Notice,
 }
@@ -122,13 +132,22 @@ pub(super) struct Item {
     /// Raw speaker id of an assistant reply, kept so its display label can be
     /// derived again whenever the roster or relationships change.
     pub(super) speaker: Option<String>,
-    local: bool,
+    /// A rendered block projection can include tool metadata. Only a real
+    /// text body may be copied, and a submitted local must also be bound.
+    plain: bool,
+    pub(super) local: bool,
     /// For a local item: the last persisted-identity item displayed before it
     /// (`None` when it preceded every record). Page installs re-place the item
     /// after this anchor instead of moving it to the tail.
     anchor: Option<ItemId>,
     /// Local creation order (0 for public items); the bound evicts by age.
     sequence: u64,
+}
+
+impl Item {
+    pub(super) fn selectable(&self) -> bool {
+        self.plain && self.origin != Origin::Notice && !matches!(self.id, ItemId::Local(_))
+    }
 }
 
 /// Locals removed before public-page arithmetic, with the previous order of
@@ -210,6 +229,32 @@ impl Transcript {
         self.push_item(text, None);
     }
 
+    pub(super) fn push_addition(&mut self, session: &str, turn: &str, index: usize, text: String) {
+        self.push(("user".into(), text));
+        if let Some(item) = self.items.last_mut()
+            && let Ok(node) = kuru_memory::public_turn_node_id(session, turn)
+        {
+            item.origin = Origin::Added;
+            item.id = ItemId::Turn {
+                node,
+                slot: MessageSlot::Added(index),
+            };
+        }
+    }
+
+    /// Preserve the checked occurrence across page refreshes without
+    /// attaching actor tool cards to a direct command.
+    pub(super) fn push_shell(&mut self, node: String, text: String) {
+        self.push(("user".into(), text));
+        if let Some(item) = self.items.last_mut() {
+            item.origin = Origin::Shell;
+            item.id = ItemId::Turn {
+                node,
+                slot: MessageSlot::User,
+            };
+        }
+    }
+
     /// Push a reply that keeps its raw speaker id, so a later roster change can
     /// name it again.
     pub(super) fn push_speaker(&mut self, text: (String, String), speaker: &str) {
@@ -229,6 +274,7 @@ impl Transcript {
                 projection: uuid::Uuid::new_v4(),
                 id: ItemId::Local(uuid::Uuid::new_v4()),
                 origin,
+                plain: true,
                 turn_key: None,
                 speaker,
                 local: true,
@@ -270,6 +316,14 @@ impl Transcript {
             self.protected = None;
         }
         self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    pub(super) fn public_text(&self, id: &ItemId) -> Option<(&Item, &str)> {
+        self.items
+            .iter()
+            .zip(&self.text)
+            .find(|(item, _)| item.id == *id && item.selectable())
+            .map(|(item, text)| (item, text.1.as_str()))
     }
 
     pub(super) fn item_id(&self, index: usize) -> Option<&ItemId> {
@@ -574,6 +628,7 @@ impl Transcript {
                             projection: uuid::Uuid::new_v4(),
                             id: ItemId::Legacy(sequence),
                             origin: Origin::from_role(&message.role),
+                            plain: message.plain_text().is_some(),
                             turn_key: None,
                             speaker: None,
                             local: false,
@@ -612,7 +667,7 @@ impl Transcript {
         transcript
     }
 
-    fn append_turn(&mut self, record: kuru_memory::PublicTurnRecord, view: &str, label: Label) {
+    fn append_turn(&mut self, mut record: kuru_memory::PublicTurnRecord, view: &str, label: Label) {
         let key = turn_key(&record.origin_session_id, &record.turn_id, view);
         if let Some(message) = record.user_entry {
             self.append(
@@ -623,8 +678,14 @@ impl Transcript {
                         node: record.node_id.clone(),
                         slot: MessageSlot::User,
                     },
-                    origin: Origin::Person,
-                    turn_key: Some(key.clone()),
+                    origin: if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
+                        Origin::Shell
+                    } else {
+                        Origin::Person
+                    },
+                    plain: message.plain_text().is_some(),
+                    turn_key: (record.kind != kuru_memory::PublicTurnKind::ShellEvidence)
+                        .then(|| key.clone()),
                     speaker: None,
                     local: false,
                     anchor: None,
@@ -632,7 +693,37 @@ impl Transcript {
                 },
             );
         }
-        for (slot, message) in record.terminal_entries.into_iter().enumerate() {
+        let mut terminal = record.terminal_entries.into_iter();
+        for slot in 0..=terminal.len() {
+            // An earlier safe interruption precedes the correction. Include
+            // the final position for an addition on a still pending turn.
+            if let Some(group) = record
+                .added_inputs
+                .take_if(|group| usize::from(group.after_terminal_entries) == slot)
+            {
+                for (index, input) in group.entries.into_iter().enumerate() {
+                    self.append(
+                        ("user".into(), input.text),
+                        Item {
+                            origin: Origin::Added,
+                            plain: true,
+                            projection: uuid::Uuid::new_v4(),
+                            id: ItemId::Turn {
+                                node: record.node_id.clone(),
+                                slot: MessageSlot::Added(index),
+                            },
+                            turn_key: None,
+                            speaker: None,
+                            local: false,
+                            anchor: None,
+                            sequence: 0,
+                        },
+                    );
+                }
+            }
+            let Some(message) = terminal.next() else {
+                break;
+            };
             // Only a real part or relationship id is a speaker to name. The
             // interruption marker projects as the kernel's own voice and a
             // record without a speaker stays `unknown`.
@@ -658,6 +749,8 @@ impl Transcript {
                 text,
                 Item {
                     origin,
+                    plain: record.settlement == kuru_memory::PublicTurnSettlement::Completed
+                        && message.plain_text().is_some(),
                     projection: uuid::Uuid::new_v4(),
                     id: ItemId::Turn {
                         node: record.node_id.clone(),
@@ -773,6 +866,7 @@ mod tests {
                     settlement: PublicTurnSettlement::Completed,
                     user_entry: user.then(|| Message::text("user", format!("question-{turn}"))),
                     speaker_id: Some("speaker".into()),
+                    added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
                     record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
                 },
@@ -1134,6 +1228,83 @@ mod tests {
             "speaker" => "Self".into(),
             other => other.chars().take(16).collect(),
         }
+    }
+
+    #[test]
+    fn added_input_keeps_its_identity_and_original_bytes_across_reload() {
+        let original = "  **original**\n猫  ";
+        let mut transcript = Transcript::default();
+        transcript.push_addition("session", "1", 0, original.into());
+        let id = transcript.items[0].id.clone();
+        assert_eq!(transcript.public_text(&id).unwrap().1, original);
+        let mut source = page(1, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!()
+        };
+        record
+            .terminal_entries
+            .insert(0, Message::text(INTERRUPTION_ROLE, "earlier stop"));
+        record.added_inputs = Some(Box::new(kuru_memory::TurnAdditions {
+            after_terminal_entries: 1,
+            entries: vec![kuru_memory::TurnAddition {
+                before: kuru_memory::TurnBoundary::Speaking(2),
+                text: original.into(),
+                rewritten: true,
+            }],
+        }));
+        record.record_format = "public_turn.v2".into();
+        transcript.install_newest(source, &same);
+        assert_eq!(
+            texts(&transcript),
+            ["question-1", "earlier stop", original, "answer-1"]
+        );
+        assert_eq!(transcript.items[2].origin, Origin::Added);
+        assert_eq!(transcript.items[2].id, id);
+        assert_eq!(transcript.public_text(&id).unwrap().1, original);
+    }
+
+    #[test]
+    fn copy_targets_require_public_text_and_settled_speech() {
+        let mut source = page(1, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!();
+        };
+        record
+            .terminal_entries
+            .push(Message::text("tool", "withheld payload"));
+        let mut structured = Message::text("assistant", "mixed");
+        structured
+            .blocks
+            .push(kuru_core::ContentBlock::ReasoningSummary {
+                text: "private".into(),
+            });
+        record.terminal_entries.push(structured);
+        let mut pending = record.clone();
+        pending.node_id = "pending".into();
+        pending.settlement = PublicTurnSettlement::Pending;
+        source.pending = Some(pending);
+        let mut transcript = Transcript::from_page(source, &|_| "user".into());
+        transcript.push(("kuru".into(), "notice".into()));
+        transcript.push(("user".into(), "unbound".into()));
+        transcript.push_speaker(("user".into(), "unbound".into()), "peer");
+        let picks = transcript
+            .items
+            .iter()
+            .filter_map(|item| {
+                transcript
+                    .public_text(&item.id)
+                    .map(|(item, text)| (item.origin, text))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            picks,
+            [
+                (Origin::Person, "question-1"),
+                (Origin::Reply, "answer-1"),
+                (Origin::Person, "question-1")
+            ]
+        );
+        assert_eq!(transcript.public_text(&ItemId::Legacy(4)), None);
     }
 
     #[test]

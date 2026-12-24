@@ -125,6 +125,12 @@ async fn real_dolt_accounts_deliberation_and_speaking_once_across_exact_retry() 
         assert_eq!(first.known_usage.cached_input_tokens, Some(0));
         assert!(!first.component_complete.reasoning_output_tokens);
         assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
+        let metrics = harness.metrics();
+        assert_eq!(
+            metrics.counts(),
+            [("turn", "ok", 1), ("provider_request", "ok", 2)]
+        );
+        let before_replay = metrics.snapshot();
         let retried = harness
             .run_controlled(
                 "hello",
@@ -135,6 +141,7 @@ async fn real_dolt_accounts_deliberation_and_speaking_once_across_exact_retry() 
             .await
             .unwrap();
         assert_eq!(retried.text, output.text);
+        assert_eq!(metrics.snapshot(), before_replay);
         assert_eq!(harness.session_usage().await.unwrap().invocation_count, 2);
         assert_eq!(provider.requests.load(Ordering::SeqCst), 2);
         harness.shutdown(false).await.unwrap();
@@ -241,6 +248,10 @@ async fn provider_failure_keeps_partial_observation_and_unknown_terminal() {
         let usage = harness.session_usage().await.unwrap();
         assert_eq!(usage.invocation_count, 1);
         assert_eq!(usage.incomplete_invocations, 1);
+        assert_eq!(
+            harness.metrics().counts(),
+            [("turn", "error", 1), ("provider_request", "error", 1)]
+        );
         assert_eq!(usage.known_usage.input_tokens, Some(9));
         assert_eq!(usage.known_usage.output_tokens, Some(2));
         assert_eq!(usage.known_usage.cached_input_tokens, None);
@@ -758,6 +769,143 @@ async fn handoff_reply_barrier_to_next_call(
     current.release();
     arm.await.unwrap();
     next
+}
+
+#[tokio::test]
+async fn grants_keep_withheld_material_out_of_automatic_and_manual_summary_checkpoints() {
+    kuru_memory::test_support::closing(async {
+        use kuru_core::{
+            DeclaredMemory, ModeProfile,
+            visibility::{SharedStore, Source, VisibilityRule, VisibilityRules},
+        };
+        let project = tempfile::tempdir().unwrap();
+        let memory = MemoryStore::temporary().await.unwrap();
+        let provider = Arc::new(CompactionProvider {
+            requests: Mutex::new(vec![]),
+            compact_streams: AtomicUsize::new(0),
+            ordinary_streams: AtomicUsize::new(0),
+            mandatory_overflow: false,
+        });
+        let mut profile = ModeProfile::builtin(Mode::Freudian);
+        let ids = profile.roles.authored_order();
+        let actor = &ids[0];
+        // Even a store named exactly for this actor belongs to a separate namespace.
+        profile.memory = Arc::new(DeclaredMemory {
+            stores: vec![SharedStore {
+                name: actor.clone(),
+                readers: [ids[2].clone()].into(),
+                writers: [ids[1].clone()].into(),
+            }],
+            ..Default::default()
+        });
+        profile.visibility = Arc::new(VisibilityRules {
+            withhold: [
+                ("no-note", Source::Notes {}),
+                ("no-public", Source::Transcript {}),
+            ]
+            .into_iter()
+            .map(|(id, source)| VisibilityRule {
+                id: id.into(),
+                source,
+                actor: Some(actor.clone()),
+                from_turn: 0,
+                until_turn: None,
+            })
+            .collect(),
+        });
+        let mut harness = Harness::new_with_test_profile(
+            compaction_config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await
+        .unwrap();
+        // This provider copies a recognizable fact to its output if it sees it.
+        let marker = "ADMITTED_CONTINUITY_FACT";
+        let access = harness
+            .actor_memory(&memory, actor, ActorPhase::Speak)
+            .await
+            .unwrap();
+        access
+            .append(&Message::text("user", "eligible history"))
+            .await
+            .unwrap();
+        access.note("note", marker).await.unwrap();
+        harness
+            .actor_memory(&memory, &ids[1], ActorPhase::Speak)
+            .await
+            .unwrap()
+            .write_shared(actor, marker)
+            .await
+            .unwrap();
+        assert!(access.shared(actor, 1).await.is_err());
+        let shared = harness
+            .actor_memory(&memory, &ids[2], ActorPhase::Speak)
+            .await
+            .unwrap()
+            .shared(actor, 5)
+            .await
+            .unwrap();
+        assert_eq!(shared.total_rows, 1);
+        assert_eq!(shared.messages[0].plain_text(), Some(marker));
+        harness
+            .actor_memory(&memory, &ids[1], ActorPhase::Speak)
+            .await
+            .unwrap()
+            .append(&Message::text("user", marker))
+            .await
+            .unwrap();
+        crate::public_test_support::settled_public_turn(
+            &memory,
+            &harness.scope,
+            &harness.session.id,
+            "withheld-source",
+            actor,
+            marker,
+            "past answer",
+        )
+        .await
+        .unwrap();
+        harness
+            .ask(
+                actor,
+                vec![Message::text("user", "current input")],
+                "speak and act: auto",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let first = access.cursor().await.unwrap().unwrap();
+        let automatic = access.summaries(false, 5).await.unwrap();
+        harness
+            .compact_controlled(Some(actor), &CancellationToken::new())
+            .await
+            .unwrap();
+        let second = access.cursor().await.unwrap().unwrap();
+        let manual = access.summaries(false, 5).await.unwrap();
+        assert!(second.through_sequence > first.through_sequence);
+        assert_eq!(provider.compact_streams.load(Ordering::SeqCst), 2);
+        for window in [automatic, manual, access.summaries(true, 5).await.unwrap()] {
+            assert!(!window.records.is_empty());
+            assert!(
+                window
+                    .records
+                    .iter()
+                    .all(|item| item.record.summary == "rolling summary")
+            );
+        }
+        let requests = serde_json::to_string(&*provider.requests.lock().unwrap()).unwrap();
+        assert!(requests.contains("eligible history") && requests.contains("current input"));
+        assert!(!requests.contains(marker) && !requests.contains("ADMITTED_CONTINUITY_RETAINED"));
+        assert!(!requests.contains("no-note") && !requests.contains("no-public"));
+        drop(access);
+        harness.shutdown(false).await.unwrap();
+        memory.close().await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1622,6 +1770,11 @@ async fn compact_failure_cancellation_and_later_operation_keep_exact_usage_and_r
             .unwrap();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].contains("source sequences (0, 1]"));
+        assert_eq!(harness.metrics().counts(), [
+            ("provider_request", "ok", 1),
+            ("provider_request", "error", 1),
+            ("provider_request", "cancelled", 1),
+        ]);
         let cursor = memory
             .context_summary_cursor(&namespace, &harness.session.id, &namespace)
             .await
@@ -2296,19 +2449,16 @@ async fn accepted_compact_checkpoint_lost_reply_reconciles_on_a_successor_withou
                 .await
                 .unwrap();
 
-            let mut stopped = harness.actors.remove(&actor).unwrap();
-            stopped.wait().await;
-            harness.actors.insert(
-                actor.clone(),
-                crate::actor::Actor::spawn(
-                    namespace.clone(),
-                    harness.provider.clone(),
-                    harness.permits.clone(),
-                ),
-            );
-
+            // Exercise owner-loss cleanup with another actor already gone.
+            // The interrupted worker's replacement retains the same ledger.
+            let other = harness.topology.parts[1].id.clone();
+            crate::actor_recovery_tests::stop_worker(&harness.actors[&other].abort_handle()).await;
             harness.reopen_session_after_owner_loss().await.unwrap();
             harness.reconcile().await.unwrap();
+            assert!(harness.actor_lifecycle_events().iter().any(|event| matches!(
+                event, crate::Event::ActorLifecycle { actor, notice }
+                    if actor == &other && notice.action == crate::ActorAction::Recreated
+            )));
             let notices = harness.take_compaction_notices();
             assert_eq!(notices.len(), 1, "exact lost-reply recovery lost its notice");
             let crate::Event::Compaction { actor: noticed_actor, notice } = &notices[0] else { panic!("wrong notice event"); };
@@ -3074,6 +3224,7 @@ async fn fit_retries_same_invocation_with_whole_optional_rows_and_exact_current_
         let context = harness.subscribe_context().borrow().latest.clone().unwrap();
         assert_eq!(context.phase, UsagePhase::Speak);
         assert_eq!(context.omitted_private_rows, 4);
+        assert_eq!(harness.metrics().counts(), [("provider_request", "ok", 1)]);
         assert_eq!(
             memory
                 .history_window(&namespace, 100)

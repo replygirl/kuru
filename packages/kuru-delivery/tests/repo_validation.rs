@@ -1159,9 +1159,98 @@ fn actual_lint_configuration_is_the_only_one_and_is_never_switched_off() {
     let errors: Vec<String> = repo::check(&root)
         .unwrap()
         .into_iter()
-        .filter(|error| error.contains("clippy") || error.contains("disallowed"))
+        .filter(|error| {
+            error.contains("clippy")
+                || error.contains("disallowed")
+                || error.contains("blocking call")
+        })
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn async_source_checks_cover_native_targets_and_keep_reviews_local() {
+    let repo = Repository::new();
+    repo.write(
+        "apps/kuru-tui/src/main.rs",
+        r#"
+        use std::{thread, fs::File as Local};
+        use kuru_platform::fs::Directory as Checked;
+        // blocking-review: a function-wide allowance is invalid
+        async fn work(path: &str) {
+            // blocking-review: checked on this statement only
+            disk::read(path); disk::write(path, "");
+            // blocking-review:
+            Local::open(path);
+            // blocking-review: cannot cover the body
+            if condition { root.revalidate()?; }
+            ensure!(matches!(disk::symlink_metadata(path), Ok(_)), "failed");
+            tokio::task::spawn_blocking(move || disk::read(path)).await;
+            tokio::task::spawn_blocking(move || async { disk::read_link(path)?; }).await;
+            std::thread::spawn(move || thread::sleep(delay));
+            std::thread::Builder::new().name(name).spawn(move || disk::write(path, bytes));
+            files.run_blocking(move || root.revalidate()).await?;
+            metadata_worker(cancel, move || directory.revalidate()).await?;
+            #[cfg(test)] { disk::write(path, ""); }
+            #[cfg(test)] ensure!(disk::read(path).is_ok(), "fixture");
+            tokio::fs::read(path).await;
+            { disk::read(path).await; use tokio::fs as disk; }
+            { moved(path, to)?; use std::fs::rename as moved; }
+            disk::remove_file(path)?;
+            let _ = crate::files::read_bytes(path, limit)?;
+            tokio::spawn(async move { owner.verify_directory(&directory)?; });
+        }
+        use std::fs as disk;
+        mod nested {
+            async fn check(path: &str) { local::read_to_string(path)?; }
+            use std::fs::{self as local};
+        }
+        #[cfg(windows)]
+        impl Host {
+            async fn open() { Checked::open(path, privacy, retention)?; }
+        }
+        fn start() {
+            let text = "async fn foo() { thread::sleep(stall) }";
+            let _ = disk::read(path);
+            let _ = async move { thread::sleep(stall); };
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        mod fixtures { async fn wait() { thread::sleep(stall); } }
+        #[tokio::test]
+        async fn fixture() { disk::write(path, ""); }
+    "#,
+    );
+    repo.write(
+        "apps/kuru-tui/src/ui/runtime_tests.rs",
+        "async fn wait() { thread::sleep(stall); }",
+    );
+    repo.write(
+        "apps/kuru-tui/tests/check.rs",
+        "async fn wait() { thread::sleep(stall); }",
+    );
+    let errors = repo.lint_errors();
+    for name in [
+        "std::fs::write",
+        "std::fs::rename",
+        "std::fs::read_to_string",
+        "std::fs::remove_file",
+        "std::fs::read_link",
+        "crate::files::read_bytes",
+        "verify_directory",
+        "std::fs::File::open",
+        "revalidate",
+        "std::fs::symlink_metadata",
+        "kuru_platform::fs::Directory::open",
+        "std::thread::sleep",
+    ] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains(&format!("blocking call {name} "))),
+            "{errors:?}"
+        );
+    }
+    assert_eq!(errors.len(), 12, "{errors:?}");
 }
 
 #[test]
@@ -1389,12 +1478,16 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let root = repo.0.path();
     let git = fixture_git::FixtureGit::new();
     git.git(root, &["init", "-q"]).await;
-    let tree = || async {
-        git.git(root, &["add", "-A"]).await;
-        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
+    // This unoptimized test has many await sites. Keep the process
+    // capture buffers out of its stack frame for both Git and the planner.
+    let tree = || {
+        Box::pin(async {
+            git.git(root, &["add", "-A"]).await;
+            String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
     };
     let plan = async |base: &str, head: &str| {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-checks.sh");
@@ -1402,12 +1495,31 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         cmd.args([script, base, head])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null");
-        let result = command::bounded_output(&mut cmd, launch_budget::until_job_deadline(), 65536)
-            .await
-            .unwrap();
+        let result = Box::pin(command::bounded_output(
+            &mut cmd,
+            launch_budget::until_job_deadline(),
+            65536,
+        ))
+        .await
+        .unwrap();
         assert_eq!(result.status.success(), base != "missing", "{result:?}");
         String::from_utf8(result.stdout).unwrap()
     };
+    fn batches(plan: &str) -> Vec<String> {
+        let raw = plan
+            .lines()
+            .find_map(|line| line.strip_prefix("batches="))
+            .expect("missing PR matrix");
+        let scheduled: Vec<serde_json::Value> = serde_json::from_str(raw).unwrap();
+        scheduled
+            .iter()
+            .enumerate()
+            .map(|(index, batch)| {
+                assert_eq!(batch["id"], index + 1);
+                batch["tests"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
     let original = repo.write("packages/kuru-core/src/lib.rs", "pub fn first() {}");
     let base = tree().await;
     repo.write("apps/kuru-docs/guide/renamed\ntests=bogus.md", "Guide");
@@ -1415,30 +1527,927 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let docs = tree().await;
     let result = plan(&base, &docs).await;
     assert!(
-        result.contains("docs:check") && result.ends_with("tests=\n"),
+        result.contains("docs:check") && batches(&result) == [""],
         "{result}"
     );
     assert!(!result.contains("bogus"));
+    assert!(result.starts_with("hosts=[\"ubuntu-latest\"]\n"));
     assert!(plan("missing", &docs).await.is_empty());
 
     fs::remove_file(original).unwrap();
     let deletion = tree().await;
     let result = plan(&docs, &deletion).await;
+    let native = "hosts=[\"ubuntu-latest\",\"macos-latest\",\"windows-latest\"]\n";
+    assert!(result.starts_with(native), "{result}");
     assert!(
-        result.ends_with("tests=//packages/kuru-core:test\n"),
+        batches(&result) == ["//packages/kuru-core:test"],
         "{result}"
     );
     repo.write("apps/kuru-tui/src/new.rs", "pub fn first() {}");
     let moved = tree().await;
-    let both = "tests=//apps/kuru-tui:test //packages/kuru-core:test\n";
+    let both = ["//apps/kuru-tui:test //packages/kuru-core:test"];
     let result = plan(&docs, &moved).await;
-    assert!(result.ends_with(both), "{result}");
+    assert!(batches(&result) == both, "{result}");
     repo.write("Cargo.lock", "shared");
     let shared = tree().await;
-    assert!(plan(&moved, &shared).await.ends_with(both));
+    assert!(batches(&plan(&moved, &shared).await) == both);
+    assert!(plan(&moved, &shared).await.starts_with(native));
+    repo.write(
+        "apps/kuru-tui/Cargo.toml",
+        "[package]\nname='kuru'\n[dependencies]\nkuru-runtime.workspace = true\n",
+    );
+    repo.write(
+        "packages/kuru-runtime/Cargo.toml",
+        "[package]\nname='kuru-runtime'\n[dependencies]\nkuru-core = { workspace = true }\n",
+    );
+    let library = "packages/kuru-core/src/lib.rs";
+    let api = "fn score() { calculate(1); }\npub fn decide() { score(); }\n";
+    repo.write(library, api);
+    repo.write(
+        "packages/kuru-runtime/src/lib.rs",
+        "pub fn choose() { kuru_core::decide(); }\n",
+    );
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        "#[test]\nfn trace() { kuru_runtime::choose(); }\n#[test]\nfn other() { score(); }\n",
+    );
+    // A same-named call in a crate without a dependency is unrelated.
+    repo.write(
+        "packages/independent/Cargo.toml",
+        "[package]\nname='independent'\n",
+    );
+    repo.write(
+        "packages/independent/tests/fake.rs",
+        "#[test]\nfn collision() { decide(); }\n",
+    );
+    let initial = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let revised = tree().await;
+    let result = plan(&initial, &revised).await;
+    assert!(batches(&result) == both, "{result}");
+    assert!(result.starts_with(native));
+
+    repo.write(library, &api.replace("pub fn", "fn"));
+    let private = tree().await;
+    let result = plan(&initial, &private).await;
+    assert!(
+        batches(&result) == ["//packages/kuru-core:test"],
+        "{result}"
+    );
+
+    // The first parent already uses dep-one. Adding a dependency to the
+    // terminal alone must not run unrelated native packages. A change in
+    // core also reaches the terminal through runtime, including when the
+    // dependency has just entered the lock.
+    let manifest =
+        "[workspace]\nresolver = \"3\"\n[workspace.dependencies]\ndep-one = \"=1.0.0\"\n";
+    let record = |name: &str, dependencies: &[&str]| {
+        let edges = dependencies
+            .iter()
+            .map(|id| format!(" \"{id}\",\n"))
+            .collect::<String>();
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\ndependencies = [\n{edges}]\n\n"
+        )
+    };
+    let lock = format!(
+        "version = 4\n\n{}{}{}{}[[package]]\nname = \"dep-one\"\nversion = \"1.0.0\"\nsource = \"registry+fixture\"\n\n",
+        record("kuru", &["kuru-runtime"]),
+        record("kuru-runtime", &["kuru-core"]),
+        record("kuru-core", &[]),
+        record("independent", &["dep-one"])
+    );
+    repo.write("Cargo.toml", manifest);
+    repo.write("Cargo.lock", &lock);
+    let locked = tree().await;
+    // A member can change its default features without touching Cargo.lock.
+    let core_path = "packages/kuru-core/Cargo.toml";
+    let original = fs::read_to_string(root.join(core_path)).unwrap();
+    repo.write(
+        core_path,
+        &format!("{original}\n[features]\ndefault = [\"extra\"]\nextra = []\n"),
+    );
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await),
+        ["//apps/kuru-tui:test //packages/kuru-core:test //packages/kuru-runtime:test"]
+    );
+    repo.write(core_path, &original);
+    let leaf = lock.replace(" \"kuru-runtime\",", " \"dep-one\",\n \"kuru-runtime\",");
+    repo.write("Cargo.lock", &leaf);
+    let terminal = tree().await;
+    let result = plan(&locked, &terminal).await;
+    assert_eq!(batches(&result), ["//apps/kuru-tui:test"], "{result}");
+    assert!(result.starts_with(native));
+
+    // Enabling a crate feature can add an edge to an existing external
+    // crate without adding an edge to the application itself.
+    let feature = lock.replace(
+        "source = \"registry+fixture\"",
+        "source = \"registry+fixture\"\ndependencies = [\n \"codec 2.0.0\",\n]",
+    );
+    repo.write("Cargo.lock", &feature);
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await),
+        ["//packages/independent:test"]
+    );
+    repo.write("packages/kuru-core/src/lib.rs", "pub fn revised() {}");
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await),
+        ["//packages/independent:test //packages/kuru-core:test"]
+    );
+    repo.write(library, &api.replace("pub fn", "fn"));
+
+    let root_addition =
+        format!("{manifest}dep-two = {{ version = \"=1.0.0\", default-features = false }}\n");
+    let updated = format!(
+        "{}[[package]]\nname = \"dep-two\"\nversion = \"1.0.0\"\nsource = \"registry+fixture\"\n\n",
+        lock.replace(
+            &record("kuru-core", &[]),
+            &record("kuru-core", &["dep-two"])
+        )
+    );
+    repo.write("Cargo.toml", &root_addition);
+    repo.write("Cargo.lock", &updated);
+    let core = tree().await;
+    let result = plan(&locked, &core).await;
+    assert_eq!(
+        batches(&result),
+        ["//apps/kuru-tui:test //packages/kuru-core:test //packages/kuru-runtime:test"],
+        "{result}"
+    );
+    assert_eq!(
+        batches(&plan(&core, &locked).await)[0]
+            .split_whitespace()
+            .count(),
+        4
+    );
+    repo.write(
+        "Cargo.lock",
+        &updated.replace("version = \"1.0.0\"\nsource", "version = \"1.1.0\"\nsource"),
+    );
+    assert_eq!(
+        batches(&plan(&locked, &tree().await).await)[0]
+            .split_whitespace()
+            .count(),
+        4
+    );
+    repo.write("Cargo.lock", &updated);
+    repo.write(
+        "Cargo.toml",
+        &format!("{root_addition}\n[profile.dev]\ndebug = false\n"),
+    );
+    let profile = tree().await;
+    for selection in [plan(&locked, &profile).await, plan(&profile, &core).await] {
+        assert_eq!(batches(&selection)[0].split_whitespace().count(), 4);
+        assert!(selection.contains("\nshared=true\n"), "{selection}");
+    }
+    assert!(result.contains("\nshared=false\n"), "{result}");
+
+    // Four owners fit one worker. The fifth begins a second. A shared
+    // dependency still requires every owner exactly once in either case.
+    let four = batches(&plan(&moved, &private).await);
+    assert_eq!(four.len(), 1);
+    assert_eq!(four[0].split_whitespace().count(), 4);
+    for owner in ["a", "b", "c", "d", "e"] {
+        repo.write(&format!("packages/{owner}/Cargo.toml"), "[package]\n");
+        let broad = tree().await;
+        let groups = batches(&plan(&moved, &broad).await);
+        let expected = 5 + (owner.as_bytes()[0] - b'a') as usize;
+        assert_eq!(groups.len(), expected.div_ceil(4));
+        let mut seen = std::collections::BTreeSet::new();
+        for group in &groups {
+            assert!((1..=4).contains(&group.split_whitespace().count()));
+            for task in group.split_whitespace() {
+                assert!(seen.insert(task), "duplicate {task}");
+                let address = task
+                    .strip_prefix("//")
+                    .unwrap()
+                    .strip_suffix(":test")
+                    .unwrap();
+                assert!(root.join(address).join("Cargo.toml").is_file());
+            }
+        }
+        assert_eq!(seen.len(), expected);
+    }
+
+    // One shared edit can reach hundreds of tests in multiple packages.
+    // Keep the same selected tasks, but never put the long runs together.
+    let large = |call: &str, count: usize| {
+        (0..count)
+            .map(|i| format!("#[test]\nfn sample_{i}() {{ {call}(); }}\n"))
+            .collect::<String>()
+    };
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 199),
+    );
+    repo.write(
+        "packages/kuru-runtime/tests/test.rs",
+        &large("kuru_core::decide", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//apps/kuru-tui:test //packages/kuru-core:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+    repo.write(library, api);
+    repo.write(
+        "apps/kuru-tui/tests/render.rs",
+        &large("kuru_runtime::choose", 200),
+    );
+    let before = tree().await;
+    repo.write(library, &api.replace('1', "2"));
+    let layout = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&layout),
+        [
+            "//packages/kuru-core:test",
+            "//apps/kuru-tui:test",
+            "//packages/kuru-runtime:test"
+        ],
+        "{layout}"
+    );
+
+    // No caller in the package means the runner chooses every local
+    // test. This costs the same as a matched suite of the same size.
+    let runtime = "packages/kuru-runtime/tests/test.rs";
+    let suite = large("kuru_core::decide", 201);
+    repo.write(runtime, &suite);
+    let before = tree().await;
+    repo.write("apps/kuru-tui/tests/new.rs", "#[test]\nfn one() {}\n");
+    repo.write("packages/kuru-runtime/src/unused.rs", "fn unused() {}\n");
+    let separate = ["//apps/kuru-tui:test", "//packages/kuru-runtime:test"];
+    assert_eq!(batches(&plan(&before, &tree().await).await), separate);
+    // The owner has a genuine local match now, so both fit on one worker.
+    repo.write(runtime, &suite.replacen("decide()", "decide_again()", 1));
+    assert_eq!(
+        batches(&plan(&before, &tree().await).await),
+        ["//apps/kuru-tui:test //packages/kuru-runtime:test"]
+    );
+    // A removed test requires all 200 remaining ones, even with a match.
+    repo.write(
+        runtime,
+        &large("kuru_core::decide", 200).replacen("decide()", "decide_again()", 1),
+    );
+    assert_eq!(batches(&plan(&before, &tree().await).await), separate);
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
-        "tools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\ntests=\n"
+        "hosts=[\"ubuntu-latest\"]\nshared=false\ntools=github:aligned-team/cospec\nchecks=cospec:validate cospec:managed:check\nbatches=[{\"id\":1,\"tests\":\"\"}]\n"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repository::new();
+    let root = repo.0.path();
+    let git = fixture_git::FixtureGit::new();
+    git.git(root, &["init", "-q"]).await;
+    // Capture the exact argument vector before libtest. No fixture text
+    // should be interpreted as commands or as cargo options.
+    let stub = repo.write(
+        "bin/mise",
+        r#"#!/bin/sh
+echo "invoke $*"
+# A spawned headless command reads stdin until EOF. It must never
+# receive the selector's unprocessed filters, even in the first batch.
+if IFS= read -r unexpected; then
+    echo "test received another filter on stdin: $unexpected" >&2
+    exit 24
+fi
+case "$OUTCOME" in
+  fail) exit 23 ;;
+  late) case "$*" in *case_085_*) exit 27 ;; esac
+        echo 'test result: ok. 1 passed; 0 failed' ;;
+  empty) echo 'test result: ok. 0 passed; 0 failed' ;;
+  *) echo 'test result: ok. 1 passed; 0 failed' ;;
+esac
+"#,
+    );
+    fs::set_permissions(stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let tree = || async {
+        git.git(root, &["add", "-A"]).await;
+        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let select_for = async |base: &str, head: &str, task: &str, outcome: &str, expected: i32| {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-tests.sh");
+        let mut command = command::rooted(root, "bash");
+        command
+            .args([script, base, head, task])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("OUTCOME", outcome)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    root.join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            );
+        // The fixture invokes the process driver at many await points. Keep
+        // its bounded capture buffers off the default test thread stack.
+        let result = Box::pin(command::bounded_output(
+            &mut command,
+            launch_budget::until_job_deadline(),
+            65536,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(result.status.code(), Some(expected), "{result:?}");
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("invoke ").map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    let select = async |base: &str, head: &str, outcome: &str, expected: i32| {
+        select_for(base, head, "//packages/kuru-core:test", outcome, expected).await
+    };
+    let source = "packages/kuru-core/src/lib.rs";
+    let old = "#[test]\nfn adjacent() {\n    assert!(true);\n}\n#[test]\nfn changed() {\n    assert!(false);\n}\n";
+    repo.write(source, old);
+    let base = tree().await;
+    repo.write(source, &old.replace("false", "true"));
+    repo.write(
+        "packages/kuru-core/tests/unusual\n--ignored.rs",
+        "#[tokio::test(flavor = \"current_thread\")]\nasync fn added() {}\n",
+    );
+    let edited = tree().await;
+    let full = "run //packages/kuru-core:test";
+    let filtered = "run //packages/kuru-core:test -- -- added changed";
+    assert_eq!(select(&base, &edited, "ok", 0).await, [filtered]);
+    assert_eq!(select(&base, &edited, "empty", 0).await, [filtered, full]);
+    assert_eq!(select(&base, &edited, "fail", 23).await, [filtered]);
+    assert_eq!(select(&edited, &base, "ok", 0).await, [full]);
+    // An independent Rust edit still uses its normal filters when a leaf
+    // adds a dependency. The changed dependency and all of its consumers
+    // get the entire package even when a Rust filter would match.
+    let lock = "version = 4\n\n[[package]]\nname = \"kuru\"\nversion = \"1.0.0\"\ndependencies = [\n \"kuru-core\",\n]\n\n[[package]]\nname = \"kuru-core\"\nversion = \"1.0.0\"\ndependencies = [\n \"serde\",\n]\n";
+    repo.write("Cargo.lock", lock);
+    let pinned = tree().await;
+    let path = "packages/kuru-core/Cargo.toml";
+    let version = fs::read_to_string(root.join(path)).unwrap();
+    repo.write(path, &format!("{version}\n[features]\ndefault = []\n"));
+    assert_eq!(
+        select_for(&pinned, &tree().await, "//apps/kuru-tui:test", "ok", 0).await,
+        ["run //apps/kuru-tui:test"]
+    );
+    repo.write(path, &version);
+    repo.write(source, old);
+    repo.write(
+        "Cargo.lock",
+        &lock.replace(" \"kuru-core\",", " \"kuru-core\",\n \"serde\","),
+    );
+    let leaf = tree().await;
+    assert_eq!(
+        select(&pinned, &leaf, "ok", 0).await,
+        ["run //packages/kuru-core:test -- -- changed"]
+    );
+    repo.write(
+        "Cargo.lock",
+        &lock.replace(" \"serde\",", " \"helper\",\n \"serde\","),
+    );
+    let dependency = tree().await;
+    assert_eq!(select(&pinned, &dependency, "ok", 0).await, [full]);
+    repo.write(source, &old.replace("false", "true"));
+
+    repo.write("packages/kuru-core/src/helper.rs", "fn helper() {}");
+    let helper = tree().await;
+    assert_eq!(select(&edited, &helper, "ok", 0).await, [full]);
+    repo.write("Cargo.lock", "# shared dependency input");
+    let shared = tree().await;
+    assert_eq!(select(&base, &shared, "ok", 0).await, [full]);
+    assert!(select("bad-revision", &shared, "ok", 128).await.is_empty());
+
+    // A list that fits by count can still overflow a Windows shell. Keep
+    // every name, including the final partial batch, on the native task.
+    let long_source = "packages/kuru-core/tests/long.rs";
+    let before = tree().await;
+    let names: Vec<_> = (0..151)
+        .map(|i| format!("case_{i:03}_{}", "long_test_name_".repeat(6)))
+        .collect();
+    let prefix = format!("{full} -- -- ");
+    for length in [127, names.len()] {
+        repo.write(
+            long_source,
+            &names[..length]
+                .iter()
+                .map(|name| format!("#[test]\nfn {name}() {{}}\n"))
+                .collect::<String>(),
+        );
+        let head = tree().await;
+        let runs = select(&before, &head, "ok", 0).await;
+        assert!(runs.len() >= 2);
+        let mut dispatched = Vec::new();
+        for run in &runs {
+            let args = run.strip_prefix(&prefix).unwrap();
+            assert!(args.len() <= 6144);
+            dispatched.extend(args.split_whitespace());
+        }
+        assert_eq!(dispatched, names[..length]);
+        let empty = select(&before, &head, "empty", 0).await;
+        assert_eq!(empty.last().unwrap(), full);
+        assert_eq!(&empty[..runs.len()], &runs);
+        assert_eq!(empty.len(), runs.len() + 1);
+        let late = select(&before, &head, "late", 27).await;
+        assert_eq!(late, runs[..2]);
+    }
+    repo.write(
+        long_source,
+        &format!("#[test]\nfn {}() {{}}\n", "x".repeat(6145)),
+    );
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+
+    // A Windows-only fixture helper can change alongside an unrelated
+    // test. The existing native case calls it through another function.
+    let host = "packages/kuru-core/tests/support/host.rs";
+    let native = "packages/kuru-core/tests/native.rs";
+    repo.write(
+        host,
+        "impl Host {\n    pub fn committed(&self) {\n        send(1);\n    }\n}\n",
+    );
+    repo.write(
+        native,
+        r#"#![cfg(windows)]
+fn submit(host: &Host) {
+    host.committed();
+}
+#[test]
+fn unrelated() {
+    check(0);
+}
+#[tokio::test]
+async fn existing_native() {
+    // A closure ending on a call must not close the outer test.
+    let _callback = || { run() };
+    submit(&host());
+}
+#[test]
+fn adjacent() {
+    check(1);
+}
+"#,
+    );
+    let before = tree().await;
+    repo.write(
+        host,
+        "impl Host {\n    pub fn committed(&self) {\n        send(2);\n    }\n}\n",
+    );
+    let helper_only = tree().await;
+    repo.write(source, old);
+    let mixed = tree().await;
+    // A subsequent worktree edit must not change either selection.
+    repo.write(native, "");
+    assert_eq!(
+        select(&before, &helper_only, "ok", 0).await,
+        [format!("{full} -- -- existing_native")]
+    );
+    assert_eq!(
+        select(&before, &mixed, "ok", 0).await,
+        [format!("{full} -- -- changed existing_native")]
+    );
+
+    repo.write(
+        "apps/kuru-tui/Cargo.toml",
+        "[package]\nname='kuru'\n[dependencies]\nkuru-core.workspace = true\n",
+    );
+    let shared = "fn hidden() { check(1); }\npub fn measure() { hidden(); }\n";
+    let calls = "fn call() { kuru_core::measure(); }\n#[test]\nfn indirect() { call(); }\n#[test]\nfn unrelated() { check(1); }\n";
+    let consumer = "apps/kuru-tui/tests/reader.rs";
+    repo.write(consumer, calls);
+    repo.write(source, shared);
+    let original = tree().await;
+    repo.write(source, &shared.replace('1', "2"));
+    let boundary = tree().await;
+    repo.write(consumer, &calls.replace('1', "2"));
+    let mixed = tree().await;
+    repo.write(consumer, "");
+    let task = "//apps/kuru-tui:test";
+    assert_eq!(
+        select_for(&original, &boundary, task, "ok", 0).await,
+        [format!("run {task} -- -- indirect")]
+    );
+    assert_eq!(
+        select_for(&original, &mixed, task, "ok", 0).await,
+        [format!("run {task} -- -- indirect unrelated")]
+    );
+    // The local helper has no local test. Its owner still runs in full.
+    assert_eq!(select(&original, &mixed, "ok", 0).await, [full]);
+
+    // A separate test edit must not mask a change within a declaration.
+    // An ordinary free helper is unrelated to the same word after a dot.
+    let definitions = r#"pub enum Choice {
+    Keep,
+    Pause,
+    Retry,
+    Skip,
+    Cancel,
+    Replace,
+}
+struct Page {
+    size: u32,
+}
+const DEFAULT_SIZE: u32 =
+    80;
+fn contains() -> bool { false }
+#[test]
+fn plain() { assert!(contains()); }
+#[test]
+fn receiver() { assert!("abc".contains("ab")); }
+#[test]
+fn inspect() { check(Choice::Keep); }
+#[test]
+fn layout() { check(Page { size: 1 }); }
+#[test]
+fn width() { check(DEFAULT_SIZE); }
+#[test]
+fn edited_case() { check(5); }
+"#;
+    repo.write(source, definitions);
+    repo.write(
+        consumer,
+        "#[test]\nfn render() { show(kuru_core::Choice::Keep); }\n",
+    );
+    let before = tree().await;
+    repo.write(source, &definitions.replace("false", "true"));
+    let helper = tree().await;
+    assert_eq!(
+        select(&before, &helper, "ok", 0).await,
+        [format!("{full} -- -- plain")]
+    );
+    repo.write(
+        source,
+        &definitions
+            .replace("Replace,", "Update,")
+            .replace("size: u32", "size: u64")
+            .replace("80;", "96;")
+            .replace("check(5)", "check(6)"),
+    );
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- edited_case inspect layout width")]
+    );
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- render")]
+    );
+
+    // A direct use in one test can mask an omitted callback in an unchanged
+    // test. Follow both local and qualified function paths, even through helpers.
+    let callbacks = r##"pub fn decode(value: usize) -> Option<usize> { Some(value + 1) }
+fn run_batch() { values.iter().filter_map(decode); }
+#[test]
+fn direct_case() { decode(0); }
+#[test]
+fn batch_case() {
+    let script = r#"if ($run) {
+    work
+} else {
+    wait
+}"#;
+    run_batch();
+}
+#[test]
+fn unrelated_case() { let decode = 2; check(decode); }
+"##;
+    let upstream = r#"fn consume() { value.and_then(kuru_core::decode); }
+#[tokio::test]
+async fn inferred() { consume(); }
+#[test]
+fn local() { check(1); }
+"#;
+    repo.write(source, callbacks);
+    repo.write(consumer, upstream);
+    let before = tree().await;
+    repo.write(source, &callbacks.replace("value + 1", "value + 2"));
+    repo.write(consumer, &upstream.replace("check(1)", "check(2)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- batch_case direct_case")]
+    );
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- inferred local")]
+    );
+
+    // A bare function name and a method share a spelling. A changed
+    // test must not hide other callers of either declaration.
+    let collisions = r#"pub fn unpack() { check(1); }
+impl Reader {
+    fn unpack(
+        &self,
+    ) { check(2); }
+}
+fn through_path() { crate::unpack(); }
+#[test]
+fn free_case() { through_path(); }
+#[test]
+fn bare_case() { unpack(); }
+#[test]
+fn qualified_case() { Reader::unpack(&reader); }
+#[test]
+fn method_case() { reader.unpack(); }
+#[test]
+fn edited_case() { check(3); }
+#[test]
+fn other_case() { check(4); }
+"#;
+    let client = "#[test]\nfn external_case() { kuru_core::unpack(); }\n#[test]\nfn nearby() { check(5); }\n";
+    repo.write(source, collisions);
+    repo.write(consumer, client);
+    let before = tree().await;
+    let mixed = collisions.replace("check(3)", "check(6)");
+    repo.write(source, &mixed.replace("check(1)", "check(7)"));
+    repo.write(consumer, &client.replace("check(5)", "check(8)"));
+    let free = tree().await;
+    assert_eq!(
+        select(&before, &free, "ok", 0).await,
+        [format!(
+            "{full} -- -- bare_case edited_case free_case qualified_case"
+        )]
+    );
+    assert_eq!(
+        select_for(&before, &free, task, "ok", 0).await,
+        [format!("run {task} -- -- external_case nearby")]
+    );
+    repo.write(source, &mixed.replace("check(2)", "check(9)"));
+    let method = tree().await;
+    assert_eq!(
+        select(&before, &method, "ok", 0).await,
+        [format!(
+            "{full} -- -- edited_case free_case method_case qualified_case"
+        )]
+    );
+    // Simultaneous edits require both call paths, as does uncertainty
+    // about whether an indented declaration has a receiver.
+    let all = format!("{full} -- -- bare_case edited_case free_case method_case qualified_case");
+    repo.write(
+        source,
+        &mixed
+            .replace("check(1)", "check(7)")
+            .replace("check(2)", "check(9)"),
+    );
+    let both = tree().await;
+    assert_eq!(select(&before, &both, "ok", 0).await, [all.as_str()]);
+    repo.write(source, &mixed.replace("&self,", "value: usize,"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [all]);
+
+    // A subprocess test drives a command by argv, without naming its
+    // implementation. A different variant uses the same dispatcher.
+    let routes = r#"fn dispatch(mode: FileCommand) {
+    match mode {
+        FileCommand::ReadBack {
+            path
+        } => {
+            kuru_core::unpack();
+        }
+        FileCommand::List => list(),
+    }
+}
+fn via_process() { cmd.args(["file", "read-back"]); }
+#[test]
+fn real_client() { via_process(); }
+#[test]
+fn neighbor() { cmd.args(["file", "list"]); }
+#[test]
+fn plain_text() { print("file", "read-back"); }
+#[test]
+fn touched() { check(2); }
+"#;
+    repo.write(source, collisions);
+    repo.write(consumer, routes);
+    let before = tree().await;
+    repo.write(source, &collisions.replace("check(1)", "check(7)"));
+    repo.write(consumer, &routes.replace("check(2)", "check(3)"));
+    let after = tree().await;
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- real_client touched")]
+    );
+
+    // The client is driven through a terminal, with no Rust reference
+    // to its catalog. Suggestions depend on all entries, even when the
+    // assertion only names an unchanged sibling.
+    let catalog = r#"pub(crate) const MENU: &[(&str, &str)] = &[
+    ("/list", "List all entries"),
+    ("/open", "Open the file"),
+];
+const SEPARATE: &str = "Unrelated command";
+#[test]
+fn before_text() { expect("Open the file"); }
+#[test]
+fn after_text() { expect("Open the item"); }
+#[test]
+fn adjacent() { expect("List all entries"); }
+#[test]
+fn keypress() { send(b"/list"); }
+#[test]
+fn other_label() { expect("Unrelated command"); }
+#[test]
+fn partial() { expect("Open the"); }
+#[test]
+fn touched() { check(3); }
+"#;
+    repo.write(consumer, catalog);
+    let before = tree().await;
+    let updated = catalog.replacen("Open the file", "Open the item", 1);
+    repo.write(consumer, &updated);
+    // Literal hints alone must not shrink an existing full-owner fallback.
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &updated.replace("check(3)", "check(4)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- adjacent after_text before_text keypress touched"
+        )]
+    );
+
+    // A derive can assemble a command from nested types. The audit calls
+    // the outer type alone, without a direct use of either inner enum.
+    let fields = r#"enum Leaf {
+    Choose {
+        /// Earlier help
+        item: String,
+    },
+}
+pub enum Actions {
+    Route {
+        leaf: crate::options::Leaf,
+    },
+}
+pub struct Interface {
+    pub(crate) choice: Option<Box<Actions>>,
+}
+struct Unrelated {
+    // leaf: Leaf,
+    id: String,
+}
+fn build_tree() { Interface::command(); }
+#[test]
+fn audit_all() { build_tree(); }
+#[test]
+fn sibling() { Unrelated::command(); }
+#[test]
+fn unrelated_access() { Actions::show_other(); }
+#[test]
+fn edited() { check(1); }
+"#;
+    repo.write(consumer, fields);
+    let before = tree().await;
+    let revised = fields.replace("Earlier help", "Corrected help");
+    repo.write(consumer, &revised);
+    // A match through fields alone cannot displace the full fallback.
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &revised.replace("check(1)", "check(2)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- audit_all edited")]
+    );
+
+    // An exported field type can reach an otherwise unchanged dependent.
+    let (leaf, root) = fields.split_once("pub enum Actions").unwrap();
+    let dependency = format!("pub {leaf}");
+    repo.write(source, &dependency);
+    repo.write(
+        consumer,
+        &format!(
+            "pub enum Actions{}",
+            root.replace("crate::options", "kuru_core")
+        ),
+    );
+    let before = tree().await;
+    repo.write(source, &dependency.replace("Earlier help", "Updated help"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- audit_all")]
+    );
+
+    // A fake process can observe the request without calling the function
+    // that sends it. Only the exact method in the wire assertion is a link.
+    let wire = r#"fn send_frame() {
+    send("items/read", json!({"limit":1}));
+    send("initialize", json!({}));
+}
+#[test]
+fn local_peer() { check(json!({"method":"items/read"})); }
+#[test]
+fn plain_string() { print("items/read"); }
+#[test]
+fn edited() { check(3); }
+"#;
+    let peer = r#"#[test]
+fn old_request() { check(json!({"method": "items/read"})); }
+#[test]
+fn new_request() { check(json!({"method":"items/get"})); }
+#[test]
+fn handshake() { check(json!({"method":"initialize"})); }
+#[test]
+fn same_prefix() { check(json!({"method":"items/reader"})); }
+#[test]
+fn same_value() { check(json!({"name": "items/get"})); }
+"#;
+    repo.write(source, wire);
+    repo.write(consumer, peer);
+    let before = tree().await;
+    let renamed = wire.replace("items/read\", json!", "items/get\", json!");
+    repo.write(source, &renamed);
+    let after = tree().await;
+    assert_eq!(select(&before, &after, "ok", 0).await, [full]);
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- new_request old_request")]
+    );
+    let payload = renamed
+        .replace("json!({})", "json!({\"fields\":[]})")
+        .replace("check(3)", "check(4)");
+    repo.write(source, &payload);
+    let changed = tree().await;
+    assert_eq!(
+        select(&before, &changed, "ok", 0).await,
+        [format!("{full} -- -- edited local_peer")]
+    );
+    assert_eq!(
+        select_for(&before, &changed, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- handshake new_request old_request"
+        )]
+    );
+
+    // Some tests inspect the source tree as data. A fixture path alone
+    // does not make a test an inspection of the Rust sources.
+    let inspect = r#"#[test]
+fn source_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    check_tree(root.join("src"));
+}
+#[test]
+fn reads_a_fixture() {
+    read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
+}
+fn inspect_workspace() {
+    fn first() {}
+    fn collect(dir: &Path) {
+        if dir.is_dir() {
+            first();
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for group in ["apps", "packages"] {
+        collect(root.join(group).join("src"));
+    }
+}
+fn walk() { inspect_workspace(); }
+#[test]
+fn reader() { walk(); }
+fn read_sample() {
+    read(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/example.json"));
+}
+#[test]
+fn sample() { read_sample(); }
+#[test]
+fn changed_again() { check(1); }
+fn dormant() { check(2); }
+"#;
+    repo.write(source, inspect);
+    let before = tree().await;
+    repo.write(source, &inspect.replace("check(1)", "check(7)"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- changed_again reader source_contract")]
+    );
+    repo.write(source, &inspect.replace("check(2)", "check(3)"));
+    let unknown = tree().await;
+    assert_eq!(select(&before, &unknown, "ok", 0).await, [full]);
+
+    // A package inspecting sources can observe a change to another app
+    // without importing it. Keep package-only inspections local.
+    repo.write("apps/kuru-tui/src/lib.rs", "fn app() { check(1); }");
+    assert_eq!(
+        select(&unknown, &tree().await, "ok", 0).await,
+        [format!("{full} -- -- reader")]
     );
 }

@@ -38,6 +38,11 @@ For device authorization:
 kuru login --device
 ```
 
+Kuru waits up to ten minutes for a valid browser callback. Device codes follow
+the issuer's expiry, with a ten-minute fallback. If you authorize in time,
+the token exchange can finish while it continues to receive data. Press
+Ctrl+C to cancel a pending login.
+
 After either sign-in flow succeeds, Kuru lists the available subscription model
 IDs. If that listing fails, sign-in remains successful; retry with
 `kuru --provider codex models`. Listing models sends no inference request.
@@ -48,9 +53,8 @@ for login and chat. Workspace file tools exclude this directory. Kuru does not r
 or copy credentials from another application's store.
 
 `kuru auth` prints redacted local status as JSON, without creating credentials
-or opening project memory. It is not a live access check. `kuru logout` clears
-Kuru's ChatGPT credentials; an API key supplied through the environment remains
-unchanged. Sessions refresh when needed. If login or refresh fails, follow the
+or opening project memory. It is not a live access check.
+Sessions refresh when needed. If login or refresh fails, follow the
 reported sign-in guidance; Kuru does not switch providers automatically.
 
 `kuru canary --model MODEL_ID` is an optional, bounded check of the fixed
@@ -60,6 +64,64 @@ report distinguishes verified, incompatible, and inconclusive observations;
 each stage it did not reach remains unobserved. It does not use the Responses
 API key route or activate project tools or memory. No live canary is required
 for ordinary use, CI, or release.
+
+## Sign in inside the terminal
+
+Open `kuru` even if you have not signed in yet. Use `/login` for browser
+sign-in, `/login --no-browser` to open the URL yourself, or
+`/login --device` for a device code. Press Esc to cancel pending sign-in.
+Keep the displayed link and code private.
+
+If Kuru holds a draft because you are signed out, type `/login` directly
+after the notice. Your text comes back so you can press Enter to send it.
+Additional messages submitted during login wait in order and return to
+the draft if sign-in fails, you cancel or the account changes. A successful
+login refreshes the subscription model and effort pickers. If discovery
+fails, retry with `/model` while signed in.
+
+`/auth` shows the local account, expiry, authentication and API-key
+availability, even during a turn. Wait until work settles to sign in or
+sign out. Kuru keeps sign-in details in the temporary panel and excludes
+them from session exports and memory.
+
+### Review a destination
+
+Kuru remembers the first account for a new, empty project. Before sending
+existing project memory or conversations to an unfamiliar account, Kuru
+shows the account and asks for permission. Press Right and Enter to approve
+it for this project. Press Enter alone or Esc to decline and keep reading.
+Use `/auth` to revisit the decision.
+
+The decision covers new and resumed sessions in that project. The private
+record stays outside memory backups. A restored project or an older store
+without such a record requires review. Login and model discovery do not
+send project content.
+
+If a script receives `chatgpt_destination_unconfirmed`, open `kuru` in the
+same project with the same data directory, review the destination and then
+retry. A script cannot approve an account change.
+
+## Sign out
+
+Use `/logout` in the terminal or run `kuru logout` with the same data
+directory you used to sign in. Sign-out needs no confirmation and affects
+other running Kuru processes that share that directory. Kuru waits
+for any refresh in progress, then sends the stored refresh token and client ID
+once to `https://auth.openai.com/oauth/revoke`. This endpoint shares the
+[subscription compatibility](#subscription-compatibility) limits below.
+Kuru clears its local session even if you are offline or press Ctrl-C during
+the network wait. If local sign-out fails, correct the reported storage problem
+and run `kuru logout` again.
+
+Read the remote result separately. An acknowledgement means the issuer
+accepted the request. It can also acknowledge an unrecognized token. Already
+issued access tokens may keep working. A refusal or an unknown outcome means
+revocation is unconfirmed. An interrupted refresh can leave the latest token
+unknown even if the issuer acknowledged the previous one. Once the local
+grant is gone, another logout has nothing to send.
+
+Environment API keys, MCP credentials and other applications' stores stay
+unchanged. Use `kuru login` when you want to sign back in.
 
 ## Subscription compatibility
 
@@ -73,9 +135,7 @@ OpenAI contract for Kuru, so availability can change or stop working.
 
 `responses` remains the separate, explicit API-key route. It alone honors
 `api_base` and `api_key_env`; Kuru never sends a ChatGPT session to that
-endpoint. `kuru logout` removes Kuru's local ChatGPT credentials only. No
-remote OAuth-revocation endpoint is established for this route, so logout does
-not claim to revoke a remote grant.
+endpoint.
 
 When this compatibility contract changes, update the connector literals and
 their independent loopback assertions together: `auth/tests.rs` covers browser

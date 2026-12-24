@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Define the per-project private memory service that owns writable Dolt lifetime, validates compatible local attachments, retains checked authority through attached work and bounded idle reuse, and exposes exact candidate recovery while granting conversation-driving authority only through validated session claims.
+Define the per-project private memory service that owns writable Dolt lifetime, validates compatible local attachments, retains checked authority through accepted work and engine reap, and exposes exact candidate recovery while granting conversation-driving authority only through validated session claims.
 
 ## Requirements
 
@@ -47,39 +47,31 @@ The service SHALL expose only private local IPC and SHALL require a bounded, ver
 
 ### Requirement: Idle shutdown and safe recovery
 
-After the final attachment has released and every accepted operation has settled,
-the service SHALL retain its checked owner, listener and engine for
-`memory.service_idle_timeout_secs` seconds, default 30, bounded from 0 through
-300.
+After startup handoff, starter departure or starter silence, the service SHALL begin shutdown as soon as the last attachment has released and every accepted operation has settled, with no idle window. Shutdown SHALL stop accepting and retire its endpoint, close pools, await its owned supervisor and Dolt reap, and release leases in that order.
 
-#### Scenario: Retire or replace an idle owner
-- **WHEN** the service evaluates its attachment state or a client encounters an earlier endpoint
-- **THEN** Zero SHALL select immediate retirement. The idle deadline MUST use one
-  monotonic absolute interval starting after the final attachment task joins and
-  MUST NOT restart on lock rechecks. A newly accepted attachment SHALL prevent idle
-  retirement, and its later final detach SHALL begin a fresh interval.
-- **AND** A newly
-  started service first waits, within the startup budget, for its starter. Explicit maintenance MAY ask an owner with no other attachment to retire while
-  retaining the starter election gate, without waiting for idle expiry.
-- **AND** Shutdown
-  SHALL stop accepting and retire its endpoint, close pools, await its owned
-  supervisor and Dolt reap, and release leases in that order.
-- **AND** A client arriving
-  during shutdown SHALL either attach to the still-live generation or wait for
-  complete owned shutdown and start or attach to a successor within its startup
-  budget; meeting a retiring owner SHALL NOT by itself produce an error.
-- **AND** Following
-  crash, a successor SHALL use the existing lifecycle locks and uncertain-operation
-  reconciliation before further mutation and SHALL never infer authority to kill a
-  process from a stale PID or occupied port.
+#### Scenario: Awaiting the starter
+- **WHEN** another client attaches and detaches before the client that started the service
+- **THEN** the service remains available until authenticated handoff, starter pipe closure or the startup silence bound. Losing the starter never revokes another attachment or unsettled work.
+
+#### Scenario: Explicit maintenance
+- **WHEN** explicit maintenance retains the starter election gate
+- **THEN** it may ask an owner with no other attachment to retire.
 
 #### Scenario: Sequential completed commands
-- **WHEN** separate standalone commands complete and detach, then the next command attaches before idle expiry
-- **THEN** they reuse the same checked service generation and owned Dolt engine; after the final interval expires endpoint retirement and engine reap precede lease release.
+- **WHEN** a client arrives as the previous command finishes
+- **THEN** it may attach to the still-live generation or wait for complete owned shutdown and start or attach to a successor within its startup budget. Meeting a retiring owner alone MUST NOT produce an error.
 
 #### Scenario: Active client crosses idle interval
-- **WHEN** a checked client remains attached beyond the configured idle duration
-- **THEN** the owner stays available and no empty-interval deadline terminates its accepted work.
+- **WHEN** a checked client remains attached beyond the legacy configured idle duration
+- **THEN** the owner stays available and no idle deadline terminates its accepted work.
+
+#### Scenario: Accepted work outlives its client
+- **WHEN** the last client leaves with an accepted request pending
+- **THEN** the owner and engine stay available through settlement and start shutdown immediately afterwards.
+
+#### Scenario: Recovery after a crash
+- **WHEN** a successor recovers after a crash
+- **THEN** it SHALL use the existing lifecycle locks and uncertain-operation reconciliation before further mutation and SHALL never infer authority to kill a process from a stale PID or occupied port.
 
 #### Scenario: Abandoned client
 - **WHEN** a client crashes without explicit detach while another remains attached
@@ -317,12 +309,7 @@ After its installed pathname is replaced, a running Linux Kuru SHALL launch its 
 
 ### Requirement: Owner-served native backup
 
-The authenticated project memory service SHALL serve one typed backup request through a dedicated attached exchange, checking canonical project/store/generation authority and request bounds before starting native capture.
-
-#### Scenario: Request a native backup through the service
-- **WHEN** an attached client asks the project owner for a backup
-- **THEN** Accepted work MUST retain owner lifetime while ordinary claimed writers remain admitted. Backup MUST NOT expose arbitrary SQL, acquire a project maintenance permit, transfer candidate/driver capabilities or hold the ordinary mutation guard through copying or validation.
-- **AND** Client EOF SHALL withdraw unpublished destination publication authority and settle accepted native work through its retained cleanup boundary; a reply lost after checked publication remains an uncertain caller outcome rather than authorizing replay. Protocol version, operation classification and exact wire pin MUST advance together.
+The authenticated service SHALL check canonical project, store, generation and bounds before one typed backup on a dedicated attachment. It MUST stay alive through accepted work and keep ordinary claimed writers admitted. The client SHALL wait on verified progress for its own request. Client loss MUST withdraw unpublished destination authority without releasing accepted cleanup. Protocol version, classification and wire pin MUST advance together for contract changes.
 
 #### Scenario: Concurrent attached writers
 
@@ -333,3 +320,144 @@ The authenticated project memory service SHALL serve one typed backup request th
 
 - **WHEN** the dedicated backup connection reaches EOF during accepted work
 - **THEN** the owner settles or retains its exact native operation and stage without deleting history, retiring a peer or publishing from cancelled authority
+
+#### Scenario: Scope of the dedicated exchange
+
+- **WHEN** an admitted client requests a native backup
+- **THEN** the service exposes no arbitrary SQL, transfers no candidate or driver capabilities, acquires no project maintenance permit and releases ordinary mutation exclusion before copying or validation
+
+#### Scenario: A slow or disconnected client
+
+- **WHEN** an authenticated progress frame cannot be delivered or the client departs before publication
+- **THEN** the owner withholds publication and finishes or retains its exact cleanup. A reply lost after checked publication leaves an uncertain caller outcome without authorizing replay.
+
+### Requirement: Same-generation client handoff
+
+A client handing off work SHALL keep its attachment until a successor has joined the same live owner generation and confirmed its own session admission. Handoff MUST NOT elect, provision, grant a driver by itself, or retry on a replacement generation.
+
+#### Scenario: Missing or replaced owner
+- **WHEN** a handoff finds no published endpoint or a different service generation for the same project
+- **THEN** admission fails without starting a service, opening a local store or writing project state.
+
+#### Scenario: Existing owner
+- **WHEN** the successor authenticates to the expected generation
+- **THEN** it receives an independent writable attachment and must separately claim the unchanged session through normal driver checks.
+
+### Requirement: Command recovery awaits the selected abandonment outcome
+
+After losing a selected abandonment reply, the CLI MUST await a single checked outcome query under the owner's existing operation safeguards. It MUST return on that outcome without additional polling or a command-wide timer and report success only on exact proof of abandonment.
+
+#### Scenario: Slow conclusive recovery
+- **WHEN** a checked query eventually proves the pending abandonment after more than the former command interval
+- **THEN** the command reports success without replaying any mutation.
+
+#### Scenario: Owner cannot prove abandonment
+- **WHEN** the retained identity is missing, recovery fails, the candidate remains open, a conflict is preserved or the owner reports uncertainty
+- **THEN** the command returns the original failure with the recovery evidence and sends no further request to settle that failure.
+
+### Requirement: Consistent session reads and advancing history operations
+
+The private service SHALL admit bounded catalog and transcript reads on the owning immutable read handle and refuse foreign or expired handles. History operations MUST detect silence without a fixed total while verified predecessor reads advance. A progress report MUST NOT be accepted as a completed result, durable receipt or grant of authority.
+
+#### Scenario: Progress beyond the usual operation silence interval
+- **WHEN** a public history operation completes successive predecessor reads across that interval
+- **THEN** the attached client receives the checked result, and losing the owner or ceasing progress cannot masquerade as a successful result
+
+### Requirement: Clients declare their own protocol
+
+A memory client MUST declare the protocol it implements independently of the discovered endpoint. Both peers MUST reject incompatible protocol generations before any service operation or driver claim. The first generation with this rule SHALL be distinct from all clients that echoed the endpoint version. All existing project, generation, schema and authentication checks remain required.
+
+#### Scenario: A compatible major advertises a later minor
+
+- **WHEN** the client opens a newer same-major endpoint
+- **THEN** the hello carries the client's own minor so the owner can refuse it before dispatch
+
+#### Scenario: Earlier echoing client
+
+- **WHEN** a client built with the original echoing handshake discovers a new owner
+- **THEN** the advertised major fails that client's existing compatibility check before it sends a hello
+
+#### Scenario: Older owner stays live
+
+- **WHEN** the current client discovers an owner of the previous major
+- **THEN** it reports incompatibility without treating the endpoint as abandoned or attempting a takeover
+
+### Requirement: Project composer submissions
+
+The memory service SHALL store literal composer submissions under the
+dispatching session's checked claim. A bounded read SHALL return only
+submitted prompt text and source session identities from active sessions
+of this project, selected session first, with a truncation signal.
+Unsent text, model output, generated command expansions, scripted turns,
+private part history and non-prompt commands MUST stay outside this record.
+
+#### Scenario: Concurrent sessions and restart
+
+- **WHEN** two live sessions submit prompts and the application restarts
+- **THEN** each session's literal prompts remain recallable, including original custom command text. A different driver cannot append under another session's claim.
+
+#### Scenario: History lifecycle
+
+- **WHEN** the user removes a session or opens another project
+- **THEN** fresh recall omits that session or the original project's submissions. Restoring a session makes its entries available again. Project purge removes the history.
+
+#### Scenario: Limited window
+
+- **WHEN** the read reaches a count or byte limit
+- **THEN** the response contains only whole entries and signals that part of history is outside the window.
+
+### Requirement: Checked linked worktree resolution
+
+Project resolution SHALL keep the exact opened workspace separate from its
+memory path. A link MUST prove both Git records and the common repository
+through checked native paths before selecting another directory's memory
+identity. Resolution MUST work without an installed Git. A stored workspace
+origin MUST require fresh proof before use and SHALL convey no tool authority.
+
+#### Scenario: Linked checkout
+- **WHEN** the nearest Git file points to a repository worktree record whose common directory and return path agree
+- **THEN** the memory path is the corresponding directory of the main checkout or bare repository, even if its suffix exists only in the linked checkout.
+
+#### Scenario: Independent or unconfirmed checkout
+- **WHEN** the directory belongs to a separate clone or submodule or a link is missing its proof
+- **THEN** the opened directory retains its own identity and any unverified link yields an explicit reason before a caller can select storage.
+
+#### Scenario: Relocation or replacement
+- **WHEN** a saved workspace is located from the same project after a checkout move
+- **THEN** only the original physical worktree record, checkout and opened directory with a newly confirmed link identify the workspace, and missing or substituted directories grant no fallback.
+
+#### Scenario: Unsafe path
+- **WHEN** a repository link traverses an untrusted symlink, reparse point, ambiguous component or path escape
+- **THEN** the claimed memory path is unavailable, including through a substituted projected subdirectory.
+
+### Requirement: Shared worktree storage authority
+
+Confirmed linked workspaces for a single resolved project SHALL use the same owner, endpoint path, session lease namespace, maintenance barrier and backup identity. The owner and client MUST independently check the workspace against that exact memory scope. Each driver MUST retain and verify its own workspace before selection or recovery. No operation may grant tool or configuration authority to a different directory.
+
+#### Scenario: Two linked worktrees
+- **WHEN** two sessions open different worktrees and a third client reads the main checkout
+- **THEN** they see a single memory service generation and the same durable notes, and the session claim and lease checks still exclude a second driver for an already driven session.
+
+#### Scenario: Missing corresponding subdirectory
+- **WHEN** a linked workspace maps to a directory absent from the main checkout
+- **THEN** the service verifies the existing prefix and both Git records without creating the absent directory and binds its endpoint to the full projected path.
+
+#### Scenario: Different or changed project
+- **WHEN** the caller supplies another project's scope or the link changes before driver selection
+- **THEN** the request fails without adopting an unrelated owner or releasing an existing session claim.
+
+#### Scenario: Project backup from a linked session
+- **WHEN** a linked workspace captures or restores a project image
+- **THEN** its native provenance names the shared project and the same absent-target and explicit-remap checks apply as in the main checkout.
+
+### Requirement: One launch and administration scope
+
+The runtime, diagnostic project identity, project leases, maintenance, backup, import, restore and ordinary memory commands MUST use the checked shared scope. Commands acting on a particular project MUST identify its directory. An unverified Git link MUST visibly fall back to independent storage before any store write. Tools, instructions, grants and checkpoints MUST keep the actual workspace.
+
+#### Scenario: Worktree maintenance
+- **WHEN** a person starts a purge in a linked worktree
+- **THEN** the command identifies the shared project, warns that the whole project is affected and requires explicit confirmation before removal.
+
+#### Scenario: Unverified checkout
+- **WHEN** a checkout claims a repository which does not identify it
+- **THEN** a visible warning precedes storing any session and the repository's memory stays inaccessible.

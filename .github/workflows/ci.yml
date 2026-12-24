@@ -339,7 +339,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kuru-coverage-seed
-          key: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-${{ hashFiles('Cargo.lock', 'mise.toml', 'mise.lock') }}
+          key: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}
           restore-keys: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-
       - name: Select the dependency seed export
         if: github.ref == 'refs/heads/main' && matrix.partition == 1 && steps.seed.outputs.cache-hit != 'true'
@@ -420,7 +420,7 @@ jobs:
           key: ${{ steps.seed.outputs.cache-primary-key }}
 
   native-memory-merge:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: native-memory
     # Receipt agreement without instrumentation: identical source, toolchain,
     # profile and inventory identity across the three partitions, and
@@ -810,7 +810,7 @@ jobs:
           if-no-files-found: warn
 
   ci-gate:
-    if: always()
+    if: ${{ !cancelled() }}
     needs: [bundle-inputs, quality, windows-lint, native-tests, native-build, native-memory, native-memory-merge, native-platform, usage-scan-scaling, open-time]
     runs-on: ubuntu-latest
     steps:

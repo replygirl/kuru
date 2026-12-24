@@ -4,6 +4,9 @@ A session is a conversation. Starting Kuru normally creates a new one while reta
 
 ## Resume a conversation
 
+If a session is in use or a retry is refused, check the
+[session troubleshooting steps](../guide/troubleshooting#a-session-is-busy-or-a-retry-is-refused).
+
 ```sh
 kuru sessions
 kuru --resume SESSION_ID
@@ -11,7 +14,36 @@ kuru --continue
 ```
 
 Session listing does not create a session. Resuming restores the chosen transcript and its framework, even when a different `--mode` was supplied. It does not change the remembered framework for future fresh conversations.
-`--continue` chooses the latest nonremoved session by durable catalog order. A fresh process asks again for session-only tool permissions.
+`--continue` chooses the latest nonremoved session started in the directory
+you opened. It uses durable catalog order. If there is no match, use
+`kuru sessions` to see the project's other sessions. A fresh process asks
+again for session-only tool permissions.
+
+### Sessions in Git worktrees
+
+[Linked worktrees share memory](./memory.md#project-scope). Each session
+keeps its own checkout for tools, configuration, instructions, workspace
+trust, permission grants and file checkpoints. Earlier sessions without a
+recorded checkout belong to the project's original directory.
+
+The session list and picker name each checkout. A moved checkout keeps
+its sessions when its physical identity and Git records still match. If
+the checkout is unavailable, you can still export the conversation or
+fork it into the directory you opened. Kuru refuses to resume it on
+different files.
+
+When you resume from another checkout, Kuru shows where tools will run.
+It checks the destination's configuration and trust separately. Explicit
+command-line settings still apply. A one-time trust choice stays with
+its original directory. Before a headless resume, review any destination
+claims with `kuru -C DESTINATION trust approve`.
+
+If a switch fails, the terminal keeps your original session. When it
+succeeds, unsent text returns to the draft and queued commands stay
+withdrawn.
+
+If your worktree has [earlier separate memory](./memory.md#earlier-worktree-stores),
+use `kuru sessions --separate-store DIRECTORY` to list that catalog.
 
 ## Manage and export sessions
 
@@ -27,8 +59,16 @@ kuru sessions export SESSION_ID --format jsonl --output transcript.jsonl
 Removal hides a session from ordinary listing and resume. Restoration returns
 the same ID, transcript and mode; neither action deletes project memory or
 revision history. `kuru sessions` reports each session's latest settled
-`head_node_id`. The terminal's `/sessions` picker can also select older settled
-boundaries: choose a session, press Ctrl+F, then Page Down for older pages.
+`head_node_id`. Both `/resume` and `/sessions` open the same picker. Type part
+of a label or ID to filter, then press ↵ to resume the selected conversation.
+You can still use `/resume SESSION_ID` directly.
+
+To fork, press Ctrl+F on a session. Each settled turn shows its speaker and
+words from the public conversation. Use Page Down for older turns. Press ↵
+on a turn, type a name and press ↵ again. Esc restores your draft. Leaving
+the name blank or omitting `--label` on the CLI gives the fork a name that
+identifies its source.
+
 Forking through a completed or terminally interrupted turn copies the public
 prefix into a new session. Pending turns cannot be boundaries. Parent and fork
 then grow independently, but both continue using current shared project memory;
@@ -42,6 +82,11 @@ check. Private actor and relationship histories, reasoning summaries, notes and
 candidate branches stay outside this export. Use `kuru memory export` for the
 full current-memory snapshot. Historical rows without proven speaker or turn
 identity show unknown values; Kuru does not guess from current topology.
+
+Each listing, export and set of boundary pages uses one committed revision,
+even if another conversation is changing. Reopen the picker to see new turns.
+Session lists display names on one line and show `Untitled` for an empty
+label. The original label remains in the exported session record.
 
 You can run several Kuru instances in one project. Each ordinary fresh invocation
 creates a separate conversation, and those conversations share one memory owner.
@@ -79,12 +124,12 @@ retired, its session clears the focus when it next loads current membership;
 another session's focus is unchanged. Archived parts and their reports remain
 available for inspection.
 
-When Kuru chooses a speaker automatically, it selects an eligible peer with the
-highest reported activation. Equal activations keep the session's previously
-completed speaker when that peer is still tied; otherwise the first stable
-identity wins. A caller target and active focus still take precedence. The
-completed speaker is saved with the session, and the event trace records the
-fixed reason for each selection.
+When Kuru chooses a speaker automatically, it compares reports made during
+this turn. Stored reports remain available for inspection. They never decide a
+later turn on their own. The built-ins use the previous completed speaker to
+break a tie at the highest current score and use [framework order](./frameworks.md#who-speaks)
+when no peer reports. An explicit target and active focus still take precedence.
+The trace shows the reason for each selection and the score when one exists.
 
 You can resume from a script too:
 
@@ -154,14 +199,18 @@ The terminal command `/undo-dream` restores the previous membership change. It i
 
 Every dream reads membership from its isolated Dolt candidate before inference. Its histories, summaries and proposed membership become active together after validation. Dream writes leave session focus and modeled-state reports unchanged. Cancellation before promotion leaves live memory unchanged. An accepted promotion may finish after cancellation; Kuru reconciles its result before further work. Dream writers are serialized within the project. New conversations and reports are retained when live memory advances: Kuru merges the captured live revision into the private candidate, then promotes only its exact checked result. If both sides changed membership, the candidate remains open for explicit resolution, including when their membership values match. This never repeats proposal inference. An outdated candidate cannot overwrite later conversations. Undo adds a compensating revision while preserving chats, modeled-state reports and preferences written afterward. Inspect revisions with `/memory-history` or `kuru memory history`.
 
-Dreaming uses provider calls and can add to the cost of a session. It is a bounded consolidation operation, not an unbounded background process.
+Dreaming uses provider calls and can add to the cost of a session.
 
 A turn's answer is durable before periodic dreaming starts. Its returned event
 trace ends at that response; later dream events remain visible as maintenance
-activity and cannot suppress the answer. Session-end dreaming has a finite
-30-second deadline, after which Kuru still attempts normal actor and tool cleanup.
+activity and cannot suppress the answer. An exit dream can keep working
+after the shell returns. It has no overall time limit. Completion, cancellation
+and provider failure all trigger actor, tool and memory cleanup.
 
 ## Choose the triggers
+
+If a closing session still appears busy, see
+[session ownership](../guide/troubleshooting#a-session-is-busy-or-a-retry-is-refused).
 
 Three triggers share the same validation path:
 
@@ -177,7 +226,17 @@ Set `dream_every = 0` to disable periodic dreaming and `dream_on_exit = false` t
 kuru --no-dream
 ```
 
-Explicit dreaming remains available. A scripted conversation prints its completed answer before performing any configured exit dream.
+Explicit dreaming remains available. After normal quit with completed work
+or a successful new scripted turn, Kuru hands the exit dream to a separate
+Kuru process. The shell returns once the worker has claimed the session.
+The worker keeps that session busy and uses its captured provider and
+workspace without asking for approvals. A repeated completed turn ID starts
+no new dream.
+
+The closing notice on stderr includes the exact `kuru cancel-dream ID`
+command. Run it as the same user on the same machine to stop that dream
+and wait for cleanup. After an interruption, check `kuru memory history`
+for published changes and `kuru memory candidates` for retained work.
 
 ## Script a turn
 

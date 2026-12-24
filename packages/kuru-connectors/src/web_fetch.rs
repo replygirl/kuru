@@ -21,12 +21,15 @@ use crate::MAX_BYTES;
 
 const MAX_REDIRECTS: usize = 5;
 const MAX_RETURNED_BYTES: usize = 64 * 1024;
-const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+// DNS, initial response and subsequent body reads each report progress
+// independently. Only a stalled operation uses up its silence interval.
+const FETCH_IDLE: Duration = Duration::from_secs(20);
+// A pinned connection reports no progress until setup completes.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) async fn fetch(value: &str) -> Result<Value> {
     let resolver = PublicResolver;
-    fetch_with_resolver(value, &resolver, FETCH_TIMEOUT).await
+    fetch_with_resolver(value, &resolver, FETCH_IDLE).await
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -39,7 +42,7 @@ pub(crate) async fn fetch_with_test_route(
         host: host.to_owned(),
         address,
     };
-    fetch_with_resolver(value, &resolver, FETCH_TIMEOUT).await
+    fetch_with_resolver(value, &resolver, FETCH_IDLE).await
 }
 
 /// The production resolver validates the addresses returned for the exact
@@ -80,21 +83,11 @@ impl Resolver for PublicResolver {
 async fn fetch_with_resolver(
     value: &str,
     resolver: &impl Resolver,
-    deadline: Duration,
-) -> Result<Value> {
-    timeout(deadline, fetch_with_deadline(value, resolver, deadline))
-        .await
-        .context("web fetch timed out")?
-}
-
-async fn fetch_with_deadline(
-    value: &str,
-    resolver: &impl Resolver,
-    deadline: Duration,
+    idle: Duration,
 ) -> Result<Value> {
     let mut url = parse_url(value)?;
     for redirects in 0..=MAX_REDIRECTS {
-        let response = request(&url, resolver, deadline).await?;
+        let response = request(&url, resolver, idle).await?;
         if response.status().is_redirection() {
             ensure!(
                 redirects < MAX_REDIRECTS,
@@ -133,22 +126,20 @@ fn parse_url(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-async fn request(
-    url: &Url,
-    resolver: &impl Resolver,
-    deadline: Duration,
-) -> Result<reqwest::Response> {
+async fn request(url: &Url, resolver: &impl Resolver, idle: Duration) -> Result<reqwest::Response> {
     let host = url.host_str().context("web fetch URL requires a host")?;
     let port = url
         .port_or_known_default()
         .context("web fetch URL lacks a port")?;
-    let addresses = resolver.resolve(host, port).await?;
+    let addresses = timeout(idle, resolver.resolve(host, port))
+        .await
+        .context("web fetch timed out resolving destination")??;
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(deadline)
+        .read_timeout(idle)
         .resolve_to_addrs(host, &addresses)
         .build()?;
     client
@@ -231,7 +222,13 @@ async fn body(response: reqwest::Response) -> Result<Value> {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| anyhow::anyhow!("web fetch body read failed"))?;
+        let chunk = chunk.map_err(|error| {
+            if error.is_timeout() {
+                anyhow::anyhow!("web fetch timed out reading body")
+            } else {
+                anyhow::anyhow!("web fetch body read failed")
+            }
+        })?;
         ensure!(
             body.len() + chunk.len() <= MAX_BYTES,
             "web fetch response exceeds decoded byte limit"
@@ -239,22 +236,21 @@ async fn body(response: reqwest::Response) -> Result<Value> {
         body.extend_from_slice(&chunk);
     }
     let text = String::from_utf8(body).context("web fetch response is not UTF-8")?;
-    Ok(project_text(text))
+    project_text(text)
 }
 
-fn project_text(text: String) -> Value {
+fn project_text(text: String) -> Result<Value> {
     let body_bytes = text.len();
-    let mut retained = text.len().min(MAX_RETURNED_BYTES);
-    while !text.is_char_boundary(retained) {
-        retained -= 1;
-    }
-    json!({
-        "content": &text[..retained],
-        "content_bytes": retained,
+    // A credential can straddle either edge. Only cut after scanning it whole.
+    let projected = crate::redaction::text(&text)?;
+    let content = crate::truncate_tool_output(&projected, MAX_RETURNED_BYTES);
+    Ok(json!({
+        "content": content,
+        "content_bytes": content.len(),
         "body_bytes": body_bytes,
-        "truncated": retained < body_bytes,
+        "truncated": projected.len() > MAX_RETURNED_BYTES,
         "untrusted": true,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -266,10 +262,9 @@ mod tests {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A fixture serves one fetch, which the client paces and abandons by the
-    /// budget the test passes (`fetch_with_resolver`, at most 2 s here). The
-    /// product's own fetch budget, `FETCH_TIMEOUT`, encloses every such budget.
-    const FIXTURE_TIMEOUT: Duration = FETCH_TIMEOUT;
+    /// One loopback exchange per fixture, guarded independently of the
+    /// client's shorter test intervals.
+    const FIXTURE_TIMEOUT: Duration = FETCH_IDLE;
     /// The longest `delay` a fixture sleeps before its reply, outside its
     /// `FIXTURE_TIMEOUT` deadline. `serve_once_inner` checks every caller.
     const MAX_FIXTURE_DELAY: Duration = Duration::from_millis(200);
@@ -280,6 +275,7 @@ mod tests {
         routes: BTreeMap<String, SocketAddr>,
         rejected: BTreeSet<String>,
         calls: Arc<Mutex<Vec<String>>>,
+        delay: Duration,
     }
 
     impl FixtureResolver {
@@ -301,6 +297,9 @@ mod tests {
             _port: u16,
         ) -> BoxFuture<'a, Result<Vec<SocketAddr>>> {
             Box::pin(async move {
+                if !self.delay.is_zero() {
+                    crate::test_support::advance_gap(self.delay).await;
+                }
                 self.calls.lock().unwrap().push(host.into());
                 ensure!(
                     !self.rejected.contains(host),
@@ -545,6 +544,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_checked_redirect_can_progress_past_the_previous_total() {
+        let (second, second_peer) = serve_once(
+            response("200 OK", "Content-Type: text/plain\r\n", "final"),
+            Duration::ZERO,
+        )
+        .await;
+        let location = format!("Location: http://second.fixture:{}/end\r\n", second.port());
+        let (first, first_peer) =
+            serve_once(response("302 Found", &location, ""), Duration::ZERO).await;
+        let idle = Duration::from_secs(4);
+        let resolver = FixtureResolver {
+            delay: idle * 3 / 4,
+            ..Default::default()
+        }
+        .route("first.fixture", first)
+        .route("second.fixture", second);
+        let started = tokio::time::Instant::now();
+        let result = fetch_with_resolver(
+            &format!("http://first.fixture:{}/start", first.port()),
+            &resolver,
+            idle,
+        )
+        .await
+        .unwrap();
+        assert!(started.elapsed() > idle);
+        assert_eq!(result["content"], "final");
+        assert_eq!(
+            *resolver.calls.lock().unwrap(),
+            ["first.fixture", "second.fixture"]
+        );
+        assert!(received(first_peer).await.starts_with("GET /start "));
+        assert!(received(second_peer).await.starts_with("GET /end "));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_name_resolution_ends_before_dispatch() {
+        struct Stalled;
+        impl Resolver for Stalled {
+            fn resolve<'a>(&'a self, _: &'a str, _: u16) -> BoxFuture<'a, Result<Vec<SocketAddr>>> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let started = tokio::time::Instant::now();
+        let error = fetch_with_resolver("https://unresolved.fixture", &Stalled, FETCH_IDLE)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out resolving"));
+        assert_eq!(started.elapsed(), FETCH_IDLE);
+    }
+
+    #[tokio::test]
     async fn independent_local_fetches_overlap_with_separate_checked_resolvers() {
         let (first_address, first_server, first_ready) = serve_once_with_request_ready(
             response("200 OK", "Content-Type: text/plain\r\n", "first"),
@@ -775,13 +825,20 @@ mod tests {
 
     #[test]
     fn projected_text_marks_untrusted_content_and_preserves_utf8_boundaries() {
-        let result = project_text(format!("{}é", "x".repeat(MAX_RETURNED_BYTES)));
-        assert_eq!(result["body_bytes"], MAX_RETURNED_BYTES + "é".len());
-        assert_eq!(result["content_bytes"], MAX_RETURNED_BYTES);
-        assert_eq!(
-            result["content"].as_str().unwrap().len(),
-            MAX_RETURNED_BYTES
+        let text = format!(
+            "HEAD:{} api_key=hidden-value é",
+            "🪶".repeat(MAX_RETURNED_BYTES / 4)
         );
+        let bytes = text.len();
+        let result = project_text(text).unwrap();
+        let content = result["content"].as_str().unwrap();
+        assert_eq!(result["body_bytes"], bytes);
+        assert_eq!(result["content_bytes"], content.len());
+        assert!(content.len() <= MAX_RETURNED_BYTES);
+        assert!(content.starts_with("HEAD:"));
+        assert!(content.ends_with("api_key=[REDACTED:recognized-secret] é"));
+        assert!(content.contains("B omitted"));
+        assert!(!content.contains("hidden-value"));
         assert_eq!(result["truncated"], true);
         assert_eq!(result["untrusted"], true);
     }

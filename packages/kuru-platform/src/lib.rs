@@ -13,6 +13,15 @@
 pub mod fs;
 pub mod secret;
 
+/// Comparable progress from checks already made on one retained child tree.
+/// A change can renew a wait. Only the owner's normal wait, reap and absence
+/// checks can confirm cleanup or authorize further action.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct CleanupProgress {
+    root_exited: bool,
+    fewest_members: usize,
+}
+
 /// Select the calling build for a native self-launch, never an installation input.
 /// On Linux the kernel's executable link remains valid after replacement of
 /// the installed pathname; each spawned self selects its own mapped image.

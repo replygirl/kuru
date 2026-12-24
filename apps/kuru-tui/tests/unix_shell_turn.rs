@@ -38,9 +38,8 @@ mod turn_budget;
 /// Bound for one `kuru run` against the fake provider, and for the waits that
 /// enclose one: the staged memory startup budget (`startup_timeout` at the
 /// default `startup_timeout_secs`, which `configuration_with` writes), then
-/// the runtime's whole-turn budget (`TURN_BUDGET`: `kuru run` calls
-/// `run_local_controlled`, which runs the same `run_controlled_inner` as A2A
-/// ingress), then the shutdown's two Remote reconciles at `OPERATION_TIMEOUT`,
+/// the scripted fixture's turn allowance, then the shutdown's two Remote
+/// reconciles at `OPERATION_TIMEOUT`,
 /// as for `EXIT_TIMEOUT` in tests/terminal.rs. `--no-dream` leaves no exit
 /// dream; this CLI configures no MCP alias or hook, and its shell call leaves
 /// the shell registry when its worker finishes inside the turn, so the tool
@@ -178,6 +177,15 @@ struct ProviderState {
     gate: Option<Arc<Gate>>,
 }
 
+// Peers may also be offered the shell. Only the selected speaker issues
+// the scripted calls, including the single large batch for ring rotation.
+fn speaking(request: &Value) -> bool {
+    request["instructions"].as_str().is_some_and(|text| {
+        text.lines()
+            .any(|line| line.starts_with("Phase: speak and act"))
+    })
+}
+
 async fn complete(State(state): State<Arc<ProviderState>>, Json(request): Json<Value>) -> Response {
     let attempt = state.completion_attempts.fetch_add(1, Ordering::SeqCst);
     state.requests.lock().await.push(request.clone());
@@ -206,7 +214,8 @@ async fn complete(State(state): State<Arc<ProviderState>>, Json(request): Json<V
     });
     let output = if is_continuation {
         json!([{"type":"message","content":[{"type":"output_text","text":FINAL_TEXT}]}])
-    } else if state.rotation_tool_calls > 0
+    } else if speaking(&request)
+        && state.rotation_tool_calls > 0
         && state
             .rotation_issued
             .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
@@ -217,12 +226,12 @@ async fn complete(State(state): State<Arc<ProviderState>>, Json(request): Json<V
                 .map(|index| json!({
                     "type":"function_call",
                     "call_id":format!("ring-rotation-{index}"),
-                    "name":"fixture_unknown_tool",
+                    "name":"a2a_send",
                     "arguments":"{}",
                 }))
                 .collect::<Vec<_>>()
         )
-    } else if shell_is_available {
+    } else if speaking(&request) && shell_is_available && state.rotation_tool_calls == 0 {
         json!([{
             "type":"function_call",
             "call_id":"shell-turn",
@@ -521,6 +530,7 @@ async fn kuru_run_uses_the_owned_shell_and_preserves_the_responses_continuation(
         let requests = server.state.requests.lock().await.clone();
         let shell_requests = requests
             .iter()
+            .filter(|request| speaking(request))
             .filter(|request| {
                 request["tools"]
                     .as_array()
@@ -741,14 +751,16 @@ async fn debug_cli_rotates_the_fixed_private_diagnostic_ring() -> Result<()> {
             );
         }
         let logs = diagnostics(&run)?;
-        // Admission settles each unoffered fixture call before dispatch; those
-        // settlements are the newest tool records left in the rotated ring.
+
+        // The fixture has no external agents. The runtime must settle
+        // a2a_send at admission. An invented workspace tool would instead
+        // exercise the ToolHost's own unknown-tool error.
         ensure!(
             logs.contains("\"operation\":\"admission\"") && logs.contains("\"status\":\"error\""),
             "rotated diagnostics lost the settled tool-admission error records"
         );
         ensure!(
-            !logs.contains("fixture_unknown_tool"),
+            !logs.contains("a2a_send"),
             "settled tool admission recorded the model-chosen tool name"
         );
         ensure!(

@@ -225,8 +225,12 @@ impl Terminal {
         })
     }
 
+    pub fn frame(&self) -> &vt100::Screen {
+        self.parser.screen()
+    }
+
     pub fn screen(&self) -> String {
-        self.parser.screen().contents()
+        self.frame().contents()
     }
 
     /// Observe the real master destructor without replacing native ConPTY I/O.
@@ -434,13 +438,37 @@ impl Terminal {
         // Backspace is VK_BACK/U+0008, not VK_DELETE despite legacy byte 127.
         let (virtual_key, character, controls) = match (key, modifiers) {
             (KeyCode::Enter, KeyModifiers::NONE) => (13, 13, 0),
+            (KeyCode::Tab, KeyModifiers::NONE) => (9, 9, 0),
             (KeyCode::Esc, KeyModifiers::NONE) => (27, 27, 0),
             (KeyCode::Backspace, KeyModifiers::NONE) => (8, 8, 0),
             (KeyCode::Up, KeyModifiers::NONE) => (38, 0, 0),
             (KeyCode::Down, KeyModifiers::NONE) => (40, 0, 0),
             (KeyCode::Left, KeyModifiers::NONE) => (37, 0, 0),
-            (KeyCode::Char('r'), KeyModifiers::CONTROL) => (82, 18, 8),
-            (KeyCode::Char('e'), KeyModifiers::CONTROL) => (69, 5, 8),
+            (KeyCode::Right, KeyModifiers::NONE) => (39, 0, 0),
+            (KeyCode::Left, KeyModifiers::CONTROL) => (37, 0, 8),
+            (KeyCode::Right, mods) if mods == KeyModifiers::CONTROL | KeyModifiers::SHIFT => {
+                (39, 0, 24)
+            }
+            (KeyCode::Home, mods) if mods == KeyModifiers::CONTROL | KeyModifiers::SHIFT => {
+                (36, 0, 24)
+            }
+            (KeyCode::End, KeyModifiers::CONTROL) => (35, 0, 8),
+            (KeyCode::Delete, KeyModifiers::CONTROL) => (46, 0, 8),
+            (KeyCode::Backspace, KeyModifiers::CONTROL) => (8, 8, 8),
+            (KeyCode::F(1), KeyModifiers::NONE) => (112, 0, 0),
+            (KeyCode::F(6), KeyModifiers::NONE) => (117, 0, 0),
+            (KeyCode::F(7), KeyModifiers::NONE) => (118, 0, 0),
+            (KeyCode::F(9), KeyModifiers::NONE) => (120, 0, 0),
+            (KeyCode::F(10), KeyModifiers::NONE) => (121, 0, 0),
+            (KeyCode::F(12), KeyModifiers::NONE) => (123, 0, 0),
+            (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd' | 'b' | 'f')), KeyModifiers::ALT) => {
+                (ch.to_ascii_uppercase() as u16, ch as u16, 2)
+            }
+            (KeyCode::Char(letter), KeyModifiers::CONTROL) if letter.is_ascii_lowercase() => {
+                // VK_A..VK_Z, the corresponding control code, LEFT_CTRL_PRESSED.
+                let vk = letter.to_ascii_uppercase() as u16;
+                (vk, vk - 64, 8)
+            }
             _ => bail!("unsupported committed fixture key {key:?}/{modifiers:?}"),
         };
         self.committed_input_ready()?;
@@ -453,6 +481,26 @@ impl Terminal {
         format!(
             "\x1b[{virtual_key};0;{character};1;{controls};1_\x1b[{virtual_key};0;{character};0;{controls};1_"
         ).into_bytes()
+    }
+
+    pub fn mouse(&mut self, action: &str, x: u16, y: u16) -> Result<()> {
+        let reply = self.control(serde_json::json!({"mouse":action,"position":[x,y]}), READY)?;
+        ensure!(
+            reply["mouse"] == action,
+            "native mouse receipt differs: {reply}"
+        );
+        Ok(())
+    }
+
+    pub fn input_mode(&mut self) -> Result<u32> {
+        let reply = self.control(serde_json::json!({"mode":true}), READY)?;
+        Ok(serde_json::from_value(reply["input"].clone())?)
+    }
+
+    pub fn check_kuru_title(&mut self) -> Result<()> {
+        let reply = self.control(serde_json::json!({"title":true}), READY)?;
+        ensure!(reply["active_title"] == true, "Kuru title unavailable");
+        Ok(())
     }
 
     pub fn focus(&mut self, focused: bool) -> Result<()> {
@@ -617,12 +665,12 @@ impl Terminal {
     }
 
     pub fn command(&mut self, value: &str) -> Result<()> {
-        self.text(&["enter send"], READY)?;
+        self.text(&["↵ send"], READY)?;
         self.send(value.as_bytes())?;
         self.composer(value)?;
         self.send(b"\r")?;
         self.wait("command completed", READY, |terminal| {
-            terminal.screen().contains("enter send")
+            terminal.screen().contains("↵ send")
                 && terminal.screen().contains("What shall we explore")
         })
     }
@@ -665,6 +713,10 @@ impl Terminal {
                     "native console modes differ: {report}"
                 );
                 self.close_output(READY)?;
+                ensure!(
+                    report["restored_title"] == true,
+                    "native console title differs"
+                );
                 return Ok(report);
             }
             ensure!(

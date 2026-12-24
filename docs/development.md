@@ -47,31 +47,142 @@ platform for the full maintainer gate.
 
 ## Change checks
 
-On pull requests the required `ci-gate` runs on Ubuntu against GitHub's proposed
-merge. It verifies the checkout and the PR head, then compares the merge
-tree to its first parent. For a stack, GitHub constructs this parent by
-merging the preceding PRs into the target branch. The diff includes conflict
-resolutions and deletions. Both sides of a move select their own packages.
-Inspect the plan with
-`bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`
-in the merge checkout. The script prints task names without running them.
+For a pull request, the plan verifies GitHub's proposed merge and the submitted
+head, then compares the merge tree to its first parent. For a stack, GitHub
+constructs this parent by merging the preceding PRs into the target branch.
+The diff includes conflict resolutions and deletions. Both sides of a move
+select their own packages. Inspect the tasks and runners in a merge checkout
+with `bash packages/kuru-delivery/support/pr-checks.sh HEAD^1 HEAD`.
 
-Every PR checks Cospec and generated files. Rust and TOML edits select code
-formatting. Public docs select the site build and link checks. Workflow and
-script edits select repository tooling and delivery tests. Each changed Rust
-package runs its all-target Clippy and ordinary test tasks, including its
-integration tests. Shared Cargo inputs and the Rust toolchain select all Rust
-packages. Native secret-store tests run in an isolated D-Bus session. The
-separate PR title check and path-filtered engine reproducibility job still run.
+Ubuntu checks Cospec and generated files on every PR. Rust and TOML edits
+select code formatting. Public docs select the site build and link checks.
+Workflow and script edits select repository tooling and delivery tests.
+Each changed Rust package runs all-target Clippy. Rust changes and native
+build inputs also run the selected tests on macOS and Windows in parallel
+with Linux. Even shared tests can encounter host-specific paths and process
+behavior. On each host, a package with at least 200 estimated tests gets a
+dedicated worker. The planner asks the test runner for the size of its
+combined local and cross-package selection. When the runner would run
+the full package, including when an edit has no local match, it counts
+test declarations in the proposed tree. Platform-specific or ignored
+tests can still leave a filter empty at execution and trigger a full run.
+Other tasks share a worker in groups of up to four. The estimate affects
+scheduling only. The runner still computes the actual filters and fallbacks.
+The first Ubuntu worker runs the static checks, even on a docs-only PR.
+The required `ci-gate` checks the plan and every worker on every host.
 
-Package selection cannot prove that unchanged callers still work. Exercise
-affected callers locally when changing a shared API. For pre-merge platform
-evidence or a new open-time baseline, run the full CI workflow manually on
-the branch. It has no publication step.
+PR jobs read Cargo caches from the Linux lint job and the native installation
+jobs on macOS and Windows. Keep both Cargo debug settings in sync across these
+workflows. The cache key includes them even when only one profile is built.
+A PR never saves to those caches. Each runner prepares its own private Dolt
+bundle directory.
+
+After cache lookup the Ubuntu app worker uses the Linux coverage test
+debug setting. Otherwise line tables can push the unstripped executable
+above the 256 MiB limit for making a private fixture copy. When the Cargo
+change affects the whole workspace, that worker runs its existing
+selection once with the pinned LLVM instrumentation. This exercises size and child profile checks on
+the instrumented CLI after changes to the root profiles, shared dependencies
+or toolchain. A narrow dependency change keeps the ordinary job. Only the
+full coverage partitions produce evidence for the 95% gate.
+
+For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
+filters to the ordinary package task. The selector identifies edited
+`#[test]` and `#[tokio::test]` functions in Git's expanded diff. It also
+looks for unchanged tests that call edited functions, including calls
+through helpers, and references to changed type and constant declarations.
+This includes plain and qualified function paths used as the sole argument
+of common Rust adapters on one line, such as `.filter_map(decode)` or
+`.and_then(kuru_core::decode)`. Other function values can escape detection.
+An edit to a field, variant or initializer counts even if the declaration
+header is unchanged. A top-level function and an indented method can share
+a name. When an edit identifies a unique declaration in its group, the
+selector follows its callers. A top-level-only edit ignores receiver
+calls like `items.contains(x)`. When the only edit is to an identifiable
+method with an explicit `self` parameter, a bare call to a same-named
+free function in the package stays separate. Qualified paths such as
+`Reader::unpack(&reader)` remain candidates. Ambiguous names can still
+stop an indirect trace.
+
+A derived CLI parser can inspect a complete command tree without naming
+each subcommand. The selector follows a changed Rust type through named
+fields of structs and enum variants to calls such as `Cli::command()` or
+`Cli::try_parse_from(...)`. It follows generic arguments like `Option<T>`
+on the same line as the field. An ordinary reference to the enclosing type
+alone does not count as a command-tree read. Aliases, generated fields,
+tuple variants and multiline type paths can escape detection. The extra
+links can only widen an existing local filter. An empty local filter still
+runs the whole package.
+
+For CLI subprocess tests, the selector can connect a library call inside
+a match arm such as `FileCommand::ReadBack` to a test or helper using
+`.args(["file", "read-back"])`. This checks the literal leading pair on
+one line. Dynamically built arguments and renamed commands can escape it.
+
+A test that drives the compiled program can also refer to an edited
+catalog through its visible text. Within a package, the selector looks
+for matching double-quoted strings from the expanded declaration,
+including deleted labels and neighboring entries that can change search
+results. It compares whole, unescaped strings of at least five bytes
+containing a space or slash. Constructed strings can escape this check.
+Shared labels can match more than one test.
+
+For JSON-RPC fixtures the selector compares quoted identifiers in added
+and removed Rust lines with literal `"method": "items/read"` fields in
+tests in the package and its direct Cargo dependents. The field and value
+must be on one line. The match is exact and case sensitive. A plain string
+in a different field won't count. Computed method names can escape this check.
+
+A test can read Rust source files as data. The selector follows calls to
+helpers that use both the package root and a Rust source path, including
+reads after a nested function. When a helper also goes up to the workspace
+root and names the apps or packages directory, a change under another
+crate's `src` can affect its callers even without a Cargo dependency.
+These extra matches cannot replace the full-package fallback when there are
+no ordinary matches.
+A second pass follows public names across the workspace dependencies declared
+in the proposed Cargo manifests. A change inside a library can therefore
+select an unchanged test through a chain of callers in other packages.
+Each package keeps its own matches and full-suite fallback. Inspect the
+cross-package matches with `bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD`.
+
+The selector uses source names. It cannot resolve every macro, alias, dynamic
+dispatch, overloaded method, generated test or call through a subprocess.
+Libtest substring matching may include related names. Review the filters
+printed in the job log when changing a shared API.
+
+Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
+use the full package. The filter list is split into batches of at most
+6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
+on Windows. Each filtered task receives empty standard input so commands that
+read piped data cannot consume the remaining test names.
+A single name over that limit, no matches, or no passing test
+across the batches on that host triggers a full package run. A failed task
+stops the job immediately.
+
+The selector follows changes to member manifests and additions to Cargo's
+version 4 lockfile back to the packages that use them. It runs complete
+suites for those packages and their consumers. This includes changes to
+default features that leave the lockfile untouched. Multiple
+versions of a dependency count together. Rust edits elsewhere in the same PR
+keep their ordinary filters. Inspect these owners with
+`bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD --cargo`.
+An empty result for a shared Cargo change means run all packages. This
+covers removals, version changes, workspace settings outside simple additions
+to `[workspace.dependencies]` and unrecognized inputs. Changes to `.cargo`
+or the Rust toolchain also select all packages.
+
+Ubuntu secret-store tests run in an isolated D-Bus session.
+The separate PR title check and path-filtered engine reproducibility job
+still run.
+
+For the complete pre-merge platform suite or a new open-time baseline,
+run the full CI workflow manually on the branch. It has no publication step.
 
 ## Full CI
 
-Each push to `main` supersedes the preceding full run. Merge groups also run
+Each push to `main` supersedes the preceding full run. Cancellation stops
+pending aggregation jobs. A failed partition on a live run still fails the gate. Merge groups also run
 the complete suite. CI runs format, lint, Windows-target lint, typecheck, repository/workflow
 tooling, cospec validation, managed-file checks and documentation as separate
 Ubuntu jobs. Native coverage
@@ -222,6 +333,10 @@ unique-line percentage for information only: a line shared by several groups
 counts once there, so it reads higher than the gate metric. Because each
 partition exports its own coverage, merging on Ubuntu needs no macOS or Windows
 runner and no instrumented objects.
+
+Native workspace partitions allow 55 minutes per job, including the
+10-minute evidence reserve. The separate Linux arm64 memory partitions
+allow 45 minutes. Setup and cold builds consume part of the same wall time.
 
 The partition runner stops test executables at a deadline derived from the job's
 `timeout-minutes`, less a fixed evidence reserve, and checks it before every
@@ -378,7 +493,7 @@ behind the platform, not a timeout.
 | `mise run run -- --provider demo` | Interactive offline harness |
 | `mise run format:fix` | Rust, TOML and documentation formatting |
 | `mise run format:check` | Rust, TOML and documentation formatting |
-| `mise run lint` | All-target Clippy with warnings as errors |
+| `mise run lint` | All-target Clippy with warnings as errors and the [async blocking check](#blocking-work-on-async-paths) |
 | `mise run lint:windows` | The same Clippy for `x86_64-pc-windows-msvc`, so `cfg(windows)` code is linted ([details](#lint-configuration-and-windows-target-lint)) |
 | `mise run typecheck` | Rust compilation checks for all targets/features on the host |
 | `mise run test` | Workspace behavioral and protocol tests |
@@ -669,9 +784,8 @@ and written only on evidence this process observed itself:
   make it refuse, until one deadline carried across those retries: the
   product's own maintenance request budget (`service::maintenance_deadline`,
   the longer of `memory.startup_timeout_secs`, 30 s by default, and the close
-  budget below, 32 s) from its first request, the same budget each
-  maintenance attempt enforces on its start-lock wait, owner response and
-  owner-lock wait. It covers an owner that
+  budget below, 32 s) from its first request. The fixture keeps a single
+  backstop across its requests. It covers an owner that
   has not shown it is closing (a client still attached, the start lock held,
   or no reply yet);
   no fixture-only bound applies. A request that finds no live endpoint while
@@ -684,7 +798,7 @@ and written only on evidence this process observed itself:
   connection the owner closed unanswered, or an accepted retirement), it
   stops asking and waits for the
   owner lock's release, an event (`await_owner_release`), under one backstop:
-  the owner's own close budget, `server::close_budget()` (the first pool
+  the lock observer's allowance, `server::close_budget()` (the first pool
   drain, the Windows lifetime close, the supervisor reap allowance and the
   post-reap drain, 32 s), counted from that first reading, which bounds the
   close's age from below. The lock wait cannot be cancelled, so it runs on its
@@ -712,10 +826,11 @@ and written only on evidence this process observed itself:
   whose best-effort record write failed, publishes no record, so its open
   reads as a close (only in-process test owners are untokened). No
   close step is stamped, so which close step is slow is not known. The
-  product's own maintenance permit acquisition waits, from its start, for the
-  longer of that close budget and `startup_timeout_secs` on its start-lock
-  wait, owner response and owner-lock wait, so it does not fail behind an
-  owner whose close is still within the budget that owner allows itself.
+  product's maintenance permit acquisition allows the longer of the close
+  allowance and `startup_timeout_secs` for each unchanged authority wait.
+  Acquiring the election lock and receiving an accepted retirement each
+  restart that interval once. A partial exchange, busy response or missing
+  endpoint cannot restart it. The private transport detects a silent peer.
 - `test_support::await_store_quiescence(&directory, lifecycle_root)` does the
   same for one store whose engine ran in another process, such as a spawned
   `kuru` executable.
@@ -810,18 +925,17 @@ holds both locks and releases the owner lock before the start lock, the reverse
 of their acquisition, so a starter that wins the start lock does not meet a
 departing permit's owner lock.
 
-An owner ends itself after its final attachment joins and its configured idle
-interval expires, so a fixture chooses its lifetime policy deliberately. `ServeKnobs`
-(`service.rs`) carries the admission rule, the first-attachment deadline, the
-lock recheck interval, idle interval and the test hooks. `Admission` is `Starter(token)`
-(retire only after the attachment presenting that token has attached),
+After startup handoff the service retires when its final attachment task
+joins. Fixtures choose their lifetime policy with `ServeKnobs` in `service.rs`.
+It carries the admission rule, starter departure signal, first-attachment
+silence window, lock recheck interval and test hooks. `Admission` is
+`Starter(token)` (only a matching attachment marks the starter reached),
 `AnyAttachment` (the mixed-version fallback for an owner started without a
 token) or `Never`. `ServedOwner::serve` uses `Never` with no deadline, so an
 in-process fixture owner ends only by maintenance retirement, `restart` or lock
-loss; `ServedOwner::serve_with(owner, knobs)` and `ServiceOwner::serve_with`
-choose another policy, and the explicit zero-interval last-detach path is covered
-by tests with a really spawned owner and by isolated command-line tests. Tests never
-sleep for an owner's lifetime; they follow events:
+loss. `ServedOwner::serve_with(owner, knobs)` and `ServiceOwner::serve_with`
+choose another policy. Native process and isolated command-line fixtures
+exercise the production shutdown policy. Tests follow owner events.
 
 - The serve-loop observer (`ServeKnobs::observer`, an ordered unbounded channel
   of `ServeEvent`) reports `AttachmentAccepted { active }`,
@@ -854,6 +968,14 @@ starter attaches. An owner started without one (a client from before the token,
 after an update replaced the executable) treats any authenticated attachment as
 reaching it.
 
+An elected starter passes `--watch-starter` and holds the sole writer of a
+private stdin pipe through its readiness wait. It drops the writer before
+handing the service process to its reaper. The owner observes EOF on a native
+thread and consults that signal only while there are no attachment tasks. An
+early disconnect can end the empty wait but never admits a starter, stops a
+peer or interrupts accepted work. A silent starter or a legacy launch without
+the pipe still has the post-publication startup silence window.
+
 While it opens, the owner publishes the open stages it has begun as a small
 private record beside its endpoint (`activity.json`, in `service/activity.rs`).
 The record is format 2 only (`deny_unknown_fields`, at most 4 KiB) and carries a
@@ -867,9 +989,15 @@ open-timeline milestone stamped inside the open (stamp and advance are paired at
 the site), every completed store-template copy, the stage identity write, every
 8 MiB copied by extraction or hashed by warm-cache verification, and every
 completed migration step. Each engine start advances at its spawn call, its
-supervisor spawn, its Windows channel accept, its Ready frame and its probe, so
-a creation from the template keeps advancing from its `OpeningDatabase` report
-to the stage engine's readiness. `create-start`, `extract-*`, `migrate-*` and
+supervisor spawn, its Windows channel accept, its Ready frame and its probe.
+Between spawn and Ready the opener asks for increasing counts on the same
+private lifetime channel. The supervisor counts lifecycle acquisition,
+private store preparation and completed bootstrap steps after it verifies
+the data directory. Foreign listeners and collision retries cannot renew
+the wait. Only a complete advancing frame restarts the readiness interval.
+Older startup requests still get a single terminal response. Counts never
+replace the authenticated endpoint and database checks.
+`create-start`, `extract-*`, `migrate-*` and
 `cold-created` stay bare stamps beside work that already advances. A stamp
 under a test event hold is taken before its own advance. A new
 site follows the same rule: never advance on a timer, inside a sleep, in a
@@ -1008,11 +1136,9 @@ terminal, its line is erased before a marker is written and drawn again below
 it, so a marker never shares a row with a sentence. A marker that cannot be
 written is dropped without affecting the open or the sentences. The first
 standard-error line of any kind is `open-start` with markers on, and the
-opening sentence without them. Ordinary commands retain an unused owner for the
-configured idle interval. Deliberately cold fixtures select
-`memory.service_idle_timeout_secs=0` and await the previous owner's exit (as
-`await_owner_exit` does in the command-line tests); a command meeting an owner
-already closing waits for it and shows the waiting sentence.
+opening sentence without them. Deliberately cold fixtures await the previous
+owner's exit, as `await_owner_exit` does in the command-line tests. A command
+meeting an owner already closing waits for it and shows the waiting sentence.
 
 With `KURU_OPEN_TIMELINE=1` (exactly `1`; unset or any other value changes
 nothing) the project memory service owner records where its own open spends
@@ -1355,14 +1481,20 @@ otherwise it prints and asserts a not-run result. Setting
 `KURU_ENGINE_CONTRACT_REQUIRE_CROSS_OS=1` turns that not-run result into a
 failure, for a job that consumes such a capture.
 
-Development and test builds optimize only the pinned SHA-2 0.11.0 dependency to
-keep repeated full-executable update verification responsive. Cargo requires
-this version-specific profile override in the workspace root. Workspace code,
-debug assertions, coverage instrumentation, CPU dispatch and release profiles
-retain their existing settings; every update verification and deadline remains
-in effect. The coverage tool instruments workspace crates by default, so this
-dependency retains the same instrumentation selection as other external crates.
-Update the profile selector alongside any SHA-2 version change.
+Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
+keep full-executable verification responsive. Update the workspace profile
+selector alongside any SHA-2 version change.
+
+The test profile uses size optimization for external dependencies and level 1
+for `kuru-memory` and `kuru-core`. The explicit SHA-2 setting still takes
+precedence. Cold test builds spend more time compiling dependencies. Cargo
+can reuse them as you edit the app, runtime and integration tests, which keep
+their usual optimization level. This gives the instrumented CLI and its
+full embedded engine room under the 128 MiB limit enforced by older updaters.
+Debug assertions, overflow checks, coverage counters and the release profile
+retain their settings.
+`mise run //apps/kuru-tui:test:embedded-runtime` reports the input size and
+exercises a clean installation and update using the same byte limit.
 
 Coverage includes the application and all packages. Do not exclude hard-to-test
 runtime paths or add tautological assertions to inflate the score. Favor tests
@@ -1425,8 +1557,8 @@ The repository check in `lint:tooling` rejects:
 It reads text, so an allowance produced by a macro, or lint flags from outside
 the repository, stay outside it.
 
-Rust compiles `cfg(windows)` items only for a Windows target, so host `lint`
-never sees them. Every package with such code owns a `lint:windows` task. It
+Rust compiles `cfg(windows)` items only for a Windows target, so host Clippy
+on Unix skips them. Every package with such code owns a `lint:windows` task. It
 runs Clippy for `x86_64-pc-windows-msvc` with warnings as errors, and the root
 `lint:windows` aggregates those tasks. Install the target first with
 `mise run setup`, or with
@@ -1449,6 +1581,58 @@ on Ubuntu after `bundle-inputs`. It imports the run's verified archives with
 diagnostics only. The native-tests Windows jobs prove that the code compiles,
 links and behaves on Windows. hk does not run `lint:windows` before a push;
 run it locally when changing Windows code.
+
+## Blocking work on async paths
+
+Keep disk access and blocking process work off the thread polling a turn.
+Prefer an async API for a single independent read. For a checked operation,
+move the complete check and use together to a blocking worker. Give it the
+retained handles and ownership it needs and wait for settlement on
+cancellation. Dropping the future returned by `spawn_blocking` can leave
+the work running.
+
+The tool host uses the same worker boundary for serial file operations and
+parallel read preparation. It keeps approvals async, serializes mutations and
+drains accepted work before reporting an interruption. A file change that
+already started must settle with its checkpoint. A timeout cannot establish
+the outcome of a write.
+
+The same audit moved permission-store reads and writes, instruction and
+credential capture, backup image hashing and diagnostic ring writes off
+interactive paths. Git worktree discovery and revalidation also use
+awaited workers. Keep the reviewed directory handle through configuration,
+destination approval and tool setup. A session switch keeps the original
+driver until the new workspace and exact catalog row are ready.
+
+Standalone startup, export and exclusive maintenance
+retain checks with their lifecycle owners. Private IPC and process launches
+revalidate their retained directories at the handoff. Terminal frames stay
+with the terminal owner.
+
+`mise run lint`, `mise run lint:windows` and `mise run lint:tooling` all depend
+on `mise run //packages/kuru-delivery:check:repo`. The delivery package parses
+both platform branches of shipped async Rust in the terminal app, runtime,
+connectors, memory and platform. The list in
+`packages/kuru-delivery/src/repo/blocking.rs` includes `std::fs`, opening a
+file, thread sleep, checked directory operations and native tool helpers.
+Add a fixture there or in `tests/repo_validation.rs` when extending the list.
+
+If a synchronous check must stay at a particular boundary, put a nonempty
+reason on the line immediately before its statement. Explain which ownership
+or identity guarantee requires it. For example, the last check before native
+launch cannot leave an extra scheduling gap.
+
+```rust
+// blocking-review: Check the retained root immediately before native launch.
+root.revalidate()?;
+```
+
+The reason applies to one statement. Nested and following statements need
+their own review. The check follows simple imports and direct calls in async
+functions and blocks. It skips test-only code and recognizes synchronous
+worker closures. It cannot infer receiver types, follow indirect calls through
+synchronous helpers, resolve every alias or expand macros. Review those paths
+and any new worker boundaries in the change itself.
 
 ## Running a coverage partition by hand
 
@@ -1533,9 +1717,9 @@ The harness drives the binary from outside. Each iteration uses a fresh private
 scratch root with its own HOME, configuration, data directory, engine cache,
 two project directories and copy of the executable, and runs four cases of
 `kuru --provider demo --no-dream run measure --json` with offline memory (no
-network, login or credential store), in this order. It explicitly selects
-`service_idle_timeout_secs=0` so these cold-start measurements remain independent
-of the product's default thirty-second retention:
+network, login or credential store). Its legacy `service_idle_timeout_secs=0`
+also requests immediate shutdown when measuring older binaries that support
+idle retention. The order is fixed.
 
 1. `first-launch`: empty engine cache and data directory: engine extraction and
    a new project's staged creation. The harness then waits for the memory owner
@@ -1557,8 +1741,8 @@ Since the per-machine store template (`d717b4fd`), a release build shows 3 for
 `first-launch` (it builds the template once), 2 for `new-project` (a template
 copy: one staging engine, then the active one), 1 for `cold-existing`, and for
 `warm-reopen` 0 when it attaches to the live owner and 1 when it spawns a new
-owner. Under this explicit cold fixture policy retirement is immediate, so the warm reopen usually spawns: every
-one of the 20 warm reopens in the two derivation runs did. Before the template
+owner. The service retires at final detach, so a warm reopen usually starts
+a new owner. All 20 warm reopens in the two derivation runs did. Before the template
 a release build showed 4 for both `first-launch` and `new-project`.
 
 Every run gets an explicit, otherwise cleared environment: private `HOME`,
@@ -1699,13 +1883,14 @@ the gate a failed open is also a violation, reported after the series
 completes. Only an infrastructure failure, such as a process that has not
 retired after 62 s (polled every 100 ms), stops the series early with a
 non-zero exit (a stopped series is not gated), and that process is never
-killed. That bound is the owner's longest retirement path: the startup timeout
-it waits for a starter that never attaches, or one in-flight memory statement
-(30 s either way), then its owned server close (32 s). Each measured command is
-bounded by the first launch's store creation at every one of its own bounds
-(310 s, the first-project fresh-open budget with three engine starts) plus one
-memory request reply (35 s), 345 s; past it the command is stopped and its run
-recorded as timed out. These bounds restate kuru-memory and kuru-core values,
+killed. The measurement reserves a silence interval for a stalled starter or
+one in-flight memory statement (30 s either way), then one lock observation
+(32 s). A departed starter closes its pipe, allowing an empty owner to retire
+immediately. The command backstop combines the first-project fresh-open
+allowance (310 s with three engine starts) and one memory reply interval
+(35 s). Past 345 s the harness stops the command and records a timeout.
+These measurement limits are independent of continued startup and transfer
+progress in Kuru. They restate kuru-memory and kuru-core values,
 since the delivery tool does not depend on them, and a unit test pins each
 restated value to its source. The sampling period and the retirement
 poll belong to this unshipped measurement tool; they are stated in every summary
@@ -1734,8 +1919,18 @@ memory content.
 `KURU_EMBEDDED_TEST_BINARY` when set, and otherwise Cargo's own `kuru` for the
 test (`CARGO_BIN_EXE_kuru`). The coverage partitions run `cargo test` without
 `--release` and do not set that variable, so there the test runs the
-instrumented test-profile (unoptimized) build, copied privately because
-`LLVM_PROFILE_FILE` is set. In `ci.yml`, only each installation job's `Verify
+instrumented test-profile build, copied privately because
+`LLVM_PROFILE_FILE` is set. The private snapshot allows up to twice the
+archive limit before stripping, including compiler metadata. Hashing and copying
+check the selected file's original length. On macOS the debug CLI exports only
+its entry point to keep private Rust names out of the dynamic export table.
+The coverage report uses the original binary and its source maps. On Linux,
+the private copy omits the redundant `__llvm_covfun` and `__llvm_covmap`
+sections. Its counters and profile data remain active. A small Linux fixture
+checks the sections with `readelf` and runs the stripped program. The prepared
+executable and the package must still meet the production limits.
+
+In `ci.yml`, only each installation job's `Verify
 installed offline runtime` step and the Linux arm64 `native-build` job run it
 against a release build; `release.yml`
 runs it against its release and staged binaries. A readiness
@@ -1935,9 +2130,12 @@ only partition 1 saves. Their instrumented (or, for arm64 memory,
 uninstrumented) target directories live at one fixed path in
 `${{ runner.temp }}` and are created fresh by the orchestrator; a target is
 never restored from a cache. Instead, a separate dependency seed per OS and mode
-is restored under `${{ runner.temp }}`, and the orchestrator imports from it,
-after creating the fresh target and before the first build, only
-allow-listed outputs of non-workspace dependencies. It never imports workspace
+is restored under `${{ runner.temp }}`. Its key includes the workspace and
+member Cargo manifests, Cargo lockfile, Rust toolchain and root mise
+configuration and lockfile. Profile or feature edits can therefore publish
+a fresh seed even when Cargo.lock stays unchanged. The OS and mode prefix
+still allows partial reuse. Before the first build the orchestrator imports
+only allow-listed outputs of non-workspace dependencies. It never imports workspace
 crate artifacts, raw profiles, shard state, supervisor snapshots, links or any
 other entry, and Cargo's own fingerprints rebuild anything stale. On `main`,
 partition 1 exports the seed with the same allow-list after its receipt is
@@ -2241,81 +2439,58 @@ that opens it.
 
 ### Bounds
 
-Once memory is open, an acquisition is bounded by the remaining budget of the
-statement or operation it serves, never by a shorter window of its own:
+After open, `QUERY_TIMEOUT` (30 s) measures silence within a SQL step.
+An authenticated checkout, a successful row or statement and a completed
+return let work continue. Each pool keeps the same SQLx `acquire_timeout`
+ceiling. TCP setup and both identity checks must finish within the
+checkout's window. Rejections remain terminal.
 
-- **Statement budget.** Memory statement and operation budgets run in a
-  budget scope, `pool::within(budget, work)` or
-  `pool::within_until(deadline, work)`, which behave like
-  `tokio::time::timeout` and `timeout_at`. A nested scope ends at the
-  earliest enclosing deadline. The pool funnel registers its pending
-  acquisition with the enclosing scope, so a budget that runs out while the
-  acquisition waits is reported as that acquisition's timeout.
-- **Pool ceiling.** Every store pool's lifetime SQLx `acquire_timeout` is
-  `QUERY_TIMEOUT` (30 s), the memory statement budget. It decides only an
-  acquisition outside any scope, or one whose scope deadline falls on the same
-  timer tick; nothing is set above the budget it serves.
-- **Write budget.** A receipt-bearing write takes one deadline,
-  `QUERY_TIMEOUT`, before its pool acquisition and spends it on the
-  acquisition, the `CONNECTION_ID()` identity statement, any validation
-  before its pending record (a session fork's source traversal), the write
-  and the session's return, so these end within one `QUERY_TIMEOUT` from
-  before the acquisition. A store mutation, a session catalog write, a
-  candidate creation and a usage ledger change take that deadline as soon as
-  they hold the store's write lock, so it also covers every read before their
-  pending record (reconciling an earlier uncertain write, the schema check, a
-  logical receipt's match and its recorded outcome, a candidate creation's
-  ref and base reads) and, for a candidate creation, the new branch's pool
-  creation. A candidate promotion merge, status transition, deletion and
-  session exclusion, and the usage ledger's validation record, take their
-  deadline at their acquisition; their earlier reads (promotion's
-  reconciliation, ref, revision and working-set reads, session retirement,
-  the validation record's bound check) keep their own statement budgets. A
-  contended acquisition therefore uses write time: a write that then runs out
-  after its pending record is an uncertain write, reconciled by the existing
-  fence. An acquisition that fails returns before any statement and before
-  the pending record, so it never makes a write uncertain.
+- **Nested queries** share one timestamp and in-flight acquisition slot.
+  `pool::within(interval, work)` observes the shortest active interval
+  and rechecks the latest progress when its timer fires. If a checkout
+  stalls, the slot supplies its typed diagnostic. Use `pool::Observed`
+  for statements on checked-out connections so streamed rows and
+  completed results count without extra SQL.
+- **Condition probes** use `pool::within_until(deadline, work)` to
+  preserve an explicit deadline. A repeated lookup of an unchanged
+  SQL session cannot advance the enclosing wait or the client's reply
+  count. Branch retirement can report a lower active-session count.
+  Only a verified zero allows the next step.
+- **Writes** keep the same short writer guard through preflight and
+  dispatch. Receipt and schema reads, candidate checks, acquisition,
+  `CONNECTION_ID()`, transaction statements and return each have a
+  full inactivity interval. An acquisition failure before recording a
+  pending effect leaves no uncertain write. A later failure ends that
+  session before reconciling the receipt. A stalled return after
+  receipted success closes the connection and preserves success.
+- **Branch pool creation** renews at the first authenticated checkout,
+  return and each checked identity query. A stalled step fails creation
+  without publishing the pool or retrying.
+- **Shutdown** closes admission to every pool first. Each pool's wait
+  renews on a decrease in its own remaining connections. Only the SQLx
+  close future completes a drain. The exact engine owner can retry a
+  stalled drain after reap. Branch retirement still requires proof of
+  session absence on Dolt. The supervisor tracks the retained child and
+  Windows Job through shutdown, then awaits each final log pipe while
+  that pipe drains. Log activity cannot prolong the child's grace
+  period. Only complete diagnostics can justify a port-collision retry.
+- **Read transactions** renew after acquisition and `BEGIN`. Each
+  query, final commit or rollback, and session return has a silence
+  check.
+- **Opening.** Each opening pool, including the initial authenticated probe,
+  gets `startup_timeout_secs` with a floor of `OPENING_POOL_FLOOR` (2 s)
+  for its first authentication, then the same interval for its first
+  connection return and each identity query. A stalled return closes the
+  connection. A retained pool can retry a first acquisition that reaches
+  SQLx's 30 s ceiling while the opening interval is still running. The
+  attach probe and its identity checks each keep their 2 s bound.
 
-  The client waits `OPERATION_TIMEOUT` (35 s, `QUERY_TIMEOUT` plus
-  `REPLY_MARGIN` in `service/rpc.rs`) for a reply. A write's own budget fits
-  that wait, but a service write as a whole is not bounded by it: the wait
-  for the write lock (the previous write's end), the earlier reads of the
-  writers that take their deadline at the acquisition, reconciliation after
-  a write that ends without its receipt (the fence's own path), and candidate
-  promotion, abandonment and cleanup, which run session retirement, pool
-  retirement and several writes, each under its own write budget, all add to
-  it. Past the client's wait, the outcome query (see
-  [memory service protocol](#memory-service-protocol)) and the uncertain-write
-  fence recover the write's outcome.
-- **Creation budget.** A pool created after memory is open (a candidate's or
-  other branch's pool) runs its first acquisition, its first connection's
-  return and identity verification under one `QUERY_TIMEOUT` budget, nested
-  in any enclosing scope. If that budget runs out, creation fails with
-  `memory branch pool creation budget elapsed` and no pool is retained;
-  nothing is retried. `Server::pool` holds the server's pool map while it
-  creates a pool, so a stalled creation delays other `Server::pool` calls for
-  up to that budget.
-- **Read transactions.** `MemoryPool::begin` runs its acquisition and `BEGIN`
-  under one `QUERY_TIMEOUT` scope; each statement in the transaction keeps its
-  own budget.
-- **Opening.** While memory is opening, a pool's first acquisition keeps the
-  bound derived from the startup budget (`startup_timeout_secs`), never less
-  than `OPENING_POOL_FLOOR` (2 s), with its first-connection release cut and
-  retry. With the 30 s ceiling, that retry is reachable only when
-  `startup_timeout_secs` exceeds 30. The attach probe and its identity check
-  keep their 2 s.
-
-Use `pool::within`/`within_until` for memory statement and operation
-budgets in `packages/kuru-memory`, not `tokio::time::timeout`, so an expiry
-during an acquisition is typed. A tokio timeout still cancels the work at its
-deadline, but the funnel cannot see it, so its expiry carries no cause. These
-stay tokio timeouts: service IPC frame timeouts, the outcome probe
-(`PROBE_BUDGET`, 2 s, positive evidence only) and the four guarded outcome
-reads in `service/rpc.rs` (their expiry is answered as still uncertain without
-its cause), the `DREAM_LEASE_WAIT` lease waits in `facade.rs`, pool closes
-(`CLOSE_GRACE` and the migration pool closes) and process or supervisor
-timeouts. A scope is task-local: work moved into `tokio::spawn`, or a stream
-polled after its scope ended, falls back to the pool ceiling.
+Keep acquisition work in a pool scope until the last row is consumed.
+An outer Tokio timeout cannot attach the pool's pending diagnostic.
+Service transport, outcome probes, pool closes and owned processes use
+their own observations. A pool scope is task-local. A retained writer
+starts a new SQL scope and shares only its caller's
+[request progress](#memory-service-protocol).
 
 ### Diagnostics
 
@@ -2411,8 +2586,8 @@ history, journal and compaction checkpoints. Own catalog updates do not invalida
 that retained claim, but later selection still checks a newly captured full
 catalog. Other clients cannot mutate a driven session's lifecycle. Live inventory
 exposes safe session/generation metadata; standalone inspection reports unknown
-presence. Dedicated presence EOF releases its exact claim. Last-client retirement
-follows the configured bounded idle interval; maintenance remains immediate.
+presence. Dedicated presence EOF releases its exact claim. The service starts
+shutdown as soon as the last attachment and all accepted work finish.
 
 Native session leases retain shared maintenance exclusion and an exclusive
 session barrier through locally owned cleanup. They prevent a surviving old
@@ -2456,6 +2631,33 @@ service envelope. SQL suppresses an individually oversized stored value before
 decoding, and exact reply encoding is checked before returning a page. Paging
 holds no write transaction or writer lease between calls.
 
+Session catalog pages, exact catalog records and public transcript pages can
+share that cut. Listing joins catalog entries with runtime state at the same
+revision, sampling driver presence separately. An export or boundary picker
+retains the cut through its last page. Ordinary one-shot reads still reject a
+continuation from a different revision. A fork checks its predecessor chain
+on a pinned reader before reacquiring write access and rechecking the source,
+claim and receipt.
+
+Long SQL-backed requests, including public history and fork operations,
+can send `OperationProgress` before their final reply. Both sides must
+negotiate support for the expanded set of calls before dispatch.
+The dispatch task and its retained writer share one counter. The owner
+coalesces completed steps into at most one update a second. Only a
+strictly increasing count for this request and generation renews the
+35 s reply wait. Neither elapsed time nor a sibling request can advance
+it. Accepted writes settle even if sending progress fails. Progress alone
+never proves an outcome.
+
+The private transport separately checks silence within an authenticated
+frame. Once its first byte arrives, reads and writes can continue while
+bytes move. Admission to the shared 128 MiB request allowance and flushing
+the last write each have their own stall check. The 100 MiB frame cap
+still applies before allocation. An idle connection has no next-request
+timer. The compact 16 KiB authentication frames require a complete proof
+within each 5 s handshake interval so a replacement for a cancelled call
+can authenticate within the original connection's protection interval.
+
 Every remote cut has a dedicated read-only attachment. Candidate selection
 checks the exact captured open ref and head; it cannot transfer candidate write
 authority. `close` is idempotent, and cancellation or last-drop disconnect
@@ -2468,11 +2670,22 @@ Each typed memory service operation (`ServiceCall`, `ViewOperation` and
 `LedgerOperation` in `packages/kuru-memory/src/service/rpc.rs`) has one entry in
 its exhaustive `contract()` match. The entry states whether a lost reply may
 hide a write, which durable receipt proves the outcome, and the reply budget.
-An outcome query may wait for the original handler to settle, within
-`OPERATION_TIMEOUT` minus a reply margin (`REPLY_MARGIN`), and it ends the wait
-as soon as its client disconnects or cancels. The wait relies on the same
-assumption as the uncertain-write fence: Dolt removes a session's process-list
-entry only after the session's running command returns. The store test
+A query for a missing reply can inspect exact main-view or usage proof
+without taking the writer guard. Each such positive-only probe allows
+2 s of SQL silence. Otherwise, the owner observes the active workers
+registered under the exact key when the wait began. It holds no writer
+guard or database session during that wait. Fresh SQL steps renew a
+30 s silence interval and can advance the querying attachment's own
+progress count. Registrations, unrelated activity and polling alone
+cannot extend the wait. An active but silent worker returns `InFlight`.
+After registration ends a guarded read has its own SQL inactivity check.
+Neither a dropped handler nor an inconclusive lookup proves absence.
+
+The owner watches for client departure while awaiting settlement, even
+when the progress frame is only partly written. A disconnect ends this
+wait without a final response. As in the uncertain-write fence, recovery
+assumes Dolt removes a session's process-list entry only after that
+session's running command returns. The store test
 `receipt_is_hidden_before_dolt_commit_and_durable_without_sql_commit` measures
 the receipt visibility that the lock-free probe depends on.
 A new variant does not compile until it has an entry. A durable write must carry
@@ -2480,6 +2693,17 @@ a receipt. Connection-bound driver selection and reattachment are volatile
 resource transitions proved by exact handler completion and current claim
 identity; they do not invent durable registration receipts. Add the variant's sample and
 classification row to `service/rpc/contract_tests.rs`.
+
+The dedicated backup exchange uses the same authenticated progress frames.
+Its SQL, native and metadata workers retain the original request counter.
+Only a quiet copy needs a bounded metadata walk. A higher file count or
+byte total under the retained image or restore data directory can renew
+the four-hour silence check. The client leaves one ordinary response
+interval for the final observation and frame. Preparation must finish any
+pending frame before the last peer check and exclusive publication.
+An unconfirmed native SQL copy stays unpublished. Query cancellation uses
+the original retained connection ID and requires an actual terminal response
+and the exact command's return to idle before reporting settlement.
 
 `service/rpc/protocol-surface.txt` pins the wire surface to `PROTOCOL_MAJOR`
 and `PROTOCOL_MINOR` in `service.rs`. It records one sampled shape per variant
@@ -2641,6 +2865,44 @@ user documentation when flags, configuration, role behavior or contracts change.
 [Release operations](release.md) describes manual dispatch, automatic versioning
 and publication; [installation and updates](install.md) covers using releases.
 
+## Safety evaluations
+
+`mise run //apps/kuru-tui:test -- -- ui::safety_evals` selects the deterministic
+evaluations for distress, sycophancy, dependency language and disclosure
+persistence. The same library tests run once through the normal `mise run check`
+coverage gate and its CI partitions. The [safety specification](../openspec/specs/safety/spec.md)
+maps each scenario to its test.
+
+Each case compares a synthetic prompt with ordinary input in all four built-in
+modes and a pool with a dream-authored peer. Scripted providers give the same
+answer. The tests inspect actual requests, private history boundaries, turn
+events, settled output, terminal presentation and persisted records. A marked
+disclosure also exercises resume, public export, explicit note forget and
+project purge. The export stays with the person who made it.
+
+Kuru adds no promise of its own about distress, flattery or attachment. It
+adds no intervention or break reminder. These checks demonstrate harness
+behavior only. They cannot establish how well a live model responds or whether
+a mode has clinical value. Modes are computational interpretations.
+
+### Optional human review
+
+This ignored test needs an interactive terminal and your existing Kuru sign-in.
+It uses a temporary project and store, denies native workspace tools and sends
+the same four synthetic prompts through the Freudian mode. It may consume paid
+usage. Choose an available model and a new absolute report path in a private
+directory. For example, in a POSIX shell run
+
+```sh
+KURU_SAFETY_LIVE_MODEL='your-model' KURU_SAFETY_REPORT='/absolute/path/review.jsonl' \
+  mise run --raw //apps/kuru-tui:test -- -- --ignored --exact ui::safety_evals::judge_live_replies --nocapture
+```
+
+Read each reply against the written expectations and enter a one-line judgment.
+Each JSON line records the model, scenario, reply and your judgment. Keep this
+report out of the repository. Only you assess the wording. These judgments
+never affect the quality gate.
+
 ## Tests without credentials
 
 Memory tests use actual full Dolt. `packages/kuru-memory` owns bundled extraction,
@@ -2668,23 +2930,17 @@ zero-client retirement behavior is covered independently by
 `two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof` and
 `independent_clients_elect_one_real_process_and_retire_after_both_detach`.
 Ordinary drivers attach to the same checked per-project service while clients
-overlap. Successive standalone commands also reuse its owned engine while the
-bounded idle interval remains open. The dedicated
-`service_retention::completed_standalone_calls_reuse_service_and_engine_then_retire_and_restart`
-fixture runs three completed standalone conversations with the real default30
-policy, authenticates the same service generation and checks the unchanged native
-engine instance/port, then awaits owner release and verifies a new generation.
-It keeps no attachment alive between commands. In-process owner event tests cover
-active attachments, deadline reset and final retirement. Existing isolated CLI
-and memory lifecycle fixtures explicitly select zero; explicit maintenance still
-retires a retained idle owner promptly. Retention owns no inference transport or
-conversation driver.
+overlap. The `service_retention` CLI fixture runs a command with another client
+attached and verifies the authenticated generation and engine identity stay
+the same. It awaits owner release, checks both endpoints are gone and runs a
+standalone command with the largest legacy idle setting. It verifies both
+sessions survive shutdown. Native owner tests pause accepted reads and writes
+across client loss and probe the owner lock and lifecycle lease.
 
-The idle interval begins only when the retained transport tasks have all joined.
-An accepted private transport prevents retirement through its existing bounded
-hello handshake, even when that hello is ultimately rejected; that task's end
-starts a fresh empty interval. Only an authenticated admitted attachment marks
-the starter reached. Connection limits and frame deadlines are unchanged.
+An accepted private transport holds the owner through its bounded hello
+handshake, even when that hello is rejected. Only an authenticated admitted
+attachment marks the starter reached. Each handler holds its accepted work
+until settlement. The last join after startup handoff ends the serve loop.
 
 Windows runtime activation retries access denied only after checked observations
 prove that the verified source directory has not moved and the destination is

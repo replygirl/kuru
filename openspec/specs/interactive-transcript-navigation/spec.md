@@ -84,22 +84,27 @@ Mouse capture SHALL be enabled by default and restored by the existing terminal 
 
 ### Requirement: Safe owned terminal integration
 
-Session titles SHALL contain only a fixed application prefix and sanitized bounded session metadata.
-
-#### Scenario: Synchronize native terminal state
-- **WHEN** Kuru uses an integration supported by the active terminal
-- **THEN** A title SHALL be changed only through a mechanism that supports restoring the actual previous title; unsupported mechanisms SHALL be skipped rather than reset to a guessed default. Successful nonreused turn completion while unfocused MAY emit one fixed content-free completion signal; errors, cancellation, commands, replay and stale completion MUST NOT emit it.
-- **AND** Mouse, focus, paste, alternate-screen, raw-mode and any owned title state MUST be restored or restoration attempted on every exit path.
+Session titles SHALL contain only the fixed prefix and sanitized bounded
+session metadata. Kuru MUST change the title only after saving its actual
+previous value through a supported stack or native Windows API. Mouse,
+focus, paste, alternate screen, raw mode and owned titles MUST be restored
+or restoration attempted on every exit path. Headless execution MUST
+emit neither titles nor terminal signals.
 
 #### Scenario: Unsafe text and cleanup
 
 - **WHEN** session metadata contains control characters or terminal initialization, rendering or execution fails
-- **THEN** it cannot inject terminal escapes and every acquired terminal state is restored through the same guard
+- **THEN** escapes cannot be injected and the session guard restores all acquired state, including the previous title.
 
 #### Scenario: Unfocused completion
 
 - **WHEN** the current operation successfully completes a new turn while the terminal is unfocused
-- **THEN** only a fixed content-free signal is emitted, with no prompt, answer, actor-private text or raw error content
+- **THEN** only the configured fixed signal can be emitted, without prompt, answer, tool, path, actor-private text or raw error content.
+
+#### Scenario: Unsupported title mechanism
+
+- **WHEN** Kuru cannot preserve a known previous title
+- **THEN** the title is left alone regardless of the notification preference.
 
 ### Requirement: Local display items keep their position
 
@@ -117,3 +122,121 @@ Each local transcript item (command output, local notices and errors) SHALL reta
 #### Scenario: Anchor outside the newest window
 - **WHEN** a local's anchor is no longer in the installed newest page
 - **THEN** the local is placed before the first later item that survives rather than re-attached to the tail
+
+### Requirement: Source-aware conversation formatting
+
+The TUI SHALL render user messages, replies and drafts with one width-aware
+layout for headings, quotes, rules, task boxes, nested ordered and unordered
+lists, pipe tables, links, bold, italics, strikethrough and inline, indented
+or fenced code. It MUST preserve line breaks, numbering, escapes, identifiers,
+file globs, unmatched markers, literal application and tool output, history,
+export and headless text. Structure MUST remain readable without color.
+
+#### Scenario: Mixed lists and inline styles
+- **WHEN** an ordered item contains a nested task list and emphasized or quoted text wraps at a narrow width
+- **THEN** its number, indentation, checkbox and attachment of continuations remain visible, and styled text preserves inline code literally.
+
+#### Scenario: Tables reflow without losing a match
+- **WHEN** a reader pages, searches or resizes across a long table or list
+- **THEN** height, visible rows and source matches agree with a fresh layout at that width, including consumed markers, and table cells wrap in columns or stack with header labels without truncation. Long headers may use a complete numbered legend to bound repeated work.
+
+#### Scenario: Partial draft
+- **WHEN** a speaker streams an incomplete marker, a code fence and a table in fragments
+- **THEN** incomplete constructs remain readable, an established open fence styles code before closing, partial rows cannot resize preceding columns, and a truncated prefix never requires inventing an unseen opening.
+
+#### Scenario: Terminal-only styling
+- **WHEN** the same turn is viewed in the terminal, in a session export and through headless output
+- **THEN** only the terminal formats the conversation, and its own help, configuration, status, errors, notices and tool data stay literal.
+
+### Requirement: Safe terminal hyperlinks
+
+The TUI SHALL make a label clickable only on a recognized directly attached
+terminal for a validated HTTP or HTTPS destination. Multiplexed or unknown
+terminals and unsafe or misleading links MUST show the destination in text,
+avoiding duplication of a matching label. Message content SHALL NOT write
+terminal control sequences.
+
+#### Scenario: Safe label
+- **WHEN** a message links a label to a normal HTTPS URL
+- **THEN** a recognized direct terminal receives a bounded hyperlink around the label and an unknown or multiplexed terminal shows the URL beside it.
+
+#### Scenario: Untrusted label or target
+- **WHEN** a label names another address, or the target uses an unsupported scheme or contains controls
+- **THEN** the link stays inert and its sanitized content remains visible.
+
+### Requirement: Select public messages and operate visible targets
+
+A primary click SHALL select a public text message, toggle a card header or
+place the caret at a grapheme boundary according to the visible layout.
+Keyboard selection SHALL reach the same messages across bounded public pages.
+The selection MUST remain visible without animation or color. These controls
+MUST preserve draft text and modal ownership.
+
+#### Scenario: Wrapped message, card and composer
+
+- **WHEN** a person scrolls or resizes and clicks a message, card header or composer
+- **THEN** the current rows determine the selected message, toggled call or caret position. Card bodies and notices do not select an adjacent message.
+
+#### Scenario: Older public page
+
+- **WHEN** the person navigates beyond the oldest retained text message and back with the keyboard
+- **THEN** the previous and next eligible messages come into view with stable source identities. Stale or unavailable pages cannot replace a selection with an unrelated message.
+
+#### Scenario: Prompt ownership
+
+- **WHEN** a permission, instruction or picker overlay owns the screen
+- **THEN** clicks cannot answer it or change the underlying draft or transcript selection.
+
+### Requirement: Copy only original public text on request
+
+On an explicit copy request the app SHALL send the selected public message or,
+without a selection, the latest settled public reply as one bounded terminal
+clipboard write. It MUST use original text, exclude private, tool, provisional
+and notice content, and never read the clipboard. Feedback SHALL report only
+observable delivery. An oversized message MUST be refused before writing with
+a visible route to export.
+
+#### Scenario: Formatting and identity
+
+- **WHEN** a reply contains wide characters, Markdown or code and its speaker uses a reserved display name
+- **THEN** the terminal receives its original bytes without wrapping, styling, metadata or role labels.
+
+#### Scenario: Unavailable or changed content
+
+- **WHEN** the only visible content is a draft, notice or tool output, or a selected body has changed before verification
+- **THEN** no such content is sent. A missing selection cannot silently copy a different message.
+
+### Requirement: Release and reacquire mouse capture
+
+The terminal SHALL support explicit release for native selection and recapture.
+It MUST indicate release for its duration, ignore application mouse actions
+while released and restore terminal modes on exit and error.
+
+#### Scenario: Native selection and return
+
+- **WHEN** the user releases capture, resizes, retakes capture and exits
+- **THEN** the release indicator survives resize, mouse controls resume after recapture and the terminal is restored.
+
+### Requirement: Focused and unfocused turn signals
+
+An unfocused terminal SHALL receive one configured signal per successful
+new turn or newly opened permission or instruction review. Focused or
+unreported focus, failures, cancellation, commands, replay, stale results
+and redraws MUST stay quiet. The default SHALL combine a bell with fixed
+content-free desktop wording only on recognized terminals or a known
+forwarding path. Unsupported hosts SHALL receive the bell alone.
+
+#### Scenario: Review followed by completion
+
+- **WHEN** a turn starts waiting for permission or instruction review while unfocused, then finishes after the user refocuses the terminal
+- **THEN** one signal accompanies the wait. Redraws and the focused completion remain silent.
+
+#### Scenario: Capability and preference
+
+- **WHEN** a new turn completes after focus loss
+- **THEN** the default sends one bell and requests the same desktop wording on supported paths. Bell-only sends one bell and off emits neither. No host helper is required.
+
+#### Scenario: Silent outcomes
+
+- **WHEN** an exact retry replays a stored result, a turn is cancelled or the terminal never reports focus loss
+- **THEN** no bell or desktop request is sent.

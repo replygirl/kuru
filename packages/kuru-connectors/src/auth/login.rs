@@ -8,12 +8,14 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::Instant,
 };
 
 const CALLBACK_BYTES: usize = 8192;
+// Silence on a single accepted loopback socket. A new read or write that
+// actually moves bytes starts a fresh window, within the fixed byte cap.
 pub(crate) const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Owns the callback socket. Dropping this handle or `finish` closes it.
@@ -33,11 +35,36 @@ impl BrowserLogin {
         &self.url
     }
     pub async fn finish(self) -> Result<AuthStatus> {
-        tokio::time::timeout_at(self.deadline, self.run())
+        let (mut socket, code) = tokio::time::timeout_at(self.deadline, self.authorization())
             .await
-            .context("ChatGPT browser login expired; run kuru login again")?
+            .context(super::LoginIssue::BrowserExpired)??;
+        let tokens =
+            match http::exchange(&self.manager, &code, &self.verifier, &self.redirect).await {
+                Ok(tokens) => tokens,
+                Err(error) => {
+                    reply(
+                        &mut socket,
+                        400,
+                        "Login could not complete. See Kuru for the next step.",
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
+        // Finish callback I/O before publication. No await follows the
+        // checked synchronous commit inside activate.
+        reply(
+            &mut socket,
+            200,
+            "Authorization received; return to Kuru for the result.",
+        )
+        .await;
+        self.manager.activate(tokens, self.revision).await
     }
-    async fn run(self) -> Result<AuthStatus> {
+
+    // Only a validated callback ends the authorization wait. A partial or
+    // unrelated loopback request cannot renew it or spend the exchange budget.
+    async fn authorization(&self) -> Result<(TcpStream, String)> {
         loop {
             let (mut socket, peer) = self
                 .listener
@@ -48,18 +75,18 @@ impl BrowserLogin {
                 peer.ip().is_loopback(),
                 "authentication callback peer is not loopback"
             );
-            let callback = tokio::time::timeout(
-                CALLBACK_TIMEOUT,
-                read_callback(&mut socket, self.listener.local_addr()?.port(), &self.state),
-            )
-            .await;
-            let code = match callback {
-                Ok(Ok(Callback::Code(code))) => code,
-                Ok(Ok(Callback::Denied)) => {
-                    reply(&mut socket, 400, "Login was declined. Return to Kuru.").await;
-                    bail!(
-                        "ChatGPT authorization was declined; existing credentials were preserved"
+            match read_callback(&mut socket, self.listener.local_addr()?.port(), &self.state).await
+            {
+                Ok(Callback::Code(code)) => {
+                    ensure!(
+                        Instant::now() < self.deadline,
+                        super::LoginIssue::BrowserExpired
                     );
+                    return Ok((socket, code));
+                }
+                Ok(Callback::Denied) => {
+                    reply(&mut socket, 400, "Login was declined. Return to Kuru.").await;
+                    bail!(super::LoginIssue::Declined);
                 }
                 _ => {
                     reply(
@@ -70,37 +97,16 @@ impl BrowserLogin {
                     .await;
                     continue;
                 }
-            };
-            let tokens =
-                match http::exchange(&self.manager, &code, &self.verifier, &self.redirect).await {
-                    Ok(tokens) => tokens,
-                    Err(error) => {
-                        reply(
-                            &mut socket,
-                            400,
-                            "Login could not complete. See Kuru for the next step.",
-                        )
-                        .await;
-                        return Err(error);
-                    }
-                };
-            // Finish callback I/O before publication. No await follows the
-            // checked synchronous commit inside activate.
-            reply(
-                &mut socket,
-                200,
-                "Authorization received; return to Kuru for the result.",
-            )
-            .await;
-            return self.manager.activate(tokens, self.revision).await;
+            }
         }
     }
 }
 
 pub(super) async fn browser(manager: AuthManager) -> Result<BrowserLogin> {
-    let revision = manager.inner.store.read()?.map(|record| record.revision);
-    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, manager.inner.callback_port)).await
-        .context("cannot bind the local ChatGPT callback; close your other login or use kuru login --device")?;
+    let revision = manager.read_record().await?.map(|record| record.revision);
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, manager.inner.callback_port))
+        .await
+        .context(super::LoginIssue::CallbackUnavailable)?;
     let redirect = format!(
         "http://localhost:{}/auth/callback",
         listener.local_addr()?.port()
@@ -138,14 +144,16 @@ enum Callback {
     Denied,
 }
 async fn read_callback(
-    socket: &mut TcpStream,
+    socket: &mut (impl AsyncRead + Unpin),
     port: u16,
     expected_state: &str,
 ) -> Result<Callback> {
     let mut bytes = Vec::new();
     loop {
         let mut chunk = [0u8; 1024];
-        let count = socket.read(&mut chunk).await?;
+        let count = tokio::time::timeout(CALLBACK_TIMEOUT, socket.read(&mut chunk))
+            .await
+            .context("authentication callback stopped sending data")??;
         ensure!(count > 0, "incomplete callback request");
         ensure!(
             bytes.len() + count <= CALLBACK_BYTES,
@@ -232,7 +240,13 @@ async fn reply(socket: &mut TcpStream, status: u16, text: &str) {
         if status == 200 { "OK" } else { "Bad Request" },
         text.len()
     );
-    let _ = tokio::time::timeout(CALLBACK_TIMEOUT, socket.write_all(response.as_bytes())).await;
+    let mut remaining = response.as_bytes();
+    while !remaining.is_empty() {
+        match tokio::time::timeout(CALLBACK_TIMEOUT, socket.write(remaining)).await {
+            Ok(Ok(n)) if n > 0 => remaining = &remaining[n..],
+            _ => break,
+        }
+    }
 }
 
 /// User-code metadata is intended for display; refresh/access tokens are not.
@@ -253,13 +267,17 @@ impl DeviceLogin {
         &self.user_code
     }
     pub async fn finish(self) -> Result<AuthStatus> {
-        tokio::time::timeout_at(self.deadline, self.run())
-            .await
-            .context("ChatGPT device login expired; run kuru login again")?
-    }
-    async fn run(self) -> Result<AuthStatus> {
         loop {
-            tokio::time::sleep(self.interval).await;
+            // The server's expiry governs admission of each poll. An
+            // accepted code exchange has its own transport and lease waits.
+            let next = Instant::now()
+                .checked_add(self.interval)
+                .unwrap_or(self.deadline);
+            tokio::time::sleep_until(next.min(self.deadline)).await;
+            ensure!(
+                Instant::now() < self.deadline,
+                super::LoginIssue::DeviceExpired
+            );
             let response = http::post_json(
                 &self.manager,
                 "/api/accounts/deviceauth/token",
@@ -282,7 +300,7 @@ impl DeviceLogin {
 
 pub(super) async fn device(manager: AuthManager) -> Result<DeviceLogin> {
     let started = Instant::now();
-    let revision = manager.inner.store.read()?.map(|record| record.revision);
+    let revision = manager.read_record().await?.map(|record| record.revision);
     let response = http::post_json(
         &manager,
         "/api/accounts/deviceauth/usercode",
@@ -303,11 +321,14 @@ pub(super) async fn device(manager: AuthManager) -> Result<DeviceLogin> {
         }
     };
     let interval = Duration::from_secs(seconds("interval", 5)?);
-    ensure!(
-        interval <= super::LOGIN_TIMEOUT,
-        "device polling interval exceeds the login window"
-    );
-    let expiry = Duration::from_secs(seconds("expires_in", 600)?).min(manager.inner.login_timeout);
+    let expiry = if value.get("expires_in").is_some() {
+        Duration::from_secs(seconds("expires_in", 0)?)
+    } else {
+        manager.inner.login_timeout
+    };
+    let deadline = started
+        .checked_add(expiry)
+        .context("invalid device login expiry")?;
     let verification_url = format!("{}/codex/device", manager.inner.issuer);
     Ok(DeviceLogin {
         manager,
@@ -316,7 +337,7 @@ pub(super) async fn device(manager: AuthManager) -> Result<DeviceLogin> {
         device_auth_id,
         interval,
         revision,
-        deadline: started + expiry,
+        deadline,
     })
 }
 fn nonempty<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
@@ -329,4 +350,39 @@ fn nonempty<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
                 && !value.chars().any(char::is_control)
         })
         .context("device login response lacks a valid required field")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn callback_silence_belongs_to_the_connection_and_resets_per_read() {
+        let (mut peer, mut reader) = tokio::io::duplex(1);
+        let writing = async move {
+            for part in [
+                "GET /auth/call",
+                "back?state=good&code=accepted HTTP/1.1\r\n",
+                "Host: localhost:8080\r\n\r\n",
+            ] {
+                peer.write_all(part.as_bytes()).await.unwrap();
+                tokio::time::sleep(CALLBACK_TIMEOUT * 2 / 3).await;
+            }
+        };
+        let start = Instant::now();
+        let reading = async {
+            let code = read_callback(&mut reader, 8080, "good").await.unwrap();
+            assert!(matches!(code, Callback::Code(value) if value == "accepted"));
+            assert!(start.elapsed() > CALLBACK_TIMEOUT);
+        };
+        tokio::join!(writing, reading);
+        let (_peer, mut stalled) = tokio::io::duplex(1);
+        let start = Instant::now();
+        let error = read_callback(&mut stalled, 8080, "good")
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("stopped sending"));
+        assert_eq!(start.elapsed(), CALLBACK_TIMEOUT);
+    }
 }

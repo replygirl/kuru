@@ -43,10 +43,9 @@ const PREPARE_INPUT_TIMEOUT: Duration = Duration::from_secs(30);
 // descendant that inherited them.
 #[cfg(unix)]
 const PIPE_GRACE: Duration = Duration::from_secs(5);
-// The selected debug or instrumented input may contain compiler metadata removed
-// only from the verified independent copy. This is separate from the 128 MiB
-// shipping archive cap, which is still checked after stripping.
-const MAX_FIXTURE_INPUT_BYTES: u64 = 192 * 1024 * 1024;
+// Allow one extra archive's worth of compiler data only on the way into
+// the private copy. The prepared binary still has to fit the shipping limit.
+const MAX_FIXTURE_INPUT_BYTES: u64 = 2 * archive::MAX_ARCHIVE_BYTES as u64;
 const MANIFEST: &str = include_str!("../../../packages/kuru-memory/support/dolt-assets.json");
 #[cfg(windows)]
 const BOOTSTRAP_PHASES: &[&str] = &[
@@ -74,20 +73,24 @@ const BOOTSTRAP_DIRECT_CHECKPOINTS: &[&str] = &[
 
 fn digest(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
-    digest_file(&mut file)
+    let expected = file.metadata()?.len();
+    digest_file(&mut file, expected)
 }
 
-fn digest_file(file: &mut File) -> Result<String> {
+fn digest_file(file: &mut File, expected: u64) -> Result<String> {
     file.seek(SeekFrom::Start(0))?;
+    let mut bounded =
+        Read::by_ref(file).take(expected.checked_add(1).context("invalid file length")?);
     let mut hash = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     loop {
-        let bytes = file.read(&mut buffer)?;
+        let bytes = bounded.read(&mut buffer)?;
         if bytes == 0 {
             break;
         }
         hash.update(&buffer[..bytes]);
     }
+    ensure!(bounded.limit() == 1, "file changed length while hashing");
     file.seek(SeekFrom::Start(0))?;
     Ok(hash
         .finalize()
@@ -96,16 +99,119 @@ fn digest_file(file: &mut File) -> Result<String> {
         .collect())
 }
 
+fn check_fixture_length(bytes: u64) -> Result<()> {
+    ensure!(
+        (1..=MAX_FIXTURE_INPUT_BYTES).contains(&bytes),
+        "selected Cargo artifact exceeds the bounded fixture input: bytes={bytes}, maximum_bytes={MAX_FIXTURE_INPUT_BYTES}"
+    );
+    Ok(())
+}
+
+#[test]
+fn compiler_metadata_is_allowed_only_in_a_bounded_exact_snapshot() -> Result<()> {
+    // Raw macOS artifact that failed before the private copy could be stripped.
+    check_fixture_length(202_007_064)?;
+    check_fixture_length(MAX_FIXTURE_INPUT_BYTES)?;
+    assert!(check_fixture_length(0).is_err());
+    assert!(check_fixture_length(MAX_FIXTURE_INPUT_BYTES + 1).is_err());
+
+    let mut file = tempfile::tempfile()?;
+    file.write_all(b"kuru")?;
+    assert!(digest_file(&mut file, 3).is_err());
+    assert!(digest_file(&mut file, 5).is_err());
+    digest_file(&mut file, 4)?;
+    assert_eq!(file.stream_position()?, 0);
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn strip_private_copy(staged: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut strip = {
+        let mut strip = Command::new("/usr/bin/strip");
+        strip.args(["-u", "-r"]);
+        strip
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut strip = {
+        let mut strip = Command::new("strip");
+        strip.arg("--strip-all");
+        // The report uses the original artifact's mapping records. Leave
+        // all executable instrumentation and __llvm_prf_* sections intact.
+        #[cfg(target_os = "linux")]
+        strip.args([
+            "--remove-section=__llvm_covfun",
+            "--remove-section=__llvm_covmap",
+        ]);
+        strip
+    };
+    let output = kuru_delivery::command::output(strip.arg(staged), PREPARE_INPUT_TIMEOUT)
+        .await
+        .context("remove symbols from the private packaging copy")?;
+    ensure!(
+        output.status.success(),
+        "debug-symbol removal failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+// Exercise the coverage-only distinction under an ordinary Linux test build.
+// This small program is independent of the workspace coverage inventory.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn private_linux_copy_records_coverage_without_duplicate_source_maps() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        async fn run(cmd: &mut Command) -> Result<Vec<u8>> {
+            let output = kuru_delivery::command::output(cmd, PREPARE_INPUT_TIMEOUT).await?;
+            ensure!(
+                output.status.success(),
+                "{cmd:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(output.stdout)
+        }
+        async fn sections(path: &Path) -> Result<String> {
+            let data = run(Command::new("readelf").args(["-W", "-S"]).arg(path)).await?;
+            Ok(String::from_utf8(data)?)
+        }
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("example.rs");
+        let original = root.path().join("example");
+        let copy = root.path().join("copy");
+        let profile = root.path().join("example.profraw");
+        fs::write(&source, "fn main() { println!(\"fixture\"); }")?;
+        run(Command::new("rustc")
+            .arg("-Cinstrument-coverage")
+            .arg(source)
+            .arg("-o")
+            .arg(&original))
+        .await?;
+        fs::copy(&original, &copy)?;
+        strip_private_copy(&copy).await?;
+        let reporting = sections(&original).await?;
+        let running = sections(&copy).await?;
+        for name in ["__llvm_covfun", "__llvm_covmap"] {
+            ensure!(
+                reporting.contains(name) && !running.contains(name),
+                "expected {name} only in reporting input"
+            );
+        }
+        for name in ["__llvm_prf_cnts", "__llvm_prf_data", "__llvm_prf_names"] {
+            ensure!(running.contains(name), "missing profile section {name}");
+        }
+        let out = run(Command::new(copy).env("LLVM_PROFILE_FILE", &profile)).await?;
+        ensure!(out == b"fixture\n" && fs::metadata(profile)?.len() > 0);
+        Ok(())
+    })
+    .await
+}
+
 async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<PathBuf> {
     let mut held = File::open(source).context("open selected Cargo artifact")?;
     let before = regular_file_info(&held)?;
-    ensure!(
-        before.len > 0 && before.len <= MAX_FIXTURE_INPUT_BYTES,
-        "selected Cargo artifact exceeds the bounded fixture input: bytes={}, maximum_bytes={}",
-        before.len,
-        MAX_FIXTURE_INPUT_BYTES
-    );
-    let source_digest = digest_file(&mut held)?;
+    check_fixture_length(before.len)?;
+    let source_digest = digest_file(&mut held, before.len)?;
     let staged = root.join(if cfg!(windows) {
         "private-package-input.exe"
     } else {
@@ -117,7 +223,7 @@ async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<P
         .open(&staged)
         .context("create private packaging input")?;
     let copied_bytes = std::io::copy(
-        &mut Read::by_ref(&mut held).take(MAX_FIXTURE_INPUT_BYTES + 1),
+        &mut Read::by_ref(&mut held).take(before.len + 1),
         &mut candidate,
     )?;
     ensure!(
@@ -134,29 +240,12 @@ async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<P
         copied_info.identity != before.identity
             && copied_info.links == 1
             && copied_info.len == before.len
-            && digest_file(&mut copied)? == source_digest,
+            && digest_file(&mut copied, before.len)? == source_digest,
         "selected packaging input is not an independent exact copy"
     );
 
-    #[cfg(target_os = "macos")]
-    let mut strip = Command::new("/usr/bin/strip");
-    #[cfg(target_os = "macos")]
-    strip.args(["-u", "-r"]).arg(&staged);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let mut strip = Command::new("strip");
-    #[cfg(all(unix, not(target_os = "macos")))]
-    strip.arg("--strip-all").arg(&staged);
     #[cfg(unix)]
-    {
-        let output = kuru_delivery::command::output(&mut strip, PREPARE_INPUT_TIMEOUT)
-            .await
-            .context("remove symbols from the private packaging copy")?;
-        ensure!(
-            output.status.success(),
-            "debug-symbol removal failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    strip_private_copy(&staged).await?;
 
     let current = File::open(source).context("reopen selected Cargo artifact")?;
     let after = regular_file_info(&held)?;
@@ -166,7 +255,7 @@ async fn prepare_bounded_packaging_input(root: &Path, source: &Path) -> Result<P
             && before.identity == named.identity
             && before.len == after.len
             && before.len == named.len
-            && digest_file(&mut held)? == source_digest,
+            && digest_file(&mut held, before.len)? == source_digest,
         "selected Cargo artifact changed while preparing its private copy"
     );
     let staged_info = regular_file_info(&File::open(&staged)?)?;

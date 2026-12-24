@@ -315,3 +315,41 @@ descriptor table that holds a pipe end without close-on-exec.
 
 - **WHEN** one owned spawn is paused after creating a pipe and before marking it close-on-exec, and a second owned spawn starts on another thread
 - **THEN** the second spawn waits for the platform spawn lock, the first child reaches end of file once its parent drops its input end, and the second child holds none of the first child's pipe ends
+
+### Requirement: Monotonic process cleanup observation
+
+Retained Unix process groups and Windows Jobs SHALL expose comparable, read-only evidence of root exit and decreasing process membership from their existing checks. A repeated sample or fluctuating population above the observed minimum MUST NOT look like further progress. This evidence MUST NOT grant signal, reap or lock authority.
+
+#### Scenario: An owned root exits ahead of its descendants
+
+- **WHEN** the owner observes root exit while other processes remain
+- **THEN** cleanup can recognize a transition without treating it as proof of tree absence
+
+#### Scenario: Repeated process observations
+
+- **WHEN** an owned group or Job reports the same count or a previously reached low after a temporary increase
+- **THEN** the evidence stays unchanged until the owner observes a new low or another lifecycle transition
+
+#### Scenario: Final cleanup needs independent proof
+
+- **WHEN** a process observation changes during cleanup
+- **THEN** Unix still requires signal-before-reap ownership and a checked final absence observation, and Windows still requires a quiescent retained Job
+
+### Requirement: Attached interactive program
+
+The native platform SHALL give a selected interactive program access to the terminal while keeping interrupt handling and ownership explicit. A caller SHALL be able to restore original modes and input ownership after completion, interruption, nonzero exit or launch failure. A caller MUST stop reading input before handoff and resume only after native restoration. An interrupt inside the program MUST NOT terminate the parent.
+
+#### Scenario: Unix terminal foreground
+
+- **WHEN** the program reads an interactive line or the terminal sends an interrupt
+- **THEN** its fresh process group receives terminal input and signals. The parent regains the foreground and restores modes without signalling any reaped identity.
+
+#### Scenario: Windows inherited console
+
+- **WHEN** a console program runs on Windows
+- **THEN** explicit inherited standard handles and Job ownership apply. The program can receive interrupts while the parent remains alive and restores console modes.
+
+#### Scenario: Restore a usable screen
+
+- **WHEN** the program returns after editing, failure or interruption
+- **THEN** pending program input stays out of the composer. The application re-enters terminal modes, preserves the selected mouse behavior and redraws before accepting further edits.

@@ -50,3 +50,54 @@ Cards SHALL preserve usable selection and expand/collapse controls at 80 and 120
 #### Scenario: Resize during a noisy admitted shell call
 - **WHEN** a partial shell preview is expanded, resized and cancelled
 - **THEN** both widths retain usable controls, safe partial state and the settled cancellation marker without duplicate answer or stale active preview.
+
+### Requirement: Navigate selected calls and inspect retained results
+
+A collapsed card SHALL summarize the call in one line with its target, outcome
+and available result size where known and public. Selection in either direction
+MUST bring the selected card into view. Expansion SHALL present retained
+external results by shape and visibly mark hidden detail, with a way to read
+more. Card controls MUST preserve the draft, modal priorities and privacy and
+MUST NOT dispatch a tool or recover private output.
+
+#### Scenario: Read external results
+
+- **WHEN** a user opens a search, listing, file, shell, web or MCP card
+- **THEN** results show matching lines, paths, pages, status, streams or structured values as appropriate. Unrecognized output stays readable and tabs preserve indentation.
+
+#### Scenario: Focus and privacy
+
+- **WHEN** a user selects an earlier call, expands it, resizes and advances to a later one
+- **THEN** each selection scrolls into view at practical terminal sizes without editing the composer. Private calls reveal no arguments, target, result or private cursor.
+
+### Requirement: Read settled changes during a turn
+
+An expanded mutation card SHALL read its checked diff once the call settles,
+including while its turn is still running. Context, removal and addition rows
+MUST use theme roles and expose change signs and inline emphasis without color.
+Recognized file names SHALL select the conversation code classifier. Unknown
+file types MUST retain plain diff styling.
+
+#### Scenario: A later call is still running
+
+- **WHEN** a terminal user inspects a settled edit during other work
+- **THEN** the checked hunks are readable and any later page remains bound to that same session, card and receipt.
+
+#### Scenario: Named and unknown file types
+
+- **WHEN** source comments, keywords and strings change
+- **THEN** both themes distinguish tokens for recognized files and retain the signed rows and inline emphasis with an unsupported file type or disabled color.
+
+### Requirement: Per-call interruption and control
+
+Interactive cards SHALL retain a completed call's outcome across interruption, distinguish cancellation, unstarted and unknown outcomes, and offer a control to stop one running parallel read. The control MUST select the exact active admission and MUST NOT cancel an unrelated call or a whole turn if the selection is stale, serial or already settled.
+
+#### Scenario: Two read cards on interruption
+
+- **WHEN** the user interrupts a wave after a completed card frame appears
+- **THEN** completed terminal frames show the completed call alongside its cancelled sibling
+
+#### Scenario: Selection refers to a previous admission
+
+- **WHEN** a previously selected read is no longer running and a later call reuses its provider call ID
+- **THEN** a stale cancellation request cannot affect the later call

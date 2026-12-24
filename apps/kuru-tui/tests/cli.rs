@@ -9,6 +9,11 @@ use std::{
     sync::atomic::Ordering,
 };
 
+#[path = "support/exit_dream.rs"]
+mod exit_dream;
+#[cfg(windows)]
+#[path = "support/headless.rs"]
+mod headless;
 #[path = "support/memory.rs"]
 mod memory;
 
@@ -518,6 +523,92 @@ fn shell_support_generation_bypasses_invalid_workspace_authority_without_state()
         assert!(!user_config.exists(), "{command:?} read user configuration");
     }
     assert_eq!(std::fs::read(&invalid_config).unwrap(), b"[");
+}
+
+#[test]
+fn installed_help_manual_and_shell_answers_agree_without_project_access() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("workspace");
+    let data = root.path().join("private-data");
+    let user_config = root.path().join("user-config");
+    std::fs::create_dir_all(project.join(".kuru")).unwrap();
+    std::fs::write(project.join(".kuru/config.toml"), b"[").unwrap();
+    let invoke = |args: &[&str], success: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kuru"));
+        #[cfg(windows)]
+        cmd.fixture_allow_independent_service();
+        let output = cmd
+            .current_dir(&project)
+            .env("KURU_DATA_DIR", &data)
+            .env("XDG_CONFIG_HOME", &user_config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{args:?}: {output:?}");
+        let text = String::from_utf8(if success {
+            output.stdout
+        } else {
+            output.stderr
+        })
+        .unwrap();
+        assert!(!text.to_lowercase().contains("__complete_word__"));
+        text
+    };
+    let manual = invoke(&["man"], true).replace("\\-", "-");
+    for expected in [
+        "Memory and chat do not expire automatically.",
+        "Original/shared legacy SQLite inputs",
+        "kuru sessions fork SESSION NODE --label Review",
+        "echo hello | kuru --provider demo run --json",
+        "kuru memory history --limit 5",
+        "kuru tool file_list --args",
+        "Internal Family Systems roles include self, manager, firefighter, exile",
+    ] {
+        assert!(manual.contains(expected), "manual missing {expected}");
+    }
+    for (command, option, values) in [
+        ("", "--provider", &["codex", "responses", "demo"][..]),
+        ("", "--mode", &["ifs", "polyvagal", "freudian", "jungian"]),
+        ("run", "--output-format", &["stream-json"]),
+        ("sessions export", "--format", &["jsonl", "markdown"]),
+        ("memory export", "--format", &["json", "markdown"]),
+        ("completions", "", &["bash", "zsh", "fish", "powershell"]),
+    ] {
+        let mut args: Vec<_> = command.split_whitespace().collect();
+        args.push("--help");
+        let help = invoke(&args, true);
+        args.pop();
+        if command == "sessions export" {
+            args.push("SESSION");
+        }
+        if !option.is_empty() {
+            args.push(option);
+        }
+        let line = format!("kuru {} ", args.join(" "));
+        args.push("unsupported-value");
+        let error = invoke(&args, false);
+        for value in values {
+            assert!(help.contains(value), "{args:?} help missing {value}");
+            assert!(error.contains(value), "{args:?} missing {value}: {error}");
+        }
+        let group = format!("Choose from {}.", values.join(", "));
+        assert_eq!(manual.matches(&group).count(), 1, "{group}");
+        for shell in ["bash", "zsh", "fish", "powershell"] {
+            let answers = invoke(
+                &["__complete_word__", "--shell", shell, "--line", &line],
+                true,
+            );
+            let mut found: Vec<_> = answers
+                .lines()
+                .filter_map(|line| line.split('\t').next())
+                .collect();
+            let mut expected = values.to_vec();
+            found.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(found, expected, "{shell} {line}: {answers:?}");
+        }
+    }
+    assert!(!data.exists() && !user_config.exists());
 }
 
 #[test]
@@ -1346,6 +1437,16 @@ fn assert_memory_progress(stderr: &str) {
     );
 }
 
+fn assert_project_progress(stderr: &[u8], project: &std::path::Path) {
+    let stderr = std::str::from_utf8(stderr).unwrap();
+    let line = format!("Project directory {:?}\n", project.canonicalize().unwrap());
+    assert_memory_progress(
+        stderr
+            .strip_suffix(&line)
+            .unwrap_or_else(|| panic!("{stderr}")),
+    );
+}
+
 /// A command-line child whose standard error is read line by line while it
 /// runs, so a test can hold the owner it started until the sentence for the
 /// stage it holds has been shown. Standard output is drained concurrently:
@@ -1924,6 +2025,271 @@ fn memory_long_help_lists_the_retention_controls() {
 }
 
 #[test]
+fn linked_worktree_commands_continue_locally_and_preserve_unavailable_sessions()
+-> anyhow::Result<()> {
+    let mut env = Sandbox::new();
+    let main = env.project.canonicalize()?;
+    let topic = kuru_memory::test_support::linked_checkout(&main)?;
+    let scope = topic.scope();
+    let run = |env: &Sandbox, prompt: &str| -> anyhow::Result<Value> {
+        Ok(serde_json::from_str(
+            &env.success(&["run", prompt, "--json"]),
+        )?)
+    };
+    run(&env, "the first main session")?;
+    env.project = topic.workspace().to_owned();
+    drop(topic);
+    let empty = env.run(&["--continue", "run", "refuse silent fallback"]);
+    assert!(!empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("kuru sessions"));
+    let source = run(&env, "remember this topic")?;
+    let session = source["session"].as_str().unwrap();
+    let removed = run(&env, "newer removed topic")?;
+    env.success(&["sessions", "remove", removed["session"].as_str().unwrap()]);
+    let status = env.run(&["memory", "status"]);
+    assert_project_progress(&status.stderr, &main);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&status.stdout)?["project"],
+        scope
+    );
+    let purge = env.run(&["memory", "purge"]);
+    let message = String::from_utf8(purge.stderr)?;
+    assert!(!purge.status.success());
+    assert!(message.contains(&format!("Project directory {main:?}")));
+    assert!(message.contains("whole project") && message.contains("--yes"));
+
+    env.project = main.clone();
+    run(&env, "newer main session")?;
+    let moved = main.join("renamed");
+    std::fs::rename(main.join("topic"), &moved)?;
+    std::fs::write(
+        main.join(".git/worktrees/topic/gitdir"),
+        "../../../renamed/.git\n",
+    )?;
+    let row = |env: &Sandbox| -> anyhow::Result<Value> {
+        let listing: Vec<Value> = serde_json::from_str(&env.success(&["sessions"]))?;
+        assert!(
+            listing
+                .iter()
+                .any(|entry| entry["workspace"]["checkout"] == "project")
+        );
+        Ok(listing
+            .into_iter()
+            .find(|entry| entry["id"] == session)
+            .unwrap())
+    };
+    let listed = row(&env)?;
+    assert_eq!(listed["workspace"]["status"], "moved");
+    assert_eq!(listed["workspace"]["checkout"], "renamed");
+    env.project = moved.clone();
+    let continued: Value = serde_json::from_str(&env.success(&[
+        "--continue",
+        "run",
+        "append to the moved topic",
+        "--json",
+    ]))?;
+    assert_eq!(continued["session"], session);
+
+    env.project = main.clone();
+    std::fs::rename(&moved, main.join("hidden"))?;
+    let missing = row(&env)?;
+    assert_eq!(missing["workspace"]["status"], "unavailable");
+    assert!(
+        !env.run(&["--resume", session, "run", "stay off other files"])
+            .status
+            .success()
+    );
+    let exported = env.success(&["sessions", "export", session, "--format", "markdown"]);
+    assert!(exported.contains("remember this topic"));
+    assert!(exported.contains("append to the moved topic"));
+    assert!(!exported.contains("newer main session"));
+    let fork: Value = serde_json::from_str(&env.success(&[
+        "sessions",
+        "fork",
+        session,
+        missing["head_node_id"].as_str().unwrap(),
+    ]))?;
+    let from_fork: Value = serde_json::from_str(&env.success(&[
+        "--continue",
+        "run",
+        "continue the fork in main",
+        "--json",
+    ]))?;
+    assert_eq!(from_fork["session"], fork["session_id"]);
+    Ok(())
+}
+
+#[test]
+fn one_sided_worktree_warns_before_opening_independent_memory() -> anyhow::Result<()> {
+    let mut env = Sandbox::new();
+    let main = env.project.canonicalize()?;
+    let topic = kuru_memory::test_support::linked_checkout(&main)?;
+    env.project = topic.workspace().to_owned();
+    let scope = topic.scope();
+    drop(topic);
+    std::fs::write(
+        main.join(".git/worktrees/topic/gitdir"),
+        "../../../elsewhere/.git\n",
+    )?;
+    let independent = kuru_runtime::project_scope(&env.project)?;
+    assert_ne!(independent, scope);
+    let output = env.run(&["run", "keep this project independent", "--json"]);
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.starts_with("Could not confirm the Git worktree link"),
+        "{stderr}"
+    );
+    assert!(kuru_memory::MemoryStore::exists(&env.data, &independent)?);
+    assert!(!kuru_memory::MemoryStore::exists(&env.data, &scope)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn separate_worktree_store_requires_a_name_and_survives_shared_conversations()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use anyhow::{Context as _, ensure};
+
+        let mut env = Sandbox::warmed().await;
+        let main = env.project.canonicalize()?;
+        let linked = kuru_memory::test_support::linked_checkout(&main)?;
+        let earlier_scope = linked.separate_scope()?;
+        let shared_scope = linked.scope();
+        env.project = linked.workspace().to_owned();
+        drop(linked);
+        let link = env.project.join(".git");
+        let contents = std::fs::read(&link)?;
+        std::fs::remove_file(&link)?;
+        let original: Value =
+            serde_json::from_str(&env.success(&["run", "EARLIER_PRIVATE_DIALOGUE", "--json"]))?;
+        let id = original["session"]
+            .as_str()
+            .context("missing earlier session")?;
+        let before: Value = serde_json::from_str(&env.success(&["memory", "status"]))?;
+        ensure!(before["project"] == earlier_scope);
+        let old =
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), earlier_scope.clone())
+                .await?;
+        kuru_memory::test_support::await_managed_quiescence(&old).await?;
+        std::fs::write(&link, contents)?;
+
+        let first = env.run(&["run", "SHARED_DIALOGUE", "--json"]);
+        let stderr = std::str::from_utf8(&first.stderr)?;
+        ensure!(
+            first.status.success()
+                && stderr.contains("Earlier memory for")
+                && stderr.contains("--separate-store . status"),
+            "{stderr}"
+        );
+        let shared: Value = serde_json::from_slice(&first.stdout)?;
+        let second = env.run(&["--continue", "run", "follow-up", "--json"]);
+        let stderr = std::str::from_utf8(&second.stderr)?;
+        ensure!(
+            second.status.success() && !stderr.contains("Earlier memory for"),
+            "{stderr}"
+        );
+        ensure!(!env.run(&["--resume", id, "run", "refuse"]).status.success());
+        let exported = env.success(&["memory", "export"]);
+        ensure!(
+            exported.contains("SHARED_DIALOGUE") && !exported.contains("EARLIER_PRIVATE_DIALOGUE")
+        );
+        let named: Value =
+            serde_json::from_str(&env.success(&["memory", "--separate-store", ".", "status"]))?;
+        ensure!(named["project"] == earlier_scope && named["read_only"] == true);
+        ensure!(named["revision"] == before["revision"]);
+        ensure!(
+            !env.run(&["sessions", "--separate-store", ".", "remove", id])
+                .status
+                .success()
+        );
+        ensure!(
+            !env.run(&["memory", "--separate-store", ".", "import"])
+                .status
+                .success()
+        );
+
+        // A selector in another directory names the worktree's own former
+        // scope. Its shared counterpart and ordinary root stay out of reach.
+        env.project = main;
+        let selected = |args: &[&str]| -> anyhow::Result<Output> {
+            Ok(env
+                .command_for("responses")
+                .env_remove("OPENAI_API_KEY")
+                .args(args)
+                .output()?)
+        };
+        let private = env
+            .data
+            .to_str()
+            .context("fixture state path is not Unicode")?;
+        let refused = selected(&["sessions", "--separate-store", private])?;
+        ensure!(
+            !refused.status.success()
+                && String::from_utf8_lossy(&refused.stderr).contains("private state cannot")
+        );
+        let list: Vec<Value> =
+            serde_json::from_str(&env.success(&["sessions", "--separate-store", "topic"]))?;
+        ensure!(list.len() == 1 && list[0]["id"] == id);
+        let transcript = env.success(&["sessions", "--separate-store", "topic", "export", id]);
+        ensure!(transcript.contains("EARLIER_PRIVATE_DIALOGUE"));
+        let exported = env.success(&["memory", "--separate-store", "topic", "export"]);
+        ensure!(
+            exported.contains("EARLIER_PRIVATE_DIALOGUE") && !exported.contains("SHARED_DIALOGUE")
+        );
+        let history = env.success(&["memory", "--separate-store", "topic", "history"]);
+        ensure!(history.contains(named["revision"].as_str().context("missing old head")?));
+        let backup = env.root.path().join("earlier-backup");
+        let backup = backup
+            .to_str()
+            .context("fixture backup path is not Unicode")?;
+        let captured = selected(&["memory", "--separate-store", "topic", "backup", backup])?;
+        ensure!(
+            captured.status.success(),
+            "{}",
+            String::from_utf8_lossy(&captured.stderr)
+        );
+        let captured: Value = serde_json::from_slice(&captured.stdout)?;
+        ensure!(
+            !selected(&["memory", "--separate-store", ".", "purge", "--yes"])?
+                .status
+                .success()
+        );
+        let refused = selected(&["memory", "--separate-store", "topic", "purge"])?;
+        ensure!(
+            !refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("--yes")
+        );
+        let after: Value =
+            serde_json::from_str(&env.success(&["memory", "--separate-store", "topic", "status"]))?;
+        ensure!(after == named);
+        let purged: Value = serde_json::from_str(&env.success(&[
+            "memory",
+            "--separate-store",
+            "topic",
+            "purge",
+            "--yes",
+        ]))?;
+        ensure!(purged["project"] == earlier_scope);
+        let missing = selected(&["memory", "--separate-store", "topic", "status"])?;
+        ensure!(
+            !missing.status.success()
+                && String::from_utf8_lossy(&missing.stderr).contains("no separate memory")
+        );
+        ensure!(!kuru_memory::MemoryStore::exists(
+            &env.data,
+            &earlier_scope
+        )?);
+        ensure!(kuru_memory::MemoryStore::exists(&env.data, &shared_scope)?);
+        let listed: Vec<Value> = serde_json::from_str(&env.success(&["sessions"]))?;
+        ensure!(listed.len() == 1 && listed[0]["id"] == shared["session"]);
+        let verified: Value = serde_json::from_str(&env.success(&["memory", "verify", backup]))?;
+        ensure!(captured == verified);
+        Ok(())
+    })
+    .await
+}
+
+#[test]
 fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
     let env = Sandbox::new();
     assert!(env.success(&["--help"]).contains("peer"));
@@ -1984,6 +2350,134 @@ fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
         "undo-dream succeeded with no dream"
     );
     assert!(env.success(&["run", "plain answer"]).contains("demo"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+    use axum::{
+        Json, Router,
+        http::header::CONTENT_TYPE,
+        routing::{get, post},
+    };
+    use serde_json::json;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let reported = Arc::new(AtomicBool::new(false));
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let requests = calls.clone();
+    let app = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }))
+        .route("/v1/responses", post(move |Json(request): Json<Value>| {
+            let reported = reported.clone();
+            requests.fetch_add(1,Ordering::Relaxed);
+            async move {
+                let mut output = vec![json!({
+                    "type":"message","content":[{"type":"output_text","text":"Test answer"}]
+                })];
+                if request["instructions"].as_str().is_some_and(|s| s.contains("Phase: deliberate"))
+                    && !reported.swap(true, Ordering::Relaxed)
+                {
+                    output.push(json!({
+                        "type":"function_call","id":"item","call_id":"report","name":"state_report",
+                        "arguments":json!({"activation":0.7,"note":"private fixture note"}).to_string()
+                    }));
+                }
+                let event = json!({"type":"response.completed","response":{
+                    "id":"fixture","status":"completed","output":output,
+                    "usage":{"input_tokens":4,"output_tokens":3}
+                }});
+                ([(CONTENT_TYPE, "text/event-stream")], format!("data: {event}\n\n"))
+            }
+        }));
+        let env = Sandbox::warmed().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("api_base='http://{}/v1'", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let output = tokio::task::block_in_place(|| {
+            env.command_for("responses")
+                .env("OPENAI_API_KEY", "fake-fixture-key")
+                .args([
+                    "-c",
+                    &base,
+                    "-c",
+                    "max_rounds=1",
+                    "--model",
+                    "fixture",
+                    "run",
+                    "Which peer?",
+                    "--json",
+                ])
+                .output()
+        });
+
+        let output = output?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let result: Value = serde_json::from_slice(&output.stdout)?;
+        assert!(
+            result["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["kind"] != "mode-policy")
+        );
+        let selections: Vec<_> = result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "speaker-selection")
+            .collect();
+        assert_eq!(selections.len(), 1);
+        assert_eq!(selections[0]["actor"], result["speaker"]);
+        let detail: Value = serde_json::from_str(selections[0]["detail"].as_str().unwrap())?;
+        assert_eq!(
+            detail,
+            json!({"reason":"maximum-activation","activation":0.7,"evidence":{"dynamic":"peers","rule":"maximum-activation"}})
+        );
+        let mut session = None;
+        let mut first = Value::Null;
+        for reused in [false, true] {
+            let before = calls.load(Ordering::Relaxed);
+            let output = tokio::task::block_in_place(|| {
+                let mut command = env.command_for("responses");
+                command.env("OPENAI_API_KEY", "fake-fixture-key")
+                    .args(["-c", &base, "-c", "max_rounds=1", "--model", "fixture"]);
+                if let Some(id) = &session {
+                    command.arg("--resume").arg(id);
+                }
+                command.args(["run","Which peer?", "--turn-id","public-choice", "--output-format", "stream-json"]).output()
+            })?;
+            anyhow::ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            let stream = std::str::from_utf8(&output.stdout)?;
+            for private in ["private fixture note", "reason\":\"maximum-activation", "\"activation\":"] {
+                assert!(!stream.contains(private), "{private}");
+            }
+            let terminal: Value = serde_json::from_str(stream.lines().next_back().unwrap())?;
+            assert_eq!(terminal["kind"], "terminal");
+            let completed = &terminal["detail"];
+            assert_eq!(completed["reused"], reused);
+            let selection = &completed["selection"];
+            uuid::Uuid::parse_str(selection["speaker"].as_str().unwrap())?;
+            assert_eq!(selection["dynamic"], "peers");
+            assert!(selection["rule"].is_string());
+            assert_eq!(selection.as_object().unwrap().len(), 3);
+            if reused {
+                assert_eq!(calls.load(Ordering::Relaxed), before);
+                assert_eq!(selection, &first);
+            } else {
+                assert!(calls.load(Ordering::Relaxed) > before);
+                first = selection.clone();
+                session = Some(completed["session"].as_str().unwrap().to_owned());
+            }
+        }
+        server.abort();
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2431,13 +2925,158 @@ fn managed_locks_and_typed_overrides_apply_before_demo_dispatch() {
 }
 
 #[test]
+fn metrics_are_opt_in_schema_checked_and_independent_of_machine_output() {
+    let env = Sandbox::new();
+    let marker = "METRICS_PRIVATE_MARKER";
+    let output = env.run(&[
+        "--debug",
+        "run",
+        marker,
+        "--turn-id",
+        marker,
+        "--json",
+        "--metrics",
+        "json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let first: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let session = first["session"].as_str().unwrap();
+    assert!(first.get("metrics").is_none());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr)
+            .matches("\"debug_ring\"")
+            .count(),
+        1
+    );
+
+    let reports = |output: &Output| -> Vec<Value> {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|value| value.get("metrics").is_some())
+            .collect()
+    };
+    let [report]: [Value; 1] = reports(&output).try_into().unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../kuru-docs/public/metrics.v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&report), "{report}");
+    assert!(!report.to_string().contains(marker));
+    assert!(!report.to_string().contains(session));
+    let rows = report["metrics"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["name"], "turn");
+    assert_eq!(rows[0]["outcome"], "ok");
+    assert_eq!(rows[0]["count"], 1);
+    assert_eq!(rows[1]["name"], "provider_request");
+    assert_eq!(rows[1]["outcome"], "ok");
+    for (key, value) in [
+        ("name", Value::from(marker)),
+        ("outcome", Value::from("denied")),
+        ("prompt", Value::from(marker)),
+        ("count", Value::from(0)),
+        ("elapsed_ms", Value::from(-1)),
+    ] {
+        let mut invalid = report.clone();
+        invalid["metrics"][0][key] = value;
+        assert!(!validator.is_valid(&invalid));
+    }
+    let mut invalid = report.clone();
+    invalid["version"] = Value::from(2);
+    assert!(!validator.is_valid(&invalid));
+    let mut invalid = report.clone();
+    invalid["metrics"][0]["name"] = Value::from("provider_retry");
+    invalid["metrics"][0]["outcome"] = Value::from("cancelled");
+    assert!(!validator.is_valid(&invalid));
+
+    let args = [
+        "--resume",
+        session,
+        "run",
+        marker,
+        "--turn-id",
+        marker,
+        "--json",
+    ];
+    let replay = env.run(&args);
+    assert!(replay.status.success());
+    assert_eq!(replay.stdout, output.stdout);
+    assert!(reports(&replay).is_empty());
+    #[cfg(unix)]
+    {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let closed = env
+            .command()
+            .args(args)
+            .args(["--metrics", "json"])
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert!(closed.status.success());
+        assert_eq!(closed.stdout, output.stdout);
+    }
+    let changed = env.run(&[
+        "--resume",
+        session,
+        "run",
+        "changed",
+        "--turn-id",
+        marker,
+        "--output-format",
+        "stream-json",
+        "--metrics",
+        "json",
+    ]);
+    assert_eq!(changed.status.code(), Some(2));
+    let records: Vec<Value> = std::str::from_utf8(&changed.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(records.iter().all(|record| record.get("metrics").is_none()));
+    let terminal = records.last().unwrap();
+    assert_eq!(terminal["kind"], "terminal");
+    assert_eq!(terminal["detail"]["status"], "rejected");
+    assert_eq!(terminal["detail"]["settlement"], "no-new-admission");
+    let [empty]: [Value; 1] = reports(&changed).try_into().unwrap();
+    assert!(validator.is_valid(&empty));
+    assert_eq!(empty["metrics"], serde_json::json!([]));
+
+    let dream = env.run(&["dream", "--metrics", "text"]);
+    assert!(
+        dream.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dream.stderr)
+    );
+    let _: Value = serde_json::from_slice(&dream.stdout).unwrap();
+    let text = String::from_utf8_lossy(&dream.stderr);
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("dream ") && line.contains("ok"))
+    );
+    assert!(text.contains("provider_request"));
+    assert!(!text.contains(marker));
+    let unsupported = env.run(&["doctor", "--metrics", "json"]);
+    assert!(!unsupported.status.success());
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("--metrics is available"));
+}
+
+#[test]
 fn cli_turn_id_reuses_only_the_exact_request_in_its_session() {
     let env = Sandbox::new();
     assert!(env.success(&["run", "--help"]).contains("--turn-id"));
-    assert!(
-        !env.run(&["dream", "--turn-id", "not-valid-here"])
+    assert_eq!(
+        env.run(&["dream", "--turn-id", "not-valid-here"])
             .status
-            .success()
+            .code(),
+        Some(2)
     );
     let prompt = "retain this exact scripted request";
     let turn_id = "scripted-turn-1";
@@ -2475,7 +3114,8 @@ fn cli_turn_id_reuses_only_the_exact_request_in_its_session() {
         turn_id,
         "--json",
     ]);
-    assert!(!changed.status.success());
+    assert_eq!(changed.status.code(), Some(2));
+    assert!(changed.stdout.is_empty());
     assert!(
         String::from_utf8_lossy(&changed.stderr)
             .contains("turn ID is already associated with a different request")
@@ -2555,8 +3195,6 @@ async fn session_lifecycle_cli_is_provider_free_and_matches_resume_continue_and_
                 &source_node,
                 "--child-id",
                 child,
-                "--label",
-                "durable fork",
             ])
             .stdout,
         )
@@ -2585,13 +3223,18 @@ async fn session_lifecycle_cli_is_provider_free_and_matches_resume_continue_and_
                 .iter()
                 .all(|row| row["id"] != source)
         );
-        assert!(
-            active
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|row| row["id"] == child)
+        let listed = active
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == child)
+            .unwrap();
+        assert_eq!(
+            listed["label"],
+            format!("Fork of durable source · {source}")
         );
+        assert_eq!(listed["turns"], 1);
+        assert!(listed["last_completed_speaker"].is_string());
 
         let refused = env.run(&["--resume", &source, "run", "must not dispatch"]);
         assert!(!refused.status.success());
@@ -2754,6 +3397,7 @@ async fn session_export_keeps_legacy_speaker_and_turn_unknown_in_both_formats() 
                 pending_node_id: None,
                 legacy_prefix: Some(prefix),
                 fork_provenance: None,
+                workspace_origin: None,
                 record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
             },
             &[],
@@ -2842,6 +3486,7 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("fixture-speaker".into()),
+                added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
                     format!("answer-{index:04}:{large_answer}"),
@@ -2862,6 +3507,7 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         kuru_memory::test_support::seed_public_session(options.clone(), &catalog, &turns)
@@ -3067,7 +3713,13 @@ fn cli_requires_explicit_project_purge_confirmation_and_removes_its_diagnostics_
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(output.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "Project directory {:?}\n",
+            env.project.canonicalize().unwrap()
+        )
+    );
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["project"], scope);
     assert_eq!(result["legacy_import_suppressed"], true);
@@ -3172,7 +3824,7 @@ async fn cli_project_purge_preserves_shared_legacy_export_engine_and_other_proje
             String::from_utf8_lossy(&export.stderr)
         );
         assert!(export.stdout.is_empty());
-        assert_memory_progress(&String::from_utf8_lossy(&export.stderr));
+        assert_project_progress(&export.stderr, &env.project);
         let export_before = std::fs::read(&export_path).unwrap();
 
         let engine =
@@ -3195,7 +3847,7 @@ async fn cli_project_purge_preserves_shared_legacy_export_engine_and_other_proje
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert!(output.stderr.is_empty());
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("Project directory {:?}\n", env.project.canonicalize().unwrap()));
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["project"], scope);
         assert_eq!(result["legacy_import_suppressed"], true);
@@ -3994,6 +4646,117 @@ async fn native_memory_backup_restores_offline_and_resumes_a_remapped_session() 
 }
 
 #[tokio::test]
+async fn newer_memory_exits_with_versions_and_preserves_every_branch() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{
+            MemorySchema as Schema,
+            test_support::{NewerStore, warmed_open_options},
+        };
+
+        for (schema, name) in [
+            (Schema::Project, "project memory"),
+            (Schema::Usage, "usage ledger"),
+        ] {
+            let env = Sandbox::warmed().await;
+            let scope = kuru_runtime::project_scope(&env.project)?;
+            let options = warmed_open_options(env.data.clone(), scope).await?;
+            let future = NewerStore::commit(options, schema).await?;
+            for args in [&["memory", "status"][..], &["run", "do not start"][..]] {
+                let output = env.run(args);
+                let message = String::from_utf8(output.stderr)?;
+                assert!(!output.status.success(), "{args:?} opened newer {name}");
+                for expected in [
+                    "newer_memory_schema".to_owned(),
+                    format!("{name} schema version {}", future.supported + 1),
+                    format!("supports up to {}", future.supported),
+                    "Nothing changed".into(),
+                    "newer Kuru".into(),
+                ] {
+                    assert!(
+                        message.contains(&expected),
+                        "{args:?} missing {expected:?} in {message:?}"
+                    );
+                }
+            }
+            future.verify_unchanged().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn newer_service_refuses_the_cli_and_reports_version_evidence_to_doctor() -> anyhow::Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{
+            service::{ServiceOwner, accept_handshake},
+            test_support::warmed_open_options,
+        };
+        let env = Sandbox::warmed().await;
+        let project = env.project.canonicalize()?;
+        let scope = kuru_runtime::project_scope(&project)?;
+        let options = warmed_open_options(env.data.clone(), scope).await?;
+        let mut owner = ServiceOwner::open(options, &project).await?;
+        let outcome = async {
+            owner.advertise_newer_schema_for_test()?;
+            let version = owner.authority().schema_version;
+            for args in [
+                &["run", "not dispatched"][..],
+                &["doctor", "--json"][..],
+                &["doctor"][..],
+            ] {
+                let mut command = env.command();
+                command.args(args);
+                let client = tokio::task::spawn_blocking(move || command.output());
+                let mut peer = owner
+                    .accept(kuru_memory::test_budgets::OPERATION_TIMEOUT)
+                    .await?;
+                anyhow::ensure!(
+                    accept_handshake(&mut peer, owner.authority())
+                        .await?
+                        .is_ok()
+                );
+                drop(peer);
+                let output = client.await??;
+                anyhow::ensure!(!output.status.success());
+                if args == ["doctor", "--json"] {
+                    let report: Value = serde_json::from_slice(&output.stdout)?;
+                    let check = report["checks"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|c| c["id"] == "memory")
+                        .unwrap();
+                    assert_eq!(check["condition"], "newer_memory_schema");
+                    assert_eq!(check["action"], "upgrade_kuru");
+                    assert_eq!(check["versions"]["found"], version);
+                    assert_eq!(check["versions"]["supported"], version - 1);
+                } else {
+                    let text = String::from_utf8(if args[0] == "doctor" {
+                        output.stdout
+                    } else {
+                        output.stderr
+                    })?;
+                    anyhow::ensure!(
+                        text.contains("newer_memory_schema")
+                            && text.contains(&format!("schema version {version}"))
+                            && text.contains(&format!("supports up to {}", version - 1)),
+                        "{args:?}: {text}"
+                    );
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let closed = owner.close().await;
+        outcome?;
+        closed
+    })
+    .await
+}
+
+#[tokio::test]
 async fn memory_export_is_provider_free_and_publishes_one_committed_snapshot() {
     kuru_memory::test_support::closing(async {
         use kuru_memory::MemoryStore;
@@ -4030,7 +4793,7 @@ async fn memory_export_is_provider_free_and_publishes_one_committed_snapshot() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_memory_progress(&String::from_utf8_lossy(&output.stderr));
+        assert_project_progress(&output.stderr, &env.project);
         let json: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(json["manifest"]["snapshot"], "committed active main");
         assert_eq!(json["manifest"]["provenance"]["revision"], revision);
@@ -4072,7 +4835,7 @@ async fn memory_export_is_provider_free_and_publishes_one_committed_snapshot() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.stdout.is_empty());
-        assert_memory_progress(&String::from_utf8_lossy(&output.stderr));
+        assert_project_progress(&output.stderr, &env.project);
         let markdown = std::fs::read_to_string(&output_path).unwrap();
         assert!(markdown.contains("# Kuru committed memory export"));
         assert!(markdown.contains("committed active main"));
@@ -4722,9 +5485,13 @@ fn cli_open_markers_are_written_to_standard_error_only_when_asked() {
 
 #[test]
 fn headless_json_remains_machine_readable_when_old_context_is_omitted() {
+    // Leave room for the live request and its tool definitions on every
+    // platform. The first prompt alone must exceed the follow-up window.
+    const WINDOW: usize = 8192;
     let env = Sandbox::new();
     let sentinel = "older-context-remains-stored";
-    let long_prompt = format!("{sentinel} {}", "x".repeat(12_000));
+    let long_prompt = format!("{sentinel} {}", "x".repeat(WINDOW * 2));
+    assert!(kuru_core::estimated_tokens_for_bytes(long_prompt.len() as u64) > WINDOW as u64);
     let first = env.run(&["run", &long_prompt, "--json"]);
     assert!(
         first.status.success(),
@@ -4732,21 +5499,24 @@ fn headless_json_remains_machine_readable_when_old_context_is_omitted() {
         String::from_utf8_lossy(&first.stderr)
     );
 
+    let initial: Value = serde_json::from_slice(&first.stdout).unwrap();
+    let session = initial["session"].as_str().unwrap();
     let config_path = env.root.path().join("config/kuru/config.toml");
     let config = format!(
-        "assumed_context_window_tokens = 4000\ncontext_output_reserve_tokens = 256\n{}",
+        "assumed_context_window_tokens = {WINDOW}\ncontext_output_reserve_tokens = 256\n{}",
         std::fs::read_to_string(&config_path).unwrap()
     );
     std::fs::write(&config_path, config).unwrap();
 
-    let second = env.run(&["run", "short follow-up", "--json"]);
+    let second = env.run(&["--resume", session, "run", "short follow-up", "--json"]);
     assert!(
         second.status.success(),
         "{}",
         String::from_utf8_lossy(&second.stderr)
     );
     let result: Value = serde_json::from_slice(&second.stdout).unwrap();
-    assert!(result["text"].as_str().is_some());
+    assert_eq!(result["session"], session);
+    assert!(result["text"].as_str().unwrap().contains("short follow-up"));
     assert!(!String::from_utf8_lossy(&second.stdout).contains(sentinel));
     assert!(!String::from_utf8_lossy(&second.stderr).contains(sentinel));
 
@@ -4759,105 +5529,132 @@ fn headless_json_remains_machine_readable_when_old_context_is_omitted() {
     assert!(String::from_utf8_lossy(&export.stdout).contains(sentinel));
 }
 
-// The Unix PTY acceptance also covers piped input and signals. Exercise the
-// same public-stream privacy, denied-effect and durable retry contracts using
-// owned native Windows child processes, whose transport has no Unix PTY path.
-#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_windows_headless_stream_preserves_denial_privacy_and_durable_retry() {
+async fn exit_dream_cancel_after_headless_return_awaits_cleanup_and_retry_stays_completed()
+-> anyhow::Result<()> {
     kuru_memory::test_support::closing(async {
-        use axum::{
-            Json, Router,
-            response::IntoResponse,
-            routing::{get, post},
+        use anyhow::{Context, ensure};
+        use kuru_delivery::command::{Command, output};
+        let sandbox = Sandbox::warmed().await;
+        let provider = exit_dream::HeldDream::start(sandbox.root.path()).await?;
+        let budget = kuru_memory::test_support::fixture_deadline(1, 1);
+        let run = |resume: Option<&str>| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
+            #[cfg(windows)]
+            command.fixture_allow_independent_service();
+            command
+                .arg("-C")
+                .arg(&sandbox.project)
+                .arg("--data-dir")
+                .arg(&sandbox.data)
+                .args(["--provider", "responses", "--model", "fixture", "--config"])
+                .arg(&provider.config)
+                .env("KURU_FIXTURE_KEY", "fixture")
+                .env("XDG_CONFIG_HOME", sandbox.root.path().join("config"))
+                .env(
+                    kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                    sandbox.root.owner_diagnostic_path(),
+                );
+            if let Some(session) = resume {
+                command.args(["--resume", session]);
+            }
+            command.args(["run", "exit case", "--turn-id", "completed-exit", "--json"]);
+            command
         };
-        use std::sync::{Arc, Mutex, atomic::AtomicUsize};
-        struct Server(tokio::task::JoinHandle<()>);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
+        let first = output(&mut run(None), budget).await?;
+        let notice = std::str::from_utf8(&first.stderr)?;
+        ensure!(first.status.success(), "{notice}");
+        let answer: Value = serde_json::from_slice(&first.stdout)?;
+        ensure!(answer["text"] == "SAVED_EXIT_ANSWER");
+        let id = notice
+            .split_once("kuru cancel-dream ")
+            .context("missing cancel notice")?
+            .1
+            .split_once('`')
+            .context("missing cancel ID")?
+            .0;
+        uuid::Uuid::parse_str(id)?;
+        tokio::time::timeout(budget, provider.started.notified())
+            .await
+            .context("held provider never received exit work")?;
+
+        let mut options = kuru_memory::test_support::warmed_open_options(
+            sandbox.data.clone(),
+            kuru_runtime::project_scope(&sandbox.project)?,
+        )
+        .await?;
+        options.read_only = true;
+        let inspector = kuru_memory::MemoryStore::attach_existing_for_inspection(
+            options,
+            sandbox.project.canonicalize()?,
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
+        )
+        .await?
+        .context("worker released the owner while its provider was pending")?;
+        let observed = async {
+            let cancel = |id: &str| {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
+                command
+                    .args(["cancel-dream", id])
+                    .current_dir(&sandbox.project);
+                command
+            };
+            let wrong = output(&mut cancel(&uuid::Uuid::new_v4().to_string()), budget).await?;
+            ensure!(!wrong.status.success());
+            ensure!(inspector.live_session_drivers().await?.len() == 1);
+            ensure!(
+                inspector
+                    .candidate_inventory(None, 1)
+                    .await?
+                    .candidates
+                    .len()
+                    == 1
+            );
+            let cancelled = output(&mut cancel(id), budget).await?;
+            ensure!(
+                cancelled.status.success(),
+                "{}",
+                String::from_utf8_lossy(&cancelled.stderr)
+            );
+            ensure!(
+                cancelled.stdout.is_empty() && inspector.live_session_drivers().await?.is_empty()
+            );
+            ensure!(
+                inspector
+                    .candidate_inventory(None, 1)
+                    .await?
+                    .candidates
+                    .is_empty()
+            );
+            let stale = output(&mut cancel(id), budget).await?;
+            ensure!(
+                !stale.status.success(),
+                "finished worker accepted a second cancellation"
+            );
+            Ok::<_, anyhow::Error>(())
         }
-        let mode = Arc::new(AtomicUsize::new(0));
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new()
-            .route("/v1/models", get(|| async { Json(serde_json::json!({"data":[{"id":"fixture"}]})) }))
-            .route("/v1/responses", post({
-                let mode = mode.clone();
-                let requests = requests.clone();
-                move |Json(request): Json<Value>| {
-                    let mode = mode.clone();
-                    let requests = requests.clone();
-                    async move {
-                        requests.lock().unwrap().push(request.clone());
-                        let speaking = request["instructions"].as_str().is_some_and(|text| text.contains("Phase: speak and act"));
-                        let followup = request["input"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "function_call_output"));
-                        if speaking && followup && mode.load(Ordering::SeqCst) == 2 {
-                            return (axum::http::StatusCode::SERVICE_UNAVAILABLE, "PRIVATE_NATIVE_PROVIDER").into_response();
-                        }
-                        let output = if speaking && !followup {
-                            serde_json::json!([{"type":"function_call","call_id":"native-effect","name":"file_write","arguments":serde_json::json!({"path":"effect.txt","content":"PRIVATE_NATIVE_TOOL"}).to_string()}])
-                        } else if speaking {
-                            serde_json::json!([
-                                {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_NATIVE_REASONING"}],"encrypted_content":"PRIVATE_NATIVE_COGNITIVE"},
-                                {"id":"message","type":"message","content":[{"type":"output_text","text":"PUBLIC_NATIVE_ANSWER"}]}
-                            ])
-                        } else {
-                            serde_json::json!([{"type":"message","content":[{"type":"output_text","text":"PRIVATE_NATIVE_COGNITIVE"}]}])
-                        };
-                        let event = serde_json::json!({"type":"response.completed","response":{"id":"native-headless","status":"completed","output":output,"usage":{"input_tokens":8,"output_tokens":8}}});
-                        ([("content-type", "text/event-stream")], format!("data: {event}\n\n")).into_response()
-                    }
-                }
-            }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let _server = Server(tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); }));
-        for case in 0..3 {
-            mode.store(case, Ordering::SeqCst);
-            let env = Sandbox::warmed().await;
-            let config = env.root.path().join("headless-native.toml");
-            std::fs::write(&config, format!("api_base='http://{address}/v1'\napi_key_env='KURU_NATIVE_STREAM_KEY'\nmax_rounds=1\n")).unwrap();
-            let mut command = env.command_for("responses");
-            command.args(["--model", "fixture", "--config"]).arg(&config).env("KURU_NATIVE_STREAM_KEY", "fixture");
-            if case != 1 { command.arg("--allow-write"); }
-            command.args(["run", "NATIVE_ARGV_PROMPT", "--turn-id", "native-stream", "--output-format", "stream-json"]);
-            let output = tokio::task::spawn_blocking(move || command.output()).await.unwrap().unwrap();
-            assert_eq!(output.status.code(), Some(if case == 2 { 1 } else { 0 }), "case {case}: {}", String::from_utf8_lossy(&output.stderr));
-            for bytes in [&output.stdout, &output.stderr] {
-                let text = String::from_utf8_lossy(bytes);
-                for secret in ["PRIVATE_NATIVE_TOOL", "PRIVATE_NATIVE_COGNITIVE", "PRIVATE_NATIVE_REASONING", "PRIVATE_NATIVE_PROVIDER"] {
-                    assert!(!text.contains(secret), "public native output disclosed {secret}: {text}");
-                }
-            }
-            let records: Vec<Value> = std::str::from_utf8(&output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-            assert!(records.iter().all(|record| record["version"] == 1 && ["started", "status", "snapshot", "gap", "terminal"].contains(&record["kind"].as_str().unwrap_or(""))));
-            assert!(records.windows(2).all(|pair| pair[0]["seq"].as_u64() < pair[1]["seq"].as_u64()));
-            assert_eq!(records.iter().filter(|record| record["kind"] == "terminal").count(), 1);
-            let terminal = records.last().unwrap();
-            assert_eq!(terminal["detail"]["status"], if case == 2 { "failed" } else { "completed" });
-            if case != 2 { assert_eq!(terminal["detail"]["answer"], "PUBLIC_NATIVE_ANSWER"); }
-            if case == 1 {
-                assert!(!env.project.join("effect.txt").exists(), "denied native write took effect");
-                assert!(requests.lock().unwrap().iter().any(|request| request["input"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "function_call_output" && item["output"].as_str().is_some_and(|text| text.contains("tool permission"))))), "denial was not returned to the provider");
-            } else {
-                assert_eq!(std::fs::read(env.project.join("effect.txt")).unwrap(), b"PRIVATE_NATIVE_TOOL");
-            }
-            if case == 0 {
-                let before = requests.lock().unwrap().len();
-                let mut retry = env.command_for("responses");
-                retry.args(["--model", "fixture", "--config"]).arg(&config).env("KURU_NATIVE_STREAM_KEY", "fixture")
-                    .args(["--allow-write", "--resume", terminal["detail"]["session"].as_str().unwrap(), "run", "NATIVE_ARGV_PROMPT", "--turn-id", "native-stream", "--json"]);
-                let output = tokio::task::spawn_blocking(move || retry.output()).await.unwrap().unwrap();
-                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-                let replay: Value = serde_json::from_slice(&output.stdout).unwrap();
-                assert_eq!(replay["text"], "PUBLIC_NATIVE_ANSWER");
-                assert!(replay.get("version").is_none());
-                assert_eq!(requests.lock().unwrap().len(), before, "completed retry contacted the provider");
-                assert_eq!(std::fs::read(env.project.join("effect.txt")).unwrap(), b"PRIVATE_NATIVE_TOOL");
-            }
-        }
-    }).await;
+        .await;
+        inspector.close().await?;
+        observed?;
+        provider.release.send_replace(true);
+        let retry = output(
+            &mut run(Some(answer["session"].as_str().context("missing session")?)),
+            budget,
+        )
+        .await?;
+        ensure!(
+            retry.status.success(),
+            "{}",
+            String::from_utf8_lossy(&retry.stderr)
+        );
+        ensure!(
+            retry.stdout == first.stdout,
+            "completed retry changed the answer"
+        );
+        ensure!(!std::str::from_utf8(&retry.stderr)?.contains("cancel-dream"));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -5008,14 +5805,9 @@ fn cli_imports_a_real_legacy_wal_without_changing_its_layout() {
     drop(connection);
 }
 
-#[test]
-fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
-    let env = Sandbox::new();
+fn legacy_wal(env: &Sandbox) -> rusqlite::Connection {
     kuru_platform::fs::Directory::ensure_private(&env.data).unwrap();
-    let source_scope = format!("project/{}", "f".repeat(64));
-    let target_scope = kuru_runtime::project_scope(&env.project).unwrap();
-    let legacy_path = env.data.join("memory.sqlite3");
-    let source = rusqlite::Connection::open(&legacy_path).unwrap();
+    let source = rusqlite::Connection::open(env.data.join("memory.sqlite3")).unwrap();
     source
         .execute_batch(
             "PRAGMA journal_mode=WAL;
@@ -5026,6 +5818,16 @@ fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
              CREATE TABLE state (`key` TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
         )
         .unwrap();
+    source
+}
+
+#[test]
+fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
+    let env = Sandbox::new();
+    let source_scope = format!("project/{}", "f".repeat(64));
+    let target_scope = kuru_runtime::project_scope(&env.project).unwrap();
+    let legacy_path = env.data.join("memory.sqlite3");
+    let source = legacy_wal(&env);
     source
         .execute(
             "INSERT INTO messages (namespace, role, content) VALUES (?1, 'user', 'private legacy sentinel')",
@@ -5092,6 +5894,161 @@ fn cli_inventories_and_explicitly_imports_one_moved_legacy_scope() {
     assert_eq!(refusal["refusal"], "already_active");
     assert_eq!(legacy_snapshot_count(&env.data), 1);
     drop(source);
+}
+
+#[test]
+fn all_legacy_projects_requires_an_unambiguous_complete_inventory() {
+    let env = Sandbox::new();
+    let import = ["memory", "import", "--all-projects"];
+    let empty = env.success(&import);
+    assert_eq!(empty.trim(), "null");
+    assert!(!env.data.exists());
+    let source = legacy_wal(&env);
+    let scope = kuru_runtime::project_scope(&env.project).unwrap();
+    for key in [format!("{scope}/first"), "x".repeat(1025)] {
+        source
+            .execute("INSERT INTO state VALUES (?1, 'true')", [key])
+            .unwrap();
+    }
+    let conflict = env.run(&[
+        "memory",
+        "import",
+        "--all-projects",
+        "--source-scope",
+        &scope,
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let oversized = env.run(&import);
+    assert!(!oversized.status.success());
+    let refusal: Value = serde_json::from_slice(&oversized.stdout).unwrap();
+    assert_eq!(refusal, serde_json::json!({"refusal": "name_limit"}));
+    assert!(!env.data.join("memory").exists());
+}
+
+#[tokio::test]
+async fn all_legacy_projects_reports_each_scope_and_preserves_the_wal() {
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::{MemoryStore, test_support::warmed_open_options};
+        let env = Sandbox::warmed().await;
+        let source = legacy_wal(&env);
+        let scopes =
+            ["a", "b", "c", "d", "e", "f"].map(|digit| format!("project/{}", digit.repeat(64)));
+        for (index, scope) in scopes.iter().enumerate() {
+            source
+                .execute(
+                    "INSERT INTO messages (namespace, role, content) VALUES (?1, 'user', ?2)",
+                    [
+                        format!("{scope}/transcript/old"),
+                        format!("private legacy {index}"),
+                    ],
+                )
+                .unwrap();
+            source
+                .execute(
+                    "INSERT INTO state VALUES (?1, ?2)",
+                    [format!("{scope}/entry"), index.to_string()],
+                )
+                .unwrap();
+        }
+        // Unattributed rows include an ambiguous extension of the first
+        // project. Its typed refusal must not stop the later projects.
+        for key in [format!("{}-extra", scopes[0]), "orphan".into()] {
+            source
+                .execute("INSERT INTO state VALUES (?1, 'true')", [key])
+                .unwrap();
+        }
+        let original = || {
+            ["memory.sqlite3", "memory.sqlite3-wal"]
+                .map(|file| std::fs::read(env.data.join(file)).unwrap())
+        };
+        let before = original();
+        let options = |i: usize| warmed_open_options(env.data.clone(), scopes[i].clone());
+        MemoryStore::purge(options(1).await.unwrap()).await.unwrap();
+        let prior = MemoryStore::import_legacy(options(2).await.unwrap(), None)
+            .await
+            .unwrap();
+        let invalid = env.data.join("memory").join("d".repeat(64));
+        kuru_platform::fs::Directory::ensure_private(&invalid).unwrap();
+        assert_eq!(legacy_snapshot_count(&env.data), 1);
+        std::fs::create_dir_all(env.project.join(".kuru")).unwrap();
+        std::fs::write(env.project.join(".kuru/config.toml"), "[invalid").unwrap();
+        std::fs::write(env.project.join("AGENTS.md"), [0xff]).unwrap();
+
+        let run = || {
+            let output = env.run(&["memory", "import", "--all-projects"]);
+            assert!(!output.status.success());
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("private legacy"));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("private legacy"));
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+                panic!("{error}: {}", String::from_utf8_lossy(&output.stderr))
+            });
+            assert_eq!(report["interrupted"], false);
+            assert_eq!(report["unresolved_rows"], 2);
+            let projects = report["scopes"].as_array().unwrap();
+            assert_eq!(projects.len(), scopes.len());
+            for (row, scope) in projects.iter().zip(&scopes) {
+                assert_eq!(&row["scope"], scope);
+            }
+            assert_eq!(projects[0]["status"], "refused");
+            assert_eq!(projects[0]["reason"], "ambiguous_source_scope");
+            assert_eq!(projects[1]["status"], "suppressed");
+            assert_eq!(projects[2]["status"], "already_active");
+            assert_eq!(projects[3]["status"], "unresolved");
+            // Equal source images share a single content-addressed snapshot.
+            assert_eq!(legacy_snapshot_count(&env.data), 1);
+            assert_eq!(original(), before);
+            report
+        };
+        let first = run();
+        let replay = run();
+        for i in [4, 5] {
+            let row = &first["scopes"][i];
+            assert_eq!(row["status"], "imported");
+            let receipt = &row["receipt"];
+            assert_eq!(receipt["source_scope"], scopes[i]);
+            assert_eq!(receipt["target_scope"], scopes[i]);
+            assert_eq!(receipt["snapshot_sha256"], prior.snapshot_sha256);
+            assert_eq!(receipt["messages"], 1);
+            assert_eq!(receipt["state"], 1);
+            assert_eq!(replay["scopes"][i]["status"], "already_active");
+        }
+        for i in [2, 4, 5] {
+            let store = MemoryStore::open(options(i).await.unwrap()).await.unwrap();
+            let revision = store.revision().await.unwrap();
+            if i == 2 {
+                assert_eq!(revision, prior.revision);
+            } else {
+                assert_eq!(first["scopes"][i]["receipt"]["revision"], revision);
+            }
+            let messages = store
+                .history(&format!("{}/transcript/old", scopes[i]), 10)
+                .await
+                .unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(
+                messages[0].plain_text(),
+                Some(format!("private legacy {i}").as_str())
+            );
+            assert_eq!(
+                store.get(&format!("{}/entry", scopes[i])).await.unwrap(),
+                Some(serde_json::json!(i))
+            );
+            store.close().await.unwrap();
+        }
+        for i in [0, 1] {
+            assert!(!MemoryStore::exists(&env.data, &scopes[i]).unwrap());
+        }
+        assert_eq!(std::fs::read_dir(invalid).unwrap().count(), 0);
+        assert!(
+            !MemoryStore::exists(
+                &env.data,
+                &kuru_runtime::project_scope(&env.project).unwrap()
+            )
+            .unwrap()
+        );
+        assert_eq!(original(), before);
+    })
+    .await
 }
 
 fn legacy_snapshot_count(data: &Path) -> usize {

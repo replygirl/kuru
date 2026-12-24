@@ -1,4 +1,6 @@
-//! Fixed, bounded local observations for `kuru doctor`.
+//! Bounded local observations and explicitly requested online diagnostics.
+
+mod online;
 
 use std::{path::Path, sync::Arc};
 
@@ -26,6 +28,8 @@ enum CheckId {
     WorkspaceTrust,
     Memory,
     EmbeddedEngine,
+    ProviderCatalog,
+    Release,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -39,6 +43,7 @@ enum State {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(test, derive(clap::ValueEnum))]
 enum Condition {
     CredentialsPresent,
     SignedOut,
@@ -57,11 +62,22 @@ enum Condition {
     NotInitialized,
     ActivationInvalid,
     LiveOwnerChecked,
+    NewerMemorySchema,
     ColdHealthUnchecked,
     InspectionUnavailable,
     PayloadConsistent,
     PayloadInvalid,
     InvocationInvalid,
+    CatalogAccepted,
+    CatalogRejected,
+    CatalogIncompatible,
+    CatalogUnreachable,
+    CatalogNeedsRefresh,
+    CatalogSkipped,
+    UpdateAvailable,
+    UpdateCurrent,
+    UpdateUnreachable,
+    UpdateMalformed,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -76,7 +92,12 @@ enum Action {
     ConsultTroubleshooting,
     RetryInspection,
     ReinstallKuru,
+    UpgradeKuru,
     CheckInvocation,
+    RetryOnline,
+    CheckProvider,
+    RefreshSignIn,
+    ReviewUpdate,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,6 +106,10 @@ struct Finding {
     state: State,
     condition: Condition,
     action: Action,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    versions: Option<kuru_memory::NewerMemorySchema>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<online::Release>,
 }
 
 impl Finding {
@@ -94,6 +119,8 @@ impl Finding {
             state,
             condition,
             action,
+            versions: None,
+            release: None,
         }
     }
 }
@@ -101,18 +128,18 @@ impl Finding {
 #[derive(Debug, Serialize)]
 struct Report {
     schema_version: u8,
-    exit_code: i32,
+    exit_code: DoctorExit,
     checks: Vec<Finding>,
 }
 
 impl Report {
     fn new(checks: Vec<Finding>) -> Self {
         let exit_code = if checks.iter().any(|check| check.state == State::Problem) {
-            3
+            DoctorExit::Problem
         } else if checks.iter().any(|check| check.state == State::Unverified) {
-            2
+            DoctorExit::Unverified
         } else {
-            0
+            DoctorExit::Healthy
         };
         Self {
             schema_version: SCHEMA_VERSION,
@@ -126,23 +153,51 @@ impl Report {
             println!("{}", serde_json::to_string(self)?);
         } else {
             println!("Kuru doctor (schema {})", self.schema_version);
+            let online = self
+                .checks
+                .iter()
+                .any(|check| matches!(check.id, CheckId::ProviderCatalog));
             for check in &self.checks {
+                if let Some(versions) = check.versions {
+                    println!(
+                        "{}: {} — {versions}",
+                        human_id(check.id),
+                        human_state(check.state)
+                    );
+                    continue;
+                }
                 println!(
                     "{}: {} — {}. {}",
                     human_id(check.id),
                     human_state(check.state),
-                    human_condition(check.condition),
+                    if online && matches!(check.condition, Condition::RouteVariablePresent) {
+                        "the selected environment variable is non-empty"
+                    } else {
+                        human_condition(check.condition)
+                    },
                     human_action(check.action)
                 );
+                if let Some(release) = &check.release {
+                    println!(
+                        "  Installed {} · latest for this host {}",
+                        release.installed, release.latest
+                    );
+                    if let Some(command) = &release.command {
+                        println!("  {command}");
+                    }
+                }
             }
             println!(
                 "Exit code {}: {}.",
-                self.exit_code,
+                i32::from(self.exit_code),
                 match self.exit_code {
-                    0 => "no actionable local issue was found",
-                    2 => "one or more checks could not be completed locally",
-                    3 => "one or more actionable local issues were found",
-                    _ => "the diagnostic report could not be completed",
+                    DoctorExit::Healthy if online => "no actionable issue was found",
+                    DoctorExit::Unverified if online => "one or more checks could not be completed",
+                    DoctorExit::Problem if online => "one or more actionable issues were found",
+                    DoctorExit::Healthy => "no actionable local issue was found",
+                    DoctorExit::Unverified => "one or more checks could not be completed locally",
+                    DoctorExit::Problem => "one or more actionable local issues were found",
+                    DoctorExit::Invocation => "the diagnostic report could not be completed",
                 }
             );
         }
@@ -158,6 +213,8 @@ fn human_id(value: CheckId) -> &'static str {
         CheckId::WorkspaceTrust => "Workspace trust",
         CheckId::Memory => "Project memory",
         CheckId::EmbeddedEngine => "Bundled Dolt engine",
+        CheckId::ProviderCatalog => "Provider model catalog",
+        CheckId::Release => "Kuru update",
         CheckId::Invocation => "Invocation",
     }
 }
@@ -192,6 +249,7 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::NotInitialized => "project memory has not been activated",
         Condition::ActivationInvalid => "project activation metadata is invalid",
         Condition::LiveOwnerChecked => "an existing memory owner answered a read-only check",
+        Condition::NewerMemorySchema => "project memory needs a newer Kuru",
         Condition::ColdHealthUnchecked => {
             "project metadata is valid; cold database health was not checked"
         }
@@ -199,6 +257,20 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::PayloadConsistent => "the embedded archive matches its target catalog",
         Condition::PayloadInvalid => "the embedded archive does not match its target catalog",
         Condition::InvocationInvalid => "the workspace or data directory could not be resolved",
+        Condition::CatalogAccepted => "the selected provider accepted the model listing",
+        Condition::CatalogRejected => "the provider denied access to its model listing",
+        Condition::CatalogIncompatible => {
+            "the response was incompatible with the selected model catalog"
+        }
+        Condition::CatalogUnreachable => "the provider listing could not be reached or completed",
+        Condition::CatalogNeedsRefresh => {
+            "the stored sign-in needs a refresh before listing models"
+        }
+        Condition::CatalogSkipped => "no provider request was sent",
+        Condition::UpdateAvailable => "a newer Kuru is available for this host",
+        Condition::UpdateCurrent => "the installed version is current for this host",
+        Condition::UpdateUnreachable => "the update check could not be completed",
+        Condition::UpdateMalformed => "the manifest lacks a single valid release for this host",
     }
 }
 
@@ -221,28 +293,52 @@ fn human_action(value: Action) -> &'static str {
             "Retry the local check after resolving the reported access issue."
         }
         Action::ReinstallKuru => "Reinstall Kuru from a verified release.",
+        Action::UpgradeKuru => "Open this memory with a newer Kuru.",
+        Action::RetryOnline => "Check connectivity and retry `kuru doctor --online`.",
+        Action::CheckProvider => "Check the selected provider and model listing access.",
+        Action::RefreshSignIn => "Run `kuru --provider codex models` to allow a refresh.",
+        Action::ReviewUpdate => "Review the update command in the installation guide.",
         Action::CheckInvocation => {
             "Check `-C`, `--data-dir`, and the local data-directory environment."
         }
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct DoctorExit(pub i32);
+#[derive(Clone, Copy, Debug, Serialize)]
+#[cfg_attr(test, derive(clap::ValueEnum))]
+#[serde(into = "i32")]
+#[repr(i32)]
+pub(crate) enum DoctorExit {
+    Healthy = 0,
+    Invocation = 1,
+    Unverified = 2,
+    Problem = 3,
+}
+
+impl From<DoctorExit> for i32 {
+    fn from(exit: DoctorExit) -> Self {
+        exit as Self
+    }
+}
 
 impl std::fmt::Display for DoctorExit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "doctor report exit {}", self.0)
+        write!(formatter, "doctor report exit {}", i32::from(*self))
     }
 }
 
 impl std::error::Error for DoctorExit {}
 
-pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
+pub(crate) async fn run_from_cli(
+    cli: &Cli,
+    json: bool,
+    online: Option<crate::headless::RunSignal>,
+) -> Result<()> {
     let (cwd, data, user) = match cli::paths(cli) {
         Ok(paths) => paths,
         Err(_) => return invocation_failure(json),
     };
+    // blocking-review: Standalone inspection binds its workspace before capturing configuration.
     let root = match Directory::open(
         &cwd,
         kuru_platform::fs::Privacy::Inherited,
@@ -251,17 +347,26 @@ pub(crate) async fn run_from_cli(cli: &Cli, json: bool) -> Result<()> {
         Ok(root) => root,
         Err(_) => return invocation_failure(json),
     };
+    // blocking-review: Capture the state exclusion with the inspected root before any checks.
     let exclusion = match DirectoryExclusion::new(&data) {
         Ok(exclusion) => Arc::new(exclusion),
         Err(_) => return invocation_failure(json),
     };
-    run(cli, user.as_deref(), &root, exclusion, json).await
+    run(
+        cli,
+        user.as_deref(),
+        &Arc::new(root),
+        exclusion,
+        json,
+        online,
+    )
+    .await
 }
 
 fn invocation_failure(json: bool) -> Result<()> {
     let report = Report {
         schema_version: SCHEMA_VERSION,
-        exit_code: 1,
+        exit_code: DoctorExit::Invocation,
         checks: vec![Finding::new(
             CheckId::Invocation,
             State::Problem,
@@ -270,21 +375,24 @@ fn invocation_failure(json: bool) -> Result<()> {
         )],
     };
     report.print(json)?;
-    Err(DoctorExit(1).into())
+    Err(report.exit_code.into())
 }
 
 async fn run(
     cli: &Cli,
     user: Option<&Path>,
-    root: &Directory,
+    root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     json: bool,
+    online: Option<crate::headless::RunSignal>,
 ) -> Result<()> {
-    let mut checks = Vec::with_capacity(6);
+    let mut checks = Vec::with_capacity(if online.is_some() { 8 } else { 6 });
+    let mut route = online::Route::Skip(Action::CheckConfiguration);
     let captured = capture_configuration(cli, user, root, exclusion.clone()).await;
     match captured {
         Ok((snapshot, chatgpt_selected)) => {
             checks.push(chatgpt_subscription(exclusion.clone(), chatgpt_selected).await);
+            // blocking-review: Reject a replaced root before reporting the results of this inspection.
             if root.revalidate().is_err() {
                 checks.push(Finding::new(
                     CheckId::Configuration,
@@ -314,7 +422,15 @@ async fn run(
                 let trust = workspace_trust(root, &snapshot, &exclusion);
                 let route_authorized = trust.route_authorized || cli.trust_workspace_once;
                 checks.push(trust.finding);
-                checks.push(responses_route(&snapshot, route_authorized));
+                let (finding, responses) = responses_route(&snapshot, route_authorized);
+                route = if chatgpt_selected {
+                    online::Route::Subscription
+                } else if let Some(responses) = responses {
+                    online::Route::Responses(responses)
+                } else {
+                    online::Route::Skip(finding.action)
+                };
+                checks.push(finding);
             }
         }
         Err(ConfigurationFailure::Invalid) => {
@@ -361,7 +477,7 @@ async fn run(
         }
     }
 
-    checks.push(memory(&exclusion, root.path()).await);
+    checks.push(memory(&exclusion, root).await);
     checks.push(if kuru_memory::provision::verify_embedded_asset().is_ok() {
         Finding::new(
             CheckId::EmbeddedEngine,
@@ -378,11 +494,29 @@ async fn run(
         )
     });
 
+    if let Some(signal) = online {
+        let root = root.clone();
+        if tokio::task::spawn_blocking(move || root.revalidate())
+            .await?
+            .is_err()
+        {
+            route = online::Route::Skip(Action::RetryInspection);
+        }
+        let observations = tokio::select! {
+            biased;
+            result = signal => {
+                result?;
+                return Err(crate::headless::RunExit(130).into());
+            }
+            observations = online::observe(route, exclusion) => observations,
+        };
+        checks.extend(observations);
+    }
     let report = Report::new(checks);
     report.print(json)?;
     match report.exit_code {
-        0 => Ok(()),
-        code => Err(DoctorExit(code).into()),
+        DoctorExit::Healthy => Ok(()),
+        code => Err(code.into()),
     }
 }
 
@@ -394,10 +528,10 @@ enum ConfigurationFailure {
 async fn capture_configuration(
     cli: &Cli,
     user: Option<&Path>,
-    root: &Directory,
+    root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
 ) -> std::result::Result<(ConfigSnapshot, bool), ConfigurationFailure> {
-    let local = cli::discovered_local(root, Some(&exclusion))
+    let local = cli::discovered_local(root, &exclusion)
         .await
         .map_err(|_| ConfigurationFailure::Unreadable)?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(std::path::PathBuf::from);
@@ -515,23 +649,32 @@ fn workspace_trust(
     }
 }
 
-fn responses_route(snapshot: &ConfigSnapshot, authorized: bool) -> Finding {
+fn responses_route(
+    snapshot: &ConfigSnapshot,
+    authorized: bool,
+) -> (Finding, Option<kuru_core::ResponsesRouteConfig>) {
+    let local =
+        |state, condition, action| Finding::new(CheckId::ResponsesRoute, state, condition, action);
     let route = match snapshot.responses_route() {
         Ok(Some(route)) => route,
         Ok(None) => {
-            return Finding::new(
-                CheckId::ResponsesRoute,
-                State::NotConfigured,
-                Condition::RouteNotSelected,
-                Action::None,
+            return (
+                local(
+                    State::NotConfigured,
+                    Condition::RouteNotSelected,
+                    Action::None,
+                ),
+                None,
             );
         }
         Err(_) => {
-            return Finding::new(
-                CheckId::ResponsesRoute,
-                State::Unverified,
-                Condition::RouteUnverified,
-                Action::RetryInspection,
+            return (
+                local(
+                    State::Unverified,
+                    Condition::RouteUnverified,
+                    Action::RetryInspection,
+                ),
+                None,
             );
         }
     };
@@ -541,26 +684,32 @@ fn responses_route(snapshot: &ConfigSnapshot, authorized: bool) -> Finding {
         .iter()
         .any(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute);
     if requires_review && !authorized {
-        return Finding::new(
-            CheckId::ResponsesRoute,
-            State::Unverified,
-            Condition::RouteUnverified,
-            Action::ReviewWorkspaceTrust,
+        return (
+            local(
+                State::Unverified,
+                Condition::RouteUnverified,
+                Action::ReviewWorkspaceTrust,
+            ),
+            None,
         );
     }
     if std::env::var_os(route.api_key_env()).is_some_and(|value| !value.is_empty()) {
-        Finding::new(
-            CheckId::ResponsesRoute,
-            State::Healthy,
-            Condition::RouteVariablePresent,
-            Action::None,
+        (
+            local(
+                State::Healthy,
+                Condition::RouteVariablePresent,
+                Action::None,
+            ),
+            Some(route),
         )
     } else {
-        Finding::new(
-            CheckId::ResponsesRoute,
-            State::Problem,
-            Condition::RouteKeyAbsent,
-            Action::ConfigureResponses,
+        (
+            local(
+                State::Problem,
+                Condition::RouteKeyAbsent,
+                Action::ConfigureResponses,
+            ),
+            None,
         )
     }
 }
@@ -605,9 +754,10 @@ async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool
     }
 }
 
-async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
+async fn memory(exclusion: &DirectoryExclusion, root: &Arc<Directory>) -> Finding {
     let id = CheckId::Memory;
     let data = exclusion.path();
+    // blocking-review: Confirm the excluded state identity before inspecting its project.
     if !matches!(exclusion.excludes_path(data), Ok(true)) {
         return Finding::new(
             id,
@@ -616,7 +766,7 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Action::RetryInspection,
         );
     }
-    let Ok(scope) = kuru_runtime::project_scope(cwd) else {
+    let Ok(project) = kuru_memory::project::Project::from_root(root.clone()).await else {
         return Finding::new(
             id,
             State::Unverified,
@@ -624,6 +774,7 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Action::RetryInspection,
         );
     };
+    let scope = project.scope();
     match MemoryStore::inspect_project_structure(data, &scope) {
         ProjectStructure::Absent => {
             return Finding::new(
@@ -664,7 +815,8 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             );
         }
     };
-    match MemoryStore::attach_existing_for_inspection(options, cwd.to_path_buf(), executable).await
+    match MemoryStore::attach_existing_for_inspection(options, root.path().to_owned(), executable)
+        .await
     {
         Ok(Some(store)) => {
             let observed = store.status().await;
@@ -691,11 +843,79 @@ async fn memory(exclusion: &DirectoryExclusion, cwd: &Path) -> Finding {
             Condition::ColdHealthUnchecked,
             Action::OpenProjectNormally,
         ),
-        Err(_) => Finding::new(
-            id,
-            State::Unverified,
-            Condition::InspectionUnavailable,
-            Action::RetryInspection,
-        ),
+        Err(error) => match error.downcast_ref::<kuru_memory::NewerMemorySchema>() {
+            Some(&versions) => Finding {
+                versions: Some(versions),
+                ..Finding::new(
+                    id,
+                    State::Problem,
+                    Condition::NewerMemorySchema,
+                    Action::UpgradeKuru,
+                )
+            },
+            None => Finding::new(
+                id,
+                State::Unverified,
+                Condition::InspectionUnavailable,
+                Action::RetryInspection,
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::ValueEnum;
+
+    const GUIDE: &str = include_str!("../../kuru-docs/guide/troubleshooting.md");
+
+    fn check_guide(guide: &str) -> std::result::Result<(), String> {
+        for condition in Condition::value_variants() {
+            let name = serde_json::to_value(condition).unwrap();
+            let entry = format!("`{}`", name.as_str().unwrap());
+            if !guide.contains(&entry) {
+                return Err(entry);
+            }
+        }
+        for code in DoctorExit::value_variants() {
+            let entry = format!("`{}`", i32::from(*code));
+            if !guide.lines().any(|line| {
+                line.strip_prefix('|')
+                    .and_then(|s| s.split_once('|'))
+                    .is_some_and(|(first, rest)| {
+                        first.trim() == entry && !rest.trim_matches([' ', '|']).is_empty()
+                    })
+            }) {
+                return Err(entry);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn troubleshooting_covers_every_doctor_condition_and_exit() {
+        check_guide(GUIDE).expect("missing doctor troubleshooting entry");
+        for token in Condition::value_variants()
+            .iter()
+            .map(|c| {
+                serde_json::to_value(c)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .chain(DoctorExit::value_variants().iter().map(|code| {
+                serde_json::to_value(code)
+                    .unwrap()
+                    .as_i64()
+                    .unwrap()
+                    .to_string()
+            }))
+        {
+            let entry = format!("`{token}`");
+            let removed = GUIDE.replace(&entry, "missing");
+            assert_eq!(check_guide(&removed), Err(entry));
+        }
     }
 }

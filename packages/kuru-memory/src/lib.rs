@@ -8,6 +8,7 @@ mod migration;
 mod open_timeline;
 pub mod pool;
 mod progress;
+pub mod project;
 pub mod provision;
 pub mod server;
 pub mod service;
@@ -19,15 +20,17 @@ mod store;
 pub use backup::{BackupCancellation, BackupResult, RestoreResult};
 
 pub use facade::{
-    ActiveExportSnapshot, Candidate, CandidateReconciliation, CandidateReconciliationRecovery,
-    CandidateReconciliationResolution, CandidateTransitionRecovery, CandidateTransitionResolution,
-    CandidateUnitRecovery, DreamLease, DriverPresence, ExportCursor, ExportPage,
-    LegacyImportOutcome, LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus,
-    MemoryStore, MemoryView, SelectedAbandonResolution, SelectedAbandonUncertain, SessionDriver,
-    StateReadCut, UsageLedger,
+    ActiveExportSnapshot, ActorMemory, Candidate, CandidateReconciliation,
+    CandidateReconciliationRecovery, CandidateReconciliationResolution,
+    CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
+    DriverPresence, ExportCursor, ExportPage, LegacyImportOutcome, LegacyInventoryScope,
+    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, SelectedAbandonResolution,
+    SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key,
+    pre_turn_rewrite_key,
 };
 pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal};
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};
+pub use store::composer::{ComposerHistory, ComposerPrompt, MAX_COMPOSER_INPUT_BYTES};
 pub use store::purge::PurgeOutcome;
 pub use store::{
     CandidateConflict, CandidateInventoryPage, CandidateReconciliationResult, CandidateRefRefusal,
@@ -35,24 +38,26 @@ pub use store::{
     ContextSummaryConfirmation, ContextSummaryCursor, ContextSummaryItem, ContextSummaryRecord,
     ContextSummaryStale, ContextSummaryWindow, ExportProvenance, FORK_PROVENANCE_RECORD_FORMAT,
     HistoryWindow, LEGACY_PREFIX_RECORD_FORMAT, LegacySessionTurnResume, LegacyTranscriptPrefix,
-    LiveSessionDriver, MAX_SESSION_LABEL_BYTES, MemoryStatus, OpenOptions,
-    PUBLIC_TURN_RECORD_FORMAT, ProjectStructure, PublicTranscriptCursor, PublicTranscriptEntry,
-    PublicTranscriptPage, PublicTranscriptPosition, PublicTurnKind, PublicTurnRecord,
-    PublicTurnSettlement, ReasoningSummaryConflict, ReasoningSummaryRecord, Revision,
-    SESSION_CATALOG_RECORD_FORMAT, SESSION_LIFECYCLE_OUTCOME_FORMAT, SequencedMessage,
+    LiveSessionDriver, MAX_SESSION_LABEL_BYTES, MAX_SESSION_SOURCE_ROWS, MAX_TURN_ADDITIONS,
+    MemoryStatus, OpenOptions, PUBLIC_TURN_RECORD_FORMAT, ProjectStructure, PublicTranscriptCursor,
+    PublicTranscriptEntry, PublicTranscriptPage, PublicTranscriptPosition, PublicTurnKind,
+    PublicTurnRecord, PublicTurnSettlement, ReasoningSummaryConflict, ReasoningSummaryRecord,
+    Revision, SESSION_CATALOG_RECORD_FORMAT, SESSION_LIFECYCLE_OUTCOME_FORMAT, SequencedMessage,
     SessionCatalogCursor, SessionCatalogPage, SessionCatalogRecord, SessionDriverOutcome,
     SessionDriverProof, SessionDriverRefusal, SessionDriverRejected, SessionDriverSelection,
     SessionDriverTarget, SessionForkProvenance, SessionHistoryWindowAfter, SessionLifecycleOutcome,
     SessionLifecycleRefusal, SessionLifecycleRejected, SessionLifecycleState,
     SessionModeCheckpoint, SessionSourceSnapshot, SessionTurnCheckpoint, SessionTurnRefusal,
-    SessionTurnRejected, StorageRecord, StoredNote, UsageLedgerStateChanged, UsageProof,
-    context_summary_id, public_turn_continuation_node_id, public_turn_legacy_continuation_node_id,
-    public_turn_node_id,
+    SessionTurnRejected, StorageRecord, StoredNote, TurnAddition, TurnAdditions, TurnBoundary,
+    UsageLedgerStateChanged, UsageProof, context_summary_id, public_shell_evidence_node_id,
+    public_turn_continuation_node_id, public_turn_legacy_continuation_node_id, public_turn_node_id,
+    validate_public_turn_id,
 };
 pub use store::{
     MAX_STATE_BATCH_BYTES, MAX_STATE_BATCH_KEYS, StateExpectation, StateReadCursor, StateReadPage,
     StateReadProvenance, StateStale, VersionedValue,
 };
+pub use store::{MemorySchema, NewerMemorySchema};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_budgets;

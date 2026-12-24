@@ -1,6 +1,8 @@
 //! Typed storage operations carried only after an authenticated generation handshake.
 //! A failed response or broken connection is never permission to replay a write.
 
+pub(crate) mod progress;
+
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::{
     InvocationOutcome, InvocationStart, Message, Mode, SessionUsage, UsageObservation,
@@ -35,6 +37,8 @@ use crate::{
 // JSON can escape a valid 16 MiB typed message by up to six times. Keep the
 // frame bounded while leaving the existing message limit representable.
 pub(crate) const OPERATION_FRAME_LIMIT: usize = 100 * 1024 * 1024;
+/// Silence while admitting or transferring a bounded frame, or waiting for
+/// the owner's next checked response. Idle presence has no operation timer.
 pub(crate) const OPERATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 pub(super) const FRAME_BUDGET_MIB: usize = 128;
 const MIB: usize = 1024 * 1024;
@@ -192,6 +196,22 @@ pub enum ServiceCall {
         prefix: String,
         cursor: Option<crate::store::StateReadCursor>,
     },
+    StateReadCutCatalog {
+        handle: Uuid,
+        lifecycle_state: Option<crate::SessionLifecycleState>,
+        cursor: Option<crate::SessionCatalogCursor>,
+        limit: usize,
+    },
+    StateReadCutSession {
+        handle: Uuid,
+        session_id: String,
+    },
+    StateReadCutTranscript {
+        handle: Uuid,
+        session_id: String,
+        cursor: Option<crate::PublicTranscriptCursor>,
+        limit: usize,
+    },
     CloseStateReadCut {
         handle: Uuid,
     },
@@ -233,7 +253,7 @@ pub(crate) enum Receipt {
     UsageProof,
 }
 
-/// How long an attached client waits for one reply.
+/// Silence while waiting for an operation's next verified reply or progress.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ReplyBudget {
     Operation,
@@ -244,7 +264,9 @@ impl ReplyBudget {
     pub(crate) const fn deadline(self) -> std::time::Duration {
         match self {
             Self::Operation => OPERATION_TIMEOUT,
-            Self::Backup => crate::backup::SQL_TIMEOUT,
+            // Leave room for the owner's final checked growth observation
+            // and coalesced frame before deciding the owner has gone silent.
+            Self::Backup => crate::backup::BACKUP_IDLE.saturating_add(OPERATION_TIMEOUT),
         }
     }
 }
@@ -321,6 +343,9 @@ impl ServiceCall {
             Self::BeginStateReadCut { .. }
             | Self::StateReadCutGet { .. }
             | Self::StateReadCutPage { .. }
+            | Self::StateReadCutCatalog { .. }
+            | Self::StateReadCutSession { .. }
+            | Self::StateReadCutTranscript { .. }
             | Self::CloseStateReadCut { .. } => C::READ,
         }
     }
@@ -430,6 +455,9 @@ pub enum ViewOperation {
         after_exclusive: i64,
         limit: usize,
     },
+    ComposerHistory {
+        session_id: String,
+    },
     SessionCatalogPage {
         lifecycle_state: Option<crate::SessionLifecycleState>,
         cursor: Option<crate::SessionCatalogCursor>,
@@ -443,6 +471,7 @@ pub enum ViewOperation {
         session_id: String,
         mode: Mode,
         label: String,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     },
     RenameSession {
         session_id: String,
@@ -463,6 +492,7 @@ pub enum ViewOperation {
         source_node_id: String,
         child_session_id: String,
         label: String,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     },
     PublicTranscriptPage {
         session_id: String,
@@ -550,6 +580,7 @@ impl ViewOperation {
             Self::HistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindowAfter { .. } => C::READ,
+            Self::ComposerHistory { .. } => C::READ,
             Self::SessionCatalogPage { .. } => C::READ,
             Self::SessionCatalogRecord { .. } => C::READ,
             Self::CreateSession { .. } => C::write(Receipt::Unit("view.create_session")),
@@ -660,6 +691,7 @@ pub struct ServiceReply {
     deny_unknown_fields
 )]
 pub enum ServiceResponse {
+    OperationProgress(u64),
     Success(Box<ServiceValue>),
     Rejected(ServiceFault),
 }
@@ -686,6 +718,7 @@ pub enum ServiceValue {
     Messages(Vec<Message>),
     HistoryWindow(HistoryWindow),
     SessionHistoryWindowAfter(crate::SessionHistoryWindowAfter),
+    ComposerHistory(crate::ComposerHistory),
     SessionCatalogPage(crate::SessionCatalogPage),
     SessionCatalogRecord(Option<crate::SessionCatalogRecord>),
     SessionLifecycleOutcome(crate::SessionLifecycleOutcome),
@@ -835,31 +868,17 @@ impl AttachmentState {
 
 const COMPLETED_RECEIPT_WINDOW: usize = 4096;
 
-/// What the operation budget allows beyond one memory statement budget
-/// (`QUERY_TIMEOUT`): the time an outcome handler keeps for writing its
-/// reply. A receipt-bearing write's own work fits the same arithmetic: one
-/// write budget, taken before its pool acquisition, bounds the acquisition,
-/// its identity statement, any validation before its pending record, the
-/// write and its session's return within `QUERY_TIMEOUT`, leaving this margin
-/// of the client's `OPERATION_TIMEOUT`. A store mutation, session catalog
-/// write, candidate creation and usage ledger change take it once they hold
-/// the write lock, so it also covers their reads before the pending record.
-/// The write-lock wait, the earlier reads of writers that take their budget
-/// at the acquisition (candidate promotion, transition, deletion, exclusion),
-/// reconciliation after a write that ends without its receipt and multi-write
-/// candidate operations are outside it, so a service write as a whole is not
-/// bounded by `OPERATION_TIMEOUT`; past it, the outcome query and the
-/// uncertain-write fence recover the outcome.
-const REPLY_MARGIN: std::time::Duration =
-    OPERATION_TIMEOUT.saturating_sub(crate::store::QUERY_TIMEOUT);
-/// An outcome handler answers within this budget from its entry, so its reply
-/// fits the client's `OPERATION_TIMEOUT` from sending the request.
-const HANDLER_BUDGET: std::time::Duration = OPERATION_TIMEOUT.saturating_sub(REPLY_MARGIN);
-/// One lock-free probe: a pool acquire and one point read. Positive evidence
-/// only: a probe that does not finish within it answers nothing.
+/// A lock-free probe supplies positive evidence only. Stalled checkout
+/// or point read leaves the existing settlement check in charge.
 const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-const _: () =
-    assert!(HANDLER_BUDGET.as_nanos() > REPLY_MARGIN.as_nanos() + PROBE_BUDGET.as_nanos());
+// Allow a silent initial probe and worker, including both sampling steps,
+// to return an in-flight answer inside one client silence interval.
+const _: () = assert!(
+    crate::store::QUERY_TIMEOUT.as_nanos()
+        + PROBE_BUDGET.as_nanos()
+        + 2 * progress::SAMPLE.as_nanos()
+        < OPERATION_TIMEOUT.as_nanos()
+);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ReceiptKey {
@@ -869,7 +888,9 @@ struct ReceiptKey {
 
 #[derive(Default)]
 struct ProgressState {
-    running: HashMap<ReceiptKey, usize>,
+    // One counter per registered request, bounded by active attachments.
+    // Duplicate keys share a settlement condition, never a caller's clock.
+    running: HashMap<ReceiptKey, Vec<Arc<progress::RequestProgress>>>,
     completed: HashSet<ReceiptKey>,
     completed_order: VecDeque<ReceiptKey>,
     /// Keys a request ended without settling: its handler was dropped, so its
@@ -973,8 +994,8 @@ impl SettlementWait {
     }
 }
 
-/// An outcome query's client left while its owner waited for settlement. The
-/// attachment ends without a reply.
+/// A waiting client left or the owner failed to send a progress frame.
+/// Finish settlement, then close the attachment without writing a final reply.
 #[derive(Clone, Copy, Debug)]
 enum OutcomeClientLeft {
     Gone,
@@ -984,7 +1005,7 @@ enum OutcomeClientLeft {
 impl std::fmt::Display for OutcomeClientLeft {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Gone => "outcome query client left during its settlement wait",
+            Self::Gone => "memory service client left while awaiting its outcome",
             Self::ProtocolViolation => {
                 "outcome query client sent data while its reply was outstanding"
             }
@@ -1006,6 +1027,7 @@ impl OutcomeClientLeft {
 struct RunningReceipt {
     progress: Arc<ReceiptProgress>,
     key: ReceiptKey,
+    steps: Arc<progress::RequestProgress>,
     settled: bool,
 }
 
@@ -1017,18 +1039,33 @@ impl RunningReceipt {
 }
 
 impl ReceiptProgress {
+    fn state(&self) -> std::sync::MutexGuard<'_, ProgressState> {
+        self.state.lock().unwrap_or_else(|poison| {
+            // Incomplete bookkeeping can no longer prove absence in this
+            // generation. Keep the active registrations for settlement.
+            let mut state = poison.into_inner();
+            state.unsettled_overflow = true;
+            state
+        })
+    }
+
     fn begin(self: &Arc<Self>, key: ReceiptKey) -> RunningReceipt {
-        let mut state = self.state.lock().expect("receipt progress lock");
-        *state.running.entry(key.clone()).or_default() += 1;
+        let steps = Arc::<progress::RequestProgress>::default();
+        self.state()
+            .running
+            .entry(key.clone())
+            .or_default()
+            .push(steps.clone());
         RunningReceipt {
             progress: self.clone(),
             key,
+            steps,
             settled: false,
         }
     }
 
     fn status(&self, key: &ReceiptKey) -> ReceiptProgressState {
-        let state = self.state.lock().expect("receipt progress lock");
+        let state = self.state();
         if state.running.contains_key(key) {
             ReceiptProgressState::Running
         } else if state.unsettled_overflow || state.unsettled.contains(key) {
@@ -1053,15 +1090,26 @@ impl ReceiptProgress {
         crate::store::QUERY_TIMEOUT
     }
 
-    /// Wait until `key` is no longer running, `wait_end` passes or the
-    /// querying client leaves. Holds no lock and no store connection. Enabling
-    /// the notification before each sample means no request end is missed.
+    /// Follow only workers already registered for this exact key. Sampling
+    /// their monotone counters cannot miss a step between timer ticks.
+    /// No lock or store connection is held while waiting.
     async fn await_settlement<S: AsyncRead + Unpin>(
         &self,
         key: &ReceiptKey,
-        wait_end: Instant,
         client: &mut S,
     ) -> SettlementWait {
+        let workers = self.state().running.get(key).cloned().unwrap_or_default();
+        let completed = || {
+            workers
+                .iter()
+                .fold(0_u64, |total, steps| total.saturating_add(steps.count()))
+        };
+        let silence = self.settlement_wait_limit();
+        let mut wait_end = Instant::now() + silence;
+        let mut seen = completed();
+        let mut poll = progress::sampling();
+        let reply_failed = progress::reply_failed();
+        tokio::pin!(reply_failed);
         #[cfg(test)]
         let _waiting = Waiting::enter(&self.seams.waiters);
         #[cfg(test)]
@@ -1072,6 +1120,8 @@ impl ReceiptProgress {
             notified.as_mut().enable();
             let sample = self.status(key);
             if !matches!(sample, ReceiptProgressState::Running) {
+                // Registration ended. Still require an exact guarded read.
+                progress::advanced();
                 break SettlementWait::Settled(sample);
             }
             #[cfg(test)]
@@ -1079,20 +1129,28 @@ impl ReceiptProgress {
                 entered = true;
                 self.wait_event(WaitEvent::Entered);
             }
+            let now = completed();
+            if now > seen {
+                progress::advanced();
+                wait_end = Instant::now() + silence;
+                seen = now;
+            }
+            if Instant::now() >= wait_end {
+                break SettlementWait::Exhausted;
+            }
             let mut byte = [0u8; 1];
             tokio::select! {
                 biased;
-                () = &mut notified => {}
+                () = &mut reply_failed => break SettlementWait::ClientGone,
                 // Cancel-safe: a losing read consumes nothing.
                 read = client.read(&mut byte) => break match read {
                     Ok(0) | Err(_) => SettlementWait::ClientGone,
                     // Framing is lost once a new request arrives unanswered.
                     Ok(_) => SettlementWait::ClientProtocolViolation,
                 },
-                () = tokio::time::sleep_until(wait_end) => break match self.status(key) {
-                    ReceiptProgressState::Running => SettlementWait::Exhausted,
-                    sample => SettlementWait::Settled(sample),
-                },
+                () = &mut notified => {}
+                _ = poll.tick() => {}
+                () = tokio::time::sleep_until(wait_end) => {}
             }
         };
         #[cfg(test)]
@@ -1177,14 +1235,13 @@ impl ReceiptProgress {
 impl Drop for RunningReceipt {
     fn drop(&mut self) {
         {
-            let mut state = self.progress.state.lock().expect("receipt progress lock");
-            let remaining = {
-                let remaining = state
-                    .running
-                    .get_mut(&self.key)
-                    .expect("registered receipt request");
-                *remaining -= 1;
-                *remaining
+            let mut state = self.progress.state();
+            let remaining = if let Some(workers) = state.running.get_mut(&self.key) {
+                workers.retain(|steps| !Arc::ptr_eq(steps, &self.steps));
+                workers.len()
+            } else {
+                state.unsettled_overflow = true;
+                0
             };
             if !self.settled {
                 // Marks are never evicted singly: that would let a later
@@ -1619,28 +1676,24 @@ async fn read_next<R: AsyncRead + Unpin>(
     if reader.read(&mut first).await? == 0 {
         return Ok(None);
     }
-    tokio::time::timeout(OPERATION_TIMEOUT, async {
-        let mut rest = [0u8; 3];
-        reader.read_exact(&mut rest).await?;
-        let length = u32::from_be_bytes([first[0], rest[0], rest[1], rest[2]]) as usize;
-        ensure!(
-            length > 0 && length <= OPERATION_FRAME_LIMIT,
-            "memory service frame exceeds its limit"
-        );
-        let units = u32::try_from(length.div_ceil(MIB))?;
-        let bytes = budget
-            .acquire_many_owned(units)
-            .await
-            .context("memory service frame budget closed")?;
-        let mut payload = vec![0; length];
-        reader.read_exact(&mut payload).await?;
-        let request = serde_json::from_slice::<ServiceRequest>(&payload)
-            .context("decode typed memory service request")?;
-        Ok::<_, anyhow::Error>((request, bytes))
-    })
-    .await
-    .context("memory service request frame deadline exceeded")?
-    .map(Some)
+    let transfer = super::FrameWait::Transfer(OPERATION_TIMEOUT);
+    let mut header = [first[0], 0, 0, 0];
+    transfer.read_exact(reader, &mut header[1..]).await?;
+    let length = u32::from_be_bytes(header) as usize;
+    ensure!(
+        length > 0 && length <= OPERATION_FRAME_LIMIT,
+        "memory service frame exceeds its limit"
+    );
+    let units = u32::try_from(length.div_ceil(MIB))?;
+    let bytes = tokio::time::timeout(OPERATION_TIMEOUT, budget.acquire_many_owned(units))
+        .await
+        .context("memory service request frame deadline exceeded")?
+        .context("memory service frame budget closed")?;
+    let mut payload = vec![0; length];
+    transfer.read_exact(reader, &mut payload).await?;
+    let request = serde_json::from_slice::<ServiceRequest>(&payload)
+        .context("decode typed memory service request")?;
+    Ok(Some((request, bytes)))
 }
 
 async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
@@ -1671,8 +1724,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                         state,
                         retirement,
                         progress,
-                        #[cfg(test)]
-                        running.is_some(),
+                        running.as_ref(),
                         request.id,
                         request.call,
                     )
@@ -1774,19 +1826,19 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
 /// Route one current-generation call. Outcome queries are answered here,
 /// before dispatch, and may watch `client` while they wait for settlement.
 #[allow(clippy::too_many_arguments)]
-async fn process<S: AsyncRead + Unpin>(
+async fn process<S: AsyncRead + AsyncWrite + Unpin>(
     client: &mut S,
     authority: &EndpointAuthority,
     store: &MemoryStore,
     state: &mut AttachmentState,
     retirement: Option<&Retirement>,
     progress: &ReceiptProgress,
-    #[cfg(test)] registered: bool,
+    registered: Option<&RunningReceipt>,
     id: Uuid,
     call: ServiceCall,
 ) -> Result<ServiceValue> {
     #[cfg(test)]
-    if registered {
+    if registered.is_some() {
         progress.pause_after_registration().await?;
     }
     match call {
@@ -1797,40 +1849,59 @@ async fn process<S: AsyncRead + Unpin>(
             );
             let source = store.backup_source_identity(authority.project_path.clone())?;
             let cancellation = crate::BackupCancellation::default();
-            let preparing =
-                crate::backup::prepare_from_owner(store, source, &target, &cancellation);
-            tokio::pin!(preparing);
-            let mut byte = [0u8; 1];
-            let prepared = tokio::select! {
-                biased;
-                read = client.read(&mut byte) => {
-                    cancellation.cancel();
-                    // Await the same accepted work. An uncertain SQL unwind
-                    // retains its named image and existing source supervisor;
-                    // a native validation worker returns only after owned reap.
-                    let _settled = (&mut preparing).await;
-                    return Err(match read {
-                        Ok(0) | Err(_) => OutcomeClientLeft::Gone,
-                        Ok(_) => OutcomeClientLeft::ProtocolViolation,
-                    }.into());
-                }
-                prepared = &mut preparing => prepared?,
-            };
-            // Observe ready EOF once more at the publication boundary. No
-            // async step separates this observation from the absent move.
-            tokio::select! {
-                biased;
-                read = client.read(&mut byte) => {
-                    cancellation.cancel();
-                    return Err(match read {
-                        Ok(0) | Err(_) => OutcomeClientLeft::Gone,
-                        Ok(_) => OutcomeClientLeft::ProtocolViolation,
-                    }.into());
-                }
-                () = std::future::ready(()) => {}
-            }
+            let prepared = progress::prepare_backup(
+                client,
+                &authority.service_generation,
+                id,
+                &cancellation,
+                Box::pin(crate::backup::prepare_from_owner(
+                    store,
+                    source,
+                    &target,
+                    &cancellation,
+                )),
+            )
+            .await?;
             Ok(ServiceValue::Backup(prepared.publish(&cancellation)?))
         }
+        call => match progress::reporting(&call) {
+            progress::Reporting::None => dispatch(store, state, retirement, id, call).await,
+            progress::Reporting::Dispatch => {
+                progress::serve(
+                    client,
+                    &authority.service_generation,
+                    id,
+                    registered,
+                    dispatch(store, state, retirement, id, call),
+                )
+                .await
+            }
+            progress::Reporting::WatchPeer => {
+                // Only calls which watch peer departure need separate halves.
+                let (mut reader, mut writer) = tokio::io::split(client);
+                progress::serve(
+                    &mut writer,
+                    &authority.service_generation,
+                    id,
+                    registered,
+                    process_with_peer(&mut reader, authority, store, state, progress, id, call),
+                )
+                .await
+            }
+        },
+    }
+}
+
+async fn process_with_peer<S: AsyncRead + Unpin>(
+    client: &mut S,
+    authority: &EndpointAuthority,
+    store: &MemoryStore,
+    state: &mut AttachmentState,
+    progress: &ReceiptProgress,
+    id: Uuid,
+    call: ServiceCall,
+) -> Result<ServiceValue> {
+    match call {
         ServiceCall::ReattachSessionDriver {
             original_id,
             original_generation,
@@ -1849,15 +1920,12 @@ async fn process<S: AsyncRead + Unpin>(
                 ));
             }
             match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
-                OutcomeGate::Read {
-                    sample: ReceiptProgressState::Completed,
-                    deadline,
-                } => tokio::time::timeout_at(
-                    deadline,
+                OutcomeGate::Read(ReceiptProgressState::Completed) => crate::pool::within(
+                    crate::store::QUERY_TIMEOUT,
                     dispatch(
                         store,
                         state,
-                        retirement,
+                        None,
                         id,
                         ServiceCall::ReattachSessionDriver {
                             original_id,
@@ -1893,12 +1961,9 @@ async fn process<S: AsyncRead + Unpin>(
             } else {
                 match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
                     OutcomeGate::InFlight => crate::SessionDriverOutcome::InFlight,
-                    OutcomeGate::Read {
-                        sample: ReceiptProgressState::Completed,
-                        deadline,
-                    } => {
-                        match tokio::time::timeout_at(
-                            deadline,
+                    OutcomeGate::Read(ReceiptProgressState::Completed) => {
+                        match crate::pool::within(
+                            crate::store::QUERY_TIMEOUT,
                             store.session_driver_outcome(
                                 identity,
                                 &original_generation,
@@ -2041,7 +2106,7 @@ async fn process<S: AsyncRead + Unpin>(
             )
             .await
         }
-        call => dispatch(store, state, retirement, id, call).await,
+        _ => bail!("unexpected memory operation while observing the peer"),
     }
 }
 
@@ -2178,6 +2243,9 @@ fn unit_receipt_view(call: &ServiceCall, state: &AttachmentState) -> Result<Stri
         ServiceCall::BeginStateReadCut { .. }
         | ServiceCall::StateReadCutGet { .. }
         | ServiceCall::StateReadCutPage { .. }
+        | ServiceCall::StateReadCutCatalog { .. }
+        | ServiceCall::StateReadCutSession { .. }
+        | ServiceCall::StateReadCutTranscript { .. }
         | ServiceCall::CloseStateReadCut { .. } => "main".to_owned(),
     })
 }
@@ -2265,19 +2333,14 @@ async fn candidate_reconciliation_outcome<S: AsyncRead + Unpin>(
         view: reconciliation_progress_view(query.branch, query.from, query.live),
         id: query.id,
     };
-    let (sample, deadline) = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
+    let sample = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
         OutcomeGate::Committed => unreachable!("candidate reconciliation has no lock-free probe"),
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateReconciliationOutcome(
                 CandidateReconciliationOutcome::InFlight,
             ));
         }
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::CandidateReconciliationOutcome(
-                CandidateReconciliationOutcome::StillUncertain,
-            ));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
     if !matches!(sample, ReceiptProgressState::Completed)
         && query.generation == authority.service_generation
@@ -2290,8 +2353,8 @@ async fn candidate_reconciliation_outcome<S: AsyncRead + Unpin>(
         state.candidates.len() < 8,
         "too many candidates on this attachment"
     );
-    let recovered = tokio::time::timeout_at(
-        deadline,
+    let recovered = crate::pool::within(
+        crate::store::QUERY_TIMEOUT,
         store.candidate_reconciliation_outcome(query.branch, query.from, query.live),
     )
     .await;
@@ -2330,19 +2393,18 @@ impl OutcomeProbe<'_> {
     /// `Ok(true)` only for the exact committed receipt. A receipt conflict
     /// is the fault the guarded read reports too; a miss, any other error or
     /// the probe's own timeout is discarded.
-    async fn committed(&self, deadline: Instant) -> Result<bool> {
-        let budget = PROBE_BUDGET.min(deadline.saturating_duration_since(Instant::now()));
+    async fn committed(&self) -> Result<bool> {
         let probed = match self {
             Self::None => return Ok(false),
             Self::MainReceipt { store, query } => {
-                tokio::time::timeout(
-                    budget,
+                crate::pool::within(
+                    PROBE_BUDGET,
                     store.probe_logical_receipt(query.id, query.method, query.argument_digest),
                 )
                 .await
             }
             Self::UsageProof { store, proof } => {
-                tokio::time::timeout(budget, async {
+                crate::pool::within(PROBE_BUDGET, async {
                     store.usage_ledger()?.inspect_proof_unguarded(proof).await
                 })
                 .await
@@ -2365,13 +2427,8 @@ enum OutcomeGate {
     Committed,
     /// The original request was still registered when the wait ended.
     InFlight,
-    /// Too little of the handler budget remains for a guarded read.
-    StillUncertain,
-    /// Run the guarded read by `deadline`, judging a miss by `sample`.
-    Read {
-        sample: ReceiptProgressState,
-        deadline: Instant,
-    },
+    /// Inspect the guarded evidence and judge a miss by this sample.
+    Read(ReceiptProgressState),
 }
 
 /// Sample the original request's progress; while it runs, probe for positive
@@ -2387,16 +2444,12 @@ async fn gate_outcome<S: AsyncRead + Unpin>(
     probe: OutcomeProbe<'_>,
     client: &mut S,
 ) -> Result<OutcomeGate> {
-    let deadline = Instant::now() + HANDLER_BUDGET;
     let mut sample = progress.status(key);
     if matches!(sample, ReceiptProgressState::Running) {
-        if probe.committed(deadline).await? {
+        if probe.committed().await? {
             return Ok(OutcomeGate::Committed);
         }
-        // Leave room for one more probe and a guarded read.
-        let wait_end = (Instant::now() + progress.settlement_wait_limit())
-            .min(deadline - REPLY_MARGIN - PROBE_BUDGET);
-        sample = match progress.await_settlement(key, wait_end, client).await {
+        sample = match progress.await_settlement(key, client).await {
             SettlementWait::Settled(sample) => sample,
             SettlementWait::Exhausted => return Ok(OutcomeGate::InFlight),
             SettlementWait::ClientGone => return Err(OutcomeClientLeft::Gone.into()),
@@ -2405,19 +2458,11 @@ async fn gate_outcome<S: AsyncRead + Unpin>(
             }
         };
         // Answer committed evidence before queueing behind later writers.
-        if probe.committed(deadline).await? {
+        if probe.committed().await? {
             return Ok(OutcomeGate::Committed);
         }
     }
-    if deadline.saturating_duration_since(Instant::now()) < REPLY_MARGIN {
-        return Ok(match sample {
-            ReceiptProgressState::Running => OutcomeGate::InFlight,
-            ReceiptProgressState::Completed | ReceiptProgressState::Unknown => {
-                OutcomeGate::StillUncertain
-            }
-        });
-    }
-    Ok(OutcomeGate::Read { sample, deadline })
+    Ok(OutcomeGate::Read(sample))
 }
 
 async fn ledger_outcome<S: AsyncRead + Unpin>(
@@ -2438,16 +2483,14 @@ async fn ledger_outcome<S: AsyncRead + Unpin>(
         id,
     };
     let probe = OutcomeProbe::UsageProof { store, proof };
-    let (state, deadline) = match gate_outcome(progress, &key, probe, client).await? {
+    let state = match gate_outcome(progress, &key, probe, client).await? {
         OutcomeGate::Committed => return Ok(ServiceValue::Outcome(OutcomeStatus::Committed)),
         OutcomeGate::InFlight => return Ok(ServiceValue::Outcome(OutcomeStatus::InFlight)),
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::Outcome(OutcomeStatus::StillUncertain));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
     let ledger = store.usage_ledger()?;
-    let queried = tokio::time::timeout_at(deadline, ledger.inspect_proof(proof)).await;
+    let queried =
+        crate::pool::within(crate::store::QUERY_TIMEOUT, ledger.inspect_proof(proof)).await;
     let status = match queried {
         Ok(Ok(true)) => OutcomeStatus::Committed,
         Ok(Ok(false))
@@ -2509,24 +2552,19 @@ async fn candidate_transition_outcome<S: AsyncRead + Unpin>(
         },
         id,
     };
-    let (sample, deadline) = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
+    let sample = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
         OutcomeGate::Committed => unreachable!("transition outcomes have no lock-free probe"),
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateTransitionOutcome(
                 CandidateTransitionResult::InFlight,
             ));
         }
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::CandidateTransitionOutcome(
-                CandidateTransitionResult::StillUncertain,
-            ));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
     let settled = matches!(sample, ReceiptProgressState::Completed)
         || original_generation != authority.service_generation;
-    let observed = tokio::time::timeout_at(
-        deadline,
+    let observed = crate::pool::within(
+        crate::store::QUERY_TIMEOUT,
         store.candidate_transition_observation(branch, base, target),
     )
     .await;
@@ -2576,21 +2614,16 @@ async fn candidate_outcome<S: AsyncRead + Unpin>(
         view: store.candidate_branch_for_id(id),
         id,
     };
-    let deadline = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
+    match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
         OutcomeGate::Committed => unreachable!("candidate creation has no lock-free probe"),
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateOutcome(
                 CandidateCreationOutcome::InFlight,
             ));
         }
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::CandidateOutcome(
-                CandidateCreationOutcome::StillUncertain,
-            ));
-        }
-        OutcomeGate::Read { deadline, .. } => deadline,
-    };
-    let result = tokio::time::timeout_at(deadline, store.candidate_for_id(id)).await;
+        OutcomeGate::Read(_) => {}
+    }
+    let result = crate::pool::within(crate::store::QUERY_TIMEOUT, store.candidate_for_id(id)).await;
     let outcome = match result {
         Ok(Ok(CandidateLookup::Open(candidate))) => {
             ensure!(
@@ -2650,16 +2683,13 @@ async fn reconcile_outcome<S: AsyncRead + Unpin>(
     } else {
         OutcomeProbe::None
     };
-    let (state, deadline) = match gate_outcome(progress, &key, probe, client).await? {
+    let state = match gate_outcome(progress, &key, probe, client).await? {
         OutcomeGate::Committed => return Ok(ServiceValue::Outcome(OutcomeStatus::Committed)),
         OutcomeGate::InFlight => return Ok(ServiceValue::Outcome(OutcomeStatus::InFlight)),
-        OutcomeGate::StillUncertain => {
-            return Ok(ServiceValue::Outcome(OutcomeStatus::StillUncertain));
-        }
-        OutcomeGate::Read { sample, deadline } => (sample, deadline),
+        OutcomeGate::Read(sample) => sample,
     };
-    let queried = tokio::time::timeout_at(
-        deadline,
+    let queried = crate::pool::within(
+        crate::store::QUERY_TIMEOUT,
         store.indexed_logical_outcome(query.view, query.id, query.method, query.argument_digest),
     )
     .await;
@@ -2734,17 +2764,10 @@ pub(super) async fn exchange_attached_for_driver<S: AsyncRead + AsyncWrite + Unp
     call: ServiceCall,
     driver: Option<crate::SessionDriverProof>,
 ) -> Result<ServiceResponse> {
-    let reply_deadline = call.contract().reply.deadline();
     let mut request = ServiceRequest::with_id(&authority.service_generation, id, call);
     request.driver = driver;
     write_frame(stream, &request, OPERATION_FRAME_LIMIT, OPERATION_TIMEOUT).await?;
-    let reply: ServiceReply = read_frame(stream, OPERATION_FRAME_LIMIT, reply_deadline).await?;
-    ensure!(reply.id == request.id, "memory service reply ID changed");
-    ensure!(
-        reply.generation == authority.service_generation,
-        "memory service reply generation changed"
-    );
-    Ok(reply.response)
+    progress::read_reply(stream, &request).await
 }
 
 /// A per-attachment test barrier after a complete request frame, before the
@@ -2791,8 +2814,7 @@ pub(super) async fn exchange_attached_with_id_paused<S: AsyncRead + AsyncWrite +
     // One reply deadline bounds the whole pause, including the frame read. A
     // failed read is held like a reply, so the call still ends only at release.
     let reply = tokio::time::timeout(reply_deadline, async {
-        let reply: Result<ServiceReply> =
-            read_frame(stream, OPERATION_FRAME_LIMIT, reply_deadline).await;
+        let reply = progress::read_reply(stream, &request).await;
         if reply.is_ok() {
             pause.replied.notify_one();
         }
@@ -2801,16 +2823,12 @@ pub(super) async fn exchange_attached_with_id_paused<S: AsyncRead + AsyncWrite +
     })
     .await
     .context("test client reply pause exceeded operation deadline")??;
-    ensure!(reply.id == request.id, "memory service reply ID changed");
-    ensure!(
-        reply.generation == authority.service_generation,
-        "memory service reply generation changed"
-    );
-    Ok(reply.response)
+    Ok(reply)
 }
 
 pub(super) fn resolve_response(response: ServiceResponse) -> Result<ServiceValue> {
     match response {
+        ServiceResponse::OperationProgress(_) => bail!("incomplete memory service reply"),
         ServiceResponse::Rejected(ServiceFault::SessionDriverRejected(reason)) => {
             Err(crate::SessionDriverRejected(reason).into())
         }
@@ -3157,6 +3175,43 @@ async fn dispatch(
                 .context("state cut does not belong to this attachment")?;
             ServiceValue::StateReadPage(cut.page(&prefix, cursor).await?)
         }
+        ServiceCall::StateReadCutCatalog {
+            handle,
+            lifecycle_state,
+            cursor,
+            limit,
+        } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::SessionCatalogPage(
+                cut.session_catalog_page(lifecycle_state, cursor.as_ref(), limit)
+                    .await?,
+            )
+        }
+        ServiceCall::StateReadCutSession { handle, session_id } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::SessionCatalogRecord(cut.session_catalog_record(&session_id).await?)
+        }
+        ServiceCall::StateReadCutTranscript {
+            handle,
+            session_id,
+            cursor,
+            limit,
+        } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::PublicTranscriptPage(
+                cut.public_transcript_page(&session_id, cursor.as_ref(), limit)
+                    .await?,
+            )
+        }
         ServiceCall::CloseStateReadCut { handle } => {
             let cut = state
                 .state_cuts
@@ -3259,6 +3314,9 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
                 .session_history_window_after(&namespace, &session_id, after_exclusive, limit)
                 .await?,
         ),
+        ViewOperation::ComposerHistory { session_id } => {
+            ServiceValue::ComposerHistory(store.composer_history(&session_id).await?)
+        }
         ViewOperation::SessionCatalogPage {
             lifecycle_state,
             cursor,
@@ -3281,9 +3339,10 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             session_id,
             mode,
             label,
+            workspace_origin,
         } => ServiceValue::SessionLifecycleOutcome(
             store
-                .create_session_catalog(&session_id, mode, &label)
+                .create_session_catalog_with_origin(&session_id, mode, &label, workspace_origin)
                 .await?,
         ),
         ViewOperation::RenameSession {
@@ -3317,14 +3376,16 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             source_node_id,
             child_session_id,
             label,
+            workspace_origin,
         } => ServiceValue::SessionLifecycleOutcome(
             store
-                .fork_session_catalog(
+                .fork_session_catalog_with_origin(
                     &source_session_id,
                     expected_source_generation,
                     &source_node_id,
                     &child_session_id,
                     &label,
+                    workspace_origin,
                 )
                 .await?,
         ),
@@ -3478,6 +3539,9 @@ async fn dispatch_ledger(store: &MemoryStore, operation: LedgerOperation) -> Res
 
 #[cfg(test)]
 mod contract_tests;
+
+#[cfg(test)]
+mod frame_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3737,6 +3801,23 @@ mod tests {
 
     fn is_unknown(progress: &ReceiptProgress, key: &ReceiptKey) -> bool {
         matches!(progress.status(key), ReceiptProgressState::Unknown)
+    }
+
+    #[test]
+    fn damaged_registration_state_can_no_longer_prove_absence() {
+        let registry = Arc::new(ReceiptProgress::default());
+        let key = receipt_key();
+        let running = registry.begin(key.clone());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = registry.state();
+            panic!("fixture interrupted registration");
+        }));
+        assert!(matches!(
+            registry.status(&key),
+            ReceiptProgressState::Running
+        ));
+        running.settle();
+        assert!(is_unknown(&registry, &key));
     }
 
     /// T14 (a): a later same-ID request whose handler was dropped makes the

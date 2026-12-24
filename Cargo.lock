@@ -906,6 +906,7 @@ version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b"
 dependencies = [
+ "base64 0.22.1",
  "bitflags 2.13.2",
  "crossterm_winapi",
  "derive_more",
@@ -2421,6 +2422,7 @@ dependencies = [
  "crossterm",
  "flate2",
  "futures",
+ "jsonschema",
  "kuru-connectors",
  "kuru-core",
  "kuru-delivery",
@@ -2429,6 +2431,7 @@ dependencies = [
  "kuru-runtime",
  "nix 0.31.3",
  "portable-pty",
+ "pulldown-cmark",
  "ratatui",
  "rcgen",
  "reqwest",
@@ -2437,6 +2440,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "shell-words",
  "sqlx",
  "tar",
  "tempfile",
@@ -2447,6 +2451,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "unicode-width",
+ "url",
  "usage-argv",
  "usage-cli",
  "usage-lib",
@@ -2488,10 +2493,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.0",
+ "similar",
  "tempfile",
  "tiktoken-rs",
  "tokio",
  "tracing",
+ "unicode-segmentation",
  "url",
  "uuid",
 ]
@@ -2526,6 +2533,7 @@ dependencies = [
  "flate2",
  "kuru-archive",
  "kuru-platform",
+ "proc-macro2",
  "reqwest",
  "roxmltree",
  "rustix",
@@ -2534,6 +2542,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.11.0",
+ "syn 3.0.6",
  "sysinfo",
  "tar",
  "tempfile",
@@ -4249,6 +4258,15 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
+dependencies = [
+ "bstr",
+]
 
 [[package]]
 name = "siphasher"

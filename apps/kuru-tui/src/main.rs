@@ -33,13 +33,21 @@ fn finish_dispatch(result: anyhow::Result<()>) -> anyhow::Result<std::process::E
     {
         // All authority cleanup completed before the CLI returned this typed
         // status. Only a stdout/stdin-only OS thread may remain kernel-blocked.
-        eprintln!("Error: {error:#}");
+        if let Some(report) = kuru::cli::destination_refusal_json(error) {
+            eprintln!("{report}");
+        } else {
+            eprintln!("Error: {error:#}");
+        }
         return Ok(std::process::ExitCode::from(u8::try_from(code)?));
     }
     result.map(|()| std::process::ExitCode::SUCCESS)
 }
 
 async fn dispatch() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-exit-dream"))
+    {
+        return Box::pin(kuru::exit_dream::worker(std::env::args_os().nth(2))).await;
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--internal-update-helper"))

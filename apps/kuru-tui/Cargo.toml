@@ -39,13 +39,15 @@ clap.workspace = true
 usage-lib.workspace = true
 usage-cli.workspace = true
 usage-argv.workspace = true
-crossterm = { workspace = true, features = ["event-stream", "use-dev-tty"] }
+crossterm = { workspace = true, features = ["event-stream", "osc52", "use-dev-tty"] }
 futures.workspace = true
 kuru-core.workspace = true
 kuru-platform.workspace = true
 kuru-memory.workspace = true
 kuru-connectors.workspace = true
 kuru-runtime.workspace = true
+pulldown-cmark.workspace = true
+url.workspace = true
 ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -61,9 +63,11 @@ unicode-segmentation.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
+shell-words.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+jsonschema.workspace = true
 # Always compiled in for test builds only (dev-dependencies never reach the
 # shipping binary): unlocks the KURU_TEST_MODEL_CATALOG_PATH fixture seam so
 # `cargo test -p kuru` need not be run with --all-features for tests that
@@ -76,6 +80,7 @@ tempfile.workspace = true
 axum.workspace = true
 reqwest.workspace = true
 rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 rusqlite.workspace = true
 sqlx.workspace = true

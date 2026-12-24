@@ -46,6 +46,57 @@ fn fixture(mode: Mode) -> View {
 }
 
 #[test]
+fn mention_indexing_keeps_the_editable_query_and_caret_visible() {
+    let mut view = fixture(Mode::Ifs);
+    for ch in "@rvb".chars() {
+        view.key(key(KeyCode::Char(ch)));
+    }
+    for (w, h) in [(12, 5), (36, 7), (40, 14), (80, 24), (120, 40)] {
+        let (buffer, (x, y)) = render(&view, w, h, &format!("mention-{w}"));
+        let frame = text(&buffer);
+        assert!(frame.contains("Indexing") && x < w && y < h, "{frame}");
+        assert!(
+            frame
+                .lines()
+                .nth(usize::from(y))
+                .unwrap()
+                .trim_end()
+                .ends_with("@rvb"),
+            "{frame}"
+        );
+    }
+}
+
+#[test]
+fn palette_keeps_selection_and_caret_visible_at_small_and_large_sizes() {
+    let mut view = fixture(Mode::Ifs);
+    view.paste("/mod");
+    view.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    for (width, height) in [(12, 5), (36, 7), (40, 14), (80, 24), (120, 40)] {
+        let (buffer, cursor) = render(&view, width, height, &format!("palette-{width}"));
+        let frame = text(&buffer);
+        assert!(frame.contains("› /model"), "{frame}");
+        assert!(
+            cursor.0 < width && cursor.1 < height,
+            "{cursor:?} in {frame}"
+        );
+        assert!(
+            frame
+                .lines()
+                .nth(usize::from(cursor.1))
+                .unwrap()
+                .trim_end()
+                .ends_with("/mod"),
+            "{frame}"
+        );
+        if width >= 80 {
+            assert!(frame.contains("Choose a model"));
+            assert!(frame.contains("Choose a framework mode"));
+        }
+    }
+}
+
+#[test]
 fn provisional_tail_and_thinking_remain_separate_from_transcript_at_practical_sizes() {
     let mut view = fixture(Mode::Ifs);
     view.show_scene = false;
@@ -360,7 +411,7 @@ fn long_model_catalog_scrolls_selection_into_view_and_preserves_draft() {
     }
     let (buffer, _) = render(&view, 70, 18, "model-selector");
     let screen = text(&buffer);
-    for label in ["Models", "Enter selects", "model-24"] {
+    for label in ["Models", "↵ selects", "model-24"] {
         assert!(screen.contains(label), "missing {label}:\n{screen}");
     }
     assert!(

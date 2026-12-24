@@ -123,8 +123,7 @@ impl CapturingProvider {
     async fn wait_for_request(&self) {
         let notified = self.started.notified();
         if self.requests.lock().unwrap().is_empty() {
-            // The provider request is a step of the submitted turn, inside the
-            // runtime's whole-turn budget.
+            // The provider request is a step of the scripted turn.
             tokio::time::timeout(TURN_BUDGET, notified)
                 .await
                 .expect("provider did not receive the TUI turn");
@@ -162,8 +161,11 @@ impl Provider for CapturingProvider {
 fn command_text(outcome: DispatchOutcome) -> String {
     match outcome {
         DispatchOutcome::Command(text) => text,
-        DispatchOutcome::Session { .. }
+        DispatchOutcome::Account(_)
+        | DispatchOutcome::Shell(_)
+        | DispatchOutcome::Session { .. }
         | DispatchOutcome::Sessions(_)
+        | DispatchOutcome::Workspace(_)
         | DispatchOutcome::SessionBoundaries { .. }
         | DispatchOutcome::Turn(_) => {
             panic!("expected command feedback")
@@ -252,9 +254,12 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         assert_eq!(h.topology.relationships.len(), 1);
         let first = match dispatch(&mut h, &models, "hello").await.unwrap() {
             DispatchOutcome::Turn(result) => result,
-            DispatchOutcome::Command(_)
+            DispatchOutcome::Account(_)
+            | DispatchOutcome::Command(_)
+            | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
+            | DispatchOutcome::Workspace(_)
             | DispatchOutcome::SessionBoundaries { .. } => {
                 panic!("ordinary input did not run a turn")
             }
@@ -267,12 +272,24 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             usage_before_retry.invocation_count
         )));
         assert!(cost.contains("API-equivalent estimate (not a subscription charge)"));
+        let report = command_text(dispatch(&mut h, &models, "/metrics json").await.unwrap());
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["scope"], "current_harness");
+        assert_eq!(report["metrics"][0]["name"], "turn");
+        assert_eq!(report["metrics"][0]["count"], 1);
+        assert_eq!(
+            command_text(dispatch(&mut h, &models, "/metrics invalid").await.unwrap()),
+            "Usage: /metrics [json]"
+        );
         let history = h.history().await.unwrap();
         let retry = match dispatch(&mut h, &models, "/retry").await.unwrap() {
             DispatchOutcome::Turn(result) => result,
-            DispatchOutcome::Command(_)
+            DispatchOutcome::Account(_)
+            | DispatchOutcome::Command(_)
+            | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
+            | DispatchOutcome::Workspace(_)
             | DispatchOutcome::SessionBoundaries { .. } => {
                 panic!("retry did not return a turn")
             }
@@ -544,7 +561,7 @@ async fn session_commands_switch_and_export_without_provider_dispatch() {
         .unwrap();
         assert!(matches!(
             boundaries,
-            DispatchOutcome::SessionBoundaries { session_id, boundaries, next: None }
+            DispatchOutcome::SessionBoundaries { session_id, boundaries, next: None, .. }
                 if session_id == original
                     && boundaries.iter().any(|boundary| boundary.node_id == node)
         ));
@@ -637,7 +654,7 @@ impl BlockingProvider {
         if self.started.load(Ordering::SeqCst) > 0 {
             return Ok(());
         }
-        // The provider starts inside the submitted turn, within its budget.
+        // Bound the fixture's wait for its provider to start.
         tokio::time::timeout(TURN_BUDGET, notified)
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "provider did not start"))?;
@@ -960,11 +977,12 @@ async fn first_run_indicator_is_drawn_before_input_then_recorded_outside_the_tra
                 &mut terminal,
                 harness,
                 models,
-                input,
+                std::iter::once(input),
                 Some(notice),
                 crate::commands::Registry::default(),
                 None,
                 Default::default(),
+                None,
             )
             .await
         });
@@ -1107,11 +1125,12 @@ async fn failed_initial_tui_draw_never_marks_the_notice_shown() {
             &mut terminal,
             harness,
             models,
-            input,
+            std::iter::once(input),
             Some(notice),
             crate::commands::Registry::default(),
             None,
             Default::default(),
+            None,
         )
         .await
         .unwrap_err();
@@ -1152,11 +1171,12 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
                 &mut terminal,
                 harness,
                 models,
-                input,
+                std::iter::once(input),
                 Some(notice),
                 crate::commands::Registry::default(),
                 None,
                 Default::default(),
+                None,
             )
             .await
         });
@@ -1192,8 +1212,7 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
         }));
 
         drop(input_tx);
-        // Input closure cancels the turn, which settles within the runtime's
-        // post-cancel allowance; the store is Local (`MemoryStore::open`), whose
+        // Input closure cancels the turn. The local store's
         // shutdown reconciles make no statement, so no reply deadline is added.
         let error = tokio::time::timeout(TURN_SETTLEMENT, loop_task)
             .await
@@ -1261,6 +1280,53 @@ async fn real_loop_eof_read_and_draw_failures_abort_the_owned_provider_before_re
 }
 
 #[tokio::test]
+async fn queue_stops_when_real_session_selection_or_a_picker_settles() {
+    kuru_memory::test_support::closing(async {
+        for command in ["/new", "/sessions"] {
+            let (_project, mut harness, models) = fixture().await;
+            let mut events = harness.subscribe();
+            let initial = project_initial_view(&harness).await.unwrap();
+            let old_session = initial.session.clone();
+            let mut view = View::from_initial(initial, models.clone());
+            view.begin_operation();
+            // Hold the real completion before delivery to the event loop.
+            let result = dispatch(&mut harness, &models, command).await.unwrap();
+            for text in ["waiting", "/model other", "next"] {
+                view.paste(text);
+                assert!(view.submit_input().is_none());
+            }
+            view.paste("draft");
+            assert_eq!(view.queue.len(), 3);
+            let harness = Arc::new(tokio::sync::Mutex::new(harness));
+            let mut job = None;
+            apply_completion(
+                (1, Ok(result)),
+                1,
+                &mut events,
+                &mut view,
+                &harness,
+                &mut job,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(view.input, "waiting\nnext\ndraft");
+            assert_eq!(view.queue.len(), 0);
+            assert!(view.next_queued_input().is_none());
+            assert_eq!(view.model, "demo");
+            assert_eq!(
+                view.transcript.last().unwrap().1,
+                "Withdrawn commands (not run)\n/model other"
+            );
+            assert_eq!(view.session != old_session, command == "/new");
+            assert_eq!(view.picker.is_some(), command == "/sessions");
+            assert_eq!(harness.lock().await.session.turns, 0);
+        }
+    })
+    .await
+}
+
+#[tokio::test]
 async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations() {
     kuru_memory::test_support::closing(async {
         let (_directory, harness, models) = fixture().await;
@@ -1314,7 +1380,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
             "authoritative completion"
         );
         assert_eq!(view.status, "Complete");
-        assert!(view.completion_signal_pending);
+        assert!(view.notification_pending);
         assert!(!view.busy);
         assert!(view.operation_start.is_none());
         assert_eq!(
@@ -1358,7 +1424,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         ));
         assert_eq!(view.transcript, transcript);
         assert_eq!(view.status, "Complete · stored result reused");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
         assert!(
             view.notice
                 .as_deref()
@@ -1388,7 +1454,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         ));
         assert_eq!(view.status, "Complete");
         assert_eq!(view.mode, "freudian");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
         assert!(
             view.notice
                 .as_deref()
@@ -1420,7 +1486,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         ));
         assert_eq!(view.status, "Failed · details in conversation");
         assert_eq!(view.mode, "freudian");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
         assert!(
             view.transcript
                 .last()
@@ -1458,11 +1524,11 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
             CompletionState::Settled { quit: false, .. }
         ));
         assert_eq!(view.status, "Cancelled · turn interrupted");
-        assert!(!view.completion_signal_pending);
+        assert!(!view.notification_pending);
 
         seed_stale_runtime(&mut view);
         view.begin_operation();
-        view.completion_signal_pending = true;
+        view.notification_pending = true;
         view.completion_locked = true;
         job = Some(tokio::spawn(std::future::pending()));
         let before = (
@@ -1491,7 +1557,7 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         .await
         .unwrap();
         assert_eq!(outcome, CompletionState::Stale);
-        assert!(view.completion_signal_pending);
+        assert!(view.notification_pending);
         assert_eq!(
             (
                 view.transcript,
@@ -1516,6 +1582,107 @@ async fn apply_completion_orders_current_outcomes_and_ignores_stale_generations(
         job.take().unwrap().abort();
     })
     .await
+}
+
+#[tokio::test]
+async fn a_held_file_change_leaves_another_part_and_terminal_frame_runnable() {
+    kuru_memory::test_support::closing(async {
+        use kuru_connectors::{CheckpointStore, ParallelReadTestGate, ToolHost, ToolInvocationContext};
+        use kuru_platform::fs::{Directory, NameRetention, Privacy};
+
+        struct Release(ParallelReadTestGate);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.release();
+            }
+        }
+
+        // A single async thread serves both the actor and the terminal. Only
+        // explicit gates order the work. The fixture deadline bounds a failed run.
+        let store = temporary_memory().await;
+        let (project, mut harness, _) =
+            harness_with_provider(store.clone(), CapturingProvider::new()).await;
+        let private = tempfile::tempdir().unwrap();
+        let root = Arc::new(
+            Directory::open(
+                &project.path().canonicalize().unwrap(),
+                Privacy::Inherited,
+                NameRetention::Pinned,
+            )
+            .unwrap(),
+        );
+        let gate = ParallelReadTestGate::new(1);
+        let _release = Release(gate.clone());
+        let checkpoints =
+            CheckpointStore::new(&private.path().join("state"), root.clone()).unwrap();
+        let config = Config {
+            allow_write: true,
+            ..Config::default()
+        };
+        let host = ToolHost::with_retained_root(root, &config)
+            .unwrap()
+            .with_checkpoint_store(Arc::new(checkpoints))
+            .unwrap()
+            .with_file_change_test_gate(gate.clone());
+        let writer = ToolInvocationContext {
+            session_id: harness.session.id.clone(),
+            turn_id: "held-write".into(),
+            actor_id: harness.topology.parts[0].id.clone(),
+            invocation_id: "write-request".into(),
+            call_id: "write".into(),
+        };
+        let reader = harness.topology.parts[1].id.clone();
+        let mut write = Box::pin(host.execute_for_actor_with_context(
+            "file_write",
+            serde_json::json!({"path":"held","content":"saved"}),
+            None,
+            None,
+            &writer,
+        ));
+        tokio::select! {
+            reached = tokio::time::timeout(TURN_BUDGET, gate.wait_until_entered()) =>
+                reached.expect("file change did not reach its worker"),
+            outcome = &mut write => panic!("file change ended before release: {:?}", outcome.result),
+        }
+        let mut view = View::from_initial(project_initial_view(&harness).await.unwrap(), vec![]);
+        let peer = harness.run_for("independent reply", Some(&reader));
+        let answer = tokio::time::timeout(TURN_BUDGET, peer)
+            .await
+            .expect("peer failed to answer with file worker held")
+            .unwrap();
+        assert_eq!(answer.speaker, reader);
+        view.apply_runtime(project_runtime_snapshot(&harness));
+        view.complete_turn(answer);
+        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        terminal.draw(|frame| super::draw(frame, &view)).unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(text.contains("captured response"), "{text}");
+        assert!(!project.path().join("held").exists());
+
+        // Caller loss still leaves the host responsible for the worker.
+        drop(write);
+        let shutdown = host.shutdown();
+        tokio::pin!(shutdown);
+        assert!(futures::poll!(&mut shutdown).is_pending());
+        gate.release();
+        tokio::time::timeout(TURN_BUDGET, shutdown)
+            .await
+            .expect("worker did not drain")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(project.path().join("held")).unwrap(),
+            "saved"
+        );
+        harness.shutdown(false).await.unwrap();
+        store.close().await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1585,7 +1752,7 @@ async fn persisted_replies_show_the_part_name_not_its_uuid() {
             kind: PublicReadKind::Newest,
             page: Ok(page),
         };
-        apply_public_read(&mut view, "main", read);
+        apply_public_read(&mut view, "main", read, &mut io::sink());
         assert_eq!(replies(&view), live);
         assert!(view.transcript.items.iter().all(|item| {
             item.speaker

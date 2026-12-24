@@ -17,6 +17,9 @@ use kuru_connectors::{
 };
 use kuru_core::UiConfig;
 
+mod separate;
+pub(crate) mod session;
+
 fn human_stdout(ui: &UiConfig, role: Role, line: &str) {
     let terminal = io::stdout().is_terminal();
     #[cfg(windows)]
@@ -43,13 +46,12 @@ use kuru_core::{
 };
 use kuru_memory::{
     CandidateRefRejected, CandidateRefState, MemoryStore, OpenOptions as MemoryOptions,
-    SelectedAbandonResolution, SelectedAbandonUncertain,
+    SelectedAbandonResolution, project::Project,
 };
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{
     Event, HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, forget_note, read_notes,
 };
-use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
 use crate::{
@@ -59,6 +61,10 @@ use crate::{
 };
 
 pub use crate::headless::OutputFormat;
+pub use crate::metrics::MetricsFormat;
+
+mod help;
+mod legacy;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -67,24 +73,34 @@ pub use crate::headless::OutputFormat;
     about = "A conversation with a pool of persistent peers"
 )]
 pub struct Cli {
+    /// Use this directory as the project root for this invocation.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     pub directory: PathBuf,
+    /// Read an explicit TOML configuration file.
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
+    /// Override a dotted setting with a TOML value. Repeat for more settings.
     #[arg(short = 'c', global = true, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
     pub config_values: Vec<String>,
-    #[arg(long, global = true, env = "KURU_DATA_DIR")]
+    /// Store private state under this directory.
+    #[arg(long, global = true, env = "KURU_DATA_DIR", hide_env_values = true)]
     pub data_dir: Option<PathBuf>,
-    #[arg(long, global = true)]
+    /// Choose ChatGPT (codex), an API key (responses) or the offline demo.
+    #[arg(long, global = true, value_parser = Config::PROVIDERS)]
     pub provider: Option<String>,
-    #[arg(long, global = true)]
+    /// Choose a computational framework for the project.
+    #[arg(long, global = true, value_parser = help::ModeParser, ignore_case = true)]
     pub mode: Option<Mode>,
+    /// Use a provider model ID. List advertised IDs with `kuru models`.
     #[arg(long, global = true)]
     pub model: Option<String>,
+    /// Set a model-specific reasoning effort. See `kuru models`.
     #[arg(long, global = true)]
     pub effort: Option<String>,
+    /// Reopen an active session by ID from `kuru sessions`.
     #[arg(long, global = true)]
     pub resume: Option<String>,
+    /// Reopen the most recent active session in this project.
     #[arg(long = "continue", global = true, conflicts_with = "resume")]
     pub continue_session: bool,
     #[arg(
@@ -99,6 +115,7 @@ pub struct Cli {
         help = "Allow shell unless an explicit permission rule restricts it (process authority, not a sandbox)"
     )]
     pub allow_shell: bool,
+    /// Skip automatic dreaming for this invocation.
     #[arg(long, global = true)]
     pub no_dream: bool,
     #[arg(
@@ -107,6 +124,13 @@ pub struct Cli {
         help = "Record additional bounded local operational diagnostics"
     )]
     pub debug: bool,
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        help = "Report settled operations on stderr at exit for chat, run, dream or serve"
+    )]
+    pub metrics: Option<MetricsFormat>,
     #[arg(
         long,
         global = true,
@@ -121,6 +145,7 @@ pub struct Cli {
 pub enum Command {
     /// Print shell completions derived from the current command tree.
     Completions {
+        /// Shell that will load the generated script.
         shell: CompletionShell,
         /// Use a separately installed Usage executable for completion answers.
         #[arg(long)]
@@ -129,10 +154,14 @@ pub enum Command {
     /// Print the current command manual in roff format.
     Man,
     /// Execute a prompt without the terminal UI.
+    #[command(after_long_help = help::RUN_EXAMPLES)]
     Run {
+        /// Prompt text. Omit to read UTF-8 from stdin, or supply both.
         prompt: Option<String>,
+        /// Print one final JSON document instead of plain text.
         #[arg(long)]
         json: bool,
+        /// Stream public events as newline-delimited JSON.
         #[arg(long, value_enum, conflicts_with = "json")]
         output_format: Option<OutputFormat>,
         /// Use an explicit durable ID for exact retry in this session.
@@ -141,20 +170,25 @@ pub enum Command {
     },
     /// Sign in to ChatGPT using native OpenAI authentication.
     Login {
+        /// Use a device code instead of a browser callback on this machine.
         #[arg(long)]
         device: bool,
         /// Print the browser URL without opening it automatically.
         #[arg(long, conflicts_with = "device")]
         no_browser: bool,
     },
+    /// Request revocation of Kuru's ChatGPT grant and sign out locally.
     Logout,
     /// Show authentication status without displaying tokens.
     Auth,
-    /// Inspect local configuration, trust, authentication, memory, and bundled engine status.
+    /// Inspect local configuration, trust, authentication, memory and engine status, optionally online.
     Doctor {
         /// Emit the fixed diagnostic report as JSON.
         #[arg(long)]
         json: bool,
+        /// Also check the selected model catalog and host update without refreshing credentials.
+        #[arg(long)]
+        online: bool,
     },
     /// Check the fixed ChatGPT subscription route without opening workspace tools or memory.
     Canary {
@@ -167,22 +201,38 @@ pub enum Command {
     /// Print merged effective configuration.
     Config,
     /// List or change durable sessions without invoking a provider.
+    #[command(after_long_help = help::SESSION_EXAMPLES)]
     Sessions {
+        /// List or export sessions from a linked worktree's earlier independent memory.
+        #[arg(long, value_name = "DIRECTORY")]
+        separate_store: Option<PathBuf>,
         #[command(subcommand)]
         command: Option<SessionCommand>,
     },
     /// Inspect this project's memory store and revision history.
     #[command(after_long_help = MEMORY_CONTROLS)]
     Memory {
+        /// Select a linked worktree's earlier store for status, history, export, backup or purge.
+        #[arg(long, value_name = "DIRECTORY")]
+        separate_store: Option<PathBuf>,
         #[command(subcommand)]
         command: MemoryCommand,
     },
     /// Consolidate private memories and consider reversible membership changes.
     Dream,
+    /// Cancel the background exit dream identified in a closing notice.
+    CancelDream {
+        /// Exact worker ID from the session's closing notice.
+        id: uuid::Uuid,
+    },
+    /// Reverse a dream with a new revision that preserves later conversations.
     UndoDream,
     /// Invoke a workspace/MCP tool directly.
+    #[command(after_long_help = help::TOOL_EXAMPLES)]
     Tool {
+        /// Tool name from `kuru tools`. Shell access grants process authority.
         name: String,
+        /// JSON object containing the tool's named inputs.
         #[arg(long, default_value = "{}")]
         args: String,
     },
@@ -200,17 +250,22 @@ pub enum Command {
     },
     /// Serve authenticated A2A 1.0 on loopback.
     Serve {
+        /// Listen on a loopback IP address and port.
         #[arg(long, default_value = "127.0.0.1:7437")]
         bind: std::net::SocketAddr,
+        /// Name of the environment variable holding the bearer token.
         #[arg(long, default_value = "KURU_A2A_TOKEN")]
         token_env: String,
     },
     /// Install a verified explicit release, or rebuild from a local checkout.
     Update {
+        /// Select a release version to install.
         #[arg(long)]
         version: Option<String>,
+        /// Read release assets from a URL or local directory.
         #[arg(long)]
         release_base: Option<String>,
+        /// Build and install the code in this local source checkout.
         #[arg(long)]
         source: Option<PathBuf>,
     },
@@ -279,7 +334,7 @@ fn shell_support_output(command: &Command) -> Result<Vec<u8>> {
                 usage_argv::script::script("kuru", shell.native_shell()).into_bytes()
             }
         }
-        Command::Man => usage::docs::manpage::ManpageRenderer::new(usage_spec())
+        Command::Man => usage::docs::manpage::ManpageRenderer::new(help::manual_spec(usage_spec()))
             .render()?
             .into_bytes(),
         _ => bail!("shell-support output requires a generation command"),
@@ -423,6 +478,7 @@ mod shell_support_tests {
 pub enum McpCommand {
     /// Sign in to one configured OAuth-enabled MCP server.
     Login {
+        /// Server alias from the configured MCP table.
         alias: String,
         /// Use the server's advertised device authorization flow.
         #[arg(long)]
@@ -432,33 +488,57 @@ pub enum McpCommand {
         no_browser: bool,
     },
     /// Inspect local sign-in state without displaying credentials.
-    Status { alias: String },
+    Status {
+        /// Server alias from the configured MCP table.
+        alias: String,
+    },
     /// Delete the local credential after a bounded remote revocation attempt.
-    Logout { alias: String },
+    Logout {
+        /// Server alias whose saved sign-in will be removed.
+        alias: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum SessionCommand {
     /// Rename one active or removed session.
-    Rename { session: String, label: String },
+    Rename {
+        /// Session ID from `kuru sessions`.
+        session: String,
+        /// New display label. Quote labels containing spaces.
+        label: String,
+    },
     /// Remove one session from ordinary listing and resume selection.
-    Remove { session: String },
+    Remove {
+        /// Session ID to hide. Its history stays available for restore.
+        session: String,
+    },
     /// Restore one reversibly removed session.
-    Restore { session: String },
+    Restore {
+        /// Removed session ID from `kuru sessions`.
+        session: String,
+    },
     /// Fork an immutable settled public prefix into a new session.
     Fork {
+        /// Source session ID from `kuru sessions`.
         session: String,
+        /// Settled node ID shown in the session's fork boundaries.
         node: String,
+        /// Set a new unique session ID instead of generating one.
         #[arg(long)]
         child_id: Option<String>,
-        #[arg(long, default_value = "Fork")]
-        label: String,
+        /// Name the new session. Defaults to a label identifying the source.
+        #[arg(long)]
+        label: Option<String>,
     },
     /// Export one session's public transcript without private memory.
     Export {
+        /// Session ID from `kuru sessions`.
         session: String,
+        /// Choose JSON Lines for structured records or Markdown for reading.
         #[arg(long, value_enum, default_value_t = SessionExportFormat::Markdown)]
         format: SessionExportFormat,
+        /// Write to a file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
     },
@@ -488,16 +568,25 @@ pub enum TrustCommand {
 pub enum FileCommand {
     /// List bounded checkpoint metadata without file snapshot bodies.
     List {
+        /// Maximum number of checkpoints to show.
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
     /// Inspect one selected checkpoint without its private snapshots.
-    Inspect { id: String },
+    Inspect {
+        /// Checkpoint ID from `kuru file list`.
+        id: String,
+    },
     /// Undo one durably applied file effect if its checked post-state still matches.
-    Undo { id: String },
+    Undo {
+        /// Checkpoint ID to reverse from `kuru file list`.
+        id: String,
+    },
     /// Remove one inactive receipt; unresolved effects require explicit discard.
     Prune {
+        /// Checkpoint ID to discard from `kuru file list`.
         id: String,
+        /// Discard unresolved recovery evidence without undoing the effect.
         #[arg(long)]
         discard_uncertain: bool,
     },
@@ -529,12 +618,13 @@ pub fn canary_exit_code(error: &anyhow::Error) -> Option<i32> {
 pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::doctor::DoctorExit>()
-        .map(|exit| exit.0)
+        .map(|exit| i32::from(*exit))
 }
 
 /// Retention controls referenced by the first-run memory disclosure.
 const MEMORY_CONTROLS: &str = "\
 Memory and chat do not expire automatically.
+  kuru memory history --limit 5                    List the five latest revisions
 
   kuru memory notes ID                             Read one peer or relationship's notes
   kuru memory export --format json --output PATH   Export every record from one snapshot
@@ -545,20 +635,30 @@ Memory and chat do not expire automatically.
 pub enum MemoryCommand {
     /// List bounded project scopes in the legacy SQLite source without opening Dolt.
     Inventory,
-    /// Import one inventoried source scope into this canonical project.
+    /// Import this legacy project, a moved scope, or all projects under their original identities.
     Import {
-        /// Opaque source scope from `kuru memory inventory`; omit for exact-scope import.
+        /// Source scope from `kuru memory inventory`. Omit for an exact match.
         #[arg(long)]
         source_scope: Option<String>,
+        /// Import every eligible scope separately using user-level memory settings.
+        #[arg(long, conflicts_with = "source_scope")]
+        all_projects: bool,
     },
     /// Show the active project, engine version and revision.
     Status,
     /// Preserve one native dataset image, including history and retained refs.
-    Backup { target: PathBuf },
+    Backup {
+        /// New directory for the complete private backup.
+        target: PathBuf,
+    },
     /// Verify an immutable backup through an independent native restore.
-    Verify { backup: PathBuf },
+    Verify {
+        /// Backup directory created by `kuru memory backup`.
+        backup: PathBuf,
+    },
     /// Restore an immutable backup into this project's absent memory target.
     Restore {
+        /// Backup directory to validate and restore.
         backup: PathBuf,
         /// Explicitly accept a different canonical project root for the target.
         #[arg(long)]
@@ -566,42 +666,57 @@ pub enum MemoryCommand {
     },
     /// List recent committed memory revisions.
     History {
+        /// Maximum number of recent revisions to show.
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
     /// List bounded retained dream candidate refs.
     Candidates {
+        /// Maximum number of candidates in one page.
         #[arg(long, default_value_t = commands::CANDIDATE_PAGE_LIMIT)]
         limit: usize,
+        /// Continue after the cursor returned by the previous page.
         #[arg(long)]
         after: Option<String>,
     },
     /// Recheck one exact retained candidate ref.
-    CandidateStatus { branch: String },
+    CandidateStatus {
+        /// Exact branch ref from `kuru memory candidates`.
+        branch: String,
+    },
     /// Explicitly abandon one exact candidate ref after inspection.
     CandidateAbandon {
+        /// Exact branch ref inspected with `kuru memory candidate-status`.
         branch: String,
+        /// Base revision from that inspection.
         #[arg(long)]
         base: String,
+        /// Head revision from the same inspection.
         #[arg(long)]
         head: String,
     },
     /// Export every application record from one committed active-memory snapshot.
     Export {
+        /// Choose structured JSON or readable Markdown.
         #[arg(long, value_enum, default_value_t = ExportFormat::Json)]
         format: ExportFormat,
+        /// Write private records to a file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
     },
     /// Read one peer or relationship's durable notes without starting a conversation.
     Notes {
+        /// Peer or relationship ID from `/parts`, or an unambiguous name.
         identity: String,
+        /// Maximum number of notes to show, from 1 to 1000.
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
     /// Remove one selected current note while retaining prior Dolt revisions.
     Forget {
+        /// Peer or relationship ID used with `kuru memory notes`.
         identity: String,
+        /// Sequence number of the active note to forget.
         #[arg(long)]
         note: i64,
     },
@@ -684,59 +799,67 @@ pub(crate) fn invocation_overrides(cli: &Cli) -> InvocationOverrides {
 /// A local file is user authority only when it is demonstrably absent from a
 /// repository index. This query is fixed and read-only; it never invokes shell.
 pub(crate) async fn discovered_local(
-    root: &Directory,
-    exclusion: Option<&DirectoryExclusion>,
+    root: &Arc<Directory>,
+    exclusion: &Arc<DirectoryExclusion>,
 ) -> Result<Option<(PathBuf, String)>> {
-    let local = root.path().join(".kuru/config.local.toml");
-    if let Some(exclusion) = exclusion
-        && exclusion.excludes_path(&local)?
-    {
-        return Ok(None);
-    }
-    let metadata = match std::fs::symlink_metadata(&local) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => bail!("project-local configuration cannot be inspected"),
-    };
-    ensure!(
-        metadata.is_file(),
-        "project-local configuration must be a regular file"
-    );
-    let parent = Directory::open(
-        &root.path().join(".kuru"),
-        Privacy::Inherited,
-        NameRetention::Pinned,
-    )
-    .context("project-local configuration directory is unsafe")?;
-    if let Some(exclusion) = exclusion
-        && (exclusion.excludes_directory(&parent)? || exclusion.excludes_path(&local)?)
-    {
-        return Ok(None);
-    }
-    let mut file = parent
-        .read(OsStr::new("config.local.toml"))
-        .context("project-local configuration file is unsafe")?;
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(256 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .context("project-local configuration cannot be read")?;
-    ensure!(
-        bytes.len() <= 256 * 1024,
-        "project-local configuration exceeds the 256 KiB file limit"
-    );
-    let captured = String::from_utf8(bytes)
-        .map_err(|_| anyhow::anyhow!("project-local configuration is not UTF-8"))?;
-    parent
-        .verify(OsStr::new("config.local.toml"), &file)
-        .context("project-local configuration changed during inspection")?;
-    root.revalidate()
-        .context("workspace changed during local configuration inspection")?;
+    let workspace = root.clone();
+    let exclusion = exclusion.clone();
+    let captured = tokio::task::spawn_blocking(move || -> Result<_> {
+        let local = workspace.path().join(".kuru/config.local.toml");
+        if exclusion.excludes_path(&local)? {
+            return Ok(None);
+        }
+        let metadata = match std::fs::symlink_metadata(&local) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => bail!("project-local configuration cannot be inspected"),
+        };
+        ensure!(
+            metadata.is_file(),
+            "project-local configuration must be a regular file"
+        );
+        let parent = Directory::open(
+            &workspace.path().join(".kuru"),
+            Privacy::Inherited,
+            NameRetention::Pinned,
+        )
+        .context("project-local configuration directory is unsafe")?;
+        if exclusion.excludes_directory(&parent)? || exclusion.excludes_path(&local)? {
+            return Ok(None);
+        }
+        let mut file = parent
+            .read(OsStr::new("config.local.toml"))
+            .context("project-local configuration file is unsafe")?;
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(256 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .context("project-local configuration cannot be read")?;
+        ensure!(
+            bytes.len() <= 256 * 1024,
+            "project-local configuration exceeds the 256 KiB file limit"
+        );
+        let captured = String::from_utf8(bytes)
+            .map_err(|_| anyhow::anyhow!("project-local configuration is not UTF-8"))?;
+        parent
+            .verify(OsStr::new("config.local.toml"), &file)
+            .context("project-local configuration changed during inspection")?;
+        workspace
+            .revalidate()
+            .context("workspace changed during local configuration inspection")?;
 
-    let repository = root
-        .path()
-        .ancestors()
-        .any(|ancestor| ancestor.join(".git").exists());
+        let repository = workspace
+            .path()
+            .ancestors()
+            .any(|ancestor| ancestor.join(".git").exists());
+
+        Ok(Some((local, captured, parent, file, repository)))
+    })
+    .await
+    .context("project-local configuration worker stopped")??;
+    let Some((local, captured, parent, file, repository)) = captured else {
+        return Ok(None);
+    };
     if repository {
         let mut command = tokio::process::Command::new("git");
         command
@@ -798,6 +921,11 @@ pub async fn select_model(
     provider: &Arc<dyn Provider>,
 ) -> Result<Vec<ModelInfo>> {
     let models = provider.models().await?;
+    apply_model_catalog(config, &models)?;
+    Ok(models)
+}
+
+pub(crate) fn apply_model_catalog(config: &mut Config, models: &[ModelInfo]) -> Result<()> {
     if config.model == "auto" {
         ensure!(
             config.provider != "responses",
@@ -811,8 +939,7 @@ pub async fn select_model(
             config.effort = model.default_effort.clone();
         }
     }
-    validate_effort(&models, &config.model, config.effort.as_deref())?;
-    Ok(models)
+    validate_effort(models, &config.model, config.effort.as_deref())
 }
 
 pub fn validate_effort(models: &[ModelInfo], model: &str, effort: Option<&str>) -> Result<()> {
@@ -845,34 +972,23 @@ async fn open_memory(
     crate::memory_activity::drive(opening, progress, &mut output, configured_cache).await
 }
 
+// The owner already observes the original request's settlement before
+// interpreting its exact ref. Return that evidence without polling or replay.
 async fn settle_selected_candidate_abandon(
-    memory: &MemoryStore,
     primary: anyhow::Error,
+    recovery: impl Future<Output = Result<Option<SelectedAbandonResolution>>>,
 ) -> Result<()> {
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(35), async {
-        loop {
-            match memory.recover_selected_candidate_abandon().await {
-                Ok(Some(outcome)) => return Ok(outcome),
-                Ok(None) => {
-                    bail!("selected candidate abandonment has no retained request identity")
-                }
-                Err(error) if error.is::<SelectedAbandonUncertain>() => {
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    })
-    .await;
-    match recovered {
-        Ok(Ok(SelectedAbandonResolution::Abandoned)) => Ok(()),
-        Ok(Ok(outcome)) => Err(primary.context(format!(
+    match recovery.await {
+        Ok(Some(SelectedAbandonResolution::Abandoned)) => Ok(()),
+        Ok(Some(outcome)) => Err(primary.context(format!(
             "selected candidate abandonment resolved as {outcome:?}"
         ))),
-        Ok(Err(recovery)) => Err(primary.context(format!(
+        Ok(None) => {
+            Err(primary.context("selected candidate abandonment has no retained request identity"))
+        }
+        Err(recovery) => Err(primary.context(format!(
             "selected candidate outcome recovery failed: {recovery:#}"
         ))),
-        Err(_) => Err(primary.context("selected candidate outcome recovery deadline exceeded")),
     }
 }
 
@@ -916,11 +1032,26 @@ fn write_stdout_ignoring_broken_pipe(output: &[u8]) -> Result<()> {
     }
 }
 
+fn parse_cli() -> Cli {
+    let cli = Cli::parse();
+    // Clap checks conflicts per command before propagating globals. Also
+    // check the merged flags when they straddle a subcommand.
+    if cli.continue_session && cli.resume.is_some() {
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--continue cannot be used with --resume",
+            )
+            .exit();
+    }
+    cli
+}
+
 pub async fn run() -> Result<()> {
     if let Some(output) = native_completion_from_argv()? {
         return write_stdout_ignoring_broken_pipe(&output);
     }
-    execute(Cli::parse()).await
+    execute(parse_cli()).await
 }
 
 /// Binary-only entrypoint. Library callers remain subscriber-neutral.
@@ -928,7 +1059,7 @@ pub async fn run_with_diagnostics() -> Result<()> {
     if let Some(output) = native_completion_from_argv()? {
         return write_stdout_ignoring_broken_pipe(&output);
     }
-    execute_inner(Cli::parse(), true).await
+    execute_inner(parse_cli(), true).await
 }
 
 pub async fn execute(cli: Cli) -> Result<()> {
@@ -936,6 +1067,17 @@ pub async fn execute(cli: Cli) -> Result<()> {
 }
 
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    ensure!(
+        cli.metrics.is_none()
+            || matches!(
+                cli.command,
+                None | Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+            ),
+        "--metrics is available for chat, run, dream and serve"
+    );
+    if let Some(Command::CancelDream { id }) = &cli.command {
+        return crate::exit_dream::cancel(*id).await;
+    }
     let mut invocation_signal = None;
     // Input completes before paths, configuration/trust or any configured
     // provider, tool, memory or diagnostic authority can activate.
@@ -943,12 +1085,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         prompt, turn_id, ..
     }) = &mut cli.command
     {
-        if turn_id
-            .as_ref()
-            .is_some_and(|id| id.is_empty() || id.len() > 256)
-        {
-            return Err(anyhow::Error::new(crate::headless::RunExit(2))
-                .context("turn ID must contain 1–256 bytes"));
+        if let Some(id) = turn_id {
+            kuru_memory::validate_public_turn_id(id)
+                .map_err(|error| anyhow::Error::new(crate::headless::RunExit(2)).context(error))?;
         }
         let (input, signal) = crate::headless::read_input(prompt.take()).await?;
         *prompt = Some(input);
@@ -961,8 +1100,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(command @ (Command::Completions { .. } | Command::Man)) = &cli.command {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
     }
-    if let Some(Command::Doctor { json }) = &cli.command {
-        return crate::doctor::run_from_cli(&cli, *json).await;
+    if let Some(Command::Doctor { json, online }) = &cli.command {
+        let signal = online.then(|| {
+            invocation_signal
+                .take()
+                .unwrap_or_else(|| Box::pin(ctrl_c_cancellation()))
+        });
+        return crate::doctor::run_from_cli(&cli, *json, signal).await;
     }
     if let Some(Command::Update {
         version,
@@ -978,11 +1122,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         .await;
     }
     let (cwd, requested_data, user) = paths(&cli)?;
+    // blocking-review: Pin the command root before accepting any invocation configuration.
     let root = Arc::new(
         Directory::open(&cwd, Privacy::Inherited, NameRetention::Movable)
             .context("workspace directory could not be retained safely")?,
     );
     let cwd = root.path().to_path_buf();
+    // blocking-review: Capture the excluded state identity alongside the startup workspace.
     let exclusion = Arc::new(
         DirectoryExclusion::new(&requested_data)
             .map_err(|error| data_directory_error(&requested_data, error))?,
@@ -994,27 +1140,29 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if matches!(
         cli.command,
         Some(Command::Memory {
+            separate_store: None,
             command: MemoryCommand::Inventory,
         })
     ) {
-        let inventory = match MemoryStore::legacy_inventory(&data) {
-            Ok(inventory) => inventory,
-            Err(error) => {
-                if let Some(refusal) = error.downcast_ref::<kuru_memory::LegacyInventoryRefusal>() {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&serde_json::json!({
-                            "refusal": refusal,
-                        }))?
-                    );
-                }
-                return Err(error.context(
-                    "legacy inventory could not be verified; preserve the source and inspect it",
-                ));
-            }
-        };
+        let inventory = legacy::inventory(data).await?;
         println!("{}", serde_json::to_string_pretty(&inventory)?);
         return Ok(());
+    }
+
+    // No individual workspace controls maintenance of the whole legacy source.
+    if matches!(
+        cli.command,
+        Some(Command::Memory {
+            separate_store: None,
+            command: MemoryCommand::Import {
+                all_projects: true,
+                ..
+            },
+        })
+    ) {
+        let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
+        let config = ConfigSnapshot::user_memory(user.as_deref(), &cwd, managed.as_deref())?;
+        return legacy::import_all(&exclusion, config, &mut invocation_signal).await;
     }
 
     // Login and logout are fixed ChatGPT account operations. In particular,
@@ -1126,33 +1274,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         }
     }
 
-    let local = discovered_local(&root, Some(&exclusion)).await?;
-    let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
-    let user_prompt_root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(native_config_directory)
-        .map(|path| path.join("kuru"));
-    let snapshot = ConfigSnapshot::parse_with_sources_excluding(
-        user.as_deref(),
-        user_prompt_root.as_deref(),
-        &cwd,
-        local
-            .as_ref()
-            .map(|(path, content)| (path.as_path(), content.as_str())),
-        cli.config.as_deref(),
-        managed.as_deref(),
-        &crate::commands::built_in_names(),
-        invocation_overrides(&cli),
-        exclusion.clone(),
-    )?;
-    for notice in snapshot.instruction_notices() {
-        eprintln!("{notice}");
-    }
-    for notice in snapshot.prompt_catalog().notices() {
-        eprintln!("{notice}");
-    }
-    root.revalidate()
-        .context("workspace changed while configuration was being reviewed")?;
+    let sources = session::Sources::new(user);
+    let snapshot = sources.capture(&cli, &root, &exclusion).await?;
     let approval_store = ApprovalStore::new(&data, &root).with_exclusion(Some(&exclusion));
 
     if let Some(Command::Trust { command }) = &cli.command {
@@ -1170,6 +1293,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 if !yes && !confirm("Approve this complete workspace authority manifest? [y/N] ")? {
                     bail!("workspace approval cancelled");
                 }
+                // blocking-review: Check the confirmed root immediately before writing the approval.
                 root.revalidate()
                     .context("workspace changed before approval was recorded")?;
                 approval_store.approve_command(snapshot.manifest())?;
@@ -1196,7 +1320,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         bail!("interactive mode requires a terminal; use kuru run PROMPT");
     }
 
-    preflight(&cli, &root, &data, &snapshot)?;
+    preflight_workspace(&cli, &root, &data, &snapshot, None).await?;
+    // blocking-review: Check the exact preflight root before activating reviewed authority.
     root.revalidate()
         .context("workspace changed after trust preflight")?;
 
@@ -1255,15 +1380,50 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         return finish(result, cleanup, "tool host");
     }
 
-    let scope = kuru_runtime::project_scope(&cwd)?;
+    if let Some(command) = cli.command.as_ref()
+        && let Some(directory) = separate::directory(command)
+    {
+        return separate::run(
+            command,
+            directory,
+            root,
+            exclusion,
+            &snapshot,
+            &mut invocation_signal,
+        )
+        .await;
+    }
+
+    let project = Project::from_root(root.clone()).await?;
+    let scope = project.scope();
+    if let Some(warning) = project.notice() {
+        writeln!(io::stderr().lock(), "{warning}")?;
+    }
     let memory_config = snapshot.memory_config().clone();
+    let retain_data = || -> Result<Directory> {
+        // blocking-review: Open the private root at single-command admission and retain it through the operation.
+        let directory = Directory::ensure_private(&data)
+            .map_err(|error| data_directory_error(&requested_data, error))?;
+        // blocking-review: Bind the exclusion to that open handle before admitting memory work.
+        exclusion.verify_directory(&directory)?;
+        Ok(directory)
+    };
     if let Some(Command::Memory {
-        command: MemoryCommand::Import { source_scope },
+        command:
+            MemoryCommand::Import {
+                source_scope,
+                all_projects: false,
+            },
+        separate_store: None,
     }) = &cli.command
     {
+        // blocking-review: Explicit import must open existing private state before taking migration authority.
         let retained_data = Directory::open(&data, Privacy::OwnerOnly, NameRetention::Movable)
             .map_err(|error| data_directory_error(&requested_data, error))?;
+        // blocking-review: Match the retained import root to its exclusion before accepting the source.
         exclusion.verify_directory(&retained_data)?;
+        report_project(&project).await?;
+        // blocking-review: Keep the workspace identity check adjacent to explicit import admission.
         root.revalidate()
             .context("workspace changed before explicit legacy import")?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
@@ -1291,7 +1451,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     }
     // Image verification/restoration needs only reviewed memory authority.
     // Return before legacy import, project preferences or a runtime admission.
-    if let Some(Command::Memory { command }) = &cli.command {
+    if let Some(Command::Memory { command, .. }) = &cli.command {
         let cancellation = kuru_memory::BackupCancellation::default();
         match command {
             MemoryCommand::Verify { backup } => {
@@ -1299,9 +1459,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
                     async {
-                        let retained_data = Directory::ensure_private(&data)
-                            .map_err(|error| data_directory_error(&requested_data, error))?;
-                        exclusion.verify_directory(&retained_data)?;
+                        let _retained_data = retain_data()?;
                         MemoryStore::verify_backup(options, backup, &cancellation).await
                     },
                     || cancellation.cancel(),
@@ -1315,13 +1473,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 backup,
                 remap_project,
             } => {
+                report_project(&project).await?;
                 let mut options = MemoryOptions::new(data.clone(), scope.clone());
                 options.config = memory_config.clone();
                 let result = finish_memory_operation(
                     async {
-                        let retained_data = Directory::ensure_private(&data)
-                            .map_err(|error| data_directory_error(&requested_data, error))?;
-                        exclusion.verify_directory(&retained_data)?;
+                        let _retained_data = retain_data()?;
                         MemoryStore::restore_backup(
                             options,
                             &cwd,
@@ -1349,7 +1506,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     | SessionCommand::Remove { .. }
                     | SessionCommand::Restore { .. }
                     | SessionCommand::Fork { .. }
-            )
+            ),
+            ..
         })
     );
     let writer = session_writer
@@ -1363,7 +1521,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     | Command::Memory {
                         command: MemoryCommand::Forget { .. }
                             | MemoryCommand::CandidateAbandon { .. }
-                            | MemoryCommand::Purge { .. }
+                            | MemoryCommand::Purge { .. },
+                        ..
                     }
             )
         );
@@ -1376,7 +1535,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let purge = matches!(
         cli.command,
         Some(Command::Memory {
-            command: MemoryCommand::Purge { .. }
+            command: MemoryCommand::Purge { .. },
+            ..
         })
     );
     // Native backup needs the existing owner's writable SQL capability, but
@@ -1384,11 +1544,22 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let backup = matches!(
         cli.command,
         Some(Command::Memory {
-            command: MemoryCommand::Backup { .. }
+            command: MemoryCommand::Backup { .. },
+            ..
         })
     );
+    if purge {
+        report_project(&project).await?;
+        if project.is_linked() {
+            writeln!(
+                io::stderr().lock(),
+                "Purge covers the whole project, including every linked worktree."
+            )?;
+        }
+    }
     if let Some(Command::Memory {
         command: MemoryCommand::Purge { yes: false },
+        ..
     }) = &cli.command
     {
         bail!(
@@ -1410,44 +1581,43 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 | MemoryCommand::Export { .. }
                 | MemoryCommand::Candidates { .. }
                 | MemoryCommand::CandidateStatus { .. }
-                | MemoryCommand::CandidateAbandon { .. }
+                | MemoryCommand::CandidateAbandon { .. },
+            ..
         })
     );
     if memory_control && !exists {
         bail!("this project has no memory yet; start a conversation first");
     }
     let legacy_path = data.join("memory.sqlite3");
-    let legacy = match std::fs::symlink_metadata(&legacy_path) {
+    let legacy = match tokio::fs::symlink_metadata(&legacy_path).await {
         Ok(_) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error).context("cannot inspect legacy memory"),
     };
     let migrate = legacy && !exists;
     if !purge && (writer || migrate) {
-        let retained_data = Directory::ensure_private(&data)
-            .map_err(|error| data_directory_error(&requested_data, error))?;
-        exclusion.verify_directory(&retained_data)?;
+        let _retained_data = retain_data()?;
         if runtime_owner {
+            // blocking-review: Establish the private lock parent before taking the startup lease.
             Directory::ensure_private(&data.join("locks"))
                 .context("project lock directory must be a private regular directory")?;
         }
     }
     let mut project_maintenance = if !purge && ((writer && !runtime_owner) || migrate) {
-        Some(project_lease(&data, &cwd)?)
+        Some(project_lease(&data, &project, false).await?)
     } else {
         None
     };
     let mut project_startup = if runtime_owner && !migrate {
-        Some(project_startup_lease(&data, &cwd)?)
+        Some(project_lease(&data, &project, true).await?)
     } else {
         None
     };
     if purge {
-        let retained_data = Directory::ensure_private(&data)
-            .map_err(|error| data_directory_error(&requested_data, error))?;
-        exclusion.verify_directory(&retained_data)?;
+        let _retained_data = retain_data()?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config;
+        project.revalidate_async().await?;
         let outcome = MemoryStore::purge(options).await?;
         crate::diagnostics::purge(&data, &scope)
             .context("project memory was removed but project diagnostics cleanup failed")?;
@@ -1477,6 +1647,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             return Ok::<Option<MemoryStore>, anyhow::Error>(None);
         }
         check_state_path(&data, &root, Some(&exclusion))?;
+        project.revalidate_async().await?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config.clone();
         options.read_only = !writer && !migrate && !backup;
@@ -1501,15 +1672,17 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // lease until the owned supervisor has reaped Dolt.
     let mut memory_to_close = existing_memory.clone();
     let mut run_delivery = None;
+    let mut metrics = None;
+    let mut background = None;
     let result = async {
         let preferences = if let Some(memory) = &existing_memory {
             Harness::load_preferences(memory, &cwd).await?
         } else {
             ProjectPreferences::default()
         };
-        let mut config = snapshot.finalize(&preferences)?;
+        let config = snapshot.finalize(&preferences)?;
         match &cli.command {
-            Some(Command::Sessions { command }) => {
+            Some(Command::Sessions { command, .. }) => {
                 let Some(command) = command else {
                     let sessions = if let Some(memory) = &existing_memory {
                         Harness::list_sessions(memory, &cwd).await?
@@ -1577,13 +1750,15 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let child_id = child_id
                             .clone()
                             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                        let label = label.clone().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| kuru_runtime::SessionSummary::default_fork_label(&source));
                         memory
-                            .fork_session(
+                            .fork_session_at(
+                                &project,
                                 &source.session_id,
                                 source.lifecycle_generation,
                                 node,
                                 &child_id,
-                                label,
+                                &label,
                             )
                             .await?
                     }
@@ -1592,7 +1767,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
                 return Ok(());
             }
-            Some(Command::Memory { command }) => {
+            Some(Command::Memory { command, .. }) => {
+                report_project(&project).await?;
                 if matches!(command, MemoryCommand::Inventory | MemoryCommand::Import { .. }) {
                     unreachable!("legacy inventory/import returned before ordinary memory open")
                 }
@@ -1620,14 +1796,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&memory.status().await?)?)
                     }
                     MemoryCommand::History { limit } => {
-                        ensure!(
-                            (1..=1000).contains(limit),
-                            "memory history limit must be between 1 and 1000"
-                        );
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&memory.revisions(*limit).await?)?
-                        );
+                        print_history(memory, *limit).await?;
                     }
                     MemoryCommand::Candidates { limit, after } => {
                         ensure!(
@@ -1669,7 +1838,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             Ok(()) => {}
                             Err(error) if error.is::<CandidateRefRejected>() => return Err(error),
                             Err(error) => {
-                                settle_selected_candidate_abandon(memory, error).await?
+                                settle_selected_candidate_abandon(
+                                    error,
+                                    memory.recover_selected_candidate_abandon(),
+                                ).await?
                             }
                         }
                         println!(
@@ -1754,13 +1926,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             );
             return Ok(());
         }
-        let retained_data = Directory::ensure_private(&data)
-            .map_err(|error| data_directory_error(&requested_data, error))?;
-        exclusion.verify_directory(&retained_data)?;
+        let retained_data = Arc::new(retain_data()?);
         let memory = match existing_memory {
             Some(memory) => memory,
             None => {
-                let mut options = MemoryOptions::new(data.clone(), scope);
+                let mut options = MemoryOptions::new(data.clone(), scope.clone());
                 options.config = memory_config;
                 open_memory(options, &cwd, interactive).await?
             }
@@ -1770,55 +1940,40 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         // before session admission without excluding independent conversations.
         if runtime_owner && project_maintenance.is_some() {
             drop(project_maintenance.take());
-            project_startup = Some(project_startup_lease(&data, &cwd)?);
+            project_startup = Some(project_lease(&data, &project, true).await?);
         }
         let resume = if cli.continue_session {
             Some(Harness::continuation_session(&memory, &cwd).await?)
-        } else if let Some(session_id) = cli.resume.as_deref() {
-            Some(Harness::resumable_session(&memory, &cwd, session_id).await?)
         } else {
-            None
+            cli.resume.clone()
         };
-        let admission = Harness::admit_session(memory.clone(), &cwd, resume.as_deref()).await?;
-        let setup = async {
-            let provider = provider_for_private_state(&config, exclusion.clone()).await?;
-            let models = select_model(&mut config, &provider).await?;
-            Ok::<_, anyhow::Error>((provider, models))
-        }.await;
-        let (provider, models) = match setup {
-            Ok(setup) => setup,
-            Err(error) => return finish(Err(error), admission.close().await, "session admission"),
+        let destination = match cli.resume.as_deref() {
+            Some(id) => session::Destination::lookup(&memory, &project, id).await?,
+            None => None,
         };
-        let notice = crate::memory_notice::MemoryNotice::pending(memory.clone()).await?;
-        if matches!(
-            cli.command,
-            Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
-        ) && let Some(notice) = &notice
-        {
-            notice.announce().await?;
-        }
-        let prompt_gate = Arc::new(crate::instruction_gate::NestedInstructionGate::new(
-            root.clone(),
-            data.clone(),
-            snapshot.clone(),
-            cli.trust_workspace_once,
-        ));
-        let has_skills = snapshot.prompt_catalog().skills().next().is_some();
-        let tools = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, true)?
-            .with_instruction_gate(prompt_gate.clone())
-            .with_skill_gate(prompt_gate, has_skills);
-        let update_notice_enabled = config.update.notice;
-        let presentation_ui = config.ui.clone();
-        let mut harness = Harness::with_admission_and_instructions(
-            config,
-            &cwd,
-            snapshot.instructions().to_owned(),
-            admission,
-            provider,
-            tools,
-        )
-        .await?;
-        match cli.command {
+        let mut launcher = session::Launcher {
+            metrics: Default::default(),
+            cli, sources, data: retained_data.clone(), exclusion: exclusion.clone(),
+        };
+        let ready = if let Some(destination) = destination {
+            let ready = Box::pin(launcher.transfer(&memory, *destination)).await?;
+            if let Err(error) = memory.close().await {
+                return ready.cancel(error).await;
+            }
+            memory_to_close = Some(ready.memory.clone());
+            ready
+        } else {
+            let current = session::Workspace { project, snapshot, config, preferences, memory };
+            Box::pin(launcher.start(current, resume.as_deref(), None, !exists && !legacy)).await?
+        };
+        let session::Ready { mut harness, stored, controls, mut root, mut login_provider, .. } = *ready;
+        let presentation_ui = harness.config.ui.clone();
+        // Only the installed CLI can dispatch its own private worker. Library
+        // callers retain the ordinary awaited runtime shutdown.
+        let (exit_tx, mut exit_rx) = tokio::sync::oneshot::channel();
+        let mut exit_sender = install_diagnostics.then_some(exit_tx);
+        metrics = launcher.cli.metrics.map(|format| (format, harness.metrics()));
+        match launcher.cli.command.take() {
             Some(Command::Run {
                 prompt,
                 json,
@@ -1833,13 +1988,17 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     &turn_id,
                     json,
                     output_format,
+                    stored,
                     invocation_signal.take().expect("Run retains its input-registered signal"),
                 ).await;
-                let succeeded = delivery.as_ref().is_ok_and(|delivery| delivery.result.is_ok());
+                let succeeded = delivery.as_ref().is_ok_and(|delivery| {
+                    delivery.result.as_ref().is_ok_and(|turn| !turn.reused)
+                });
                 let cleanup = match &mut delivery {
-                    Ok(delivery) => delivery.shutdown(&mut harness, succeeded).await,
+                    Ok(delivery) => delivery.shutdown(&mut harness, exit_sender).await,
                     Err(_) => harness.shutdown(false).await,
                 };
+                report_actor_notices(&harness);
                 for event in harness.take_compaction_notices() {
                     if let Event::Compaction { actor, notice } = event {
                         // Context maintenance never changes stdout's answer/JSON.
@@ -1904,6 +2063,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             Some(Command::Dream) => {
                 let result = harness.dream().await;
                 let cleanup = harness.shutdown(false).await;
+                report_actor_notices(&harness);
                 let printed = result.and_then(|outcome| {
                     println!("{}", serde_json::to_string_pretty(&outcome)?);
                     Ok(())
@@ -1929,51 +2089,66 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 harness.lock().await.shutdown(false).await?;
             }
             None => {
-                let registry = crate::commands::Registry::from_catalog(snapshot.prompt_catalog());
-                let config_projection = snapshot.display_projection(
-                    &preferences,
-                    ConfigDisplayBounds {
-                        max_layers: 32,
-                        max_rows: 64,
-                        max_value_bytes: 384,
-                        max_total_bytes: 48 * 1024,
-                    },
-                )?;
-                let update_notice = if update_notice_enabled
-                    && io::stdin().is_terminal()
-                    && io::stdout().is_terminal()
-                    && io::stderr().is_terminal()
-                {
-                    kuru_delivery::archive::host_target().ok().map(|target| {
-                        kuru_delivery::notice::Session::start(
-                            data.clone(),
-                            env!("CARGO_PKG_VERSION").to_owned(),
-                            target.to_owned(),
-                        )
-                    })
-                } else {
-                    None
-                };
-                let interactive = crate::ui::run_with_notice_commands_and_config(
-                    harness,
-                    models,
-                    notice,
-                    registry,
-                    Some(config_projection),
-                )
-                .await;
-                // This function returns only after owned terminal restoration.
-                // Advice has no authority to delay exit or replace a TUI error.
-                let advice = update_notice.and_then(kuru_delivery::notice::Session::finish);
-                if interactive.is_ok()
-                    && let Some(advice) = advice
-                {
-                    let _ = writeln!(io::stderr().lock(), "{advice}");
+                let mut switches = crate::ui::WorkspaceSwitch::new(launcher);
+                let mut controls = controls.context("missing interactive controls")?;
+                loop {
+                    let update_notice = if harness.config.update.notice
+                        && io::stdin().is_terminal()
+                        && io::stdout().is_terminal()
+                        && io::stderr().is_terminal()
+                    {
+                        kuru_delivery::archive::host_target().ok().map(|target| {
+                            kuru_delivery::notice::Session::start(
+                                data.clone(),
+                                env!("CARGO_PKG_VERSION").to_owned(),
+                                target.to_owned(),
+                            )
+                        })
+                    } else {
+                        None
+                    };
+                    let interactive = crate::ui::run_session(
+                        harness, controls, Some(&mut switches), exit_sender,
+                    ).await;
+                    // This function returns only after owned terminal restoration.
+                    let advice = update_notice.and_then(kuru_delivery::notice::Session::finish);
+                    let Some(next) = switches.next.take() else {
+                        interactive?;
+                        if let Some(advice) = advice {
+                            let _ = writeln!(io::stderr().lock(), "{advice}");
+                        }
+                        break;
+                    };
+                    if let Err(error) = interactive {
+                        return next.cancel(error).await;
+                    }
+                    if let Some(previous) = memory_to_close.take()
+                        && let Err(error) = previous.close().await
+                    {
+                        return next.cancel(error).await;
+                    }
+                    let Some(next_controls) = next.controls else {
+                        return next.cancel(anyhow::anyhow!("missing workspace controls")).await;
+                    };
+                    memory_to_close = Some(next.memory);
+                    root = next.root;
+                    login_provider = next.login_provider;
+                    controls = next_controls;
+                    harness = next.harness;
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    exit_sender = install_diagnostics.then_some(tx);
+                    exit_rx = rx;
                 }
-                interactive?
             }
             Some(Command::Mcp { .. }) => unreachable!("MCP command returned before memory setup"),
             _ => unreachable!("early-return commands handled above"),
+        }
+        if let Ok(plan) = exit_rx.try_recv() {
+            let generation = memory_to_close
+                .as_ref()
+                .expect("retained foreground memory")
+                .handoff_generation()?;
+            background = Some(plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?);
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -2004,10 +2179,20 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // The stdout-only worker cannot extend the project writer lifetime.
     drop(project_startup);
     drop(project_maintenance);
-    if let Some(delivery) = run_delivery {
+    let result = if let Some(delivery) = run_delivery {
         delivery.finish(settled).await
     } else {
         settled
+    };
+    if let Some((format, metrics)) = metrics {
+        // A slow diagnostic pipe must not occupy an async worker. Neither a
+        // closed pipe nor a failed writer can replace the settled result.
+        let _ =
+            tokio::task::spawn_blocking(move || format.report(&metrics, io::stderr().lock())).await;
+    }
+    match background {
+        Some(worker) => worker.finish(result).await,
+        None => result,
     }
 }
 
@@ -2120,6 +2305,28 @@ pub fn headless_exit_code(error: &anyhow::Error) -> Option<i32> {
     error
         .downcast_ref::<crate::headless::RunExit>()
         .map(|exit| exit.0)
+}
+
+/// Before dispatch there is no stdout stream. Keep this refusal machine
+/// readable on stderr in every output format.
+pub fn destination_refusal_json(error: &anyhow::Error) -> Option<serde_json::Value> {
+    error
+        .downcast_ref::<crate::headless::DestinationRefusal>()
+        .map(|refusal| {
+            serde_json::json!({
+                "error": "chatgpt_destination_unconfirmed",
+                "message": refusal.to_string(),
+                "action": "Open kuru in this project and use /auth to review sharing."
+            })
+        })
+}
+
+fn report_actor_notices(harness: &Harness) {
+    for event in harness.actor_lifecycle_events() {
+        if let Event::ActorLifecycle { actor, notice } = event {
+            let _ = writeln!(io::stderr().lock(), "{actor} {notice}");
+        }
+    }
 }
 
 fn report_mcp_statuses(statuses: &[McpStatus], ui: &UiConfig) {
@@ -2257,6 +2464,7 @@ fn command_claim_categories(
             | Command::Logout
             | Command::Canary { .. }
             | Command::Doctor { .. }
+            | Command::CancelDream { .. }
             | Command::Config
             | Command::Update { .. }
             | Command::Trust { .. },
@@ -2269,7 +2477,13 @@ fn explicitly_selected_models(cli: &Cli) -> bool {
     matches!(cli.command, Some(Command::Models)) && cli.provider.is_some() && cli.model.is_some()
 }
 
-fn preflight(cli: &Cli, root: &Directory, data: &Path, snapshot: &ConfigSnapshot) -> Result<()> {
+async fn preflight_workspace(
+    cli: &Cli,
+    root: &Arc<Directory>,
+    data: &Path,
+    snapshot: &ConfigSnapshot,
+    target: Option<&Project>,
+) -> Result<()> {
     let categories = if explicitly_selected_models(cli) {
         [AuthorityClaimCategory::ResponsesRoute]
             .into_iter()
@@ -2281,14 +2495,24 @@ fn preflight(cli: &Cli, root: &Directory, data: &Path, snapshot: &ConfigSnapshot
     if applicable.claims().is_empty() {
         return Ok(());
     }
-    let store = ApprovalStore::new(data, root)
-        .with_exclusion(snapshot.directory_exclusion().map(Arc::as_ref));
-    if store.inspect(snapshot.manifest()) == ApprovalState::Matching || cli.trust_workspace_once {
+    let approval = {
+        let root = root.clone();
+        let data = data.to_owned();
+        let exclusion = snapshot.directory_exclusion().cloned();
+        let manifest = snapshot.manifest().clone();
+        tokio::task::spawn_blocking(move || {
+            ApprovalStore::new(&data, &root)
+                .with_exclusion(exclusion.as_deref())
+                .inspect(&manifest)
+        })
+        .await?
+    };
+    if approval == ApprovalState::Matching || (target.is_none() && cli.trust_workspace_once) {
         return Ok(());
     }
     if cli.command.is_none() {
         let complete = snapshot.manifest().filtered(&all_claim_categories());
-        show_manifest(root, &complete, Some(store.inspect(snapshot.manifest())));
+        show_manifest(root, &complete, Some(approval));
         eprintln!(
             "This launch needs {} of the {} reviewed authority claims shown above.",
             applicable.claims().len(),
@@ -2297,23 +2521,46 @@ fn preflight(cli: &Cli, root: &Directory, data: &Path, snapshot: &ConfigSnapshot
         eprintln!("[1] Continue once  [2] Approve this complete configuration  [3] Cancel");
         eprint!("Choice [3]: ");
         io::stderr().flush()?;
-        let mut choice = String::new();
-        if io::stdin().read_line(&mut choice)? == 0 {
-            bail!("workspace trust was not granted");
-        }
+        // A workspace review can now happen with another live session.
+        // Its owner and cleanup tasks must keep running during user input.
+        let choice = tokio::task::spawn_blocking(|| {
+            let mut choice = String::new();
+            io::stdin().read_line(&mut choice)?;
+            Ok::<_, io::Error>(choice)
+        })
+        .await
+        .context("read workspace choice")??;
         return match choice.trim() {
             "1" => Ok(()),
             "2" => {
-                root.revalidate()
-                    .context("workspace changed before approval was recorded")?;
-                store.approve_tui(snapshot.manifest())
+                let root = root.clone();
+                let target = target.cloned();
+                let data = data.to_owned();
+                let exclusion = snapshot.directory_exclusion().cloned();
+                let manifest = snapshot.manifest().clone();
+                tokio::task::spawn_blocking(move || {
+                    root.revalidate()
+                        .context("workspace changed before approval was recorded")?;
+                    if let Some(project) = target {
+                        project.revalidate()?;
+                    }
+                    ApprovalStore::new(&data, &root)
+                        .with_exclusion(exclusion.as_deref())
+                        .approve_tui(&manifest)
+                })
+                .await?
             }
             _ => bail!("workspace trust was not granted"),
         };
     }
+    let review = if target.is_some() {
+        "Review the destination with `kuru -C DIRECTORY trust approve`. A one-time approval applies only to the starting directory."
+    } else {
+        "Run `kuru trust approve` with the same `-C` directory, or repeat this command with `--trust-workspace-once` after review."
+    };
     let refusal = format!(
-        "workspace authority is not approved for this command\n{}\nRun `kuru trust approve` with the same `-C` directory, or repeat this command with `--trust-workspace-once` after review.",
-        manifest_text(root, &applicable, Some(store.inspect(snapshot.manifest()))),
+        "workspace authority is not approved for this command\n{}\n{review}",
+        manifest_text(root, &applicable, Some(approval)),
     );
     if matches!(cli.command, Some(Command::Run { .. })) {
         Err(anyhow::Error::new(crate::headless::RunExit(3)).context(refusal))
@@ -2416,27 +2663,51 @@ fn safe_path(path: &Path) -> String {
 
 /// Advisory OS locks release when the process exits, including crashes. Keep the
 /// file itself: unlinking lockfiles would allow competing locks on new inodes.
-struct ProjectLease {
+pub(crate) struct ProjectLease {
     _file: File,
     _directory: Directory,
 }
 
-fn project_lease(data: &Path, cwd: &Path) -> Result<ProjectLease> {
-    checked_project_lease(data, cwd, false)
+async fn print_history(memory: &MemoryStore, limit: usize) -> Result<()> {
+    ensure!(
+        (1..=1000).contains(&limit),
+        "memory history limit must be between 1 and 1000"
+    );
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&memory.revisions(limit).await?)?
+    );
+    Ok(())
 }
 
-fn project_startup_lease(data: &Path, cwd: &Path) -> Result<ProjectLease> {
-    checked_project_lease(data, cwd, true)
+async fn report_project(project: &Project) -> Result<()> {
+    project.revalidate_async().await?;
+    writeln!(
+        io::stderr().lock(),
+        "Project directory {:?}",
+        project.memory_path()
+    )?;
+    Ok(())
 }
 
-fn checked_project_lease(data: &Path, cwd: &Path, shared: bool) -> Result<ProjectLease> {
+pub(crate) fn project_startup_lease(data: &Path, project: &Project) -> Result<ProjectLease> {
+    checked_project_lease(data, project, true)
+}
+
+async fn project_lease(data: &Path, project: &Project, shared: bool) -> Result<ProjectLease> {
+    let data = data.to_owned();
+    let project = project.clone();
+    tokio::task::spawn_blocking(move || checked_project_lease(&data, &project, shared)).await?
+}
+
+fn checked_project_lease(data: &Path, project: &Project, shared: bool) -> Result<ProjectLease> {
+    project.revalidate()?;
     let directory = Directory::ensure_private(&data.join("locks"))
         .context("project lock directory must be a private regular directory")?;
-    let digest = Sha256::digest(cwd.as_os_str().as_encoded_bytes());
-    let name = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let scope = project.scope();
+    let name = scope
+        .strip_prefix("project/")
+        .context("invalid project scope")?;
     let name = std::ffi::OsString::from(format!("{name}.lock"));
     let file = directory
         .lock_file(&name)
@@ -2705,10 +2976,9 @@ fn update_helper_cache() -> Result<PathBuf> {
 
 #[cfg(windows)]
 async fn build_windows_source(source: &Path) -> Result<PathBuf> {
-    use kuru_delivery::command::{output, rooted};
-    use std::time::Duration;
-    let source = source
-        .canonicalize()
+    use kuru_delivery::command::rooted;
+    let source = tokio::fs::canonicalize(source)
+        .await
         .context("source checkout does not exist")?;
     let host = kuru_delivery::archive::host_target()?;
     if let Some(target) = std::env::var_os("CARGO_BUILD_TARGET") {
@@ -2738,7 +3008,8 @@ async fn build_windows_source(source: &Path) -> Result<PathBuf> {
             // The mr-boxington build cache is a maintainer tool.
             .env("KURU_MBX", "0")
             .env_remove("CARGO_BUILD_TARGET");
-        let result = output(&mut command, Duration::from_secs(1800))
+        let result = command
+            .source_output()
             .await
             .context("run source build through mise")?;
         print!("{}", String::from_utf8_lossy(&result.stdout));
@@ -2820,7 +3091,9 @@ mod permission_tests {
                 ConfigSnapshot::parse(None, &project, None, InvocationOverrides::default())
                     .unwrap();
             let cli = Cli::try_parse_from(["kuru", "tool", "file_write", "--args", "{}"]).unwrap();
-            let error = preflight(&cli, &root, &data, &snapshot).unwrap_err();
+            let error = preflight_workspace(&cli, &root, &data, &snapshot, None)
+                .await
+                .unwrap_err();
             assert!(
                 error
                     .to_string()
@@ -2830,7 +3103,9 @@ mod permission_tests {
             ApprovalStore::new(&data, &root)
                 .approve_command(snapshot.manifest())
                 .unwrap();
-            preflight(&cli, &root, &data, &snapshot).unwrap();
+            preflight_workspace(&cli, &root, &data, &snapshot, None)
+                .await
+                .unwrap();
             let config = snapshot.finalize(&ProjectPreferences::default()).unwrap();
             let exclusion = Arc::new(DirectoryExclusion::new(&data).unwrap());
             let host = permission_host(exclusion, root, &config, &snapshot, true).unwrap();
@@ -2856,6 +3131,47 @@ mod permission_tests {
 mod candidate_command_tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn selected_abandon_waits_for_proof_and_returns_uncertainty_immediately() {
+        kuru_memory::test_support::closing(async {
+            use SelectedAbandonResolution::{
+                Abandoned, OpenConflict, OpenUnchanged, PreservedConflict,
+            };
+            use tokio::time::{Duration, Instant};
+
+            let lost = || anyhow::anyhow!("lost reply");
+            let start = Instant::now();
+            settle_selected_candidate_abandon(lost(), async {
+                tokio::time::sleep(Duration::from_secs(36)).await;
+                Ok(Some(Abandoned))
+            })
+            .await
+            .unwrap();
+            assert!(start.elapsed() >= Duration::from_secs(36));
+
+            let observed = Instant::now();
+            for (answer, expected) in [
+                (Ok(Some(OpenUnchanged)), "OpenUnchanged"),
+                (Ok(Some(OpenConflict)), "OpenConflict"),
+                (Ok(Some(PreservedConflict)), "PreservedConflict"),
+                (Ok(None), "no retained request identity"),
+                (
+                    Err(kuru_memory::SelectedAbandonUncertain.into()),
+                    "remains uncertain",
+                ),
+                (Err(anyhow::anyhow!("owner lost")), "owner lost"),
+            ] {
+                let error = settle_selected_candidate_abandon(lost(), std::future::ready(answer))
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains(expected), "{error:#}");
+                assert_eq!(error.root_cause().to_string(), "lost reply");
+                assert_eq!(observed.elapsed(), Duration::ZERO);
+            }
+        })
+        .await
+    }
+
     #[test]
     fn exact_candidate_commands_parse_without_a_promotion_surface() {
         let candidates = Cli::try_parse_from([
@@ -2874,7 +3190,8 @@ mod candidate_command_tests {
                 command: MemoryCommand::Candidates {
                     limit: 7,
                     after: Some(ref cursor)
-                }
+                },
+                ..
             }) if cursor == "opaque"
         ));
         let candidates = Cli::try_parse_from(["kuru", "memory", "candidates"]).unwrap();
@@ -2884,7 +3201,8 @@ mod candidate_command_tests {
                 command: MemoryCommand::Candidates {
                     limit: commands::CANDIDATE_PAGE_LIMIT,
                     after: None
-                }
+                },
+                ..
             })
         ));
         let abandon = Cli::try_parse_from([
@@ -2905,7 +3223,8 @@ mod candidate_command_tests {
                     branch,
                     base,
                     head
-                }
+                },
+                ..
             }) if branch == "branch" && base == "base" && head == "head"
         ));
         assert!(Cli::try_parse_from(["kuru", "memory", "candidate-promote", "branch"]).is_err());

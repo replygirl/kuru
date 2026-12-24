@@ -36,6 +36,8 @@ sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-toki
 sqlx-core = { version = "=0.9.0", default-features = false }
 uuid = { version = "=1.27.0", features = ["v4", "v5", "serde"] }
 sha2 = "=0.11.0"
+similar = { version = "=3.3.0", default-features = false, features = ["std"] }
+shell-words = "=1.1.1"
 getrandom = "=0.4.3"
 tokio = { version = "=1.53.2", features = ["full"] }
 tracing = "=0.1.44"
@@ -67,6 +69,7 @@ usage-lib = { version = "=6.12.0", features = ["clap"] }
 usage-cli = "=6.12.0"
 usage-argv = { version = "=6.12.0", features = ["complete"] }
 tempfile = "=3.27.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
 url = "=2.5.9"
 unicode-width = "=0.2.2"
 unicode-normalization = "=0.1.26"
@@ -88,6 +91,9 @@ crc32fast = "=1.5.2"
 portable-pty = "=0.9.0"
 # Harness-only process census for the open-time report (kuru-delivery tooling).
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+# Rust syntax and statement locations for the delivery package's source checks.
+syn = { version = "=3.0.6", features = ["full", "visit"] }
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 kuru-core = { path = "packages/kuru-core" }
 kuru-connectors = { path = "packages/kuru-connectors" }
 kuru-runtime = { path = "packages/kuru-runtime" }
@@ -102,9 +108,22 @@ strip = true
 codegen-units = 1
 
 # Full-image update verification must also remain responsive in development.
-# Tests inherit this dependency-only optimization; workspace code stays at opt 0.
+# Tests inherit this dependency optimization.
 [profile.dev.package."sha2:0.11.0"]
 opt-level = 3
+
+# Keep the instrumented native installer fixture within the same archive
+# limit as an update from an older release. Retain test assertions and counters.
+# Optimize external dependencies for size once per toolchain and feature set.
+# Keep application and integration-test edits on the ordinary fast test path.
+[profile.test.package."*"]
+opt-level = "s"
+
+[profile.test.package.kuru-memory]
+opt-level = 1
+
+[profile.test.package.kuru-core]
+opt-level = 1
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -162,7 +162,7 @@ impl MemoryStore {
             let mut found = BTreeMap::new();
             let mut total = 0usize;
             {
-                let mut rows = query.build().fetch(&mut *transaction);
+                let mut rows = query.build().fetch(Observed(&mut transaction));
                 while let Some(row) = rows.try_next().await? {
                     let bytes = usize::try_from(row.try_get::<i64, _>("value_bytes")?)?;
                     total = total
@@ -229,7 +229,7 @@ pub(super) async fn compare(
     }
     separated.push_unseparated(")");
     let mut versions = BTreeMap::new();
-    for row in query.build().fetch_all(&mut **transaction).await? {
+    for row in query.build().fetch_all(Observed(transaction)).await? {
         let key =
             String::from_utf8(row.try_get("key")?).context("stored state key is not UTF-8")?;
         versions.insert(key, checked_version(row.try_get("version")?)?);
@@ -270,7 +270,7 @@ pub(super) async fn upsert(
                 separated.push_bind(key.as_bytes());
             }
             separated.push_unseparated(")");
-            for row in query.build().fetch_all(&mut **transaction).await? {
+            for row in query.build().fetch_all(Observed(transaction)).await? {
                 let version = checked_version(row.try_get("version")?)?;
                 ensure!(
                     version < i64::MAX as u64,
@@ -288,7 +288,7 @@ pub(super) async fn upsert(
         sqlx::query(sql)
             .bind(key.as_bytes())
             .bind(value)
-            .execute(&mut **transaction)
+            .execute(Observed(transaction))
             .await?;
     }
     Ok(())

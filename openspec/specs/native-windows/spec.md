@@ -154,7 +154,9 @@ reconciliation and staged activation recovery.
 - **WHEN** the Windows backend creates, replaces or recovers stored data
 - **THEN** Publication MUST use validated
   same-volume durable operations under the stable lifecycle guard. It MUST NOT
-  use cross-volume copy/delete or silently omit required durability steps. An error after a possible native move MUST be reconciled against held identity
+  use cross-volume copy/delete or silently omit required durability steps.
+- **AND** Restore activation MUST release its own descendant observation handles after the native workers have settled and before moving the parent directory. It MUST retain both maintenance authority and the stopped stage's lifecycle lease through the move.
+- **AND** An error after a possible native move MUST be reconciled against held identity
   and recorded receipts before a retry or a claimed publication outcome.
 - **AND** When a
   bundled-runtime activation move returns access denied and fresh checked
@@ -187,6 +189,10 @@ reconciliation and staged activation recovery.
 #### Scenario: Runtime activation outcome is not proven safe to retry
 - **WHEN** activation reports another error, the source identity changes or cannot be observed, or the destination is occupied or cannot be observed
 - **THEN** Kuru performs no activation retry, preserves the original typed error and recoverable stage, and does not report publication success.
+
+#### Scenario: Restore with native progress observation
+- **WHEN** an observed restore has finished its copy, validation, migrations, final integrity check and worker cleanup
+- **THEN** progress observation leaves no descendant handle blocking publication and the validated directory moves under the same lock.
 
 ### Requirement: Embedded full Dolt on Windows
 

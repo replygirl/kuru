@@ -104,7 +104,12 @@ fn cancelled_post_tool_hook() -> LifecycleHooks {
 }
 
 #[cfg(unix)]
-fn assert_cancelled_post_tool(project: &TempDir, events: &[crate::Event], call_id: &str) {
+fn assert_interrupted_post_tool(
+    project: &TempDir,
+    events: &[crate::Event],
+    call_id: &str,
+    expected: &str,
+) {
     let request: Value = serde_json::from_slice(
         &std::fs::read(project.path().join("cancelled-post-tool.json"))
             .expect("post-tool hook did not run after cancelled settlement"),
@@ -112,8 +117,11 @@ fn assert_cancelled_post_tool(project: &TempDir, events: &[crate::Event], call_i
     .unwrap();
     assert_eq!(request["event"], "post_tool");
     assert_eq!(request["call_id"], call_id);
-    assert_eq!(request["payload"]["is_error"], true);
-    assert_eq!(request["payload"]["result"], "ERROR: turn cancelled");
+    assert_eq!(
+        request["payload"]["is_error"],
+        expected.starts_with("ERROR: ")
+    );
+    assert_eq!(request["payload"]["result"], expected);
     assert_eq!(
         events
             .iter()
@@ -276,6 +284,7 @@ async fn captured_instruction_graph_reaches_provider_in_reviewed_order() {
 }
 
 struct OneToolProvider {
+    ask_peer: Mutex<Option<String>>,
     tool: Mutex<Option<ToolCall>>,
     receipt: Mutex<Option<tokio::sync::oneshot::Sender<CompletionRequest>>>,
     issued: AtomicUsize,
@@ -286,6 +295,7 @@ impl OneToolProvider {
         let (receipt, observed) = tokio::sync::oneshot::channel();
         (
             Arc::new(Self {
+                ask_peer: Mutex::new(None),
                 tool: Mutex::new(Some(tool)),
                 receipt: Mutex::new(Some(receipt)),
                 issued: AtomicUsize::new(0),
@@ -315,6 +325,15 @@ impl Provider for OneToolProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
         if request.instructions.contains("Phase: deliberate") {
             return Ok(reply("ready to use the requested tool"));
+        }
+        if let Some(recipient) = self.ask_peer.lock().unwrap().take() {
+            return Ok(reply("").with_calls(vec![call(
+                "hand-off",
+                "peer_work",
+                json!({
+                    "to":recipient, "task":"start the requested shell"
+                }),
+            )]));
         }
         let has_tool_receipt = request
             .messages
@@ -630,6 +649,7 @@ async fn accepted_file_mutation_survives_cancellation_without_replay() {
         assert!(turn_was_cancelled(&result.unwrap_err()));
         let checkpoint = harness
             .file_checkpoint(&checkpoint)
+            .await
             .unwrap()
             .expect("accepted file checkpoint disappeared after cancellation");
         assert_eq!(checkpoint.state, CheckpointState::Applied);
@@ -758,7 +778,24 @@ async fn accepted_cognitive_writes_reconcile_before_cancellation_stops_peer_work
         assert!(turn_was_cancelled(&result.unwrap_err()));
         let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
         #[cfg(unix)]
-        assert_cancelled_post_tool(&project, &events, "accepted-state");
+        assert_interrupted_post_tool(&project, &events, "accepted-state", "modeled state updated");
+        let settled: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                crate::Event::ToolSettled { observation, .. } => {
+                    Some((observation.call_id.as_str(), observation.outcome))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            settled,
+            [
+                ("accepted-note", crate::ToolOutcome::Ok),
+                ("accepted-state", crate::ToolOutcome::Ok),
+                ("blocked-peer", crate::ToolOutcome::NotStarted),
+            ]
+        );
         assert_eq!(harness.topology.states[&target].activation, 0.75);
         let cards = harness.tool_card_feed().snapshot().0;
         assert!(cards.iter().any(|card| card.name == "state_report"));
@@ -824,163 +861,258 @@ async fn accepted_cognitive_writes_reconcile_before_cancellation_stops_peer_work
     .await
 }
 
-#[cfg(unix)]
+async fn assert_unknown_receipt(harness: &Harness, actor: &str, id: &str) {
+    let messages = harness.memory_for(actor).await.unwrap();
+    let results: Vec<_> = messages
+        .iter()
+        .filter(|message| message.role == "tool")
+        .map(|message| crate::test_receipt(message).unwrap())
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["call_id"], id);
+    assert_eq!(results[0]["is_error"], true);
+    assert!(
+        results[0]["output"]
+            .as_str()
+            .unwrap()
+            .contains("outcome unknown")
+    );
+}
+
 #[tokio::test]
 async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() {
-    kuru_memory::test_support::closing(async {
-        use kuru_platform::unix::snapshot;
-        use nix::{errno::Errno, sys::signal, unistd::Pid};
+    kuru_memory::test_support::closing(cancel_shell(false)).await
+}
 
-        let (provider, _unused_receipt) = OneToolProvider::new(call(
-            "held-shell",
-            "shell",
-            json!({
-                "command":"printf 'CARD_SAFE sk-proj-abcdefgh01234567'; printf '%s' \"$$\" > shell-owner.pid; exec /bin/sleep 120",
-                "timeout_ms":120000
-            }),
-        ));
-        let (project, mut harness) = fixture(
-            Config {
-                allow_shell: true,
-                hooks: cancelled_post_tool_hook(),
-                ..config(Mode::Freudian)
-            },
-            provider.clone(),
-        )
-        .await;
-        let target = harness.topology.parts[0].id.clone();
-        let mut events = harness.subscribe();
-        let cards = harness.tool_card_feed();
-        let session_id = harness.session.id.clone();
-        let cancellation = CancellationToken::new();
-        let controlled = cancellation.clone();
-        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-        // The join also encloses the cancelled post-tool hook's run and the host's
-        // quiesce bound.
-        let gap = crate::progress_wait::dream_gap_bound(
-            &cancelled_post_tool_hook().post_tool[0],
-            watch.hooks.quiesce_bound(),
-        );
-        let mut task = tokio::spawn(async move {
-            let result = harness
-                .run_controlled(
-                    "start one owned shell",
-                    Some(&target),
-                    "owned-shell",
-                    &controlled,
-                )
-                .await;
-            (harness, result, target)
-        });
-        let pid_path = project.path().join("shell-owner.pid");
-        let pid = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                if let Ok(value) = std::fs::read_to_string(&pid_path)
-                    && let Ok(pid) = value.parse::<i32>()
-                    && pid > 0
-                    && cards.snapshot().0.iter().any(|card| card.call_id == "held-shell" && card.progress.as_ref().is_some_and(|progress| progress.snapshot().stdout.is_some_and(|preview| preview.text.contains("CARD_SAFE") && !preview.text.contains("sk-proj-"))))
-                {
-                    break pid;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("shell never published its admitted process identity");
-        let admitted_card = cards.snapshot().0.into_iter().find(|card| card.call_id == "held-shell").expect("real shell has no admitted card");
-        assert_eq!(admitted_card.session_id, session_id);
-        assert_eq!(admitted_card.turn_id, "owned-shell");
-        assert_eq!(admitted_card.source_view, "main");
-        assert_eq!(admitted_card.name, "shell");
-        assert_eq!(admitted_card.state, crate::ToolCardState::Pending);
-        cancellation.cancel();
-        let (mut harness, result, target) = crate::progress_wait::join_on_progress(
-            &mut task,
-            &mut watch,
-            gap,
-            "cancelled shell turn",
-            |(_, result, _)| crate::progress_wait::describe_result(&result),
-        )
-        .await;
-        assert!(turn_was_cancelled(&result.unwrap_err()));
-        let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| {
-                    matches!(event, crate::Event::ToolSettled { observation, .. }
-                    if observation.call_id == "held-shell"
-                        && observation.outcome == crate::ToolOutcome::Cancelled
-                        && observation.result_sha256.is_none())
-                })
-                .count(),
-            1,
-            "the cancelled external invocation settles exactly once"
-        );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, crate::Event::ToolSettled { .. }))
-                .count(),
-            1,
-            "no second settlement can be hidden behind a different outcome"
-        );
-        assert_cancelled_post_tool(&project, &events, "held-shell");
-        let settled_card = cards.snapshot().0.into_iter().find(|card| card.id == admitted_card.id).expect("cancelled card disappeared");
-        assert_eq!(settled_card.state, crate::ToolCardState::Settled(crate::ToolOutcome::Cancelled));
-        assert!(settled_card.output.is_none() && settled_card.progress.is_none());
-        assert!(settled_card.stdout.as_deref().is_some_and(|text| text.contains("CARD_SAFE") && !text.contains("sk-proj-")));
-        let before_retry = cards.snapshot().0.iter().map(|card| card.id.clone()).collect::<Vec<_>>();
-        let retry = harness
+#[tokio::test]
+async fn cancelling_a_waiting_requester_reaps_the_peer_shell_without_replay() {
+    kuru_memory::test_support::closing(cancel_shell(true)).await
+}
+
+async fn cancel_shell(hand_off: bool) {
+    #[cfg(unix)]
+    use kuru_platform::unix::snapshot;
+    #[cfg(unix)]
+    use nix::{errno::Errno, sys::signal, unistd::Pid};
+
+    #[cfg(unix)]
+    let command = "printf 'CARD_SAFE sk-proj-abcdefgh01234567'; printf '%s' \"$$\" > shell-owner.pid; exec /bin/sleep 120";
+    #[cfg(windows)]
+    let command = "$handle = [IO.File]::Open((Join-Path (Get-Location) 'shell-owner.lock'), 'Create','ReadWrite','None'); [Console]::WriteLine('CARD_SAFE sk-proj-abcdefgh01234567'); [IO.File]::WriteAllText((Join-Path (Get-Location) 'shell-owner.pid'), [string]$PID); Start-Sleep -Seconds 120";
+    let (provider, _unused_receipt) = OneToolProvider::new(call(
+        "held-shell",
+        "shell",
+        json!({
+            "command":command,
+            "timeout_ms":120000
+        }),
+    ));
+    let (project, mut harness) = fixture(
+        Config {
+            allow_shell: true,
+            #[cfg(unix)]
+            hooks: cancelled_post_tool_hook(),
+            ..config(Mode::Freudian)
+        },
+        provider.clone(),
+    )
+    .await;
+    let target = harness.topology.parts[0].id.clone();
+    let worker = if hand_off {
+        let worker = harness.topology.parts[1].id.clone();
+        *provider.ask_peer.lock().unwrap() = Some(worker.clone());
+        worker
+    } else {
+        target.clone()
+    };
+    let mut events = harness.subscribe();
+    let cards = harness.tool_card_feed();
+    let session_id = harness.session.id.clone();
+    let cancellation = CancellationToken::new();
+    let controlled = cancellation.clone();
+    let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+    // The join also encloses the cancelled post-tool hook's run and the host's
+    // quiesce bound.
+    #[cfg(unix)]
+    let gap = crate::progress_wait::dream_gap_bound(
+        &cancelled_post_tool_hook().post_tool[0],
+        watch.hooks.quiesce_bound(),
+    );
+    #[cfg(windows)]
+    let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
+    let mut task = tokio::spawn(async move {
+        let result = harness
             .run_controlled(
                 "start one owned shell",
                 Some(&target),
                 "owned-shell",
-                &CancellationToken::new(),
+                &controlled,
             )
-            .await
-            .unwrap_err();
-        assert!(retry.to_string().contains("may have reached external work"));
-        assert_eq!(provider.issued.load(Ordering::SeqCst), 1);
-        assert_eq!(cards.snapshot().0.iter().map(|card| card.id.clone()).collect::<Vec<_>>(), before_retry);
-        tokio::time::timeout(crate::tests::shutdown_guard(), harness.shutdown(false))
-            .await
-            .expect(
-                "owned shell cleanup exceeded shutdown_guard() (MCP cleanup plus one statement)",
-            )
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                match signal::kill(Pid::from_raw(pid), None) {
-                    Err(Errno::ESRCH) => break,
-                    // The ID may be reused once shutdown reaped the shell. The
-                    // shell is this test process's direct child, so it remains,
-                    // running or as an unreaped zombie, exactly while some row
-                    // lists that ID under this parent; another user's or a
-                    // non-child process holding the ID is not the shell.
-                    Ok(()) | Err(Errno::EPERM) => {
-                        let parent = std::process::id();
-                        let unreaped: Vec<_> = snapshot::processes()
-                            .unwrap()
-                            .into_iter()
-                            .filter(|row| row.pid == pid.unsigned_abs() && row.ppid == parent)
-                            .collect();
-                        if unreaped.is_empty() {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-                    Err(error) => panic!("cannot inspect owned shell PID {pid}: {error}"),
-                }
+            .await;
+        (harness, result, target)
+    });
+    let pid_path = project.path().join("shell-owner.pid");
+    let pid = tokio::time::timeout(crate::tests::turn_admission_deadline(), async {
+        loop {
+            if let Ok(value) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = value.parse::<i32>()
+                && pid > 0
+                && cards.snapshot().0.iter().any(|card| {
+                    card.call_id == "held-shell"
+                        && card.progress.as_ref().is_some_and(|progress| {
+                            progress.snapshot().stdout.is_some_and(|preview| {
+                                preview.text.contains("CARD_SAFE")
+                                    && !preview.text.contains("sk-proj-")
+                            })
+                        })
+                })
+            {
+                break pid;
             }
-        })
-        .await
-        .unwrap_or_else(|_| {
-            panic!("owned shell PID {pid} remained live after successful shutdown")
-        });
-        harness.memory.close().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     })
     .await
+    .expect("shell never published its admitted process identity");
+    #[cfg(windows)]
+    assert!(pid > 0 && std::fs::File::open(project.path().join("shell-owner.lock")).is_err());
+    let admitted_card = cards
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|card| card.call_id == "held-shell")
+        .expect("real shell has no admitted card");
+    assert_eq!(admitted_card.session_id, session_id);
+    assert_eq!(admitted_card.turn_id, "owned-shell");
+    assert_eq!(admitted_card.actor_id, worker);
+    assert_eq!(admitted_card.source_view, "main");
+    assert_eq!(admitted_card.name, "shell");
+    assert_eq!(admitted_card.state, crate::ToolCardState::Pending);
+    cancellation.cancel();
+    let (mut harness, result, target) = crate::progress_wait::join_on_progress(
+        &mut task,
+        &mut watch,
+        gap,
+        "cancelled shell turn",
+        |(_, result, _)| crate::progress_wait::describe_result(&result),
+    )
+    .await;
+    assert!(turn_was_cancelled(&result.unwrap_err()));
+    let events = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                matches!(event, crate::Event::ToolSettled { observation, .. }
+                    if observation.call_id == "held-shell"
+                        && observation.outcome == crate::ToolOutcome::Unknown
+                        && observation.result_sha256.is_none())
+            })
+            .count(),
+        1,
+        "the cancelled external invocation settles exactly once"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, crate::Event::ToolSettled { .. }))
+            .count(),
+        1 + usize::from(hand_off),
+        "each accepted call must settle exactly once"
+    );
+    #[cfg(unix)]
+    assert_interrupted_post_tool(
+        &project,
+        &events,
+        "held-shell",
+        "ERROR: tool outcome unknown after dispatch, check effects before retrying: turn cancelled",
+    );
+    assert_unknown_receipt(&harness, &worker, "held-shell").await;
+    assert!(
+        harness
+            .metrics()
+            .counts()
+            .contains(&("tool_call", "unknown", 1))
+    );
+    let settled_card = cards
+        .snapshot()
+        .0
+        .into_iter()
+        .find(|card| card.id == admitted_card.id)
+        .expect("cancelled card disappeared");
+    assert_eq!(
+        settled_card.state,
+        crate::ToolCardState::Settled(crate::ToolOutcome::Unknown)
+    );
+    assert!(settled_card.output.is_none() && settled_card.progress.is_none());
+    assert!(
+        settled_card
+            .stdout
+            .as_deref()
+            .is_some_and(|text| text.contains("CARD_SAFE") && !text.contains("sk-proj-"))
+    );
+    let before_retry = cards
+        .snapshot()
+        .0
+        .iter()
+        .map(|card| card.id.clone())
+        .collect::<Vec<_>>();
+    let retry = harness
+        .run_controlled(
+            "start one owned shell",
+            Some(&target),
+            "owned-shell",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(retry.to_string().contains("may have reached external work"));
+    assert_eq!(provider.issued.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        cards
+            .snapshot()
+            .0
+            .iter()
+            .map(|card| card.id.clone())
+            .collect::<Vec<_>>(),
+        before_retry
+    );
+    tokio::time::timeout(crate::tests::shutdown_guard(), harness.shutdown(false))
+        .await
+        .expect("owned shell cleanup exceeded shutdown_guard() (MCP cleanup plus one statement)")
+        .unwrap();
+    #[cfg(windows)]
+    std::fs::File::open(project.path().join("shell-owner.lock"))
+        .expect("owned shell retained the exclusive fixture handle");
+    #[cfg(unix)]
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match signal::kill(Pid::from_raw(pid), None) {
+                Err(Errno::ESRCH) => break,
+                // The ID may be reused once shutdown reaped the shell. The
+                // shell is this test process's direct child, so it remains,
+                // running or as an unreaped zombie, exactly while some row
+                // lists that ID under this parent; another user's or a
+                // non-child process holding the ID is not the shell.
+                Ok(()) | Err(Errno::EPERM) => {
+                    let parent = std::process::id();
+                    let unreaped: Vec<_> = snapshot::processes()
+                        .unwrap()
+                        .into_iter()
+                        .filter(|row| row.pid == pid.unsigned_abs() && row.ppid == parent)
+                        .collect();
+                    if unreaped.is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("cannot inspect owned shell PID {pid}: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("owned shell PID {pid} remained live after successful shutdown"));
+    harness.memory.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -1109,8 +1241,8 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
         });
         // Before the call, the turn admits itself and builds the MCP catalog
         // (initialize and tools/list, each under the connectors' I/O bound), so the
-        // wait spans several sequential product-bounded steps of one turn: the
-        // turn's own budget bounds it, and a turn that ends first ends the wait.
+        // wait spans several steps of one scripted turn. A turn that ends
+        // first ends the wait.
         tokio::time::timeout(crate::tests::TURN_BUDGET, async {
             tokio::select! {
                 () = &mut call_seen => {}
@@ -1135,6 +1267,16 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
         )
         .await;
         assert!(turn_was_cancelled(&result.unwrap_err()));
+        assert_unknown_receipt(&harness, &target, "accepted-mcp-call").await;
+        assert!(
+            harness
+                .tool_card_feed()
+                .snapshot()
+                .0
+                .iter()
+                .any(|card| card.call_id == "accepted-mcp-call"
+                    && card.state == crate::ToolCardState::Settled(crate::ToolOutcome::Unknown))
+        );
         let retry = harness
             .run_controlled(
                 "send one MCP mutation",
@@ -1179,7 +1321,9 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
 }
 
 struct HeldShutdownDream {
-    started: tokio::sync::Notify,
+    ready: tokio::sync::Semaphore,
+    release: tokio::sync::watch::Sender<u8>,
+    fail: bool,
 }
 
 #[async_trait]
@@ -1189,22 +1333,33 @@ impl Provider for HeldShutdownDream {
         request: kuru_core::CompletionRequest,
         sink: &mut dyn kuru_connectors::ProviderSink,
     ) -> anyhow::Result<()> {
-        sink.emit(kuru_connectors::ProviderEvent::Completed(
-            self.complete(request).await?,
-        ))
-        .await
+        use kuru_connectors::{ProviderEvent, TextDeltaSource};
+        let answer = if request.instructions.contains("Phase: dream") {
+            let mut release = self.release.subscribe();
+            self.ready.add_permits(1);
+            release.wait_for(|stage| *stage >= 1).await?;
+            if self.fail {
+                anyhow::bail!("provider rejected shutdown dream");
+            }
+            sink.emit(ProviderEvent::TextDelta {
+                item_id: "dream".into(),
+                output_index: 0,
+                content_index: 0,
+                source: TextDeltaSource::OutputText,
+                text: "still working".into(),
+            })
+            .await?;
+            self.ready.add_permits(1);
+            release.wait_for(|stage| *stage >= 2).await?;
+            "final exit summary"
+        } else {
+            "answer before shutdown"
+        };
+        sink.emit(ProviderEvent::Completed(reply(answer))).await
     }
 
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![])
-    }
-
-    async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
-        if request.instructions.contains("Phase: dream") {
-            self.started.notify_one();
-            std::future::pending().await
-        }
-        Ok(reply("answer before shutdown"))
     }
 }
 
@@ -1338,7 +1493,7 @@ async fn cancelled_admitted_peer_consultation_is_not_replayed() {
             "the initial cognitive result must not settle before consultation completes"
         );
         #[cfg(unix)]
-        assert_cancelled_post_tool(&project, &events, "accepted-peer");
+        assert_interrupted_post_tool(&project, &events, "accepted-peer", "ERROR: turn cancelled");
         let retry = harness
             .run_controlled(
                 "consult one peer",
@@ -1367,109 +1522,171 @@ async fn cancelled_admitted_peer_consultation_is_not_replayed() {
 }
 
 #[tokio::test]
-async fn shutdown_reports_dream_deadline_and_mcp_cleanup_failure_together() {
+async fn shutdown_dream_progress_cancellation_and_provider_failure_always_clean_up() {
     kuru_memory::test_support::closing(async {
         use axum::{Router, routing::any};
 
-        let state = HeldHttpMcp {
-            requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-            call_seen: Arc::new(tokio::sync::Notify::new()),
-            fail_delete: true,
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server_state = state.clone();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new()
-                    .fallback(any(held_http_mcp))
-                    .with_state(server_state),
-            )
-            .await
-            .unwrap();
-        });
-        let provider = Arc::new(HeldShutdownDream {
-            started: tokio::sync::Notify::new(),
-        });
-        let mut settings = config(Mode::Freudian);
-        settings.dream_on_exit = true;
-        settings.mcp.insert(
-            "cleanup-fails".into(),
-            McpConfig {
-                url: Some(endpoint),
-                ..McpConfig::default()
-            },
-        );
-        let (_project, mut harness) = fixture(settings, provider.clone()).await;
-        let target = harness.topology.parts[0].id.clone();
-        harness
-            .run_controlled(
-                "complete before shutdown",
-                Some(&target),
-                "before-shutdown",
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        let dream_started = provider.started.notified();
-        tokio::pin!(dream_started);
-        let cleanup_seen = state.call_seen.notified();
-        tokio::pin!(cleanup_seen);
-        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-        let mut task = tokio::spawn(async move {
-            let result = harness.shutdown(true).await;
-            (harness, result)
-        });
-        // The shutdown dream reaches its provider after shutdown's reconcile and
-        // the dream's candidate creation (dream.rs:99): memory statements under
-        // the budget `turn_admission_deadline` follows.
-        tokio::time::timeout(crate::tests::turn_admission_deadline(), dream_started)
-            .await
-            .expect("shutdown dream did not start");
-        tokio::time::pause();
-        tokio::time::advance(std::time::Duration::from_secs(31)).await;
-        tokio::time::resume();
-        // After the dream deadline, shutdown aborts and awaits the actors,
-        // reconciles (abandoning the candidate) and then runs the tool host's
-        // cleanup, whose MCP DELETE is sent inside the connectors' I/O bound:
-        // the shutdown guard's enclosure.
-        tokio::time::timeout(crate::tests::shutdown_guard(), cleanup_seen)
-            .await
-            .expect("ToolHost cleanup did not attempt the negotiated MCP DELETE");
-        // What remains is the DELETE's response inside the MCP host's cleanup
-        // join, under the connectors' I/O bound (kuru-connectors src/mcp.rs:1203).
-        let (harness, result) = crate::progress_wait::join_on_progress(
-            &mut task,
-            &mut watch,
-            crate::tests::CONNECTOR_IO_TIMEOUT,
-            "aggregate shutdown after MCP cleanup failure",
-            |(_, result)| crate::progress_wait::describe_result(&result),
-        )
-        .await;
-        let error = format!("{:#}", result.unwrap_err());
-        assert!(
-            error.contains("shutdown dream exceeded 30 seconds"),
-            "{error}"
-        );
-        assert!(error.contains("tool cleanup failed"), "{error}");
-        assert!(
-            error.contains("MCP session DELETE failed: 500 Internal Server Error"),
-            "{error}"
-        );
-        assert_eq!(
-            state
-                .requests
-                .lock()
+        enum Ending {
+            Complete,
+            Cancel,
+            Fail,
+        }
+        for ending in [Ending::Complete, Ending::Cancel, Ending::Fail] {
+            let state = HeldHttpMcp {
+                requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+                call_seen: Arc::new(tokio::sync::Notify::new()),
+                fail_delete: matches!(ending, Ending::Fail),
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server_state = state.clone();
+            let server = tokio::spawn(async move {
+                axum::serve(
+                    listener,
+                    Router::new()
+                        .fallback(any(held_http_mcp))
+                        .with_state(server_state),
+                )
                 .await
-                .iter()
-                .filter(|(method, _)| *method == axum::http::Method::DELETE)
-                .count(),
-            1
-        );
-        harness.memory.close().await.unwrap();
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
+                .unwrap();
+            });
+            let provider = Arc::new(HeldShutdownDream {
+                ready: tokio::sync::Semaphore::new(0),
+                release: tokio::sync::watch::channel(0).0,
+                fail: matches!(ending, Ending::Fail),
+            });
+            let mut settings = config(Mode::Freudian);
+            settings.dream_on_exit = true;
+            settings.mcp.insert(
+                "cleanup-fails".into(),
+                McpConfig {
+                    url: Some(endpoint),
+                    ..McpConfig::default()
+                },
+            );
+            let (_project, mut harness) = fixture(settings, provider.clone()).await;
+            let target = harness.topology.parts[0].id.clone();
+            harness
+                .run_controlled(
+                    "complete before shutdown",
+                    Some(&target),
+                    "before-shutdown",
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let participants = u32::try_from(
+                harness
+                    .topology
+                    .parts
+                    .iter()
+                    .filter(|part| part.active)
+                    .count(),
+            )
+            .unwrap();
+            let cancellation = CancellationToken::new();
+            let signal = cancellation.clone();
+            let cleanup_seen = state.call_seen.notified();
+            tokio::pin!(cleanup_seen);
+            let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+            let mut task = tokio::spawn(async move {
+                let result = harness.shutdown_controlled(true, &signal).await;
+                (harness, result)
+            });
+            // Hold every actor at the provider boundary before advancing the
+            // simulated clock. No SQL statement is pending during either jump.
+            let wait_for_all = || async {
+                tokio::time::timeout(
+                    crate::tests::turn_admission_deadline(),
+                    provider.ready.acquire_many(participants),
+                )
+                .await
+                .expect("dream providers did not reach the gate")
+                .unwrap()
+                .forget();
+            };
+            wait_for_all().await;
+            match ending {
+                Ending::Complete => {
+                    for stage in 1..=2 {
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(16)).await;
+                        tokio::time::resume();
+                        provider.release.send_replace(stage);
+                        if stage == 1 {
+                            wait_for_all().await;
+                        }
+                    }
+                }
+                Ending::Cancel => cancellation.cancel(),
+                Ending::Fail => {
+                    provider.release.send_replace(1);
+                }
+            }
+            tokio::time::timeout(crate::tests::shutdown_guard(), cleanup_seen)
+                .await
+                .expect("ToolHost cleanup did not attempt the negotiated MCP DELETE");
+            // What remains is the DELETE's response inside the MCP host's cleanup
+            // join, under the connectors' I/O bound (kuru-connectors src/mcp.rs:1203).
+            let (harness, result) = crate::progress_wait::join_on_progress(
+                &mut task,
+                &mut watch,
+                crate::tests::CONNECTOR_IO_TIMEOUT,
+                "shutdown after exit dream",
+                |(_, result)| crate::progress_wait::describe_result(&result),
+            )
+            .await;
+            assert!(harness.actors.is_empty());
+            assert!(
+                harness
+                    .memory
+                    .candidate_inventory(None, 10)
+                    .await
+                    .unwrap()
+                    .candidates
+                    .is_empty()
+            );
+            match ending {
+                Ending::Complete => {
+                    result.unwrap();
+                    assert!(
+                        harness
+                            .notes_for(&target, 10)
+                            .await
+                            .unwrap()
+                            .notes
+                            .iter()
+                            .any(|note| note.content == "final exit summary")
+                    );
+                }
+                Ending::Cancel => assert!(turn_was_cancelled(&result.unwrap_err())),
+                Ending::Fail => {
+                    let error = format!("{:#}", result.unwrap_err());
+                    assert!(
+                        error.contains("provider rejected shutdown dream"),
+                        "{error}"
+                    );
+                    assert!(error.contains("tool cleanup failed"), "{error}");
+                    assert!(
+                        error.contains("MCP session DELETE failed: 500 Internal Server Error"),
+                        "{error}"
+                    );
+                }
+            }
+            assert_eq!(
+                state
+                    .requests
+                    .lock()
+                    .await
+                    .iter()
+                    .filter(|(method, _)| *method == axum::http::Method::DELETE)
+                    .count(),
+                1
+            );
+            harness.memory.close().await.unwrap();
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+        }
     })
     .await
 }
@@ -1632,7 +1849,13 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
     kuru_memory::test_support::closing(async {
         const COMMAND: &str = "/definitely/not/a/kuru-mcp-command-sentinel";
         const SECRET: &str = "sk-proj-mcp-environment-sentinel0123456789";
+        use crate::progress_wait::{
+            TaskWatch, describe_result, join_on_progress, unhooked_gap_bound,
+        };
+        use crate::tests::{CONNECTOR_IO_TIMEOUT, shutdown_guard};
         use axum::{Json, Router, routing::post};
+        use kuru_memory::test_support::fixture_deadline;
+        use tokio::time::timeout;
 
         let app = Router::new().route(
             "/",
@@ -1653,7 +1876,8 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move { axum::serve(listener, app).await.unwrap() });
         let provider = RecordingProvider::new(|_| reply("Healthy tools remain usable"));
         let mut config = config(Mode::Freudian);
         config.mcp.insert(
@@ -1673,17 +1897,45 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
         );
         let workspace = TempDir::new().unwrap();
         let data = kuru_memory::test_support::tempdir().unwrap();
-        let options = kuru_memory::test_support::warmed_open_options(
-            data.path().join("private"),
-            crate::project_scope(workspace.path()).unwrap(),
+        let options = timeout(
+            fixture_deadline(0, 0),
+            kuru_memory::test_support::warmed_open_options(
+                data.path().join("private"),
+                crate::project_scope(workspace.path()).unwrap(),
+            ),
         )
         .await
+        .expect("MCP fixture cache preparation stalled")
         .unwrap();
-        let memory = MemoryStore::open(options.clone()).await.unwrap();
-        let mut harness = Harness::new(config, workspace.path(), memory, provider.clone(), None)
+        let memory = timeout(fixture_deadline(1, 0), MemoryStore::open(options.clone()))
             .await
+            .expect("MCP fixture memory open stalled")
             .unwrap();
-        let output = harness.run("Continue with available tools").await.unwrap();
+        let mut harness = timeout(
+            shutdown_guard(),
+            Harness::new(config, workspace.path(), memory, provider.clone(), None),
+        )
+        .await
+        .expect("MCP fixture harness setup stalled")
+        .unwrap();
+        // Discovery runs on the turn path. The loopback server immediately
+        // answers each request. Renew on observed runtime progress, and
+        // allow a connector I/O stall to report its own error first.
+        let mut watch = TaskWatch::attach(&mut harness);
+        let gap = unhooked_gap_bound(&watch.hooks).saturating_add(CONNECTOR_IO_TIMEOUT);
+        let mut task = tokio::spawn(async move {
+            let output = harness.run("Continue with available tools").await;
+            (harness, output)
+        });
+        let (mut harness, output) = join_on_progress(
+            &mut task,
+            &mut watch,
+            gap,
+            "unavailable MCP privacy turn",
+            |(_, outcome)| describe_result(&outcome),
+        )
+        .await;
+        let output = output.unwrap();
         assert!(output.events.iter().any(|event| {
             event.kind() == "mcp"
                 && event.actor() == "failed-fixture"
@@ -1713,22 +1965,46 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
                 .any(|tool| tool.description.contains("MCP healthy-fixture/usable"))
         );
         assert!(!requests.contains(&endpoint));
-        let history = serde_json::to_string(&harness.history().await.unwrap()).unwrap();
+        let visible = timeout(fixture_deadline(0, 0), harness.history())
+            .await
+            .expect("MCP fixture history stalled")
+            .unwrap();
+        let history = serde_json::to_string(&visible).unwrap();
         assert!(!history.contains(COMMAND));
         assert!(!history.contains(SECRET));
         assert!(!history.contains("configured server unavailable"));
-        harness.shutdown(false).await.unwrap();
-        harness.memory.clone().close().await.unwrap();
+        timeout(shutdown_guard(), harness.shutdown(false))
+            .await
+            .expect("MCP fixture shutdown stalled")
+            .unwrap();
+        timeout(CONNECTOR_IO_TIMEOUT, server.shutdown())
+            .await
+            .expect("MCP HTTP fixture did not stop");
+        timeout(fixture_deadline(0, 0), harness.memory.clone().close())
+            .await
+            .expect("MCP fixture memory close stalled")
+            .unwrap();
         drop(harness);
-        let reopened = MemoryStore::open(options).await.unwrap();
-        let reopened_history =
-            serde_json::to_string(&reopened.history("conversation", 100).await.unwrap()).unwrap();
+        let reopened = timeout(fixture_deadline(0, 1), MemoryStore::open(options))
+            .await
+            .expect("MCP fixture memory reopen stalled")
+            .unwrap();
+        let rows = timeout(
+            fixture_deadline(0, 0),
+            reopened.history("conversation", 100),
+        )
+        .await
+        .expect("MCP fixture reopened history stalled")
+        .unwrap();
+        let reopened_history = serde_json::to_string(&rows).unwrap();
         assert!(!reopened_history.contains(COMMAND));
         assert!(!reopened_history.contains(SECRET));
         assert!(!reopened_history.contains(&endpoint));
         assert!(!reopened_history.contains("configured server unavailable"));
-        reopened.close().await.unwrap();
-        server.abort();
+        timeout(fixture_deadline(0, 0), reopened.close())
+            .await
+            .expect("MCP fixture final close stalled")
+            .unwrap();
     })
     .await
 }
@@ -2859,22 +3135,6 @@ async fn aborting_a_turn_cancels_provider_work_and_releases_the_pool_permit() {
     );
     assert_eq!(provider.starts.load(Ordering::SeqCst), calls_before_retry);
     shared.lock().await.shutdown(false).await.unwrap();
-    })
-    .await
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn distinct_non_utf8_project_paths_cannot_share_memory_namespaces() {
-    kuru_memory::test_support::closing(async {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::PathBuf};
-        let first = PathBuf::from(OsString::from_vec(vec![b'/', b'a', 0xff]));
-        let second = PathBuf::from(OsString::from_vec(vec![b'/', b'a', 0xfe]));
-        assert_eq!(first.to_string_lossy(), second.to_string_lossy());
-        assert_ne!(
-            crate::engine::path_hash(&first),
-            crate::engine::path_hash(&second)
-        );
     })
     .await
 }

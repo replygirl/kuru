@@ -20,6 +20,76 @@ pub struct StateReport {
     pub note: String,
 }
 
+/// Public actor recovery metadata. Never carry the lost work, a panic payload
+/// or an arbitrary provider diagnostic into a lifecycle notice.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ActorNotice {
+    pub action: ActorAction,
+    pub reason: ActorLoss,
+    pub replacements: u8,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorAction {
+    Crashed,
+    Stalled,
+    Recreated,
+    Exhausted,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorLoss {
+    TaskEnded,
+    ProviderSilence,
+    MemoryDeadline,
+}
+
+impl ActorLoss {
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::TaskEnded => "worker ended unexpectedly",
+            Self::ProviderSilence => "no provider progress",
+            Self::MemoryDeadline => "memory operation timed out",
+        }
+    }
+}
+
+impl ActorNotice {
+    /// A slot retains this count until it leaves the harness's active roster.
+    pub const LIMIT: u8 = 3;
+
+    fn valid(self) -> bool {
+        self.replacements <= Self::LIMIT
+            && match self.action {
+                ActorAction::Crashed => self.reason == ActorLoss::TaskEnded,
+                ActorAction::Stalled => self.reason != ActorLoss::TaskEnded,
+                ActorAction::Recreated => self.replacements > 0,
+                ActorAction::Exhausted => self.replacements == Self::LIMIT,
+            }
+    }
+}
+
+impl std::fmt::Display for ActorNotice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let action = match self.action {
+            ActorAction::Crashed => "crashed",
+            ActorAction::Stalled => "stalled",
+            ActorAction::Recreated => "recreated",
+            ActorAction::Exhausted => "unavailable, replacements exhausted",
+        };
+        write!(
+            formatter,
+            "worker {action} ({}/{}) · {}",
+            self.replacements,
+            Self::LIMIT,
+            self.reason.description()
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CompactionNotice {
@@ -72,6 +142,8 @@ pub enum ToolOutcome {
     Error,
     Denied,
     Cancelled,
+    NotStarted,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,7 +229,7 @@ impl ToolObservation {
     ) -> Self {
         let call_id = project_text(call_id).unwrap_or_else(|_| EVENT_WITHHELD.into());
         let name = project_text(name).unwrap_or_else(|_| EVENT_WITHHELD.into());
-        let arguments = project_value(arguments, MAX_TOOL_ARGUMENT_BYTES);
+        let arguments = projected_arguments(&name, arguments);
         let argument_bytes = serialized_len(&arguments);
         let (result_bytes, result_sha256) = projected_result.map_or((0, None), |result| {
             let bytes = serde_json::to_vec(&result).unwrap_or_else(|_| b"null".to_vec());
@@ -193,10 +265,52 @@ impl ToolObservation {
             && ((self.result_bytes == 0) == self.result_sha256.is_none())
             && match self.outcome {
                 ToolOutcome::Ok => self.result_bytes > 0 && self.result_sha256.is_some(),
-                ToolOutcome::Denied | ToolOutcome::Cancelled => {
-                    self.result_bytes == 0 && self.result_sha256.is_none()
-                }
+                ToolOutcome::Denied
+                | ToolOutcome::Cancelled
+                | ToolOutcome::NotStarted
+                | ToolOutcome::Unknown => self.result_bytes == 0 && self.result_sha256.is_none(),
                 ToolOutcome::Error => true,
+            }
+    }
+}
+
+/// A delivery records the identities and shared action ordinal. It carries
+/// no task, contribution, receipt or result text.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkRoute {
+    pub recipient: String,
+    pub movement: WorkMovement,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkMovement {
+    Task(usize),
+    Result(usize),
+    Advice(usize),
+    Contribution,
+}
+
+impl WorkRoute {
+    fn valid(&self, actor: &str) -> bool {
+        let identity = |id: &str| {
+            !id.trim().is_empty()
+                && !id.contains('/')
+                && !id.chars().any(char::is_control)
+                && id != EVENT_WITHHELD
+                && id.len() <= MAX_EVENT_PAYLOAD_BYTES
+                && project_text(id).is_ok_and(|value| value == id)
+        };
+        identity(actor)
+            && identity(&self.recipient)
+            && wire_json(self).len() <= MAX_EVENT_PAYLOAD_BYTES
+            && match self.movement {
+                WorkMovement::Task(index) | WorkMovement::Advice(index) => {
+                    (1..=1024).contains(&index) && actor != self.recipient
+                }
+                WorkMovement::Result(index) => (1..=1024).contains(&index),
+                WorkMovement::Contribution => true,
             }
     }
 }
@@ -205,6 +319,18 @@ impl ToolObservation {
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    InputAdded {
+        actor: String,
+        detail: String,
+    },
+    ModePolicy {
+        actor: String,
+        notice: kuru_core::declaration::ModeNotice,
+    },
+    ActorLifecycle {
+        actor: String,
+        notice: ActorNotice,
+    },
     Compaction {
         actor: String,
         notice: CompactionNotice,
@@ -217,9 +343,16 @@ pub enum Event {
         actor: String,
         detail: String,
     },
+    Visibility {
+        actor: String,
+        source: String,
+        rule: String,
+    },
     SpeakerSelection {
         actor: String,
         reason: String,
+        activation: Option<f64>,
+        evidence: Option<kuru_core::SelectionEvidence>,
     },
     Speaker {
         actor: String,
@@ -245,6 +378,10 @@ pub enum Event {
     Peer {
         actor: String,
         envelope: Value,
+    },
+    PeerWork {
+        actor: String,
+        route: WorkRoute,
     },
     Relationship {
         actor: String,
@@ -282,11 +419,24 @@ pub enum Event {
 }
 
 impl Event {
+    pub(crate) fn visibility(actor: &str, source: &str, rule: &str) -> Self {
+        Self::Visibility {
+            actor: actor.into(),
+            source: source.into(),
+            rule: rule.into(),
+        }
+        .projected()
+    }
+
     pub fn kind(&self) -> &str {
         match self {
+            Self::InputAdded { .. } => "input-added",
+            Self::ModePolicy { .. } => "mode-policy",
+            Self::ActorLifecycle { .. } => "actor-lifecycle",
             Self::Compaction { .. } => "compaction",
             Self::Active { .. } => "active",
             Self::Idle { .. } => "idle",
+            Self::Visibility { .. } => "visibility",
             Self::SpeakerSelection { .. } => "speaker-selection",
             Self::Speaker { .. } => "speaker",
             Self::ToolStarted { .. } => "tool",
@@ -294,6 +444,7 @@ impl Event {
             Self::Hook { .. } => "hook",
             Self::Mcp { .. } => "mcp",
             Self::Peer { .. } => "peer",
+            Self::PeerWork { .. } => "peer-work",
             Self::Relationship { .. } => "relationship",
             Self::State { .. } => "state",
             Self::Budget { .. } => "budget",
@@ -306,9 +457,13 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
-            Self::Compaction { actor, .. }
+            Self::InputAdded { actor, .. }
+            | Self::ModePolicy { actor, .. }
+            | Self::ActorLifecycle { actor, .. }
+            | Self::Compaction { actor, .. }
             | Self::Active { actor, .. }
             | Self::Idle { actor, .. }
+            | Self::Visibility { actor, .. }
             | Self::SpeakerSelection { actor, .. }
             | Self::Speaker { actor, .. }
             | Self::ToolStarted { actor, .. }
@@ -316,6 +471,7 @@ impl Event {
             | Self::Hook { actor, .. }
             | Self::Mcp { actor, .. }
             | Self::Peer { actor, .. }
+            | Self::PeerWork { actor, .. }
             | Self::Relationship { actor, .. }
             | Self::State { actor, .. }
             | Self::Budget { actor, .. }
@@ -329,19 +485,26 @@ impl Event {
 
     pub fn detail(&self) -> String {
         match self {
+            Self::ModePolicy { notice, .. } => wire_json(notice),
+            Self::ActorLifecycle { notice, .. } => wire_json(notice),
             Self::Compaction { notice, .. } => wire_json(notice),
-            Self::Active { detail, .. }
+            Self::InputAdded { detail, .. }
+            | Self::Active { detail, .. }
             | Self::Idle { detail, .. }
             | Self::Mcp { detail, .. }
             | Self::Dream { detail, .. }
             | Self::Error { detail, .. }
             | Self::Legacy { detail, .. } => detail.clone(),
+            Self::Visibility { source, rule, .. } => {
+                wire_json(&json!({"source":source,"rule":rule}))
+            }
             Self::SpeakerSelection { reason, .. } => reason.clone(),
             Self::Speaker { identity_kind, .. } => identity_kind.clone(),
             Self::ToolStarted { name, .. } => name.clone(),
             Self::ToolSettled { observation, .. } => wire_json(observation),
             Self::Hook { observation, .. } => wire_json(observation),
             Self::Peer { envelope, .. } => wire_json(envelope),
+            Self::PeerWork { route, .. } => wire_json(route),
             Self::Relationship { relationship, .. } => wire_json(relationship),
             Self::State { report, .. } => wire_json(report),
             Self::Budget { reason, detail, .. } => {
@@ -359,6 +522,18 @@ impl Event {
     pub fn projected(self) -> Self {
         let actor = project_detail(self.actor().into());
         match self {
+            Self::ModePolicy { notice, .. } if notice.valid() => Self::ModePolicy { actor, notice },
+            Self::ModePolicy { .. } => Self::Withheld {
+                kind: "mode-policy".into(),
+                actor,
+            },
+            Self::ActorLifecycle { notice, .. } if notice.valid() => {
+                Self::ActorLifecycle { actor, notice }
+            }
+            Self::ActorLifecycle { .. } => Self::Withheld {
+                kind: "actor-lifecycle".into(),
+                actor,
+            },
             Self::Compaction { notice, .. } => {
                 if notice.valid() {
                     Self::Compaction { actor, notice }
@@ -369,6 +544,21 @@ impl Event {
                     }
                 }
             }
+            Self::InputAdded { detail, .. } => Self::InputAdded {
+                actor,
+                // The public turn keeps the exact input. Only trace text
+                // that remains unchanged on projection and replay.
+                detail: if detail.len() <= MAX_EVENT_PAYLOAD_BYTES
+                    && !detail
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                    && project_text(&detail).is_ok_and(|text| text == detail)
+                {
+                    detail
+                } else {
+                    EVENT_WITHHELD.into()
+                },
+            },
             Self::Active { detail, .. } => Self::Active {
                 actor,
                 detail: project_detail(detail),
@@ -377,10 +567,48 @@ impl Event {
                 actor,
                 detail: project_detail(detail),
             },
-            Self::SpeakerSelection { reason, .. } => Self::SpeakerSelection {
-                actor,
-                reason: project_detail(reason),
-            },
+            Self::Visibility { source, rule, .. } => {
+                let identifier = |value: &str| {
+                    !value.is_empty()
+                        && value.len() <= 64
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                };
+                if identifier(&source) && identifier(&rule) {
+                    Self::Visibility {
+                        actor,
+                        source,
+                        rule: project_detail(rule),
+                    }
+                } else {
+                    Self::Withheld {
+                        kind: "visibility".into(),
+                        actor,
+                    }
+                }
+            }
+            Self::SpeakerSelection {
+                reason,
+                activation,
+                evidence,
+                ..
+            } => {
+                if activation.is_some_and(|level| !(0.0..=1.0).contains(&level))
+                    || evidence.as_ref().is_some_and(|labels| !labels.valid())
+                {
+                    return Self::Withheld {
+                        kind: "speaker-selection".into(),
+                        actor,
+                    };
+                }
+                Self::SpeakerSelection {
+                    actor,
+                    reason: project_detail(reason),
+                    activation,
+                    evidence,
+                }
+            }
             Self::Speaker { identity_kind, .. } => Self::Speaker {
                 actor,
                 identity_kind: project_detail(identity_kind),
@@ -407,6 +635,11 @@ impl Event {
             Self::Mcp { detail, .. } => Self::Mcp {
                 actor,
                 detail: project_detail(detail),
+            },
+            Self::PeerWork { route, .. } if route.valid(&actor) => Self::PeerWork { actor, route },
+            Self::PeerWork { .. } => Self::Withheld {
+                kind: "peer-work".into(),
+                actor,
             },
             Self::Peer { envelope, .. } => {
                 let envelope = project_value(envelope, MAX_EVENT_PAYLOAD_BYTES);
@@ -481,6 +714,8 @@ impl Event {
             "speaker-selection" => Self::SpeakerSelection {
                 actor,
                 reason: detail,
+                activation: None,
+                evidence: None,
             },
             "speaker" => Self::Speaker {
                 actor,
@@ -524,6 +759,57 @@ impl Event {
 
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
+            "input-added" => Self::InputAdded { actor, detail },
+            "mode-policy" => serde_json::from_str(&detail)
+                .map(|notice| Self::ModePolicy {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "speaker-selection" if detail.trim_start().starts_with('{') => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Selection {
+                    reason: String,
+                    activation: Option<f64>,
+                    evidence: Option<kuru_core::SelectionEvidence>,
+                }
+                serde_json::from_str::<Selection>(&detail)
+                    .ok()
+                    .filter(|value| {
+                        !value.reason.trim().is_empty()
+                            && (value.activation.is_some() || value.evidence.is_some())
+                    })
+                    .map(|value| Self::SpeakerSelection {
+                        actor: actor.clone(),
+                        reason: value.reason,
+                        activation: value.activation,
+                        evidence: value.evidence,
+                    })
+                    .unwrap_or_else(|| Self::Withheld { kind, actor })
+            }
+            "actor-lifecycle" => serde_json::from_str::<ActorNotice>(&detail)
+                .map(|notice| Self::ActorLifecycle {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "visibility" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Notice {
+                    source: String,
+                    rule: String,
+                }
+                match serde_json::from_str::<Notice>(&detail) {
+                    Ok(Notice { source, rule }) => Self::Visibility {
+                        actor,
+                        source,
+                        rule,
+                    },
+                    Err(_) => Self::Withheld { kind, actor },
+                }
+            }
             "compaction" => serde_json::from_str::<CompactionNotice>(&detail)
                 .ok()
                 .filter(CompactionNotice::valid)
@@ -548,6 +834,13 @@ impl Event {
                     observation,
                 })
                 .unwrap_or_else(|| Self::Withheld { kind, actor }),
+            "peer-work" if detail.len() > MAX_EVENT_PAYLOAD_BYTES => Self::Withheld { kind, actor },
+            "peer-work" => serde_json::from_str::<WorkRoute>(&detail)
+                .map(|route| Self::PeerWork {
+                    actor: actor.clone(),
+                    route,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "peer" => strict_peer(&actor, &detail).unwrap_or(Self::Withheld { kind, actor }),
             "relationship" => {
                 strict_relationship(&actor, &detail).unwrap_or(Self::Withheld { kind, actor })
@@ -583,7 +876,24 @@ impl Serialize for Event {
         WireEvent {
             kind: self.kind().into(),
             actor: self.actor().into(),
-            detail: self.detail(),
+            // The human-readable detail accessor stays a reason. Structured
+            // selection evidence travels inside the existing three-key wire record.
+            detail: match self {
+                Self::SpeakerSelection {
+                    reason,
+                    activation,
+                    evidence: Some(evidence),
+                    ..
+                } => wire_json(
+                    &json!({"reason":reason, "activation":activation, "evidence":evidence}),
+                ),
+                Self::SpeakerSelection {
+                    reason,
+                    activation: Some(level),
+                    ..
+                } => wire_json(&json!({"reason":reason, "activation":level})),
+                _ => self.detail(),
+            },
         }
         .serialize(serializer)
     }
@@ -621,10 +931,18 @@ fn project_value(value: Value, bound: usize) -> Value {
     }
 }
 
+fn projected_arguments(name: &str, arguments: Value) -> Value {
+    if name == "peer_work" {
+        Value::Null
+    } else {
+        project_value(arguments, MAX_TOOL_ARGUMENT_BYTES)
+    }
+}
+
 fn project_observation(mut observation: ToolObservation) -> ToolObservation {
     observation.call_id = project_detail(observation.call_id);
     observation.name = project_detail(observation.name);
-    observation.arguments = project_value(observation.arguments, MAX_TOOL_ARGUMENT_BYTES);
+    observation.arguments = projected_arguments(&observation.name, observation.arguments);
     observation.argument_bytes = serialized_len(&observation.arguments);
     observation
 }
@@ -695,10 +1013,9 @@ fn strict_peer(actor: &str, detail: &str) -> Option<Event> {
         && !message.metadata.sender.is_empty()
         && !message.metadata.recipient.is_empty()
         && !message.parts.is_empty()
-        && message
-            .parts
-            .iter()
-            .all(|part| !part.text.trim().is_empty() && part.text.len() <= 32_768))
+        && message.parts.iter().all(|part| {
+            !part.text.trim().is_empty() && part.text.len() <= crate::bus::MAX_PEER_BYTES
+        }))
     .then_some(Event::Peer {
         actor: actor.into(),
         envelope,
@@ -713,10 +1030,141 @@ mod tests {
     use super::{Event, ToolObservation, ToolOutcome};
 
     #[test]
+    fn work_replay_preserves_only_valid_routes_and_no_payload() {
+        use super::{WorkMovement, WorkRoute};
+        for movement in [
+            WorkMovement::Task(1),
+            WorkMovement::Result(1024),
+            WorkMovement::Advice(2),
+            WorkMovement::Contribution,
+        ] {
+            let route = WorkRoute {
+                recipient: "b".into(),
+                movement,
+            };
+            let event = Event::PeerWork {
+                actor: "a".into(),
+                route: route.clone(),
+            };
+            let wire = serde_json::to_value(event).unwrap();
+            assert_eq!(wire["kind"], "peer-work");
+            let restored: Event = serde_json::from_value(wire).unwrap();
+            assert!(
+                matches!(restored, Event::PeerWork { actor, route: got } if actor=="a" && got==route)
+            );
+        }
+        for detail in [
+            json!({"recipient":"a","movement":{"task":1}}),
+            json!({"recipient":"b","movement":{"task":0}}),
+            json!({"recipient":"b","movement":{"result":1025}}),
+            json!({"recipient":" \n","movement":"contribution"}),
+            json!({"recipient":"b","movement":"contribution","task":"private"}),
+            json!({"recipient":"b","movement":"sensitive"}),
+            json!({"recipient":"x".repeat(super::MAX_EVENT_PAYLOAD_BYTES),"movement":"contribution"}),
+        ] {
+            let restored = Event::from_wire_v2("peer-work".into(), "a".into(), detail.to_string());
+            assert!(matches!(restored, Event::Withheld { .. }));
+            assert!(!restored.detail().contains("private"));
+        }
+        let mut observation = ToolObservation::projected(
+            "id",
+            "peer_work",
+            json!({"task":"private"}),
+            ToolOutcome::Denied,
+            None,
+            std::time::Duration::ZERO,
+        );
+        assert!(observation.arguments.is_null());
+        observation.arguments = json!({"task":"private"});
+        observation.argument_bytes = super::serialized_len(&observation.arguments);
+        let restored = Event::from_wire_v2(
+            "tool-observation".into(),
+            "a".into(),
+            serde_json::to_string(&observation).unwrap(),
+        );
+        assert!(
+            matches!(restored, Event::ToolSettled { observation, .. } if observation.arguments.is_null())
+        );
+    }
+
+    #[test]
+    fn lifecycle_replay_rejects_impossible_counts_reasons_and_extra_payloads() {
+        use super::{ActorAction, ActorLoss, ActorNotice};
+        for (action, reason, replacements) in [
+            (ActorAction::Crashed, ActorLoss::TaskEnded, 0),
+            (ActorAction::Stalled, ActorLoss::MemoryDeadline, 2),
+            (ActorAction::Recreated, ActorLoss::TaskEnded, 3),
+            (ActorAction::Exhausted, ActorLoss::ProviderSilence, 3),
+        ] {
+            let notice = ActorNotice {
+                action,
+                reason,
+                replacements,
+            };
+            let event = Event::ActorLifecycle {
+                actor: "part".into(),
+                notice,
+            };
+            let wire = serde_json::to_value(event).unwrap();
+            assert_eq!(wire["kind"], "actor-lifecycle");
+            let restored: Event = serde_json::from_value(wire).unwrap();
+            assert!(matches!(restored, Event::ActorLifecycle { notice: got, .. } if got == notice));
+            assert!(notice.to_string().contains(&format!("{replacements}/3")));
+        }
+        for detail in [
+            json!({"action":"crashed","reason":"provider_silence","replacements":0}),
+            json!({"action":"exhausted","reason":"task_ended","replacements":1}),
+            json!({"action":"recreated","reason":"task_ended","replacements":4}),
+            json!({"action":"stalled","reason":"provider_silence","replacements":1,"body":"private"}),
+        ] {
+            let event =
+                Event::from_wire_v2("actor-lifecycle".into(), "part".into(), detail.to_string());
+            assert_eq!(event.detail(), "[event detail withheld]");
+        }
+    }
+
+    #[test]
+    fn speaker_evidence_preserves_a_real_zero_and_reads_legacy_choices() {
+        let selection = |detail| json!({"kind":"speaker-selection","actor":"part","detail":detail});
+        let old = selection("caller-target".to_owned());
+        assert!(matches!(
+            serde_json::from_value::<Event>(old).unwrap(),
+            Event::SpeakerSelection {
+                activation: None,
+                ..
+            }
+        ));
+        let record = selection(json!({"reason":"maximum-activation","activation":0.0}).to_string());
+        let event: Event = serde_json::from_value(record.clone()).unwrap();
+        assert!(matches!(
+            event,
+            Event::SpeakerSelection {
+                activation: Some(0.0),
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&event).unwrap(), record);
+        for bad in [
+            json!({"reason":"winner","evidence":{"dynamic":"Private text","rule":"ordinary"}}),
+            json!({"reason":"winner","evidence":{"dynamic":"ok","rule":"ordinary","note":"private"}}),
+            json!({"reason":"winner","activation":2}),
+            json!({"reason":"winner","activation":0.3,"note":"private"}),
+            json!({"activation":0.1}),
+        ] {
+            assert!(matches!(
+                serde_json::from_value::<Event>(selection(bad.to_string())).unwrap(),
+                Event::Withheld { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn wire_adapter_stays_a_three_key_object() {
         let event = Event::SpeakerSelection {
             actor: "part".into(),
             reason: "caller-target".into(),
+            activation: None,
+            evidence: None,
         }
         .projected();
         let wire = serde_json::to_value(event).unwrap();
@@ -761,6 +1209,31 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(observation.result_sha256.as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn added_input_events_redact_and_bound_live_and_replayed_text() {
+        let projected = |detail| {
+            Event::InputAdded {
+                actor: "user".into(),
+                detail,
+            }
+            .projected()
+        };
+        for detail in [
+            "correction api_key=synthetic-secret".into(),
+            "\u{1b}[31m".into(),
+            "x".repeat(super::MAX_EVENT_PAYLOAD_BYTES + 1),
+        ] {
+            let event = projected(detail);
+            assert_eq!(event.detail(), super::EVENT_WITHHELD);
+            let wire = serde_json::to_string(&event).unwrap();
+            let replay: Event = serde_json::from_str(&wire).unwrap();
+            assert_eq!(replay.kind(), "input-added");
+            assert_eq!(replay.actor(), "user");
+            assert_eq!(replay.detail(), event.detail());
+        }
+        assert_eq!(projected("new\n猫".into()).detail(), "new\n猫");
     }
 
     #[test]

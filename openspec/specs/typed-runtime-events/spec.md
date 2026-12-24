@@ -9,15 +9,22 @@ Define bounded, redacted typed runtime events with stable three-key wire project
 
 The runtime SHALL use a public semantic `Event` enum as the event type held by
 the harness broadcast, trace, completed `TurnOutput`, and TUI callback paths.
+Before an event enters any of those paths, one projection boundary SHALL redact
+and bound its actor and every payload field. The public adapter SHALL serialize
+every event as exactly `kind`, `actor`, and `detail`, preserving the existing
+known kind names.
 
-#### Scenario: Publish a turn event
-- **WHEN** an observer receives a semantic event or its serialized projection
-- **THEN** Before an event enters any of those paths, one projection boundary SHALL redact
-  and bound its actor and every payload field. The public adapter SHALL serialize
-  every event as exactly `kind`, `actor`, and `detail`, preserving the existing
-  known kind names and detail forms; it SHALL add `tool-observation` for settled
-  tool observations.
-- **AND** New known events SHALL NOT use the legacy escape variant.
+#### Scenario: Carry structured selection evidence
+- **WHEN** the adapter exchanges a speaker selection
+- **THEN** Speaker selection SHALL keep a plain reason when activation
+  is absent and encode the reason and numeric activation together in the same
+  detail string when present. The adapter MUST read prior plain reasons and
+  withhold malformed structured selections.
+
+#### Scenario: Encode other event kinds
+- **WHEN** the adapter exchanges a different runtime event
+- **THEN** Other detail forms SHALL remain
+  compatible, including `tool-observation` for settled tool observations. New known events SHALL NOT use the legacy escape variant.
 
 #### Scenario: projected semantic event reaches all consumers
 - **WHEN** the runtime emits a peer, relationship, state, speaker, or response event containing a projected payload
@@ -26,6 +33,11 @@ the harness broadcast, trace, completed `TurnOutput`, and TUI callback paths.
 #### Scenario: unsafe event material is withheld
 - **WHEN** projection of an event actor, kind, or payload fails or exceeds its bound
 - **THEN** every public event path contains only the fixed withheld marker and no unprojected material
+
+#### Scenario: Selection carries numeric evidence
+
+- **WHEN** an actor wins on a current reported zero and the trace is serialized and replayed
+- **THEN** the same three fields carry both the reason and a real zero inside the selection detail. Older records without activation still decode.
 
 ### Requirement: Settled tool observations
 
@@ -114,3 +126,15 @@ The runtime SHALL project hook start and terminal outcomes through typed bounded
 
 - **WHEN** a completed turn is retried by its exact identity after post-turn observation
 - **THEN** Kuru returns its stored settled output without rerunning the hook, provider, or tool; the separate post-turn observation is not presented as a new durable turn outcome
+
+### Requirement: Attributed peer work
+
+Kuru SHALL retain the acting identity on each tool observation and record each task transfer, result delivery and admitted speaking contribution in a typed, bounded event identifying the true sender and recipient. The movement record MUST omit task and result bodies. Replaying a completed journal SHALL preserve the projected movement and tool evidence without dispatching the work again.
+
+#### Scenario: A handoff is replayed
+- **WHEN** an actor completes work for a peer and the same turn is retried by exact identity
+- **THEN** the saved sender, recipient and action match the first execution and no second provider request or file change occurs.
+
+#### Scenario: Invalid movement evidence
+- **WHEN** a known movement event carries malformed or oversized detail
+- **THEN** the public projector withholds the unsafe data. Terminal and headless consumers receive no raw task or result text.

@@ -21,6 +21,20 @@ Ink surfaces, mint, blue, lilac, amber and rose distinguish identities and activ
 Color always accompanies readable labels. The ornamental alphabet is ordinary
 ASCII; node and control symbols use standard terminal glyphs without an icon font.
 
+## When you switch windows
+
+A terminal that reports focus loss gets one bell when a new turn finishes
+or asks for permission or workspace instruction review. On Unix, recognized
+kitty, Ghostty, iTerm2 and WezTerm sessions can also request a desktop popup
+reading “Kuru is ready”. A tmux session needs focus reports and a forwarding
+path to the outer terminal. Without focus reports the session stays quiet.
+
+Set `ui.notifications` to `desktop` (default), `bell` or `off`.
+The window title stays independent of that choice. Kuru shows a sanitized
+session ID where a direct Unix title stack or native Windows console can
+restore the previous title. See [terminal notifications and titles](configuration.md#terminal-notifications-and-titles)
+for supported terminals and forwarding details.
+
 ## Framework portraits
 
 | Framework | Geometry | Meaningful content |
@@ -61,6 +75,23 @@ status and composition. The editor expands for wrapped or multiline drafts, then
 scrolls while preserving the caret. Model, effort and framework controls wrap into
 two or three rows as needed. Very small terminals retain the editable draft.
 
+The toolbar uses ↵ for Enter. Type `/` to open a scrolling list above the
+composer. The leading › marks the selected command even without colour. Up and
+Down move the selection, Tab fills it and Escape closes the list. When you
+type an argument, look along the dotted line for the remaining usage. See
+[terminal controls](usage.md) for how Enter handles incomplete commands.
+
+Type `@` at the start of the draft or after whitespace to browse project
+names. The file picker shows indexing progress, file and directory labels,
+the selected row, no matches and any omissions, unreadable entries or
+truncation. Type a few letters in order, use Up or Down to move, and press
+Enter or Tab to insert only the path. F10 includes ignored entries alongside
+hidden files. Links, protected names, private state and denied paths stay
+hidden. An ask rule still applies when a part later reads the file.
+Escape leaves a literal `@` and the rest of the draft in place, even during
+work. Bracketed paste keeps the text literal. On Windows a pasted `@` can
+open the picker. See [mention a project path](usage.md#mention-a-project-path).
+
 On Windows, the terminal backend does not deliver atomic paste events. Pasted
 or Alt-code combining text may lose accents; native committed-key acceptance
 is separate from paste acceptance.
@@ -68,8 +99,44 @@ is separate from paste acceptance.
 Pickers filter by typing or paste, mark the current value and scroll the selection
 into view. The framework picker previews geometry before committing a change;
 previews of other modes show their built-in members and are labeled as previews.
-No-match results remain editable. Settings cannot change halfway through active
-work; the status line explains that constraint without losing the draft.
+No-match results remain editable. Model, effort and framework pickers need
+an idle terminal.
+
+F1 or `/theme` previews the highlighted palette across the whole screen.
+Enter keeps it for this run and Escape restores the previous colors. Use
+`/theme NAME` to apply a choice directly. This works during a turn and
+keeps the draft, caret, paste chips and queue intact. A new review closes
+the preview. See [terminal presentation](configuration.md#terminal-presentation)
+for user files, automatic background detection and limited-color fallbacks.
+
+Press Enter during a running turn to add text at the next model request.
+F9 queues a separate turn. During other work, including compaction and
+dreaming, both keys queue ordinary text. A plus marks messages waiting to
+join. The mode chooses from parts already about to receive a request.
+Current requests and tools finish normally and the same turn limits apply.
+
+An added message passes the usual pre-turn check. A denial shows its reason
+and returns the original text to your draft while work continues. On a
+rewrite, the model receives the replacement and
+`you · added` shows your original wording. Session history, exact retry and
+export keep additions in order. An addition still waiting when a turn
+finishes starts the next turn ahead of messages queued with F9.
+
+Alt+J and Alt+K select the next or previous entry above the model controls.
+Alt+D discards it. Alt+E puts it before the current draft for editing.
+A command needs an empty draft for take-back.
+The draft and waiting entries share the 128 KiB limit, including the
+newlines needed to restore them. Review prompts take priority over queue keys.
+
+A successful result, including a limited answer, starts the next entry.
+Each goes through the usual history, command, instruction and permission
+checks. Local help, status, configuration, roster and cost views, `/copy`,
+`/theme` and `/quit` run immediately. Other picker and session commands leave the draft in
+place with an explanation. Other commands wait, so a queued model,
+effort or mode change applies to later turns. Cancellation, failure, a
+session change or a session picker opening returns messages ahead of the draft
+and lists withdrawn commands separately. Quitting reports how many entries
+were unsent. The queue disappears on exit or a crash.
 
 Permission requests appear above the composer, with a redacted operation preview
 and the exact file or whole-tool grant scope. Alt+1–4 select once, session,
@@ -80,9 +147,109 @@ scope itself. Up/Down selects a grant and PgUp/PgDn scrolls its complete scope;
 Delete revokes it. Pending replies belong to one foreground operation and are
 discarded on cancellation, completion or shutdown.
 
-Conversation styling distinguishes speakers, headings, quotations, bullets, code
-fences, inline code and bold text. This is a small terminal presentation layer,
-not a full Markdown engine.
+F6 selects a tool card and F7 expands or collapses it. F8 requests a stop for
+the exact selected running parallel read. The other calls and the turn continue.
+Escape still cancels the whole turn. A finished call keeps its own result, and
+each card distinguishes a cancelled call, a proposal that never started and
+an unknown outcome after dispatch. Check an uncertain effect before repeating
+it. Private results stay with the calling part in that session.
+
+## Reading Markdown
+
+Your messages, replies and the provisional draft preserve source line breaks,
+list numbers and backslash escapes. Headings, quotes, rules, nested bullets,
+numbered lists and task boxes give the text structure. Use paired asterisks or
+underscores for emphasis and bold, double tildes for strikethrough and backticks
+for inline code. Indented and fenced code stays literal. The draft shows code
+as soon as the opening fence line arrives. Partial markers and text cut off
+from an opening block can remain plain until the next clear boundary.
+
+Pipe tables use a header and a divider row with at least three dashes per
+column. Long cells wrap. When columns would become too narrow, each record
+appears as a list of fields labelled by the headers. If the header line exceeds
+256 bytes, a numbered legend shows the full headings once and each stacked
+record uses the same column numbers. Search still matches
+the original source, including markup and link destinations.
+
+Kuru uses [OSC 8 links](https://iterm2.com/feature-reporting/Hyperlinks_in_Terminal_Emulators.html)
+for simple HTTP and HTTPS destinations on recognized, directly attached
+terminals such as iTerm2, WezTerm, kitty, Ghostty, Windows Terminal and the
+VS Code terminal. Use your terminal's link-opening gesture with mouse capture
+enabled. Unknown terminals and multiplexers show the destination beside the
+label unless the two match. Links with embedded credentials, misleading
+address labels or unsupported schemes stay inert.
+
+Help, settings, status messages, errors, notices and tool data remain literal.
+HTML, mathematical notation, diagrams, images and footnotes keep their source
+text. Session exports and headless output retain the original messages.
+
+### Shell drafts
+
+A leading `!` offers a shell command only in the idle interactive composer.
+Press Enter on macOS or Linux, or F9 on Windows. The Windows console can
+deliver a pasted return as a key, so Enter inserts a newline there.
+A busy shell draft stays editable. It cannot enter the waiting queue.
+Headless input, slash commands, skills and generated text never dispatch
+this escape.
+
+The standard shell permission check applies, including deny, ask and
+stored grants. Choose Once to keep later requests separate. Esc cancels
+review or execution. A completed command appears as user evidence with
+its exit status, standard output and standard error. Only recognizable
+secrets are filtered. See [command authority and history](usage.md#run-your-own-command)
+for environment and cleanup limits. Direct shell commands are not sandboxed.
+
+### External editor
+
+Ctrl+O works while the composer is idle and no picker, recall, search or
+approval owns input. Kuru stops reading keys, releases the screen and gives
+the editor the full draft in a private temporary file. It restores input,
+mouse preference and the display when the program finishes. A changed save
+is one undoable edit. It stays in the composer until you send it.
+
+Kuru chooses `VISUAL`, then `EDITOR`, then Notepad on Windows or `nano` or
+`vi` on Unix. [Editor setup](usage.md#edit-and-recall-prompts) covers
+arguments, waiting for a graphical editor and privacy.
+
+### Selection and terminal clipboard
+
+Click targets come from the completed frame. A bar marks the selected public
+message even with color and motion disabled. Header clicks toggle tool cards.
+Composer clicks reuse the grapheme and wrapping rules used for keyboard
+movement. A compact paste treats each edge as a caret position.
+
+The clipboard writer accepts one bounded source text on an explicit request.
+It reports only the handoff to the terminal. Native selection remains available
+through mouse release. See [Select and copy](../apps/kuru-docs/reference/commands.md#select-and-copy)
+for shortcuts, limits and fallbacks.
+
+### Reading fenced code
+
+Put the language on the opening fence to distinguish keywords, strings,
+comments and other tokens. This example selects Rust.
+
+````markdown
+```rust
+let answer = "hello"; // a greeting
+```
+````
+
+Kuru recognizes Rust (`rs`), Python (`py`), JavaScript (`js`), TypeScript
+(`ts`), JSX, TSX, Go, Java, Kotlin, Swift, C, C++ (`cpp`), C# (`csharp`),
+Ruby, PHP, SQL, shell (`sh`, `bash`), PowerShell (`pwsh`, `ps1`), JSON, YAML
+(`yml`), TOML, HTML, XML, CSS, Markdown (`md`), Dockerfile, Makefile and diff.
+Labels are case-insensitive. The built-in scanner recognizes common syntax
+and can approximate unusual dialects. It never runs the code.
+
+An open draft uses its retained language label as soon as the opening line
+is complete. Missing or unknown labels, an opening outside the retained draft,
+unclosed settled blocks and blocks over 64 KiB or with a line over 4 KiB stay
+readable without token colors. Inline and indented code keep their usual style.
+
+The [palette](configuration.md#terminal-presentation) accepts `comment`,
+`keyword`, `string`, `number`, `type`, `function`, `variable`, `operator` and
+`punctuation`. Nonempty `NO_COLOR` or a terminal without color support
+disables token colors. Wrapping, search and text stay the same.
 
 ## Motion and rendering
 
@@ -95,8 +262,9 @@ update. Animation never changes the draft or caret.
 `apps/kuru-tui/src/ui.rs` maps events and input to view state and a supplied animation
 clock. `ui/render.rs` draws layout, text and controls. `ui/scene.rs` draws the four
 portraits from that state. Rendering never accesses providers or private memory.
-Transcript layout is cached until text or width changes. No dependencies were
-added for this presentation system.
+The terminal uses pulldown-cmark offsets for inline styles. One layout path
+counts, searches and draws rows. The viewport caches item heights and a single
+restart point, including the current table header or fence when needed.
 
 Public paging validates the selected session's complete predecessor metadata
 chain once for an unchanged committed cut. A small view-local proof remembers

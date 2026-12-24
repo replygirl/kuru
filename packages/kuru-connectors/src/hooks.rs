@@ -16,14 +16,16 @@ use tokio::{
     sync::{oneshot, watch},
 };
 
-use crate::redaction;
+use crate::{
+    command_time::{CommandTime, Limit},
+    native_cleanup::{self, CLEANUP_IDLE, Owner as HookOwner, POLL},
+    redaction,
+};
 
 #[cfg(unix)]
-use kuru_platform::unix::{
-    GroupPresence, OwnedProcessGroup, PreReap, Reap, RootState, Termination,
-};
+use kuru_platform::unix::{OwnedProcessGroup, RootState};
 #[cfg(windows)]
-use kuru_platform::windows::process::{NativeChild, Stdio as NativeStdio};
+use kuru_platform::windows::process::Stdio as NativeStdio;
 
 const FORMAT: u16 = 1;
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
@@ -32,15 +34,9 @@ const MAX_ANNOTATION_BYTES: usize = 16 * 1024;
 /// Largest pre-turn input a hook may return; equal to the admitted prompt bound.
 pub const MAX_PRE_TURN_INPUT_BYTES: usize = 131_072;
 const MAX_TOOL_NAME_BYTES: usize = 256;
-/// One owned cleanup deadline: terminate, reap, group absence and pipe drains.
-/// After the root exits, reaping and the output drain share one such deadline.
-const CLEANUP: Duration = Duration::from_secs(5);
-/// A worker observes caller loss at its next poll and then finishes within one
-/// `CLEANUP` deadline (before or after root exit); the equal margin covers that
-/// observation and thread scheduling. Exceeding it is reported as unconfirmed
-/// cleanup.
+/// Fixture backstop for cancellation tests. Product quiescence follows owners.
+#[cfg(any(test, feature = "test-support"))]
 const QUIESCE: Duration = Duration::from_secs(10);
-const POLL: Duration = Duration::from_millis(10);
 /// Only an owned hook launch adds this marker to its finite child environment.
 pub const HOOK_ORIGIN_ENV: &str = "KURU_INTERNAL_LIFECYCLE_HOOK_ORIGIN";
 #[cfg(unix)]
@@ -49,8 +45,6 @@ type HookInput = tokio::process::ChildStdin;
 type HookOutput = tokio::process::ChildStdout;
 #[cfg(unix)]
 type HookError = tokio::process::ChildStderr;
-#[cfg(unix)]
-type HookOwner = OwnedProcessGroup;
 
 #[cfg(windows)]
 type HookInput = kuru_platform::windows::pipe::Pipe;
@@ -58,8 +52,6 @@ type HookInput = kuru_platform::windows::pipe::Pipe;
 type HookOutput = kuru_platform::windows::pipe::Pipe;
 #[cfg(windows)]
 type HookError = kuru_platform::windows::pipe::Pipe;
-#[cfg(windows)]
-type HookOwner = NativeChild;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -236,20 +228,26 @@ pub struct HookHost {
     workers: Arc<HookWorkers>,
 }
 
-/// In-flight owned hook workers. A worker leaves only after its process tree
-/// was reaped (or its cleanup failed), so awaiting zero awaits cleanup even
-/// when the caller that started the worker was dropped.
+/// A slot survives caller loss and any unconfirmed native cleanup.
 struct HookWorkers {
     state: watch::Sender<WorkerState>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct WorkerState {
     active: usize,
+    // Two concurrent workers can have equal deadlines. Identify the slot by
+    // its own allocation so unrelated starts never extend a stalled handoff.
+    starting: Vec<Arc<tokio::time::Instant>>,
+    retained: usize,
     uncertain: bool,
 }
 
-struct WorkerSlot(Arc<HookWorkers>);
+struct WorkerSlot {
+    workers: Arc<HookWorkers>,
+    launch: Option<Arc<tokio::time::Instant>>,
+    retained: bool,
+}
 
 impl HookWorkers {
     fn new() -> Arc<Self> {
@@ -258,21 +256,53 @@ impl HookWorkers {
         })
     }
 
-    fn enter(self: &Arc<Self>) -> WorkerSlot {
-        self.state.send_modify(|state| state.active += 1);
-        WorkerSlot(self.clone())
+    fn enter(self: &Arc<Self>, launch: &Arc<tokio::time::Instant>) -> WorkerSlot {
+        self.state.send_modify(|state| {
+            state.active += 1;
+            state.starting.push(launch.clone());
+        });
+        WorkerSlot {
+            workers: self.clone(),
+            launch: Some(launch.clone()),
+            retained: false,
+        }
+    }
+
+    fn starting(&self, launch: &Arc<tokio::time::Instant>) -> bool {
+        self.state
+            .borrow()
+            .starting
+            .iter()
+            .any(|other| Arc::ptr_eq(launch, other))
     }
 }
 
 impl WorkerSlot {
-    fn cleanup_unconfirmed(&self) {
-        self.0.state.send_modify(|state| state.uncertain = true);
+    fn launched(&mut self) {
+        if let Some(launch) = self.launch.take() {
+            self.workers.state.send_modify(|state| {
+                state.starting.retain(|other| !Arc::ptr_eq(&launch, other));
+            });
+        }
+    }
+
+    fn cleanup_unconfirmed(&mut self) {
+        self.launched();
+        self.retained = true;
+        self.workers.state.send_modify(|state| {
+            state.uncertain = true;
+            state.retained += 1;
+        });
     }
 }
 
 impl Drop for WorkerSlot {
     fn drop(&mut self) {
-        self.0.state.send_modify(|state| state.active -= 1);
+        self.launched();
+        self.workers.state.send_modify(|state| {
+            state.active -= 1;
+            state.retained -= usize::from(self.retained);
+        });
     }
 }
 
@@ -291,7 +321,7 @@ impl std::error::Error for CleanupUnconfirmed {}
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 struct BudgetState {
-    remaining: Duration,
+    remaining: Option<Duration>,
     active_since: Option<Instant>,
     active: usize,
     invocations: usize,
@@ -317,7 +347,7 @@ impl HookBudget {
     fn with_clock(hooks: &LifecycleHooks, clock: Clock) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(BudgetState {
-                remaining: Duration::from_millis(hooks.max_total_ms),
+                remaining: hooks.max_total_ms.map(Duration::from_millis),
                 active_since: None,
                 active: 0,
                 invocations: 0,
@@ -337,15 +367,13 @@ impl HookBudget {
     }
 
     fn tick(state: &mut BudgetState, now: Instant) {
-        if let Some(since) = state.active_since {
-            state.remaining = state
-                .remaining
-                .saturating_sub(now.saturating_duration_since(since));
+        if let (Some(since), Some(remaining)) = (state.active_since, &mut state.remaining) {
+            *remaining = remaining.saturating_sub(now.saturating_duration_since(since));
             state.active_since = Some(now);
         }
     }
 
-    fn claim(self: &Arc<Self>) -> Result<(HookLease, Instant)> {
+    fn claim(self: &Arc<Self>) -> Result<(HookLease, Option<Instant>)> {
         let mut state = self.lock();
         let now = (self.clock)();
         Self::tick(&mut state, now);
@@ -354,13 +382,16 @@ impl HookBudget {
             "hook invocation budget exhausted"
         );
         ensure!(
-            !state.remaining.is_zero(),
+            state.remaining != Some(Duration::ZERO),
             "hook execution time budget exhausted"
         );
         state.invocations += 1;
         state.active += 1;
         state.active_since = Some(now);
-        Ok((HookLease(self.clone()), now + state.remaining))
+        Ok((
+            HookLease(self.clone()),
+            state.remaining.map(|left| now + left),
+        ))
     }
 
     fn reserve_annotation(&self, bytes: usize) -> Result<()> {
@@ -477,24 +508,32 @@ impl HookHost {
         budget
     }
 
-    /// Await every in-flight owned hook worker, including one whose caller
-    /// was cancelled or dropped, through its bounded tree cleanup. Reports
-    /// cleanup that failed or did not finish within its derived bound; a
-    /// reported uncertainty is cleared once returned.
+    /// Commands have their own silence or explicit limits. Only a stalled
+    /// launch lacks such a clock. Once running, observe actual settlement.
     pub async fn quiesce(&self) -> Result<()> {
-        let mut state = self.workers.state.subscribe();
-        let settled = tokio::time::timeout(QUIESCE, state.wait_for(|state| state.active == 0))
-            .await
-            .map_err(|_| anyhow::Error::new(CleanupUnconfirmed))
-            .context("lifecycle hook cleanup exceeded its bound")?
-            .map(|_| ())
-            .context("lifecycle hook worker tracking stopped");
+        let mut changes = self.workers.state.subscribe();
+        loop {
+            let launch = {
+                let state = changes.borrow_and_update();
+                if state.active == state.retained {
+                    break;
+                }
+                state.starting.iter().map(|deadline| **deadline).min()
+            };
+            let changed = if let Some(until) = launch {
+                tokio::time::timeout_at(until, changes.changed())
+                    .await
+                    .map_err(|_| CleanupUnconfirmed)?
+            } else {
+                changes.changed().await
+            };
+            changed.context("lifecycle hook worker tracking stopped")?;
+        }
         let mut uncertain = false;
         self.workers.state.send_if_modified(|state| {
-            uncertain = std::mem::take(&mut state.uncertain);
-            uncertain
+            uncertain = state.uncertain || state.retained != 0;
+            std::mem::take(&mut state.uncertain)
         });
-        settled?;
         if uncertain {
             return Err(anyhow::Error::new(CleanupUnconfirmed));
         }
@@ -507,9 +546,7 @@ impl HookHost {
         self.workers.state.borrow().active
     }
 
-    /// The bound [`HookHost::quiesce`] waits before reporting unconfirmed
-    /// cleanup. A fixture that awaits an operation enclosing `quiesce` derives
-    /// its own bound from this value instead of restating it.
+    /// Test-only backstop for a cancellation fixture enclosing quiescence.
     #[cfg(any(test, feature = "test-support"))]
     pub fn quiesce_bound(&self) -> Duration {
         QUIESCE
@@ -892,10 +929,12 @@ async fn invoke(
         "hook request exceeds its bound"
     );
     let (lease, aggregate_deadline) = budget.claim()?;
-    let (reply, result) = oneshot::channel();
+    let (mut reply, mut result) = oneshot::channel();
     // The worker owns cleanup so a dropped caller cannot abandon a live tree;
     // its slot lets the host await that cleanup before completion/shutdown.
-    let slot = workers.enter();
+    let handoff = tokio::time::Instant::now() + CLEANUP_IDLE;
+    let launch = Arc::new(aggregate_deadline.map_or(handoff, |cap| handoff.min(cap.into())));
+    let mut slot = workers.enter(&launch);
     std::thread::Builder::new()
         .name("kuru-lifecycle-hook".into())
         .spawn(move || {
@@ -910,9 +949,10 @@ async fn invoke(
                         root,
                         hook,
                         request,
-                        &reply,
+                        &mut reply,
                         aggregate_deadline,
                         &mut owner,
+                        &mut slot,
                     ))
                 })),
                 Err(_) => Ok(Err(anyhow::anyhow!("lifecycle hook runtime failed"))),
@@ -939,10 +979,7 @@ async fn invoke(
             let _ = reply.send(outcome);
             if retaining && let (Ok(runtime), Some(mut owner)) = (runtime, owner) {
                 runtime.block_on(async {
-                    while cleanup_owned(&mut owner, Instant::now() + CLEANUP)
-                        .await
-                        .is_err()
-                    {
+                    while native_cleanup::terminate(&mut owner).await.is_err() {
                         tokio::time::sleep(POLL).await;
                     }
                 });
@@ -951,118 +988,113 @@ async fn invoke(
             drop(slot);
         })
         .context("lifecycle hook worker failed")?;
-    result.await.context("lifecycle hook worker stopped")?
+    // Inspect launch state only when the worker has not already replied.
+    match tokio::time::timeout_at(*launch, &mut result).await {
+        Ok(result) => result,
+        Err(_) if !workers.starting(&launch) => result.await,
+        Err(_) => {
+            return Err(
+                anyhow::Error::new(CleanupUnconfirmed).context("lifecycle hook launch stalled")
+            );
+        }
+    }
+    .context("lifecycle hook worker stopped")?
 }
 
-type Reader = tokio::task::JoinHandle<Result<Vec<u8>>>;
+type Reply = oneshot::Sender<Result<HookResponse>>;
 
-/// Stop the owned tree and its pipe readers under one cleanup deadline.
-async fn stop(owner: &mut HookOwner, stdout: Reader, stderr: Reader) -> Result<()> {
-    let limit = Instant::now() + CLEANUP;
-    let cleaned = cleanup(owner, limit).await;
-    finish_reader(stdout, limit).await;
-    finish_reader(stderr, limit).await;
-    cleaned
-}
-
+/// Keep the futures scoped to the worker. Dropping a failed or cancelled drain
+/// releases both pipes and can never turn partial bytes into a hook decision.
 async fn run_owned(
     root: Arc<Directory>,
     hook: HookCommand,
-    request: Vec<u8>,
-    reply: &oneshot::Sender<Result<HookResponse>>,
-    aggregate_deadline: Instant,
+    mut request: Vec<u8>,
+    reply: &mut Reply,
+    aggregate_deadline: Option<Instant>,
     retained: &mut Option<HookOwner>,
+    slot: &mut WorkerSlot,
 ) -> Result<HookResponse> {
+    ensure!(!reply.is_closed(), "lifecycle hook caller cancelled");
     ensure!(
-        Instant::now() < aggregate_deadline,
+        aggregate_deadline.is_none_or(|until| Instant::now() < until),
         "hook execution time budget exhausted"
     );
-    let (mut input, output, error) = spawn(&root, &hook, retained).await?;
+    let (mut input, output, error) = spawn(&root, &hook, retained, slot, reply).await?;
     let owner = retained.as_mut().context("hook owner was not retained")?;
-    let mut stdout = tokio::spawn(read_bounded(output, hook.max_output_bytes));
-    let mut stderr = tokio::spawn(read_bounded(error, MAX_STDERR_BYTES));
-    let deadline =
-        (Instant::now() + Duration::from_millis(hook.timeout_ms)).min(aggregate_deadline);
-    let write = async {
-        input.write_all(&request).await?;
-        input.write_all(b"\n").await?;
-        input.shutdown().await
+    let limit = match hook.timeout_ms {
+        Some(ms) => Limit::Total(Duration::from_millis(ms)),
+        None => Limit::Idle(hook.timeout_or_idle()),
     };
-    tokio::pin!(write);
-    loop {
-        if reply.is_closed() {
-            stop(owner, stdout, stderr).await?;
-            retained.take();
-            bail!("lifecycle hook caller cancelled");
-        }
-        if Instant::now() >= deadline {
-            stop(owner, stdout, stderr).await?;
-            retained.take();
-            bail!("lifecycle hook timed out");
-        }
-        tokio::select! {
-            result = &mut write => {
-                match result {
-                    Ok(()) => break,
-                    Err(_) => {
-                        stop(owner, stdout, stderr).await?;
-                        retained.take();
-                        bail!("write lifecycle hook request failed");
-                    }
-                }
+    let clock = limit.start(aggregate_deadline);
+    let pipes = async {
+        let (out, _) = tokio::try_join!(
+            read_bounded(output, hook.max_output_bytes, &clock),
+            read_bounded(error, MAX_STDERR_BYTES, &clock),
+        )?;
+        Ok::<_, anyhow::Error>(out)
+    };
+    tokio::pin!(pipes);
+    let mut complete = None;
+    let result = {
+        request.push(b'\n');
+        let command = async {
+            let mut pending = request.as_slice();
+            while !pending.is_empty() {
+                let n = input
+                    .write(pending)
+                    .await
+                    .context("write lifecycle hook request failed")?;
+                ensure!(n != 0, "write lifecycle hook request failed");
+                pending = &pending[n..];
+                clock.advance();
             }
-            _ = tokio::time::sleep(POLL) => {}
-        }
-    }
-    drop(input);
-    let mut cleanup_confirmed = false;
-    let exit = wait_for_exit(owner, deadline, reply, &mut cleanup_confirmed).await;
-    if cleanup_confirmed {
-        retained.take();
-    }
-    let (status, tail) = exit?;
-    // The owned tree is gone, but a descendant that left it can still hold a
-    // pipe. Drain only within the remaining deadline and the post-exit cleanup
-    // bound already shared with reaping, stop at caller loss, and never parse
-    // a partial response.
-    let drain = deadline.min(tail);
-    let drained = tokio::time::timeout_at(drain.into(), async {
-        let pipes = async {
-            let output = (&mut stdout)
+            input
+                .shutdown()
                 .await
-                .context("lifecycle hook stdout task stopped")??;
-            (&mut stderr)
-                .await
-                .context("lifecycle hook stderr task stopped")??;
-            Ok::<_, anyhow::Error>(output)
+                .context("write lifecycle hook request failed")?;
+            drop(input);
+            wait_for_exit(
+                owner,
+                #[cfg(windows)]
+                &clock,
+            )
+            .await
         };
-        tokio::pin!(pipes);
+        tokio::pin!(command);
         loop {
             tokio::select! {
-                output = &mut pipes => break Some(output),
-                _ = tokio::time::sleep(POLL) => {
-                    if reply.is_closed() {
-                        break None;
-                    }
-                }
+                biased;
+                () = reply.closed() => break Err(anyhow::anyhow!("lifecycle hook caller cancelled")),
+                () = clock.elapsed() => break Err(anyhow::anyhow!("lifecycle hook timed out")),
+                result = &mut command => break result,
+                output = &mut pipes, if complete.is_none() => match output {
+                    Ok(output) => complete = Some(output),
+                    Err(error) => break Err(error),
+                },
             }
         }
-    })
-    .await;
-    let output = match drained {
-        Ok(Some(output)) => output?,
-        Ok(None) => {
-            stdout.abort();
-            stderr.abort();
-            bail!("lifecycle hook caller cancelled");
-        }
-        Err(_) => {
-            stdout.abort();
-            stderr.abort();
-            bail!("lifecycle hook output stayed open after its command exited");
-        }
     };
-    ensure!(status, "lifecycle hook command failed");
+    // A Unix root exit still requires signal-before-reap. A completed Windows
+    // wait has already observed both the root and its entire Job.
+    let status = match &result {
+        Ok(Some(status)) => *status,
+        _ => cleanup(owner).await?,
+    };
+    retained.take();
+    result?;
+    ensure!(status.success(), "lifecycle hook command failed");
+    clock.draining(CLEANUP_IDLE);
+    let output = tokio::select! {
+        biased;
+        () = reply.closed() => bail!("lifecycle hook caller cancelled"),
+        () = clock.elapsed() => bail!("lifecycle hook output stayed open after its command exited"),
+        result = async {
+            match complete {
+                Some(bytes) => Ok(bytes),
+                None => pipes.await,
+            }
+        } => result?,
+    };
     parse_response(&output)
 }
 
@@ -1077,31 +1109,25 @@ fn parse_response(bytes: &[u8]) -> Result<HookResponse> {
     Ok(response)
 }
 
-async fn read_bounded(mut pipe: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
+async fn read_bounded(
+    mut pipe: impl AsyncRead + Unpin,
+    limit: usize,
+    clock: &CommandTime,
+) -> Result<Vec<u8>> {
     let mut retained = Vec::new();
     let mut buffer = [0_u8; 4096];
-    let mut total = 0_usize;
     loop {
         let count = pipe.read(&mut buffer).await?;
         if count == 0 {
-            break;
+            clock.advance();
+            return Ok(retained);
         }
-        total = total.saturating_add(count);
-        if retained.len() <= limit {
-            let available = limit.saturating_add(1).saturating_sub(retained.len());
-            retained.extend_from_slice(&buffer[..count.min(available)]);
-        }
-    }
-    ensure!(total <= limit, "lifecycle hook output exceeded its bound");
-    Ok(retained)
-}
-
-async fn finish_reader(mut task: Reader, limit: Instant) {
-    if tokio::time::timeout_at(limit.into(), &mut task)
-        .await
-        .is_err()
-    {
-        task.abort();
+        ensure!(
+            count <= limit - retained.len(),
+            "lifecycle hook output exceeded its bound"
+        );
+        retained.extend_from_slice(&buffer[..count]);
+        clock.advance();
     }
 }
 
@@ -1110,6 +1136,8 @@ async fn spawn(
     root: &Arc<Directory>,
     hook: &HookCommand,
     retained: &mut Option<HookOwner>,
+    slot: &mut WorkerSlot,
+    reply: &Reply,
 ) -> Result<(HookInput, HookOutput, HookError)> {
     use kuru_platform::unix::{StdioPlan, StdioSlot};
     use std::process::Command;
@@ -1121,11 +1149,14 @@ async fn spawn(
         .envs(crate::tools::unix_shell_environment(std::env::vars_os()))
         .env(HOOK_ORIGIN_ENV, "1")
         .current_dir(root.path());
+    // blocking-review: Check identity at the Unix launch boundary before assigning the process owner.
     root.revalidate()
         .context("workspace changed before lifecycle hook launch")?;
     let piped = StdioPlan::new(StdioSlot::Pipe, StdioSlot::Pipe, StdioSlot::Pipe);
+    ensure!(!reply.is_closed(), "lifecycle hook caller cancelled");
     *retained =
         Some(OwnedProcessGroup::spawn(command, piped).context("cannot start lifecycle hook")?);
+    slot.launched();
     let owner = retained.as_mut().context("hook owner was not retained")?;
     let pipes = (|| -> Result<_> {
         let input = HookInput::from_std(owner.take_stdin()?)?;
@@ -1136,7 +1167,7 @@ async fn spawn(
     match pipes {
         Ok(pipes) => Ok(pipes),
         Err(error) => {
-            cleanup(owner, Instant::now() + CLEANUP)
+            cleanup(owner)
                 .await
                 .context("clean up lifecycle hook after pipe setup failure")?;
             retained.take();
@@ -1150,6 +1181,8 @@ async fn spawn(
     root: &Arc<Directory>,
     hook: &HookCommand,
     retained: &mut Option<HookOwner>,
+    slot: &mut WorkerSlot,
+    reply: &Reply,
 ) -> Result<(HookInput, HookOutput, HookError)> {
     let system = kuru_platform::windows::process::system_directory()?;
     let mut environment = crate::tools::windows_shell_environment(std::env::vars_os(), &system)?;
@@ -1165,9 +1198,12 @@ async fn spawn(
     spec.stdin = NativeStdio::Pipe;
     spec.stdout = NativeStdio::Pipe;
     spec.stderr = NativeStdio::Pipe;
+    // blocking-review: Check identity at Windows launch before transferring ownership to the job.
     root.revalidate()
         .context("workspace changed before lifecycle hook launch")?;
+    ensure!(!reply.is_closed(), "lifecycle hook caller cancelled");
     *retained = Some(spec.spawn().await.context("cannot start lifecycle hook")?);
+    slot.launched();
     let owner = retained.as_mut().context("hook owner was not retained")?;
     let pipes = (|| -> Result<_> {
         let input = owner.take_stdin().context("missing lifecycle hook stdin")?;
@@ -1182,7 +1218,7 @@ async fn spawn(
     match pipes {
         Ok(pipes) => Ok(pipes),
         Err(error) => {
-            cleanup(owner, Instant::now() + CLEANUP)
+            cleanup(owner)
                 .await
                 .context("clean up lifecycle hook after pipe setup failure")?;
             retained.take();
@@ -1217,182 +1253,41 @@ fn hook_module_path(
         .map(|(_, value)| ("PSModulePath".into(), value))
 }
 
-/// Signal-before-reap cleanup of the owned tree. Any failure leaves the
-/// tree's absence unconfirmed and is tracked as such by the host.
-async fn cleanup(owner: &mut HookOwner, deadline: Instant) -> Result<()> {
-    cleanup_owned(owner, deadline)
-        .await
-        .map_err(|error| error.context(CleanupUnconfirmed))
+async fn cleanup(owner: &mut HookOwner) -> Result<std::process::ExitStatus> {
+    match native_cleanup::terminate(owner).await {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            #[cfg(unix)]
+            reap_after_stalled_cleanup(owner);
+            Err(error.context(CleanupUnconfirmed))
+        }
+    }
 }
 
-/// Wait for the root to exit, then reap it. Returns its success and the single
-/// post-exit cleanup deadline that the caller's output drain must share.
+/// A pending read-only membership helper cannot justify leaving a known
+/// exited root unreaped. This only succeeds after the owned signal transition.
+/// The worker still retains the helper and group for checked confirmation.
 #[cfg(unix)]
+fn reap_after_stalled_cleanup(owner: &mut HookOwner) {
+    let _ = owner.reap_if_exited();
+}
+
 async fn wait_for_exit(
     owner: &mut HookOwner,
-    deadline: Instant,
-    reply: &oneshot::Sender<Result<HookResponse>>,
-    cleanup_confirmed: &mut bool,
-) -> Result<(bool, Instant)> {
-    loop {
-        if reply.is_closed() {
-            cleanup(owner, Instant::now() + CLEANUP).await?;
-            *cleanup_confirmed = true;
-            bail!("lifecycle hook caller cancelled");
-        }
-        if Instant::now() >= deadline {
-            cleanup(owner, Instant::now() + CLEANUP).await?;
-            *cleanup_confirmed = true;
-            bail!("lifecycle hook timed out");
-        }
-        match owner.root_state() {
-            RootState::Exited | RootState::Reaped(_) => break,
-            RootState::Running | RootState::Interrupted => {}
-            RootState::Disarmed(_) => {
-                return Err(anyhow::anyhow!("lifecycle hook ownership was lost")
-                    .context(CleanupUnconfirmed));
-            }
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    let tail = Instant::now() + CLEANUP;
-    let status = reap_after_exit(owner, tail)
-        .await
-        .map_err(|error| error.context(CleanupUnconfirmed))?;
-    *cleanup_confirmed = true;
-    Ok((status, tail))
-}
-
-/// The root exited: signal the remaining group before reaping the root, then
-/// confirm group absence, all under one cleanup deadline.
-#[cfg(unix)]
-async fn reap_after_exit(owner: &mut HookOwner, limit: Instant) -> Result<bool> {
-    loop {
-        match owner.terminate_before_reap() {
-            Termination::Signalled(_) | Termination::InvalidPhase => break,
-            Termination::Interrupted => {}
-            Termination::Disarmed(_) => bail!("lifecycle hook ownership was lost"),
-        }
-        ensure!(Instant::now() < limit, "lifecycle hook cleanup timed out");
-        tokio::time::sleep(POLL).await;
-    }
-    let status = loop {
-        let step = owner.pre_reap_step(limit);
-        if let Some(status) = hook_reap_step(owner, limit, step)? {
-            break status.success();
-        }
-        owner.wait_pre_reap(POLL, limit).await;
-    };
-    ensure_group_absent(owner, limit).await?;
-    Ok(status)
-}
-
-/// Wait for the root to exit. Returns its success and the single post-exit
-/// cleanup deadline that the caller's output drain must share.
-#[cfg(windows)]
-async fn wait_for_exit(
-    owner: &mut HookOwner,
-    deadline: Instant,
-    reply: &oneshot::Sender<Result<HookResponse>>,
-    cleanup_confirmed: &mut bool,
-) -> Result<(bool, Instant)> {
-    loop {
-        if reply.is_closed() {
-            cleanup(owner, Instant::now() + CLEANUP).await?;
-            *cleanup_confirmed = true;
-            bail!("lifecycle hook caller cancelled");
-        }
-        if let Some(status) = owner.try_wait()? {
-            *cleanup_confirmed = true;
-            return Ok((status.success(), Instant::now() + CLEANUP));
-        }
-        if Instant::now() >= deadline {
-            cleanup(owner, Instant::now() + CLEANUP).await?;
-            *cleanup_confirmed = true;
-            bail!("lifecycle hook timed out");
-        }
-        tokio::time::sleep(POLL).await;
-    }
-}
-
-#[cfg(unix)]
-async fn cleanup_owned(owner: &mut HookOwner, deadline: Instant) -> Result<()> {
-    loop {
-        match owner.terminate_before_reap() {
-            Termination::Signalled(_) | Termination::InvalidPhase => break,
-            Termination::Interrupted => {}
-            Termination::Disarmed(_) => bail!("lifecycle hook ownership was lost"),
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "lifecycle hook cleanup timed out"
-        );
-        tokio::time::sleep(POLL).await;
-    }
-    loop {
-        let step = owner.pre_reap_step(deadline);
-        if hook_reap_step(owner, deadline, step)?.is_some() {
-            break;
-        }
-        owner.wait_pre_reap(POLL, deadline).await;
-    }
-    ensure_group_absent(owner, deadline).await
-}
-
-#[cfg(unix)]
-fn hook_reap_step(
-    owner: &mut HookOwner,
-    deadline: Instant,
-    step: PreReap,
+    #[cfg(windows)] clock: &CommandTime,
 ) -> Result<Option<std::process::ExitStatus>> {
-    match step {
-        PreReap::Ready | PreReap::Reaped | PreReap::Expired => match owner.reap_if_exited() {
-            Reap::Reaped(status) => return Ok(Some(status)),
-            Reap::NotExited | Reap::Interrupted => {}
-            Reap::Disarmed(_) | Reap::InvalidPhase => bail!("lifecycle hook ownership was lost"),
-        },
-        PreReap::Pending | PreReap::ExpiredPending | PreReap::Unobserved(_) => {}
-        PreReap::Disarmed(_) | PreReap::InvalidPhase => bail!("lifecycle hook ownership was lost"),
-    }
-    if Instant::now() >= deadline {
-        // Membership starts only after root exit. Reap that exact root before
-        // this hook owner is released, without waiting for the read-only
-        // helper or claiming its cleanup finished. A still-running root is
-        // observed nonblockingly, as in the existing expiry fallback.
-        let _ = owner.reap_if_exited();
-        bail!("lifecycle hook cleanup timed out");
-    }
-    Ok(None)
-}
+    #[cfg(windows)]
+    return native_cleanup::wait_for_job(owner, clock).await.map(Some);
 
-#[cfg(unix)]
-async fn ensure_group_absent(owner: &HookOwner, deadline: Instant) -> Result<()> {
-    // Signal zero is the poll; one bounded listing resolves EPERM at most once.
-    let mut listing = owner.permission_listing(deadline);
+    #[cfg(unix)]
     loop {
-        match listing.resolve(owner.presence_after_reap()).await {
-            GroupPresence::Absent | GroupPresence::Recycled => return Ok(()),
-            GroupPresence::Present | GroupPresence::PermissionDenied => {}
-            GroupPresence::ObservationError(_) | GroupPresence::InvalidPhase => {
-                bail!("lifecycle hook cleanup could not be confirmed")
-            }
+        match owner.root_state() {
+            RootState::Exited | RootState::Reaped(_) => return Ok(None),
+            RootState::Running | RootState::Interrupted => {}
+            RootState::Disarmed(_) => bail!("lifecycle hook ownership was lost"),
         }
-        ensure!(
-            Instant::now() < deadline,
-            "lifecycle hook cleanup timed out"
-        );
         tokio::time::sleep(POLL).await;
     }
-}
-
-#[cfg(windows)]
-async fn cleanup_owned(owner: &mut HookOwner, deadline: Instant) -> Result<()> {
-    owner.terminate().context("terminate lifecycle hook")?;
-    owner
-        .wait(deadline.saturating_duration_since(Instant::now()))
-        .await
-        .context("lifecycle hook cleanup timed out")?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1404,7 +1299,8 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn pending_membership_expiry_reaps_root_and_reports_unconfirmed() {
-        for step in [PreReap::Pending, PreReap::ExpiredPending] {
+        use kuru_platform::unix::PreReap;
+        for expired in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let marker = root.path().join("root-id");
             let mut command = std::process::Command::new("/bin/sh");
@@ -1420,22 +1316,26 @@ mod tests {
                 ),
             )
             .unwrap();
-            let limit = Instant::now() + CLEANUP;
+            let limit = Instant::now() + CLEANUP_IDLE;
             while !matches!(owner.root_state(), RootState::Exited) && Instant::now() < limit {
                 tokio::time::sleep(POLL).await;
             }
             let exited = matches!(owner.root_state(), RootState::Exited);
             if !exited {
-                let _ = cleanup_owned(&mut owner, Instant::now() + CLEANUP).await;
+                let _ = native_cleanup::terminate(&mut owner).await;
             }
             assert!(exited, "hook fixture did not exit");
             owner.terminate_before_reap();
-            let result = hook_reap_step(&mut owner, Instant::now(), step);
-            assert_eq!(
-                result.unwrap_err().to_string(),
-                "lifecycle hook cleanup timed out"
-            );
+            assert_eq!(owner.pre_reap_step(limit), PreReap::Pending);
+            if expired {
+                assert!(matches!(
+                    owner.pre_reap_step(Instant::now()),
+                    PreReap::ExpiredPending | PreReap::Expired
+                ));
+            }
+            reap_after_stalled_cleanup(&mut owner);
             assert!(matches!(owner.root_state(), RootState::Reaped(_)));
+            native_cleanup::terminate(&mut owner).await.unwrap();
             let id: u32 = std::fs::read_to_string(marker).unwrap().parse().unwrap();
             assert!(
                 !kuru_platform::unix::snapshot::processes()
@@ -1467,7 +1367,7 @@ mod tests {
         HookCommand {
             command: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
-            timeout_ms: 2_000,
+            timeout_ms: Some(2_000),
             max_output_bytes: 1024,
             matcher: None,
         }
@@ -1779,7 +1679,10 @@ mod tests {
 
     #[cfg(windows)]
     fn aggregate_for(hooks: &[&HookCommand]) -> u64 {
-        hooks.iter().map(|hook| hook.timeout_ms).sum()
+        hooks
+            .iter()
+            .map(|hook| hook.timeout_or_idle().as_millis() as u64)
+            .sum()
     }
 
     #[cfg(windows)]
@@ -1797,7 +1700,7 @@ mod tests {
             r#"$null = [Console]::In.ReadToEnd(); [Console]::Out.Write('{"decision":"annotate","annotation":"separate windows note"}')"#,
         );
         let hooks = LifecycleHooks {
-            max_total_ms: aggregate_for(&[&rewrite, &check, &annotate]),
+            max_total_ms: Some(aggregate_for(&[&rewrite, &check, &annotate])),
             pre_turn: vec![rewrite, check],
             post_turn: vec![annotate],
             ..LifecycleHooks::default()
@@ -1853,9 +1756,9 @@ mod tests {
             "$null = [Console]::In.ReadToEnd(); [System.IO.File]::WriteAllText('{}', 'x'); [Console]::Out.Write('{{\"decision\":\"allow\"}}')",
             quoted(&marker)
         ));
-        let slow_budget = Duration::from_millis(slow.timeout_ms);
+        let slow_budget = slow.timeout_or_idle();
         let timeout_hooks = LifecycleHooks {
-            max_total_ms: aggregate_for(&[&slow, &later]),
+            max_total_ms: Some(aggregate_for(&[&slow, &later])),
             pre_turn: vec![slow, later],
             ..LifecycleHooks::default()
         };
@@ -1934,7 +1837,7 @@ mod tests {
         let started = root.path().join("hook-started");
         let lock = root.path().join("hook-lock");
         let hook = windows_command(&held_lock_script(&lock, &started));
-        let budget_wait = Duration::from_millis(hook.timeout_ms);
+        let budget_wait = hook.timeout_or_idle();
         let host = Arc::new(host(root.path(), HookEvent::PreTurn, hook));
         let task = tokio::spawn({
             let host = host.clone();
@@ -2273,7 +2176,7 @@ mod tests {
             "sleep 30 & cat >/dev/null; printf '%s' $$ > hook-ready.tmp; mv hook-ready.tmp hook-ready; wait",
         );
         hook.timeout_ms = HookCommand::default().timeout_ms;
-        let budget_wait = Duration::from_millis(hook.timeout_ms);
+        let budget_wait = hook.timeout_or_idle();
         let host = Arc::new(host(root.path(), HookEvent::PreTurn, hook));
         let task = tokio::spawn({
             let host = host.clone();
@@ -2357,8 +2260,8 @@ mod tests {
         );
         // A hook deadline well beyond the post-exit bound, so only caller loss
         // (not the deadline) can end the held drain early.
-        hook.timeout_ms = 30_000;
-        let budget_wait = Duration::from_millis(hook.timeout_ms);
+        hook.timeout_ms = Some(30_000);
+        let budget_wait = hook.timeout_or_idle();
         let host = Arc::new(host(root.path(), HookEvent::PreTurn, hook));
         let task = tokio::spawn({
             let host = host.clone();
@@ -2385,12 +2288,12 @@ mod tests {
         assert!(task.await.unwrap_err().is_cancelled());
         // The drain stops at its next poll after caller loss while the escaped
         // descendant still holds the output open; it does not run out the
-        // post-exit `CLEANUP` bound.
+        // post-exit `CLEANUP_IDLE` interval.
         host.quiesce().await.unwrap();
         let settled = cancelled.elapsed();
         assert_eq!(host.in_flight_hooks(), 0);
         assert!(
-            settled < CLEANUP / 2,
+            settled < CLEANUP_IDLE / 2,
             "held output drain outlived caller loss for {settled:?}"
         );
         let escaped: i32 = std::fs::read_to_string(root.path().join("escaped"))
@@ -2417,10 +2320,98 @@ mod tests {
     }
 
     impl HookBudget {
-        fn snapshot(&self) -> (Duration, usize, usize) {
+        fn snapshot(&self) -> (Option<Duration>, usize, usize) {
             let state = self.lock();
             (state.remaining, state.active, state.invocations)
         }
+    }
+
+    #[test]
+    fn omitted_time_cap_keeps_invocation_and_annotation_limits() {
+        let (clock, now) = manual_clock();
+        let budget = HookBudget::with_clock(
+            &LifecycleHooks {
+                max_invocations: 2,
+                max_annotation_bytes: 4,
+                ..LifecycleHooks::default()
+            },
+            clock,
+        );
+        let (first, until) = budget.claim().unwrap();
+        assert!(until.is_none());
+        advance(&now, 120_001);
+        drop(first);
+        let (second, until) = budget.claim().unwrap();
+        assert!(until.is_none());
+        drop(second);
+        assert!(budget.claim().is_err());
+        budget.reserve_annotation(4).unwrap();
+        assert!(budget.reserve_annotation(1).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quiescence_follows_running_workers_but_reports_stalled_or_retained_owners() {
+        let root = tempfile::tempdir().unwrap();
+        let host = host(root.path(), HookEvent::PreTurn, HookCommand::default());
+        let until = tokio::time::Instant::now() + CLEANUP_IDLE;
+        let launch = Arc::new(until);
+        let mut slot = host.workers.enter(&launch);
+        let mut other = host.workers.enter(&Arc::new(until));
+        tokio::time::advance(CLEANUP_IDLE / 2).await;
+        other.launched();
+        drop(other);
+        assert!(host.workers.starting(&launch));
+        assert!(host.quiesce().await.is_err());
+        assert_eq!(tokio::time::Instant::now(), until);
+        assert_eq!(host.in_flight_hooks(), 1);
+        slot.launched();
+        assert!(!host.workers.starting(&launch));
+        let wait = host.quiesce();
+        tokio::pin!(wait);
+        tokio::select! {
+            result = &mut wait => panic!("ongoing command reported {result:?}"),
+            () = tokio::time::sleep(QUIESCE * 2) => {}
+        }
+        let mut running = host.workers.enter(&launch);
+        running.launched();
+        slot.cleanup_unconfirmed();
+        tokio::select! {
+            result = &mut wait => panic!("retained owner hid an active peer {result:?}"),
+            () = tokio::time::sleep(QUIESCE) => {}
+        }
+        drop(running);
+        assert!(wait.await.is_err());
+        assert!(host.quiesce().await.is_err());
+        assert_eq!(host.in_flight_hooks(), 1);
+        drop(slot);
+        host.quiesce().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hook_output_renews_the_default_until_real_pipe_silence_or_overflow() {
+        let gap = HookCommand::default().timeout_or_idle();
+        let clock = Limit::Idle(gap).start(None);
+        let (mut write, read) = tokio::io::duplex(32);
+        let drain = read_bounded(read, 4, &clock);
+        tokio::pin!(drain);
+        for fragment in [b"ab", b"cd"] {
+            tokio::time::advance(gap * 3 / 4).await;
+            write.write_all(fragment).await.unwrap();
+            tokio::select! {
+                biased;
+                result = &mut drain => panic!("partial drain {result:?}"),
+                () = std::future::ready(()) => {}
+            }
+            assert_eq!(clock.until(), tokio::time::Instant::now() + gap);
+        }
+        clock.draining(CLEANUP_IDLE);
+        let last = clock.until();
+        tokio::time::advance(CLEANUP_IDLE / 2).await;
+        write.write_all(b"e").await.unwrap();
+        assert!(drain.await.is_err());
+        assert_eq!(clock.until(), last);
+        clock.elapsed().await;
+        assert!(clock.expired());
     }
 
     #[test]
@@ -2428,7 +2419,7 @@ mod tests {
         let (clock, now) = manual_clock();
         let budget = HookBudget::with_clock(
             &LifecycleHooks {
-                max_total_ms: 1_000,
+                max_total_ms: Some(1_000),
                 max_invocations: 3,
                 ..LifecycleHooks::default()
             },
@@ -2443,12 +2434,15 @@ mod tests {
         advance(&now, 50);
         drop(second);
         // Two overlapping commands spanning 150 ms spend 150 ms, not 200 ms.
-        assert_eq!(budget.snapshot(), (Duration::from_millis(850), 0, 2));
+        assert_eq!(budget.snapshot(), (Some(Duration::from_millis(850)), 0, 2));
         advance(&now, 10_000);
         let (third, deadline) = budget.claim().unwrap();
-        assert_eq!(deadline, *now.lock().unwrap() + Duration::from_millis(850));
+        assert_eq!(
+            deadline,
+            Some(*now.lock().unwrap() + Duration::from_millis(850))
+        );
         drop(third);
-        assert_eq!(budget.snapshot(), (Duration::from_millis(850), 0, 3));
+        assert_eq!(budget.snapshot(), (Some(Duration::from_millis(850)), 0, 3));
         assert!(
             budget
                 .claim()
@@ -2465,7 +2459,7 @@ mod tests {
         let (clock, now) = manual_clock();
         let budget = HookBudget::with_clock(
             &LifecycleHooks {
-                max_total_ms: 100,
+                max_total_ms: Some(100),
                 max_invocations: 8,
                 ..LifecycleHooks::default()
             },
@@ -2474,7 +2468,7 @@ mod tests {
         let (lease, _) = budget.claim().unwrap();
         advance(&now, 150);
         drop(lease);
-        assert_eq!(budget.snapshot(), (Duration::ZERO, 0, 1));
+        assert_eq!(budget.snapshot(), (Some(Duration::ZERO), 0, 1));
         assert!(budget.claim().is_err());
         assert_eq!(
             budget.snapshot().2,
@@ -2497,7 +2491,7 @@ mod tests {
             r#"request=$(cat); case "$request" in *'"invocation_id":"one"'*) id=one;; *'"invocation_id":"two"'*) id=two;; *) id=;; esac; if [ -n "$id" ]; then : > "started-$id"; while [ ! -e "release-$id" ]; do sleep 0.01; done; fi; printf '%s' '{"decision":"allow"}'"#,
         ));
         hooks.pre_turn[0].timeout_ms = HookCommand::default().timeout_ms;
-        let budget_wait = Duration::from_millis(hooks.pre_turn[0].timeout_ms);
+        let budget_wait = hooks.pre_turn[0].timeout_or_idle();
         let host = Arc::new(host_with_hooks(root.path(), hooks));
         let budget = host.budget();
         let start = |id: &'static str| {
@@ -2539,7 +2533,7 @@ mod tests {
         assert!(third.outcome.is_ok(), "{third:?}");
         let (remaining, active, invocations) = budget.snapshot();
         assert_eq!((active, invocations), (0, 3));
-        assert!(!remaining.is_zero());
+        assert_eq!(remaining, None);
         let fourth = start("four").await.unwrap();
         assert!(fourth.outcome.is_err());
         assert_eq!(fourth.observations[0].outcome, HookOutcomeKind::Failed);
@@ -2580,7 +2574,7 @@ mod tests {
             let hook = windows_command(&format!(
                 "$null = [Console]::In.ReadLine(); while (-not [IO.File]::Exists('release')) {{ [Threading.Thread]::Sleep(10) }}; [Console]::Write('{response}')"
             ));
-            let bound = Duration::from_millis(hook.timeout_ms) + QUIESCE;
+            let bound = hook.timeout_or_idle() + QUIESCE;
             let host = host(root.path(), HookEvent::PreTurn, hook);
             let budget = host.budget();
             let wake = Arc::new(CompletionWake {
@@ -2785,10 +2779,10 @@ mod tests {
             quoted(&lock),
             quoted(&started)
         ));
-        // Separate the held peer's deadline from the unchanged quiesce bound:
+        // Separate the held peer's deadline from the cancellation fixture:
         // ordinary timeout must never satisfy the caller-loss cleanup oracle.
-        hook.timeout_ms = 30_000;
-        let bound = Duration::from_millis(hook.timeout_ms);
+        hook.timeout_ms = Some(30_000);
+        let bound = hook.timeout_or_idle();
         let later = windows_command(&format!(
             "$null = [Console]::In.ReadToEnd(); [IO.File]::WriteAllText('{}', 'unexpected dispatch'); [Console]::Out.Write('{{\"decision\":\"allow\"}}')",
             quoted(&later_marker)

@@ -114,12 +114,7 @@ Before target activation, Kuru SHALL retain the captured root and source image u
 
 ### Requirement: Bounded native operation ownership
 
-Backup/validation/restore SHALL use retained native or SQL ownership and existing operational budgets.
-
-#### Scenario: Manage a backup or restore worker
-- **WHEN** a native data operation needs an owned process or staging resource
-- **THEN** Native stdout/stderr MUST drain concurrently through EOF with bounded retained diagnostics, including progress exceeding that retained bound. Operational deadlines MUST NOT establish copy completion, child reap or directory safety.
-- **AND** Every error, cancellation and dropped-caller path MUST either await checked cleanup or retain the actual child/session, stage and required lifecycle/maintenance exclusion until cleanup is observed; accepted or uncertain work MUST NOT be replayed from missing evidence. User output MUST exclude credentials and private record bodies.
+Backup, validation and restore SHALL retain native or SQL ownership and bound silence independently in each stage. Checked progress SHALL renew its wait. Native output MUST drain concurrently to EOF with bounded diagnostics. A timer MUST NOT prove completion, reap or directory safety. User output MUST exclude credentials and private record bodies.
 
 #### Scenario: Large progress output
 
@@ -130,3 +125,30 @@ Backup/validation/restore SHALL use retained native or SQL ownership and existin
 
 - **WHEN** a deadline or cleanup refusal leaves native work unsettled
 - **THEN** Kuru reports uncertainty and retains concrete ownership/exclusion rather than releasing a live stage or treating elapsed time as completion
+
+#### Scenario: A copy or inspection keeps moving
+
+- **WHEN** image files or bytes grow beyond their previous maximum, native output advances, SQL returns rows or completes statements, metadata is hashed, or native cleanup advances
+- **THEN** the active operation can exceed a silence interval in total, while unchanged polls give it no more time
+
+#### Scenario: Progress stops or the caller leaves
+
+- **WHEN** an error, cancellation, dropped caller or loss of progress interrupts a private image operation
+- **THEN** Kuru awaits checked cleanup or retains the exact child or SQL session, stage and applicable lifecycle and maintenance exclusion through observed cleanup. Accepted or uncertain work is never replayed from missing evidence.
+
+#### Scenario: Cancellation races a SQL result
+
+- **WHEN** Kuru interrupts a running native copy on the retained connection
+- **THEN** it allows the cancellation to settle under its own silence check and requires a terminal SQL response and positive finished-command evidence. Missing proof leaves an unpublished private image with an uncertain outcome.
+
+### Requirement: Native backup of a separate worktree store
+
+For a named earlier worktree store Kuru SHALL capture a checked native image using the store's own physical identity and exact historical project scope. A dedicated owner MAY expose only the native backup operation. It MUST refuse competing ownership and missing or replaced stores, retain cleanup authority, skip migration and recovery writes, and use ordinary checked validation and publication.
+
+#### Scenario: Preserve an older store
+- **WHEN** the user requests backup of a worktree's separate store before any upgrade
+- **THEN** independent verification succeeds on the original schema and the source's revision remains unchanged. The shared project supplies neither data nor provenance.
+
+#### Scenario: Publication is unavailable
+- **WHEN** a competing owner holds the store or cancellation prevents completion
+- **THEN** Kuru refuses publication and never elects a service, replays capture or writes session data.

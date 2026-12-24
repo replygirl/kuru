@@ -1622,7 +1622,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     for required in [
         "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "path: ${{ runner.temp }}/kuru-coverage-seed\n",
-        "key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.lock', 'mise.toml', 'mise.lock') }}",
+        "key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}",
         "restore-keys: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-",
     ] {
         assert!(restore.contains(required), "seed restore lost {required}");
@@ -1670,7 +1670,12 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     ));
     // Only a successful partition publishes receipt evidence under the name
     // the merge accepts; failures publish diagnostics under a name it rejects.
-    assert_eq!(workflow.matches("if: ${{ !cancelled() }}").count(), 1);
+    assert_eq!(
+        workflow
+            .matches("\n        if: ${{ !cancelled() }}")
+            .count(),
+        1
+    );
     assert!(!shards.contains("if: ${{ !cancelled() }}"));
     // A host cancel or the job time limit also ends a stalled partition, so
     // its diagnostics upload runs on cancellation as well as on failure.
@@ -1699,7 +1704,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         .lines()
         .filter_map(|line| line.strip_prefix("    timeout-minutes: "))
         .collect();
-    assert_eq!(timeout, ["45"]);
+    assert_eq!(timeout, ["55"]);
     // The apt step's backstop, at step indentation; its derivation lives at the site.
     let backstop: Vec<_> = shards
         .lines()
@@ -1730,7 +1735,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     // An older successful attempt must not stand in for a partition whose
     // latest attempt failed: the merge runs even after failures, then
     // refuses before any other step unless every partition job succeeded.
-    assert!(merge.starts_with("    if: always()\n    needs: shard\n"));
+    assert!(merge.starts_with("    if: ${{ !cancelled() }}\n    needs: shard\n"));
     let merge_steps = workflow_steps(merge);
     assert!(
         merge_steps[0]
@@ -1779,7 +1784,7 @@ fn windows_on_arm_partitions_are_uninstrumented_behavioral_evidence_with_an_impo
     assert!(install.starts_with(
         "    needs: dolt-windows-arm64\n    if: ${{ inputs.install && !cancelled() && needs.dolt-windows-arm64.result == (inputs.os == 'windows-11-arm' && 'success' || 'skipped') }}\n"
     ));
-    assert!(merge.starts_with("    if: always()\n    needs: shard\n"));
+    assert!(merge.starts_with("    if: ${{ !cancelled() }}\n    needs: shard\n"));
     // The mode follows the label table; the merge and partitions agree on it.
     let mode = "${{ inputs.os == 'windows-11-arm' && 'uninstrumented' || 'instrumented' }}\n";
     assert!(shards.contains(&format!("      KURU_NATIVE_MODE: {mode}")));
@@ -2180,7 +2185,7 @@ fn arm64_memory_suite_runs_as_gated_uninstrumented_partitions() {
         "KURU_COVERAGE_TARGET: ${{ runner.temp }}/kuru-coverage-target\n",
         "KURU_COVERAGE_JOB_MINUTES: \"45\"",
         "timeout-minutes: 45\n",
-        "key: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-",
+        "key: kuru-coverage-seed-v1-ubuntu-24.04-arm-uninstrumented-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}",
         "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "run: mise run //packages/kuru-delivery:test:partition",
@@ -2203,7 +2208,7 @@ fn arm64_memory_suite_runs_as_gated_uninstrumented_partitions() {
             "memory partitions use {forbidden}"
         );
     }
-    assert!(merge.starts_with("    if: always()\n    needs: native-memory\n"));
+    assert!(merge.starts_with("    if: ${{ !cancelled() }}\n    needs: native-memory\n"));
     for required in [
         "    runs-on: ubuntu-latest\n",
         "KURU_COVERAGE_SHARDS_RESULT: ${{ needs.native-memory.result }}",
@@ -2508,9 +2513,36 @@ fn windows_only_rust_is_linted_by_a_required_static_job() {
     // The root task aggregates package-owned tasks, and every package with
     // Windows-only Rust owns one for the MSVC target with warnings denied.
     let mise = fs::read_to_string(root.join("mise.toml")).unwrap();
-    assert!(mise.contains(
-        "[tasks.\"lint:windows\"]\ndescription = \"Lint Windows-only Rust for x86_64-pc-windows-msvc in every package that owns the task\"\ndepends = [\"//apps/kuru-tui:lint:windows\", \"//packages/*:lint:windows\"]\n"
-    ));
+    let manifest: toml::Value = toml::from_str(&mise).unwrap();
+    let dependencies = |task: &str| {
+        manifest["tasks"][task]["depends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let check = "//packages/kuru-delivery:check:repo";
+    assert_eq!(
+        manifest["tasks"]["lint:windows"]["description"].as_str(),
+        Some(
+            "Lint Windows-only Rust for x86_64-pc-windows-msvc in every package that owns the task"
+        )
+    );
+    assert_eq!(
+        dependencies("lint:windows"),
+        [
+            "//apps/kuru-tui:lint:windows",
+            "//packages/*:lint:windows",
+            check
+        ]
+    );
+    for task in ["lint:rust", "lint:tooling"] {
+        assert!(
+            dependencies(task).contains(&check),
+            "{task} must check blocking calls"
+        );
+    }
     for member in ["apps/kuru-tui"].into_iter().map(str::to_owned).chain(
         WORKSPACE_PACKAGES
             .iter()
@@ -2552,6 +2584,34 @@ fn windows_only_rust_is_linted_by_a_required_static_job() {
 }
 
 #[test]
+fn pull_request_cargo_settings_match_the_cache_producers() {
+    let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+    let settings = |name: &str| {
+        let yaml: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&fs::read_to_string(workflows.join(name)).unwrap()).unwrap();
+        yaml["env"]
+            .as_mapping()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, value)| {
+                let key = key.as_str().unwrap();
+                key.starts_with("CARGO_")
+                    .then(|| (key.to_owned(), value.clone()))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let pr = settings("pull-request.yml");
+    assert!(pr.contains_key("CARGO_PROFILE_TEST_DEBUG"));
+    for producer in ["quality.yml", "native-tests.yml"] {
+        assert_eq!(
+            pr,
+            settings(producer),
+            "PR cache prefix differs from {producer}"
+        );
+    }
+}
+
+#[test]
 fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os() {
     let workflow = native_workflow();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2585,10 +2645,51 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains("on:\n  pull_request:\n\n"));
     assert!(pr.contains("  ci-gate:\n    runs-on: ubuntu-latest"));
     assert!(pr.contains("persist-credentials: false"));
-    assert!(pr.contains("test \"$(git rev-parse HEAD^1)\" = \"$BASE\""));
-    assert!(pr.contains("test \"$(git rev-parse HEAD^2)\" = \"$HEAD_SHA\""));
+    // The first parent can be a temporary merge of earlier stack members.
+    // Anchor selection to the checked-out proposal and submitted head.
+    assert!(pr.contains("test \"$(git rev-parse --verify HEAD)\" = \"$GITHUB_SHA\""));
+    assert!(pr.contains("test \"$(git rev-parse --verify HEAD^2)\" = \"$HEAD_SHA\""));
+    assert!(pr.contains("pr-checks.sh HEAD^1 HEAD"));
+    assert!(pr.contains("os: ${{ fromJSON(needs.plan.outputs.hosts) }}"));
+    assert!(pr.contains("batch: ${{ fromJSON(needs.plan.outputs.batches) }}"));
+    assert!(pr.contains("TESTS: ${{ matrix.batch.tests }}"));
+    assert!(pr.contains(
+        "Run selected static checks\n        if: runner.os == 'Linux' && matrix.batch.id == 1"
+    ));
+    assert!(!pr.contains("needs.plan.outputs.tests"));
+    assert!(pr.contains("runs-on: ${{ matrix.os }}"));
+    assert!(pr.contains("pr-tests.sh HEAD^1 HEAD \"$task\""));
+    let required = workflow_job(&pr, "ci-gate", "\u{0}");
+    for guard in [
+        "if: ${{ !cancelled() }}",
+        "needs: [plan, checks]",
+        "test \"${{ needs.plan.result }}\" = success",
+        "test \"${{ needs.checks.result }}\" = success",
+    ] {
+        assert!(required.contains(guard), "missing PR guard {guard}");
+    }
+    for (file, name) in [
+        ("ci.yml", "ci-gate"),
+        ("native-tests.yml", "native-gate"),
+        ("quality.yml", "quality-gate"),
+    ] {
+        let workflow = fs::read_to_string(workflows.join(file)).unwrap();
+        assert!(workflow_job(&workflow, name, "\u{0}").contains("if: ${{ !cancelled() }}"));
+    }
+    assert!(!pr.contains("github.event.pull_request.base.sha"));
     assert!(!pr.contains("continue-on-error:"));
-    assert!(!pr.contains("native-tests.yml"));
+    let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&pr).unwrap();
+    for call in parsed["jobs"]
+        .as_mapping()
+        .unwrap()
+        .values()
+        .filter_map(|job| job["uses"].as_str())
+    {
+        assert!(
+            !call.contains("native-tests.yml"),
+            "PR calls the full native suite via {call}"
+        );
+    }
     // One install job serves every OS; no Windows-only install job remains.
     assert!(!workflow.contains("windows-install"));
     assert_eq!(workflow.matches("\n  install:\n").count(), 1);

@@ -21,6 +21,8 @@ pub use login::{BrowserLogin, DeviceLogin};
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 const ISSUER: &str = "https://auth.openai.com";
+// No matching browser authorization, or no device decision when the issuer
+// omitted its own expiry. Neither limits transfer of an accepted response.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const REFRESH_SKEW: u64 = 300;
 
@@ -32,6 +34,40 @@ pub struct AuthStatus {
     pub expires_at: Option<u64>,
     pub api_key_available: bool,
 }
+
+/// What the issuer confirmed, independently of the local sign-out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatGptRevocation {
+    NoGrant,
+    Acknowledged,
+    Refused,
+    Unknown,
+}
+
+/// Local classification only. Callers can offer the relevant recovery action
+/// without parsing a diagnostic or displaying an issuer-supplied description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginIssue {
+    BrowserExpired,
+    DeviceExpired,
+    Declined,
+    CallbackUnavailable,
+    Superseded,
+}
+
+impl std::fmt::Display for LoginIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BrowserExpired => "ChatGPT browser login expired; run kuru login again",
+            Self::DeviceExpired => "ChatGPT device login expired; run kuru login again",
+            Self::Declined => "ChatGPT authorization was declined; existing credentials were preserved",
+            Self::CallbackUnavailable => "cannot bind the local ChatGPT callback; close your other login or use kuru login --device",
+            Self::Superseded => "authentication changed while login was pending; start login again",
+        })
+    }
+}
+
+impl std::error::Error for LoginIssue {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthRoute {
@@ -114,7 +150,34 @@ impl AuthManager {
         exclusion: Arc<kuru_platform::fs::DirectoryExclusion>,
         api_key: Option<String>,
     ) -> Result<Self> {
-        Self::with_store(store::Store::excluded(exclusion), api_key)
+        let manager = Self::with_store(store::Store::excluded(exclusion), api_key)?;
+        #[cfg(feature = "test-support")]
+        if let Some(address) = std::env::var_os("KURU_TEST_CHATGPT_ADDRESS") {
+            let mut manager = manager;
+            let address = address
+                .to_str()
+                .and_then(|value| value.parse::<std::net::SocketAddrV4>().ok())
+                .filter(|value| *value.ip() == std::net::Ipv4Addr::LOCALHOST && value.port() != 0)
+                .context("test issuer must use IPv4 loopback")?;
+            let settings = Arc::get_mut(&mut manager.inner).unwrap();
+            settings.issuer = format!("http://{address}");
+            settings.callback_port = std::env::var_os("KURU_TEST_CHATGPT_CALLBACK_PORT")
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|port| port.parse().ok())
+                        .context("invalid test callback port")
+                })
+                .transpose()?
+                .unwrap_or(0);
+            return Ok(manager);
+        }
+        Ok(manager)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn test_subscription_base(&self) -> Option<String> {
+        (self.inner.issuer != ISSUER).then(|| format!("{}/backend-api/codex", self.inner.issuer))
     }
 
     fn with_store(store: store::Store, api_key: Option<String>) -> Result<Self> {
@@ -148,8 +211,16 @@ impl AuthManager {
         data_dir: PathBuf,
         tool_root: PathBuf,
     ) -> Result<()> {
+        Self::seed_test_subscription_with_expiry(data_dir, tool_root, now()? + 3600).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn seed_test_subscription_with_expiry(
+        data_dir: PathBuf,
+        tool_root: PathBuf,
+        expires_at: u64,
+    ) -> Result<()> {
         let manager = Self::new(data_dir, tool_root, None)?;
-        let expires_at = now()? + 3600;
         let session = store::Session {
             access_token: "synthetic-canary-access-token".into(),
             refresh_token: "synthetic-canary-refresh-token".into(),
@@ -169,8 +240,15 @@ impl AuthManager {
         lease.write(&store::Record::new(Some(session))?)
     }
 
+    async fn read_record(&self) -> Result<Option<store::Record>> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || inner.store.read())
+            .await
+            .context("authentication read worker stopped")?
+    }
+
     pub async fn status(&self) -> Result<AuthStatus> {
-        let record = self.inner.store.read()?;
+        let record = self.read_record().await?;
         Ok(self.status_from(record.as_ref().and_then(|record| record.session.as_ref())))
     }
 
@@ -192,15 +270,71 @@ impl AuthManager {
 
     /// Remove the Kuru grant, keeping a non-secret revision tombstone and lease.
     pub async fn logout(&self) -> Result<()> {
+        self.logout_with_cancel(std::future::pending())
+            .await
+            .map(drop)
+    }
+
+    /// Interrupting the remote wait still signs out locally. The caller must
+    /// await this operation before shutting down its runtime.
+    pub async fn logout_with_cancel(
+        &self,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<ChatGptRevocation> {
+        // Dropping the caller also closes the channel. Keep ownership of the
+        // lease and local publication together in the settlement task.
+        let (interrupt, interrupted) = tokio::sync::oneshot::channel();
+        let manager = self.clone();
+        let mut worker = tokio::spawn(async move { manager.logout_owned(interrupted).await });
+        tokio::select! {
+            result = &mut worker => result,
+            () = cancel => {
+                let _ = interrupt.send(());
+                worker.await
+            }
+        }
+        .context("ChatGPT sign-out task stopped")?
+    }
+
+    async fn logout_owned(
+        &self,
+        interrupted: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<ChatGptRevocation> {
+        let tombstone = store::Record::new(None)?;
         let lease = self
             .inner
             .store
             .lease(true, self.inner.http_timeout)
-            .await?;
-        if let Some(lease) = lease {
-            lease.write(&store::Record::new(None)?)?;
+            .await?
+            .context("create private authentication lease")?;
+        let remote = match lease.read().map(|record| record.and_then(|r| r.session)) {
+            Ok(Some(session)) => {
+                let result = tokio::select! {
+                    _ = interrupted => ChatGptRevocation::Unknown,
+                    result = http::revoke(self, &session.refresh_token) => result,
+                };
+                // An interrupted rotation may already have replaced this token.
+                if session.refresh_pending {
+                    ChatGptRevocation::Unknown
+                } else {
+                    result
+                }
+            }
+            Ok(None) => ChatGptRevocation::NoGrant,
+            // Keep logout usable for a malformed record, without sending it.
+            Err(_) => ChatGptRevocation::Unknown,
+        };
+        // Even an empty store needs a fresh revision to fence pending login.
+        if let Err(error) = lease.write(&tombstone)
+            && lease.read().ok().flatten().as_ref() != Some(&tombstone)
+        {
+            return Err(error).with_context(|| {
+                format!(
+                    "local ChatGPT sign-out could not be confirmed (remote revocation: {remote:?})"
+                )
+            });
         }
-        Ok(())
+        Ok(remote)
     }
 
     #[cfg(test)]
@@ -217,14 +351,13 @@ impl AuthManager {
             });
         }
         let session = self
-            .inner
-            .store
-            .read()?
+            .read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")?;
         let credentials = session.credentials();
         if session.refresh_pending || session.expires_at <= now()?.saturating_add(REFRESH_SKEW) {
-            let budget = OperationBudget::new(self.inner.http_timeout);
+            let budget = OperationBudget::new();
             let allowance = budget.begin_rotation(self.inner.http_timeout)?;
             self.refresh_with_allowance(&credentials, allowance).await
         } else {
@@ -233,12 +366,35 @@ impl AuthManager {
     }
 
     pub(crate) async fn credentials_snapshot(&self) -> Result<RequestCredentials> {
-        self.inner
-            .store
-            .read()?
+        self.read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")
             .map(|session| session.credentials())
+    }
+
+    pub(crate) async fn usable_login(&self) -> Result<Option<RequestCredentials>> {
+        Ok(self
+            .read_record()
+            .await?
+            .and_then(|record| record.session)
+            .filter(|session| !session.refresh_pending)
+            .map(|session| session.credentials()))
+    }
+
+    /// Inspection never takes a write lease or rotates credentials. Decide
+    /// freshness and select the bearer from the same checked record.
+    pub(crate) fn observation_credentials(&self) -> Result<Option<RequestCredentials>> {
+        let session = self
+            .inner
+            .store
+            .read()?
+            .and_then(|record| record.session)
+            .context("ChatGPT is not authenticated")?;
+        if session.refresh_pending || session.expires_at <= now()?.saturating_add(REFRESH_SKEW) {
+            return Ok(None);
+        }
+        Ok(Some(session.credentials()))
     }
 
     pub(crate) async fn resolve_for_operation(
@@ -247,9 +403,8 @@ impl AuthManager {
         budget: &OperationBudget,
     ) -> Result<RequestCredentials> {
         let record = self
-            .inner
-            .store
-            .read()?
+            .read_record()
+            .await?
             .and_then(|record| record.session)
             .context("ChatGPT is not authenticated; run kuru login")?;
         let current = record.credentials();
@@ -279,7 +434,7 @@ impl AuthManager {
         &self,
         observed: &RequestCredentials,
     ) -> Result<RequestCredentials> {
-        let budget = OperationBudget::new(self.inner.http_timeout);
+        let budget = OperationBudget::new();
         let allowance = budget.begin_rotation(self.inner.http_timeout)?;
         self.refresh_with_allowance(observed, allowance).await
     }
@@ -298,7 +453,6 @@ impl AuthManager {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         // A refresh can rotate its token after the caller disappears. The same
         // bounded worker owns its reactor, lease, response and durable write.
-        let deadline = allowance.deadline();
         let span = tracing::Span::current();
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         std::thread::Builder::new()
@@ -328,10 +482,10 @@ impl AuthManager {
                 let _ = sender.send(result);
             })
             .context("start authentication refresh worker")?;
-        let remaining = allowance_wait(self.inner.http_timeout, deadline);
-        tokio::time::timeout(remaining, receiver)
+        // The worker enforces its lease, dispatch and transfer waits. After
+        // dispatch a still-interested caller must see the reconciled outcome.
+        receiver
             .await
-            .context("ChatGPT refresh deadline exceeded; completion remains owned")?
             .context("authentication refresh worker stopped")?
     }
 
@@ -483,25 +637,13 @@ impl AuthManager {
                 bail!("OpenAI authentication request outcome is uncertain; run kuru login")
             }
         };
-        let Some(response_time) = allowance
-            .deadline()
-            .checked_duration_since(std::time::Instant::now())
-        else {
-            ensure_pending(&lease, &pending)?;
-            bail!("OpenAI authentication request outcome is uncertain; run kuru login")
+        let response = match http::json_response(response).await {
+            Ok(response) => response,
+            Err(error) => {
+                ensure_pending(&lease, &pending)?;
+                return Err(error);
+            }
         };
-        let response =
-            match tokio::time::timeout(response_time, http::json_response(response)).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    ensure_pending(&lease, &pending)?;
-                    return Err(error);
-                }
-                Err(_) => {
-                    ensure_pending(&lease, &pending)?;
-                    bail!("OpenAI authentication request outcome is uncertain; run kuru login")
-                }
-            };
         let response: http::Tokens = match serde_json::from_value(response) {
             Ok(response) => response,
             Err(_) => {
@@ -565,7 +707,7 @@ impl AuthManager {
         let current = lease.read()?;
         ensure!(
             current.as_ref().map(|record| &record.revision) == expected_revision.as_ref(),
-            "authentication changed while login was pending; start login again"
+            LoginIssue::Superseded
         );
         let status = self.status_from(Some(&session));
         lease.write(&store::Record::new(Some(session))?)?;

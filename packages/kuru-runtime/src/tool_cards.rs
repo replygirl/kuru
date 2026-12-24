@@ -1,12 +1,13 @@
 //! Bounded current-Harness tool presentation, separate from durable events.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
 use kuru_connectors::{
-    ShellProgress, ToolInvocationContext, project_json, project_text, truncate_tool_output,
+    ParallelReadCancellation, ShellProgress, ToolInvocationContext, project_json, project_text,
+    truncate_tool_output,
 };
 use kuru_core::ToolCall;
 use serde::Serialize;
@@ -44,6 +45,9 @@ pub struct ToolCard {
     pub name: String,
     pub ordinal: u64,
     pub state: ToolCardState,
+    /// Projected before the argument preview is clipped. A long body can
+    /// otherwise hide a path or query in the middle of the serialized map.
+    pub target: Option<String>,
     pub arguments: Option<String>,
     pub output: Option<String>,
     pub private_content: bool,
@@ -78,6 +82,45 @@ pub(crate) struct ToolCardBinding {
     pub progress: Option<ShellProgress>,
 }
 
+/// Foreground control is separate from the read-only presentation feed. A
+/// provider may reuse its call ID, so only the exact active card ID is valid.
+#[derive(Clone, Default)]
+pub struct ToolReadControl(Arc<Mutex<BTreeMap<String, ParallelReadCancellation>>>);
+
+impl ToolReadControl {
+    /// Request cancellation of one live read. A concurrent completion still
+    /// wins if the worker has already produced its result.
+    pub fn cancel(&self, card_id: &str) -> bool {
+        let Some(signal) = self.remove(card_id) else {
+            return false;
+        };
+        signal.cancel();
+        true
+    }
+
+    fn remove(&self, id: &str) -> Option<ParallelReadCancellation> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id)
+    }
+
+    pub(crate) fn register(&self, id: &str, signal: ParallelReadCancellation) -> ActiveRead {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.into(), signal);
+        ActiveRead(self.clone(), id.into())
+    }
+}
+
+/// Dropping the caller or finishing the worker both disarm the exact control,
+/// including while post-tool hooks are still running.
+pub(crate) struct ActiveRead(ToolReadControl, String);
+
+impl Drop for ActiveRead {
+    fn drop(&mut self) {
+        self.0.remove(&self.1);
+    }
+}
+
 struct CardWindow {
     cards: VecDeque<Arc<ToolCard>>,
     bytes: usize,
@@ -92,6 +135,20 @@ fn display(value: &str, limit: usize) -> String {
         &project_text(value).unwrap_or_else(|_| "[detail withheld]".into()),
         limit,
     )
+}
+
+fn projected_target(name: &str, projected: &str) -> Option<String> {
+    let args = serde_json::from_str::<serde_json::Value>(projected).ok()?;
+    let keys: &[&str] = match name {
+        "grep" | "glob" => &["pattern", "path"],
+        "shell" => &["command"],
+        "web_fetch" => &["url"],
+        _ => &["path", "uri", "url", "query", "name"],
+    };
+    keys.iter()
+        .find_map(|&key| args.get(key)?.as_str())
+        .or_else(|| (name == "file_list").then_some("."))
+        .map(|text| truncate_tool_output(text, 256))
 }
 
 fn retained_bytes(card: &ToolCard) -> usize {
@@ -185,13 +242,9 @@ impl CardWindow {
             hash.update(field.as_bytes());
         }
         let progress = (!private && call.name == "shell").then(ShellProgress::new);
-        let arguments = if private {
-            None
-        } else {
-            project_json(call.arguments.clone())
-                .ok()
-                .map(|value| truncate_tool_output(&value.to_string(), 1024))
-        };
+        let projected = (!private)
+            .then(|| project_json(call.arguments.clone()).ok())
+            .flatten();
         let card = ToolCard {
             id: String::new(),
             session_id: display(&context.session_id, 256),
@@ -203,7 +256,10 @@ impl CardWindow {
             name: display(&call.name, 256),
             ordinal: 0,
             state: ToolCardState::Pending,
-            arguments,
+            target: projected
+                .as_deref()
+                .and_then(|json| projected_target(&call.name, json)),
+            arguments: projected.map(|json| truncate_tool_output(&json, 1024)),
             output: None,
             private_content: private,
             checkpoint_id: (!private
@@ -493,7 +549,10 @@ mod tests {
             )
             .unwrap();
         assert_ne!(first.id, second.id);
+        let control = ToolReadControl::default();
+        let running = control.register(&first.id, ParallelReadCancellation::default());
         cards.settle(Some(&second), ToolOutcome::Denied, None);
+        drop(running);
         cards.settle(Some(&first), ToolOutcome::Ok, Some("checked output".into()));
         let (snapshot, omitted) = cards.feed().snapshot();
         assert_eq!(omitted, 0);
@@ -524,6 +583,54 @@ mod tests {
             )
             .unwrap();
         assert_ne!(first.id, other_turn.id);
+        let signal = ParallelReadCancellation::default();
+        let _running = control.register(&other_turn.id, signal.clone());
+        assert!(!control.cancel(&first.id));
+        assert!(
+            !signal.is_cancelled(),
+            "stale selection stopped a later call"
+        );
+        assert!(control.cancel(&other_turn.id));
+        assert!(signal.is_cancelled());
+    }
+
+    #[test]
+    fn tool_cards_keep_a_bounded_projected_target_before_argument_clipping() {
+        let mut cards = ToolCards::new();
+        cards.begin("session", "main");
+        for (name, args) in [
+            (
+                "file_write",
+                json!({"path":"src/checked.rs", "content":"left".repeat(2000),"zzz":"right".repeat(2000)}),
+            ),
+            (
+                "file_edit",
+                json!({"path":"sk-proj-abcdefgh01234567", "hunks":[]}),
+            ),
+            ("file_list", json!({})),
+            ("grep", json!({"path":".","pattern":"find this"})),
+            ("shell", json!({"command":"a".repeat(2000)})),
+            ("web_fetch", json!({"url":"https://example.test/path"})),
+            ("mcp", json!({"uri":"kuru:fixture"})),
+        ] {
+            let mut call = call(name);
+            call.arguments = args;
+            cards.admit(&context("turn", name), &call, false).unwrap();
+        }
+        let (snapshot, _) = cards.feed().snapshot();
+        let preview = snapshot[0].arguments.as_deref().unwrap();
+        assert!(!preview.contains("src/checked.rs") && preview.len() <= 1024);
+        assert_eq!(snapshot[0].target.as_deref(), Some("src/checked.rs"));
+        let hidden = snapshot[1].target.as_deref().unwrap();
+        assert!(hidden.contains("REDACTED") && !hidden.contains("abcdefgh"));
+        assert_eq!(snapshot[2].target.as_deref(), Some("."));
+        assert_eq!(snapshot[3].target.as_deref(), Some("find this"));
+        assert!(snapshot[4].target.as_deref().unwrap().len() <= 256);
+        assert_eq!(
+            snapshot[5].target.as_deref(),
+            Some("https://example.test/path")
+        );
+        assert_eq!(snapshot[6].target.as_deref(), Some("kuru:fixture"));
     }
 
     #[test]
@@ -534,6 +641,7 @@ mod tests {
             "peer_send",
             "relate",
             "state_report",
+            "record_finding",
             "remember",
             "a2a_send",
         ] {
@@ -568,6 +676,7 @@ mod tests {
                 .0
                 .iter()
                 .all(|card| card.private_content
+                    && card.target.is_none()
                     && card.arguments.is_none()
                     && card.output.is_none()
                     && card.progress.is_none())

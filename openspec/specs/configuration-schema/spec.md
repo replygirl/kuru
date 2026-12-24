@@ -174,14 +174,20 @@ The native parser and published configuration schema SHALL define the same bound
 
 ### Requirement: Lifecycle-hook schema parity
 
-The native configuration parser and published `configuration.v1.schema.json` SHALL accept the same strict bounded hook tables for `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected`.
+The native configuration parser and published `configuration.v1.schema.json` SHALL accept the same strict bounded hook tables for `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, and `speaker_selected`. Arrays SHALL retain declaration order and follow existing layer replacement and managed-constraint semantics. Omitted `timeout_ms` and `max_total_ms` MUST remain distinguishable from explicit elapsed-time limits.
 
-#### Scenario: Check hooks before activation
-- **WHEN** configuration defines a lifecycle hook
-- **THEN** Each entry SHALL contain only the documented command, argument, optional bound fields and, for tool events alone, an optional `matcher` table with a required `tool` glob and an optional exact MCP `alias`.
-- **AND** Arrays SHALL retain declaration order and follow existing layer replacement and managed-constraint semantics.
-- **AND** Both paths MUST reject unknown events or fields, empty commands, invalid arguments, unsupported result options, malformed matchers, and values outside the documented count, byte, or duration bounds before hook activation.
-- **AND** Native validation SHALL name the event and entry for an invalid matcher and reject an unconfigured MCP alias.
+#### Scenario: Optional timing policy
+
+- **WHEN** both timing fields are omitted
+- **THEN** neither default inserts an elapsed-time limit and per-command silence applies
+- **AND** explicit values including 5,000 and 120,000 milliseconds remain elapsed-time limits in effective configuration and reviewed authority
+
+#### Scenario: Validated hook fields
+
+- **WHEN** either path validates a hook entry
+- **THEN** each entry SHALL contain only the documented command, argument, optional bound fields and, for tool events alone, an optional `matcher` table with a required `tool` glob and an optional exact MCP `alias`
+- **AND** both paths MUST reject unknown events or fields, empty commands, invalid arguments, unsupported result options, malformed matchers, and values outside the documented count, byte, or duration bounds before hook activation
+- **AND** native validation SHALL name the event and entry for an invalid matcher and reject an unconfigured MCP alias
 
 #### Scenario: Documented hook chain is accepted
 
@@ -212,34 +218,87 @@ Kuru SHALL expose `[update] notice` as a boolean defaulting to false. Repository
 
 ### Requirement: Strict layered presentation configuration
 
-The native parser and published configuration schema SHALL accept the same
-`ui.theme` dark/light selector and `ui.palette` overrides for the finite semantic
-role set.
-
-#### Scenario: Resolve presentation from multiple layers
-- **WHEN** Kuru loads terminal presentation settings
-- **THEN** Overrides MUST be hexadecimal #RRGGBB colors; unknown UI fields, role
-  names, theme names and malformed colors MUST fail bounded validation. Existing
-  layer precedence, typed invocation overrides, final-leaf provenance and managed
-  constraints SHALL apply unchanged. Presentation settings MUST NOT grant authority
-  or affect saved framework/provider/model selections.
+The parser and published schema SHALL describe the same `ui.theme` names,
+including the automatic choice and syntactically valid user names, and
+finite `ui.palette` roles with #RRGGBB values. Unknown UI fields, roles and
+malformed values MUST fail bounded validation. Native resolution MUST reject
+missing themes. Layer precedence, invocation overrides, leaf provenance and
+managed constraints apply. Styling grants no authority and saves no preferences.
 
 #### Scenario: Layered theme override
+
 - **WHEN** ordinary files select one theme and an explicit local or typed invocation override selects another
 - **THEN** the invocation uses the final theme with its correct provenance, while enforced managed constraints remain effective.
 
 #### Scenario: Invalid presentation settings
-- **WHEN** a theme, semantic role or RGB color is unsupported or malformed
-- **THEN** native parsing and published schema both reject it before presentation starts without exposing unrelated configuration values.
+
+- **WHEN** a selector, semantic role or RGB color is malformed
+- **THEN** the schema and parser reject it. A valid user name with no matching file is diagnosed before presentation without revealing unrelated values.
 
 ### Requirement: Bounded memory-service retention configuration
 
-The native parser and published configuration schema SHALL accept the integer
-`memory.service_idle_timeout_secs` from 0 through 300 and SHALL default it to 30.
-Zero SHALL explicitly select immediate idle retirement. Invalid values MUST be
-rejected before configured memory startup. This preference SHALL NOT grant tool,
-provider or workspace authority.
+The native parser and published configuration schema SHALL accept the legacy integer `memory.service_idle_timeout_secs` from 0 through 300 and SHALL default it to 30. The key MUST have no effect on owner lifetime, tools, providers or workspace authority. Invalid values MUST be rejected before configured memory startup.
 
 #### Scenario: Idle preference boundaries
-- **WHEN** an invocation selects zero, 30 or 300 seconds through an existing configuration layer
-- **THEN** both parser and schema accept the same bounded value; negative, noninteger and greater-than-300 values are rejected.
+- **WHEN** an invocation selects zero, 30 or 300 through an existing configuration layer
+- **THEN** both parser and schema accept the same bounded value, and all choices yield the same shutdown behavior. Negative, noninteger and greater-than-300 values are rejected.
+
+### Requirement: MCP metadata client document path
+
+Both native configuration and the published schema SHALL require a non-root HTTPS path for an MCP Client ID Metadata Document, subject to the existing 2048-byte OAuth client ID limit.
+
+#### Scenario: Metadata URL lacks a document path
+- **WHEN** a metadata identity specifies only a host, root path or query
+- **THEN** the native parser and published schema reject the identity before authentication
+
+### Requirement: MCP event cursor header ownership
+
+The native parser and published schema SHALL reserve `Last-Event-ID` for the connector's request-scoped event cursor.
+
+#### Scenario: Configured cursor header
+- **WHEN** an alias maps any casing of this header to a static environment value
+- **THEN** both validation paths reject it before a request is sent
+
+### Requirement: Optional syntax palette roles
+
+The native parser and published configuration schema SHALL accept comment,
+keyword, string, number, type, function, variable, operator and punctuation
+in `ui.palette` with the existing RGB validation and layering rules. Omitted
+token roles MUST inherit existing theme colors. Unknown roles MUST continue
+to fail validation.
+
+#### Scenario: Customize one token
+
+- **WHEN** a user sets only the string color
+- **THEN** the syntax theme changes the string foreground alone and resolves all other colors from their existing roles.
+
+### Requirement: Captured user palettes
+
+Kuru SHALL capture a bounded catalog of checked user TOML theme files
+from the user configuration directory. Each palette MAY inherit a built-in
+base and override named roles. Unknown fields, malformed colors and
+unreadable files MUST produce bounded diagnostics identifying the file
+and failing entry when available. Workspace and private state files MUST
+NOT be discovered or opened as palettes.
+
+#### Scenario: Immutable named theme
+
+- **WHEN** a user theme file changes after capture
+- **THEN** selection and preview use the captured colors until a new invocation. Inline role overrides still take precedence.
+
+#### Scenario: Unsupported file
+
+- **WHEN** a user palette has an invalid entry or its file cannot be opened safely
+- **THEN** Kuru identifies the offending source, refuses to use it and leaves the terminal restored.
+
+### Requirement: Terminal notification preference
+
+The published schema and native parser SHALL accept `ui.notifications`
+values `desktop`, `bell` and `off`. The default SHALL be `desktop`. The
+setting SHALL follow ordinary configuration precedence and MUST NOT affect
+title ownership, focus handling or conversation data.
+
+#### Scenario: Quieter settings
+
+- **WHEN** a layer requests only the bell or silence
+- **THEN** Kuru applies that preference after ordinary overrides and managed constraints. Malformed values fail validation.

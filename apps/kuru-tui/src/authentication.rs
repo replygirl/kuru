@@ -9,11 +9,14 @@ use crate::cli::Command;
 use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 use kuru_connectors::{
-    AuthManager, AuthStatus, CanaryReport, discover_subscription_models,
+    AuthManager, AuthStatus, CanaryReport, ChatGptRevocation, discover_subscription_models,
     subscription_canary_with_auth,
 };
 use kuru_core::ModelInfo;
 use kuru_platform::fs::DirectoryExclusion;
+
+mod destinations;
+pub(crate) mod session;
 
 pub(crate) async fn run(
     command: &Command,
@@ -35,8 +38,12 @@ pub(crate) async fn run(
     match command {
         Command::Auth => println!("{}", serde_json::to_string_pretty(&auth.status().await?)?),
         Command::Logout => {
-            auth.logout().await?;
-            println!("Signed out of ChatGPT in Kuru. Environment API keys are unchanged.");
+            let remote = auth
+                .logout_with_cancel(async {
+                    let _ = tokio::signal::ctrl_c().await;
+                })
+                .await?;
+            println!("{}", logout_message(remote));
         }
         Command::Login { device: true, .. } => {
             let login = auth.begin_device().await?;
@@ -70,6 +77,18 @@ pub(crate) async fn run(
         _ => unreachable!("only authentication commands are routed here"),
     }
     Ok(())
+}
+
+fn logout_message(remote: ChatGptRevocation) -> String {
+    let detail = match remote {
+        ChatGptRevocation::NoGrant => "There was no stored grant to revoke.",
+        ChatGptRevocation::Acknowledged => "OpenAI acknowledged the revocation request.",
+        ChatGptRevocation::Refused => "OpenAI refused the revocation request.",
+        ChatGptRevocation::Unknown => "Remote revocation could not be confirmed.",
+    };
+    format!(
+        "Signed out of ChatGPT in Kuru. {detail}\nOther Kuru processes using this data directory are signed out too.\nEnvironment API keys are unchanged."
+    )
 }
 
 async fn complete_login(
@@ -143,8 +162,18 @@ async fn finish(login: impl Future<Output = Result<AuthStatus>>) -> Result<AuthS
     }
 }
 
-#[cfg(unix)]
 pub(crate) async fn open_browser(url: &str) -> Result<()> {
+    #[cfg(feature = "test-support")]
+    if url.starts_with("http://127.0.0.1:")
+        && std::env::var_os("KURU_TEST_CHATGPT_ADDRESS").is_some()
+    {
+        bail!("isolated issuer has no desktop browser");
+    }
+    desktop_browser(url).await
+}
+
+#[cfg(unix)]
+async fn desktop_browser(url: &str) -> Result<()> {
     use std::process::Stdio;
     let program = if cfg!(target_os = "macos") {
         "open"
@@ -157,6 +186,8 @@ pub(crate) async fn open_browser(url: &str) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
+    // Stop watching a silent launcher. A late exit cannot invalidate the
+    // browser callback or end the user's desktop session.
     browser_handoff(child, Duration::from_secs(3)).await
 }
 
@@ -223,7 +254,7 @@ mod tests {
 }
 
 #[cfg(windows)]
-pub(crate) async fn open_browser(url: &str) -> Result<()> {
+async fn desktop_browser(url: &str) -> Result<()> {
     kuru_platform::windows::browser::open_http_url(url)
         .await
         .map_err(Into::into)
@@ -232,6 +263,28 @@ pub(crate) async fn open_browser(url: &str) -> Result<()> {
 #[cfg(test)]
 mod catalog_tests {
     use super::*;
+
+    #[test]
+    fn signed_out_locally_distinguishes_the_four_remote_results() {
+        for (remote, detail) in [
+            (ChatGptRevocation::NoGrant, "no stored grant"),
+            (
+                ChatGptRevocation::Acknowledged,
+                "acknowledged the revocation request",
+            ),
+            (ChatGptRevocation::Refused, "refused the revocation request"),
+            (ChatGptRevocation::Unknown, "could not be confirmed"),
+        ] {
+            let message = logout_message(remote);
+            assert!(message.starts_with("Signed out of ChatGPT in Kuru."));
+            assert!(message.contains(detail), "{message}");
+            assert!(message.ends_with("Environment API keys are unchanged."));
+            assert!(
+                message
+                    .contains("Other Kuru processes using this data directory are signed out too.")
+            );
+        }
+    }
 
     fn authenticated() -> AuthStatus {
         AuthStatus {

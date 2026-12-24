@@ -20,7 +20,9 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use uuid::Uuid;
 
 use crate::service::rpc::{CandidateTransitionKind, LedgerOperation, ViewOperation};
+mod actor;
 mod driver;
+mod separate;
 use crate::{
     ExportProvenance, HistoryWindow, MemoryOpenProgress, MemoryOpenStage, MemoryStatus,
     OpenOptions, Revision, StorageRecord, StoredNote,
@@ -28,6 +30,7 @@ use crate::{
     service::{self, AttachmentFactory, ServiceAttachment, ServiceCall, ServiceValue},
     store,
 };
+pub use actor::{ActorMemory, addition_rewrite_key, pre_turn_rewrite_key};
 pub use driver::{DriverPresence, SessionDriver};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -75,7 +78,8 @@ pub type MemoryView = MemoryStore;
 // Leave room under the owner's 32-attachment ceiling for other local clients,
 // candidates and exports while allowing concurrent reads within one runtime.
 const MAX_PARALLEL_CLIENT_CONNECTIONS: usize = 16;
-const DREAM_LEASE_WAIT: Duration = Duration::from_secs(660);
+/// Pace retries after a definite refusal. Only actual lease release can
+/// admit the waiter. Each managed exchange retains its reply silence check.
 const DREAM_LEASE_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
@@ -1734,6 +1738,7 @@ impl MemoryStore {
             // Keep this checked directory identity alive while the service
             // closes, so a later quiescence observation cannot bind to a
             // replacement at the same path.
+            // blocking-review: Pin the migration directory before closing its owner for quiescence.
             let checked_directory = crate::files::directory(&quiescence_store).ok();
             #[cfg(test)]
             if let Some(pause) = open_pause {
@@ -1782,6 +1787,8 @@ impl MemoryStore {
                     unreachable!();
                 };
                 loop {
+                    // One lock-contention observation at a time. Only a
+                    // lease on the retained directory releases admission.
                     if let Ok(lease) = crate::server::Server::quiescence_at(
                         &quiescence_store,
                         lifecycle_root.as_deref(),
@@ -1826,6 +1833,41 @@ impl MemoryStore {
         project_scope: &str,
     ) -> store::ProjectStructure {
         store::MemoryStore::inspect_project_structure(data_dir, project_scope)
+    }
+
+    /// Identify a live writable service view for a checked client handoff.
+    pub fn handoff_generation(&self) -> Result<&str> {
+        match &self.backend {
+            Backend::Remote(view) if view.pinned_view == "main" && view.candidate.is_none() => {
+                view.ensure_writable()?;
+                Ok(view.session.factory.generation())
+            }
+            _ => bail!("handoff requires a writable main service attachment"),
+        }
+    }
+
+    /// Join a still-attached peer's exact existing store. No election,
+    /// provisioning, recovery, session selection or inspection fallback.
+    pub async fn attach_for_handoff(
+        options: OpenOptions,
+        project: PathBuf,
+        executable: PathBuf,
+        expected_generation: &str,
+    ) -> Result<Self> {
+        ensure!(!options.read_only, "handoff requires writable options");
+        let attachment = service::attach_published(&options, &project)
+            .await?
+            .context("handoff lost the existing memory owner")?;
+        ensure!(
+            attachment.generation() == expected_generation,
+            "handoff memory owner changed"
+        );
+        let remote = RemoteSession::new_view(attachment, options, project, executable)?;
+        Ok(Self {
+            backend: Backend::Remote(remote),
+            #[cfg(any(test, feature = "test-support"))]
+            reject_next_state_write: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     /// Attach only to an already-published compatible owner. A miss or
@@ -2376,6 +2418,49 @@ impl MemoryStore {
         }
     }
 
+    /// Save the entered text before a custom command is expanded. This uses
+    /// the ordinary session claim, receipt and checked restored project scope.
+    pub async fn append_composer_prompt(&self, session_id: &str, text: &str) -> Result<()> {
+        ensure!(
+            self.selected_view_name() == "main",
+            "composer prompts require live memory"
+        );
+        store::session_identity("session identity", session_id, 128)?;
+        store::composer::validate_prompt(text)?;
+        let scope = match &self.backend {
+            Backend::Local(store) => store.history_scope(),
+            Backend::Remote(remote) => remote
+                .session
+                .factory
+                .restored_history_scope()
+                .unwrap_or(&remote.session.options.project_scope),
+        };
+        self.append_session_message(
+            &store::composer::namespace(scope),
+            session_id,
+            &Message::text(store::composer::ROLE, text),
+        )
+        .await
+    }
+
+    /// One bounded snapshot, newest first within the selected session and
+    /// then across the other active sessions in the same project.
+    pub async fn composer_history(&self, session_id: &str) -> Result<crate::ComposerHistory> {
+        store::session_identity("session identity", session_id, 128)?;
+        match &self.backend {
+            Backend::Local(store) => store.composer_history(session_id).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::ComposerHistory {
+                    session_id: session_id.to_owned(),
+                })
+                .await?
+            {
+                ServiceValue::ComposerHistory(history) => Ok(history),
+                _ => bail!("memory service returned the wrong composer history response"),
+            },
+        }
+    }
+
     pub async fn session_history_window(
         &self,
         namespace: &str,
@@ -2505,15 +2590,53 @@ impl MemoryStore {
         }
     }
 
+    async fn checked_session_origin(
+        &self,
+        project: &crate::project::Project,
+    ) -> Result<Box<crate::project::WorkspaceOrigin>> {
+        project.revalidate_async().await?;
+        self.ensure_project_scope(&project.scope())?;
+        Ok(Box::new(project.origin()))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn create_session(
         &self,
         session_id: &str,
         mode: Mode,
         label: &str,
     ) -> Result<store::SessionLifecycleOutcome> {
+        self.create_session_with_origin(session_id, mode, label, None)
+            .await
+    }
+
+    /// Record the checked destination workspace on the new session.
+    pub async fn create_session_at(
+        &self,
+        project: &crate::project::Project,
+        session_id: &str,
+        mode: Mode,
+        label: &str,
+    ) -> Result<store::SessionLifecycleOutcome> {
+        let origin = self.checked_session_origin(project).await?;
+        self.create_session_with_origin(session_id, mode, label, Some(origin))
+            .await
+    }
+
+    async fn create_session_with_origin(
+        &self,
+        session_id: &str,
+        mode: Mode,
+        label: &str,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
+    ) -> Result<store::SessionLifecycleOutcome> {
         store::validate_session_lifecycle_input(session_id, None, Some(label))?;
         match &self.backend {
-            Backend::Local(store) => store.create_session_catalog(session_id, mode, label).await,
+            Backend::Local(store) => {
+                store
+                    .create_session_catalog_with_origin(session_id, mode, label, workspace_origin)
+                    .await
+            }
             Backend::Remote(remote) => {
                 remote.ensure_writable()?;
                 session_lifecycle_outcome(
@@ -2522,6 +2645,7 @@ impl MemoryStore {
                             session_id: session_id.into(),
                             mode,
                             label: label.into(),
+                            workspace_origin,
                         })
                         .await?,
                 )
@@ -2613,6 +2737,7 @@ impl MemoryStore {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn fork_session(
         &self,
         source_session_id: &str,
@@ -2620,6 +2745,48 @@ impl MemoryStore {
         source_node_id: &str,
         child_session_id: &str,
         label: &str,
+    ) -> Result<store::SessionLifecycleOutcome> {
+        self.fork_session_with_origin(
+            source_session_id,
+            expected_source_generation,
+            source_node_id,
+            child_session_id,
+            label,
+            None,
+        )
+        .await
+    }
+
+    /// Record the checked destination workspace on the new session.
+    pub async fn fork_session_at(
+        &self,
+        project: &crate::project::Project,
+        source_session_id: &str,
+        expected_source_generation: u64,
+        source_node_id: &str,
+        child_session_id: &str,
+        label: &str,
+    ) -> Result<store::SessionLifecycleOutcome> {
+        let origin = self.checked_session_origin(project).await?;
+        self.fork_session_with_origin(
+            source_session_id,
+            expected_source_generation,
+            source_node_id,
+            child_session_id,
+            label,
+            Some(origin),
+        )
+        .await
+    }
+
+    async fn fork_session_with_origin(
+        &self,
+        source_session_id: &str,
+        expected_source_generation: u64,
+        source_node_id: &str,
+        child_session_id: &str,
+        label: &str,
+        workspace_origin: Option<Box<crate::project::WorkspaceOrigin>>,
     ) -> Result<store::SessionLifecycleOutcome> {
         store::validate_session_fork_input(
             source_session_id,
@@ -2631,12 +2798,13 @@ impl MemoryStore {
         match &self.backend {
             Backend::Local(store) => {
                 store
-                    .fork_session_catalog(
+                    .fork_session_catalog_with_origin(
                         source_session_id,
                         expected_source_generation,
                         source_node_id,
                         child_session_id,
                         label,
+                        workspace_origin,
                     )
                     .await
             }
@@ -2650,6 +2818,7 @@ impl MemoryStore {
                             source_node_id: source_node_id.into(),
                             child_session_id: child_session_id.into(),
                             label: label.into(),
+                            workspace_origin,
                         })
                         .await?,
                 )
@@ -2698,59 +2867,54 @@ impl MemoryStore {
 
     pub async fn acquire_dream_lease(&self) -> Result<DreamLease> {
         match &self.backend {
-            Backend::Local(store) => {
-                let guard = tokio::time::timeout(DREAM_LEASE_WAIT, store.acquire_dream_lease())
-                    .await
-                    .context("dream lease acquisition deadline exceeded")?;
-                Ok(DreamLease {
-                    _backend: DreamLeaseBackend::Local { _guard: guard },
-                })
-            }
+            Backend::Local(store) => Ok(DreamLease {
+                _backend: DreamLeaseBackend::Local {
+                    _guard: store.acquire_dream_lease().await,
+                },
+            }),
             Backend::Remote(remote) => {
                 remote.session.ensure_open()?;
                 ensure!(!remote.read_only, "this memory view is read-only");
-                tokio::time::timeout(DREAM_LEASE_WAIT, async {
-                    // Ownership acquisition must precede exact uncertain-write
-                    // recovery. It does not authorize a mutation or clear that
-                    // view's fence; the dedicated attachment owns only the lease.
-                    let attachment = service::attach_or_start_existing(
-                        &remote.session.options,
-                        &remote.session.project,
-                        &remote.session.executable,
-                        remote.session.factory.store_instance(),
-                    )
-                    .await?;
-                    ensure!(
-                        attachment.store_instance() == remote.session.factory.store_instance(),
-                        "memory store identity changed before dream lease acquisition"
-                    );
-                    let dedicated = RemoteSession::new_view(
-                        attachment,
-                        remote.session.options.clone(),
-                        remote.session.project.clone(),
-                        remote.session.executable.clone(),
-                    )?;
-                    loop {
-                        match dedicated
-                            .call_raw(ServiceCall::TryAcquireDreamLease)
-                            .await?
-                        {
-                            ServiceValue::DreamLease { acquired: true } => {
-                                return Ok(DreamLease {
-                                    _backend: DreamLeaseBackend::Remote { _view: dedicated },
-                                });
-                            }
-                            ServiceValue::DreamLease { acquired: false } => {
-                                #[cfg(any(test, feature = "test-support"))]
-                                remote.session.dream_lease_refused.notify_one();
-                                tokio::time::sleep(DREAM_LEASE_POLL).await;
-                            }
-                            _ => bail!("memory service returned the wrong dream-lease response"),
+                // Ownership acquisition must precede exact uncertain-write
+                // recovery. It does not authorize a mutation or clear that
+                // view's fence; the dedicated attachment owns only the lease.
+                let attachment = service::attach_or_start_existing(
+                    &remote.session.options,
+                    &remote.session.project,
+                    &remote.session.executable,
+                    remote.session.factory.store_instance(),
+                )
+                .await?;
+                ensure!(
+                    attachment.store_instance() == remote.session.factory.store_instance(),
+                    "memory store identity changed before dream lease acquisition"
+                );
+                let dedicated = RemoteSession::new_view(
+                    attachment,
+                    remote.session.options.clone(),
+                    remote.session.project.clone(),
+                    remote.session.executable.clone(),
+                )?;
+                loop {
+                    remote.session.ensure_open()?;
+                    match dedicated
+                        .call_raw(ServiceCall::TryAcquireDreamLease)
+                        .await?
+                    {
+                        ServiceValue::DreamLease { acquired: true } => {
+                            remote.session.ensure_open()?;
+                            return Ok(DreamLease {
+                                _backend: DreamLeaseBackend::Remote { _view: dedicated },
+                            });
                         }
+                        ServiceValue::DreamLease { acquired: false } => {
+                            #[cfg(any(test, feature = "test-support"))]
+                            remote.session.dream_lease_refused.notify_one();
+                            tokio::time::sleep(DREAM_LEASE_POLL).await;
+                        }
+                        _ => bail!("memory service returned the wrong dream-lease response"),
                     }
-                })
-                .await
-                .context("dream lease acquisition deadline exceeded")?
+                }
             }
         }
     }
@@ -3337,6 +3501,16 @@ impl MemoryStore {
         Ok(restored.unwrap_or(canonical_scope))
     }
 
+    /// Physical store identity for private local decisions. A restore can
+    /// inherit another history namespace but never the source's instance.
+    pub fn store_instance(&self, canonical_scope: &str) -> Result<&str> {
+        self.ensure_project_scope(canonical_scope)?;
+        Ok(match &self.backend {
+            Backend::Local(store) => store.service_instance(),
+            Backend::Remote(remote) => remote.session.factory.store_instance(),
+        })
+    }
+
     /// The name pinned when this handle selected its view. This is metadata,
     /// not a liveness, revision, ownership or mutation-authority check.
     pub fn selected_view_name(&self) -> &str {
@@ -3410,6 +3584,10 @@ impl MemoryStore {
                     project == remote.session.project,
                     "backup project differs from the authenticated owner"
                 );
+                let resolved =
+                    service::ensure_project_scope(project, &remote.session.options.project_scope)
+                        .await?;
+                remote.session.factory.ensure_project(&resolved)?;
                 ensure!(
                     !cancellation.is_cancelled(),
                     "backup cancelled before dispatch"
@@ -3419,6 +3597,7 @@ impl MemoryStore {
                 let dedicated = Arc::new(AsyncMutex::new(remote.session.factory.connect().await?));
                 remote.session.register(&dedicated)?;
                 let mut attachment = dedicated.lock().await;
+                resolved.revalidate_async().await?;
                 let reply = {
                     let operation = attachment.call(ServiceCall::Backup {
                         target: target.to_owned(),
@@ -4183,9 +4362,8 @@ mod tests {
         }
     }
 
-    /// A poll for a write the owner accepted before the client paused: the
-    /// owner commits it within its write budget (`QUERY_TIMEOUT`, taken by
-    /// `write_deadline`), so the commit is visible within that budget.
+    /// Allow one statement interval for a sibling to observe the fixture's
+    /// write after the client pauses.
     const OWNER_COMMIT_WITHIN: Duration = store::QUERY_TIMEOUT;
 
     /// A served owner's reap once its retirement permit is held: the owner
@@ -4251,6 +4429,7 @@ mod tests {
                     format!("managed question {index:04}"),
                 )),
                 speaker_id: Some("managed-speaker".into()),
+                added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
                     format!("managed answer {index:04}"),
@@ -4273,6 +4452,7 @@ mod tests {
             pending_node_id: None,
             legacy_prefix: None,
             fork_provenance: None,
+            workspace_origin: None,
             record_format: store::SESSION_CATALOG_RECORD_FORMAT.into(),
         };
         let outcome = async {
@@ -4305,7 +4485,14 @@ mod tests {
                                 && catalog_page.records.as_slice() == [catalog.clone()],
                             "managed catalog projection changed its pinned main coordinates"
                         );
-                        let main_page = memory
+                        let sibling = MemoryStore::open_managed_observed(
+                            options.clone(), project.clone(), std::env::current_exe()?
+                        ).1.await?;
+                        sibling.create_session("also-present", kuru_core::Mode::Ifs, "original").await?;
+                        let cut = memory.begin_state_read_cut().await?;
+                        let catalog_first = cut.session_catalog_page(None, None, 1).await?;
+                        ensure!(catalog_first.records[0].session_id == "also-present");
+                        let main_page = cut
                             .public_transcript_page("managed-session", None, 128)
                             .await?;
                         ensure!(
@@ -4315,10 +4502,21 @@ mod tests {
                             "managed main transcript projection changed its newest public turn"
                         );
                         let revision = main_page.revision.clone();
+                        sibling.create_session("newer", kuru_core::Mode::Ifs, "written mid-page").await?;
+                        sibling.rename_session("also-present", 0, "updated").await?;
+                        ensure!(cut.session_catalog_record("also-present").await?.unwrap().label == "original");
+                        let catalog_last = cut.session_catalog_page(None, catalog_first.next.as_ref(), 1).await?;
+                        ensure!(catalog_last.records == [catalog.clone()] && catalog_last.next.is_none());
+                        ensure!(catalog_last.revision == revision && catalog_last.total_rows == 2);
+                        let fresh = memory.begin_state_read_cut().await?;
+                        ensure!(fresh.public_transcript_page("managed-session", main_page.next.as_ref(), 128).await.is_err());
+                        fresh.close().await?;
+                        ensure!(fresh.session_catalog_record("newer").await.is_err());
+                        sibling.close().await?;
                         let mut cursor = main_page.next.clone();
                         let mut rows = main_page.records.len();
                         while let Some(current) = cursor {
-                            let page = memory
+                            let page = cut
                                 .public_transcript_page("managed-session", Some(&current), 128)
                                 .await?;
                             ensure!(
@@ -4331,6 +4529,8 @@ mod tests {
                             cursor = page.next;
                         }
                         ensure!(rows == 1025, "managed transcript paging omitted or repeated rows");
+                        cut.close().await?;
+                        ensure!(memory.session_catalog_record("also-present").await?.unwrap().label == "updated");
 
                         let candidate = memory.begin_candidate("public transcript candidate").await?;
                         let candidate_page = candidate
@@ -4852,14 +5052,9 @@ mod tests {
         let project = root.path().join("project");
         std::fs::create_dir(&project)?;
         let project = project.canonicalize()?;
-        let digest = Sha256::digest(project.as_os_str().as_encoded_bytes());
-        let scope = format!(
-            "project/{}",
-            digest
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
+        let destination = Arc::new(crate::test_support::linked_checkout(&project)?);
+        let source = crate::project::Project::resolve(&project)?;
+        let scope = source.scope();
         let options =
             crate::test_support::warmed_open_options(root.path().join("private"), scope).await?;
         let outcome = deadline
@@ -4883,8 +5078,17 @@ mod tests {
                         let session = "managed-fork-parent";
                         let namespace =
                             format!("{}/transcript/managed-fork-parent", options.project_scope);
+                        let foreign = crate::project::Project::resolve(project.parent().unwrap())?;
+                        let empty = memory.revision().await?;
+                        ensure!(
+                            memory
+                                .create_session_at(&foreign, "foreign", Mode::Ifs, "")
+                                .await
+                                .is_err()
+                        );
+                        ensure!(memory.revision().await? == empty);
                         memory
-                            .create_session(session, Mode::Ifs, "fork parent")
+                            .create_session_at(&source, session, Mode::Ifs, "fork parent")
                             .await?;
                         let (claimed, driver) = memory.bind_project_driver(&project).await?;
                         memory.close().await?;
@@ -4963,9 +5167,11 @@ mod tests {
                         let fork = tokio::spawn({
                             let memory = memory.clone();
                             let node_id = selected.node_id.clone();
+                            let destination = Arc::clone(&destination);
                             async move {
                                 memory
-                                    .fork_session(
+                                    .fork_session_at(
+                                        &destination,
                                         session,
                                         0,
                                         &node_id,
@@ -5020,6 +5226,28 @@ mod tests {
                             .collect();
                         ensure!(children.len() == 1, "lost fork reply duplicated its child");
                         let child = children[0];
+                        let parent = sibling.session_catalog_record(session).await?.unwrap();
+                        ensure!(parent.workspace_origin.as_deref() == Some(&source.origin()));
+                        ensure!(child.workspace_origin.as_deref() == Some(&destination.origin()));
+                        let mut changed = child.clone();
+                        changed.workspace_origin = parent.workspace_origin;
+                        let proof = driver.proof()?;
+                        ensure!(
+                            driver
+                                .select(crate::SessionDriverTarget::Catalog(Box::new(changed)))
+                                .await
+                                .is_err()
+                        );
+                        ensure!(driver.proof()? == proof && proof.is_some());
+                        let revision = sibling.revision().await?;
+                        std::fs::write(project.join(".git/worktrees/topic/gitdir"), "invalid\n")?;
+                        ensure!(
+                            memory
+                                .create_session_at(&destination, "changed", Mode::Ifs, "")
+                                .await
+                                .is_err()
+                        );
+                        ensure!(sibling.revision().await? == revision);
                         ensure!(
                             child.head_node_id.as_deref() == Some(selected.node_id.as_str())
                                 && child.fork_provenance.as_ref().is_some_and(|fork| {
@@ -5425,6 +5653,39 @@ mod tests {
                         // The cancelled admission left its attachment incomplete. A read
                         // reattaches it before the next reply barrier is installed.
                         let _ = memory.revision().await?;
+                        // Drop the client after sending the addition. The owner and
+                        // receipt must agree on the single committed user message.
+                        let addition_barrier = crate::test_support::ReplyBarrier::default();
+                        memory.fixture_pause_next_service_reply(&addition_barrier).await?;
+                        let checkpoint = store::SessionTurnCheckpoint::AddInputs {
+                            expected_generation: 0,
+                            turn_id: "turn-1".into(),
+                            expected_node_id: store::public_turn_node_id("managed-turn", "turn-1")?,
+                            expected_count: 0,
+                            before: store::TurnBoundary::Speaking(1),
+                            rewritten: vec![false],
+                        };
+                        let messages = [Message::text("user", "correction")];
+                        tokio::select! {
+                            result = memory.checkpoint_session_turn(&namespace, "managed-turn", &messages, &[], &checkpoint) => bail!("addition completed before pause: {result:?}"),
+                            sent = tokio::time::timeout(OWNER_COMMIT_WITHIN, addition_barrier.wait_sent()) => {
+                                sent.context("addition not sent to owner")?;
+                                tokio::time::timeout(OWNER_COMMIT_WITHIN, async {
+                                    loop {
+                                        let page = sibling.public_transcript_page("managed-turn", None, 0).await?;
+                                        if page.pending.is_some_and(|pending| !pending.additions().is_empty()) {
+                                            break Ok::<(), anyhow::Error>(());
+                                        }
+                                        tokio::time::sleep(Duration::from_millis(20)).await;
+                                    }
+                                }).await.context("owner did not commit the paused addition")??;
+                            },
+                        }
+                        ensure!(memory.reconcile().await? == Some(true));
+                        let pending = sibling.public_transcript_page("managed-turn", None, 0).await?.pending.context("addition lost pending turn")?;
+                        ensure!(pending.additions().len() == 1 && pending.additions()[0].text == "correction");
+                        ensure!(sibling.composer_history("managed-turn").await?.prompts.len() == 1);
+                        let _ = memory.revision().await?;
                         let settlement_barrier = crate::test_support::ReplyBarrier::default();
                         memory
                             .fixture_pause_next_service_reply(&settlement_barrier)
@@ -5495,6 +5756,7 @@ mod tests {
                                 .await?
                                 == [
                                     Message::text("user", "question"),
+                                    Message::text("user", "correction"),
                                     Message::text("assistant", "answer")
                                 ],
                             "managed public turn duplicated its raw transcript"
@@ -5705,6 +5967,7 @@ mod tests {
                             sibling.history(&namespace, 16).await?
                                 == [
                                     Message::text("user", "question"),
+                                    Message::text("user", "correction"),
                                     Message::text("assistant", "answer"),
                                     Message::text("user", "older question"),
                                     Message::text("kuru-interruption", "retryable"),
@@ -5830,6 +6093,7 @@ mod tests {
                     pending_node_id: None,
                     legacy_prefix: Some(prefix.clone()),
                     fork_provenance: None,
+                    workspace_origin: None,
                     record_format: store::SESSION_CATALOG_RECORD_FORMAT.into(),
                 },
                 &[],
@@ -8622,6 +8886,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_dream_lease_waits_for_release_beyond_the_old_deadline() -> Result<()> {
+        crate::test_support::closing(async {
+            let memory = MemoryStore::temporary().await?;
+            let held = memory.acquire_dream_lease().await?;
+            let waiting = memory.acquire_dream_lease();
+            tokio::pin!(waiting);
+            tokio::time::pause();
+            let contended = futures::poll!(waiting.as_mut()).is_pending();
+            tokio::time::advance(Duration::from_secs(661)).await;
+            let still_waiting = futures::poll!(waiting.as_mut()).is_pending();
+            tokio::time::resume();
+            ensure!(
+                contended && still_waiting,
+                "contention ended on elapsed time"
+            );
+            drop(held);
+            let acquired = futures::poll!(waiting.as_mut());
+            ensure!(matches!(acquired, std::task::Poll::Ready(Ok(_))));
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn managed_dream_lease_serializes_dreams_without_blocking_ordinary_memory() -> Result<()>
     {
         crate::test_support::warm_runtime_cache().await?;
@@ -8708,12 +8996,10 @@ mod tests {
                             let first = first.clone();
                             async move { first.acquire_dream_lease().await }
                         });
-                        ensure!(
-                            tokio::time::timeout(Duration::from_millis(250), &mut cancelled)
-                                .await
-                                .is_err(),
-                            "the cancellation probe acquired while another dream held the lease"
-                        );
+                        tokio::select! {
+                            refused = first.fixture_wait_for_dream_lease_refusal() => refused?,
+                            _ = &mut cancelled => bail!("the cancellation probe ended before refusal"),
+                        }
                         cancelled.abort();
                         let cancelled = tokio::time::timeout(Duration::from_secs(5), cancelled)
                             .await
@@ -8722,6 +9008,15 @@ mod tests {
                             cancelled.is_err_and(|error| error.is_cancelled()),
                             "the dream-lease acquisition completed instead of being cancelled"
                         );
+                        let closing = open().await?;
+                        let acquiring = closing.acquire_dream_lease();
+                        tokio::pin!(acquiring);
+                        tokio::select! {
+                            refused = closing.fixture_wait_for_dream_lease_refusal() => refused?,
+                            _ = &mut acquiring => bail!("the close probe ended before refusal"),
+                        }
+                        closing.clone().close().await?;
+                        ensure!(acquiring.await.is_err(), "a closed waiter acquired the lease");
                         drop(second_lease);
 
                         let final_lease = tokio::time::timeout(
@@ -8751,6 +9046,24 @@ mod tests {
             )
             .await;
         root.release(outcome)
+    }
+
+    #[tokio::test]
+    async fn physical_store_identity_survives_reopen_and_refuses_another_project() -> Result<()> {
+        crate::test_support::closing(async {
+            let (_root, _project, options) = retiring_fixture().await?;
+            let scope = &options.project_scope;
+            let store = MemoryStore::open(options.clone()).await?;
+            let instance = store.store_instance(scope)?.to_owned();
+            ensure!(!instance.is_empty() && instance != store.history_scope(scope)?);
+            ensure!(store.store_instance("project/elsewhere").is_err());
+            store.close().await?;
+
+            let reopened = MemoryStore::open(options.clone()).await?;
+            ensure!(reopened.store_instance(scope)? == instance);
+            reopened.close().await
+        })
+        .await
     }
 
     #[tokio::test]
@@ -8844,6 +9157,10 @@ mod tests {
                             executable,
                         );
                         let second = opening.await?;
+                        let instance = first.store_instance(&options.project_scope)?;
+                        ensure!(instance == remote.attachment.lock().await.store_instance());
+                        ensure!(instance == second.store_instance(&options.project_scope)?);
+                        ensure!(second.store_instance("project/elsewhere").is_err());
                         ensure!(
                             second.history("private/actor", 10).await?.len() == 1,
                             "second client did not read the first client's committed history"
@@ -10689,6 +11006,60 @@ mod managed_coverage_contract_tests {
         )
         .await
     }
+    #[tokio::test]
+    async fn handoff_joins_only_the_retained_live_generation_without_election() -> anyhow::Result<()>
+    {
+        use super::*;
+        checked_owner_case(
+            "generation-bound handoff",
+            async |memory, reader, project, _| {
+                let Backend::Remote(remote) = &memory.backend else {
+                    bail!("handoff fixture has no managed owner")
+                };
+                ensure!(reader.handoff_generation().is_err());
+                let generation = memory.handoff_generation()?;
+                let options = remote.session.options.clone();
+                let attach = async |options, expected: &str| {
+                    MemoryStore::attach_for_handoff(
+                        options,
+                        project.to_owned(),
+                        remote.session.executable.clone(),
+                        expected,
+                    )
+                    .await
+                };
+                let mut inspection = options.clone();
+                inspection.read_only = true;
+                ensure!(attach(inspection, generation).await.is_err());
+                let mut absent = options.clone();
+                absent.data_dir = project.join("missing-owner");
+                let error = attach(absent.clone(), generation)
+                    .await
+                    .err()
+                    .context("owner unexpectedly elected")?;
+                ensure!(error.to_string().contains("lost the existing memory owner"));
+                ensure!(
+                    !absent.data_dir.exists(),
+                    "handoff created an election artifact"
+                );
+                let error = attach(options.clone(), &Uuid::new_v4().to_string())
+                    .await
+                    .err()
+                    .context("stale generation accepted")?;
+                ensure!(error.to_string().contains("memory owner changed"));
+                let peer = attach(options, generation).await?;
+                let written = peer.put("handoff", &serde_json::json!(true)).await;
+                peer.clone().close().await?;
+                ensure!(peer.handoff_generation().is_err());
+                written?;
+                ensure!(memory.get("handoff").await? == Some(serde_json::json!(true)));
+                ensure!(memory.handoff_generation()? == generation);
+                Ok(())
+            },
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn attached_inspection_never_elects_and_cannot_mutate_or_retire_its_owner()
     -> anyhow::Result<()> {

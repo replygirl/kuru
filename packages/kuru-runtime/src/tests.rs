@@ -35,6 +35,15 @@ use crate::{
 
 type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
+mod a2a_lifetime;
+mod activation;
+mod batch_outcomes;
+mod facing;
+mod metrics;
+mod relationships;
+mod tool_results;
+mod work;
+
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
 /// not strand a checked read's spawn_blocking worker inside the gate, because
 /// Tokio waits for that worker before the test runtime can finish shutting down.
@@ -56,15 +65,11 @@ pub(crate) fn turn_admission_deadline() -> Duration {
     Duration::from_secs(MemoryConfig::default().startup_timeout_secs)
 }
 
-/// What the runtime allows a turn after its cancellation, for accepted memory
-/// work and the answer race to settle: 35 s (src/server.rs:197;
-/// docs/protocols.md, "allows up to 35 more seconds").
+/// Test-only backstop for fixtures waiting for cancellation settlement.
 pub(crate) const TURN_SETTLEMENT: Duration = Duration::from_secs(35);
 
-/// The runtime's whole-turn budget: a turn may run for 600 s (`run_controlled`
-/// under `tokio::time::timeout(Duration::from_secs(600), ..)`, src/server.rs:190;
-/// docs/protocols.md, "up to 10 minutes"), then `TURN_SETTLEMENT`. Restated
-/// because the runtime keeps both values inline, as kuru-tui's test support does.
+/// Test-only backstop for existing bounded fixtures. A progressing turn
+/// in the application has no fixed elapsed-time limit.
 pub(crate) const TURN_BUDGET: Duration = Duration::from_secs(600).saturating_add(TURN_SETTLEMENT);
 
 /// The connectors' I/O bound for one MCP RPC and for the MCP host's concurrent
@@ -1969,6 +1974,7 @@ async fn refused_parallel_read_does_not_replay_a_later_accepted_serial_effect() 
         assert!(crate::turn_was_cancelled(&result.unwrap_err()));
         let checkpoint = harness
             .file_checkpoint(&checkpoint)
+            .await
             .unwrap()
             .expect("accepted serial write checkpoint disappeared");
         assert_eq!(checkpoint.state, CheckpointState::Applied);
@@ -2618,6 +2624,10 @@ async fn dreaming_rejects_last_role_removal_unknown_roles_names_and_capacity_ove
                 .await
                 .is_err()
         );
+        assert_eq!(
+            harness.metrics().counts(),
+            [("dream", "ok", 1), ("dream", "error", 1)]
+        );
     })
     .await
 }
@@ -2657,8 +2667,21 @@ async fn dreaming_uses_isolated_actor_histories_and_runs_periodically() {
             );
         }
         harness.config.dream_on_exit = true;
+        let metrics = harness.metrics();
         harness.shutdown(true).await.unwrap();
         assert!(harness.actors.is_empty());
+        assert_eq!(
+            metrics.counts(),
+            [
+                ("turn", "ok", 1),
+                (
+                    "provider_request",
+                    "ok",
+                    fake.requests.lock().unwrap().len() as u64
+                ),
+                ("dream", "ok", 2),
+            ]
+        );
         assert_eq!(
             fake.requests
                 .lock()

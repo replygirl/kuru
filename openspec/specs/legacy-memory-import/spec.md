@@ -28,7 +28,7 @@ Kuru SHALL expose a provider-free, bounded, read-only inventory of project scope
 
 ### Requirement: Explicit source-selected legacy import
 
-`kuru memory import` SHALL select exactly one canonical destination project.
+Without `--all-projects`, `kuru memory import` SHALL select exactly one canonical destination project.
 
 #### Scenario: Import from the chosen source
 - **WHEN** the user explicitly selects a legacy project for import
@@ -73,12 +73,40 @@ Explicit import MUST acquire the existing native session-maintenance barrier and
 
 ### Requirement: Consistent snapshot preserves original files
 
-Inventory and explicit import MUST open legacy SQLite read-only, bound observation and snapshot work, and preserve the original database and committed WAL bytes. Snapshot consistency MUST include committed WAL data; SQLite shared-memory coordination files MAY be rebuilt and MUST NOT be represented as byte-preserved. The backup progress deadline MUST reset after each observed progress step, so a large but progressing snapshot is not rejected by a whole-copy timeout.
+Inventory and explicit import MUST open legacy SQLite read-only and preserve the original database and committed WAL bytes. Snapshots MUST include committed WAL data. SQLite may rebuild shared-memory coordination files, so Kuru MUST NOT promise to preserve their bytes. Inventory, exact source proof and snapshot copy MUST refuse a full stall interval and allow longer total work while observed progress continues.
 
 #### Scenario: Snapshot includes WAL and retains originals
 - **WHEN** a committed transaction remains in the legacy WAL during inventory or import
 - **THEN** the consistent snapshot includes that transaction while the original database and WAL bytes remain unchanged; any SHM rebuild is disclosed accurately.
 
+#### Scenario: Long validated source read
+- **WHEN** inventory returns rows or SQLite advances its scan on a validated source for more than thirty seconds overall
+- **THEN** the read can complete within existing row, scope and name limits and exact source proof can still stop at its first matching row.
+
+#### Scenario: Stalled source read
+- **WHEN** SQLite makes no observed progress for a full stall interval during inventory or exact source proof
+- **THEN** the read refuses without a partial inventory or target activation and preserves source and WAL bytes.
+
+#### Scenario: Generated source rows
+- **WHEN** a source substitutes a view or virtual table for either ordinary legacy table
+- **THEN** inventory and exact source proof refuse before scanning the generated rows.
+
 #### Scenario: Long progressing backup
 - **WHEN** a large snapshot continues making progress beyond thirty seconds overall
 - **THEN** the copy continues; only a full no-progress interval may trigger the bounded stall refusal.
+
+### Requirement: All-project legacy import
+
+`kuru memory import --all-projects` SHALL require a complete bounded inventory before activating any project. It MUST use user-level memory settings under managed policy, bypass workspace discovery and reject simultaneous source remapping. It SHALL import only eligible scopes, each into its matching identity through independent checked admission, validation and receipt publication.
+
+#### Scenario: Mixed inventory
+- **WHEN** eligible, active, suppressed and unresolved scopes occur together
+- **THEN** the command reports each scope and the unresolved row count, imports each eligible project independently, and preserves every existing project, suppression, retained snapshot and original source.
+
+#### Scenario: Inventory fails
+- **WHEN** the source is invalid or exceeds an inventory bound
+- **THEN** the command refuses before importing any scope and never returns a partial inventory.
+
+#### Scenario: One scope refuses or the person interrupts
+- **WHEN** a scope refuses or cancellation arrives during an owned import
+- **THEN** a refusal permits other eligible scopes to proceed, while interruption awaits settlement and marks pending scopes as unattempted. Repeating the command skips active projects and finishes the remainder.

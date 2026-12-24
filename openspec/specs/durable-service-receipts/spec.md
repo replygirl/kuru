@@ -32,17 +32,7 @@ For each accepted current-schema managed receipt-bearing unit storage mutation, 
 
 ### Requirement: Bounded four-state outcome reconciliation
 
-The service SHALL accept a typed outcome query for an exact logical mutation ID, original view and request fingerprint, returning in-flight, committed with a verified typed result, definitively absent, or still uncertain.
-
-#### Scenario: Reconcile a disputed write
-- **WHEN** the outcome of a submitted operation needs to be established
-- **THEN** It MUST NOT report absence as noncommit until the original accepted worker has ended, or a failed owner and its Dolt child have been verified reaped and the branch recovered. The service SHALL report a definite outcome whenever one exists.
-- **AND** Durable evidence of the exact committed result of a main-view unit write or a usage ledger record SHALL be reported as committed even while its accepted worker is still registered.
-- **AND** Otherwise, when the worker is registered, the service SHALL wait for that worker to settle within the query's existing operation deadline, without holding the write guard, while other attachments' reads and writes proceed, and then report the outcome from evidence read after settlement; it SHALL report in-flight only when that wait ends first.
-- **AND** A worker counts as ended for the purpose of reporting absence only when its request handler returned; a handler that was dropped or aborted SHALL leave a missing result still uncertain for the rest of that service generation.
-- **AND** When the querying client disconnects or cancels during the wait, the service SHALL end the wait promptly and release the attachment's resources without replying.
-- **AND** Settlement relies on an assumption the existing uncertain-write fence already makes and which is not independently verified: Dolt removes a session's process-list entry only after that session's running command returns. A missing exact candidate ref after explicit resolution/reclamation MUST NOT by itself prove that an earlier private write did not commit.
-- **AND** An incomplete mutating reply SHALL fence further mutations through every handle of that logical client session until the exact outcome is reconciled; reconnect alone SHALL NOT clear uncertainty or authorize automatic replay. A complete authenticated rejection MAY leave the attachment usable.
+For the exact mutation ID, original view and request fingerprint the service SHALL report in flight, committed with a verified typed result, definitively absent or still uncertain. It MUST return a definite result when proved. It MUST NOT infer absence until all registered handlers returned or a failed owner and Dolt child were verified reaped and the branch recovered. Waiting SHALL follow the original work and expire on silence.
 
 #### Scenario: Owner crashes after commit before reply
 - **WHEN** the owner commits a request, crashes before its reply reaches the client, and a successor opens the project
@@ -58,11 +48,11 @@ The service SHALL accept a typed outcome query for an exact logical mutation ID,
 
 #### Scenario: Query arrives before the result is published
 - **WHEN** an outcome query arrives while the accepted worker is registered and no durable evidence exists yet, or the query concerns a candidate view, candidate creation or candidate transition
-- **THEN** the owner answers after the worker settles, reporting a definite outcome from evidence read after settlement, while other attachments' reads and writes proceed.
+- **THEN** the owner answers after the worker settles, reporting a definite outcome from evidence read after settlement, without holding the write guard during the wait. Other attachments may read and write throughout.
 
 #### Scenario: Querying client leaves during the wait
 - **WHEN** the client that sent an outcome query disconnects or cancels while the owner waits for settlement
-- **THEN** the owner ends that wait promptly and holds no frame budget, attachment slot or retirement count for it afterwards.
+- **THEN** the owner ends that wait promptly without replying and holds no frame budget, attachment slot or retirement count for it afterwards.
 
 #### Scenario: Aborted handler cannot prove absence
 - **WHEN** a registered request's handler is dropped before it returned
@@ -75,6 +65,24 @@ The service SHALL accept a typed outcome query for an exact logical mutation ID,
 #### Scenario: Cancelled write and sibling handle
 - **WHEN** a client cancels a mutating RPC after dispatch but before a complete authenticated reply
 - **THEN** its attachment is invalidated, sibling store/candidate/ledger handles cannot mutate, and a later authenticated outcome query uses the original logical ID rather than replaying the write.
+
+#### Scenario: Worker progresses across several intervals
+- **WHEN** an accepted writer repeatedly completes SQL steps while its outcome query waits for settlement
+- **THEN** only fresh steps from the registered work on that key renew the wait. The owner may send a coalesced count for the querying attachment, but progress never proves an outcome. Elapsed time, other keys and registration alone cannot renew the wait.
+
+#### Scenario: Evidence read stalls
+- **WHEN** a lock-free probe stalls or finds no positive evidence
+- **THEN** it proves no result. The owner can still await settlement and inspect guarded evidence. A stalled guarded lookup leaves uncertainty. A silent worker still running when the wait expires yields in flight.
+
+#### Scenario: Session end evidence
+- **WHEN** the uncertain-write fence checks Dolt's process list
+- **THEN** settlement retains the existing assumption that Dolt removes a session only after its running command returns. Kuru does not independently verify that assumption.
+
+#### Scenario: Complete rejection or incomplete reply
+- **WHEN** the client receives a complete authenticated rejection
+- **THEN** it may keep using the attachment.
+- **WHEN** any mutating reply is incomplete
+- **THEN** every logical session handle remains fenced against mutation until the exact outcome is reconciled. Reconnecting cannot remove the fence or authorize automatic replay.
 
 ### Requirement: Branch- and domain-specific result proof
 

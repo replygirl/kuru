@@ -54,6 +54,13 @@ impl MemoryStore {
     /// or contacts a provider. A durable control record suppresses future
     /// automatic import from a shared legacy SQLite source.
     pub async fn purge(options: OpenOptions) -> Result<PurgeOutcome> {
+        Self::purge_selected(options, None).await
+    }
+
+    pub(crate) async fn purge_selected(
+        options: OpenOptions,
+        separate: Option<&crate::project::Project>,
+    ) -> Result<PurgeOutcome> {
         options.config.validate()?;
         ensure!(
             !options.read_only,
@@ -66,14 +73,21 @@ impl MemoryStore {
         let name = project.file_name().context("project store has no name")?;
         let locks = memory.join("locks");
         private_dir(&locks)?;
+        // blocking-review: Pin the project lock parent before exclusive purge admission.
         let lock_directory =
             files::open_directory(&locks, Privacy::OwnerOnly, NameRetention::Pinned)?;
+        // blocking-review: Open the exact startup lock under its pinned parent and yield while contended.
         let startup_lock = acquire_lock(
             lock_directory.lock_file(name)?,
             Duration::from_secs(options.config.startup_timeout_secs),
         )
         .await?;
         lock_directory.verify(name, &startup_lock)?;
+        if let Some(workspace) = separate {
+            workspace
+                .check_separate_scope(&options.project_scope)
+                .await?;
+        }
 
         let control_path = control_path(memory, &options.project_scope)?;
         let mut control = load_control(&control_path, &options.project_scope)?;
@@ -82,6 +96,10 @@ impl MemoryStore {
             None => {
                 let operation = Uuid::new_v4();
                 let targets = inventory_targets(memory, &options.project_scope, operation)?;
+                ensure!(
+                    separate.is_none() || !targets.is_empty(),
+                    "this worktree has no separate memory store"
+                );
                 let pending = PendingPurge { operation, targets };
                 // Every target is checked and quiescent before publishing intent.
                 let leases = acquire_all_leases(
@@ -98,6 +116,9 @@ impl MemoryStore {
                     suppress_legacy_import: true,
                     pending: Some(pending.clone()),
                 };
+                if let Some(workspace) = separate {
+                    workspace.revalidate_async().await?;
+                }
                 write_control(&control_path, &next)?;
                 // The record is durable before the first move/removal. Keep all
                 // leases alive and continue directly from their verified roots.
@@ -122,6 +143,9 @@ impl MemoryStore {
             Duration::from_secs(options.config.startup_timeout_secs),
         )
         .await?;
+        if let Some(workspace) = separate {
+            workspace.revalidate_async().await?;
+        }
         complete_pending(memory, control_path, next, leases, startup_lock).await
     }
 
@@ -182,6 +206,7 @@ async fn complete_pending(
                     lease.directory.identity().to_bytes() == target.identity,
                     "moved purge target identity changed"
                 );
+                // blocking-review: Consume the checked quarantine lease before recording purge progress.
                 lease.remove_tree().with_context(|| {
                     format!("remove quarantined managed project tree: {destination:?}")
                 })?;
@@ -189,6 +214,7 @@ async fn complete_pending(
             }
             PurgeLease::Quarantine { target, lease } => {
                 let destination = quarantine.join(&target.quarantine_name);
+                // blocking-review: Finish interrupted removal under its recovered lease before clearing intent.
                 lease.remove_tree().with_context(|| {
                     format!("remove quarantined managed project tree: {destination:?}")
                 })?;

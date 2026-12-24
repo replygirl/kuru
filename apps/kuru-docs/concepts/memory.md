@@ -12,6 +12,9 @@ The runtime schedules those calls and enforces limits on rounds, tools, and conc
 | Part memory         | A part's private history          | That part                                    |
 | Relationship memory | The history of a particular group | That relationship and its authorized members |
 
+If Kuru cannot open a store, [look up the memory symptom](../guide/troubleshooting#project-memory)
+before changing any files.
+
 Joining a relationship does not merge the members' private memories. One part's private history is not silently concatenated into another part's prompt.
 
 You can inspect identities with `/parts` and their stored conversation history
@@ -36,11 +39,63 @@ A relationship can become the voice you are talking to. Use `/focus NAME_OR_ID` 
 
 ## Project scope
 
-Histories persist across sessions within their project and framework scope. Project identity comes from the canonical directory path: opening the same directory through a symlink uses the same project. Another directory has a separate scope.
+Histories persist across sessions within their project and framework scope.
+Opening the same directory through a symlink uses the same project. The
+memory service groups confirmed linked Git worktrees with their main
+checkout. A subdirectory maps to the same relative path there, even if it
+exists on only one branch. A bare repository serves as its own project root.
+Separate clones and submodules keep their own memory. File permissions stay
+with each session's workspace.
+
+Kuru checks both sides of a worktree link without running Git. If the
+repository does not confirm the checkout, Kuru warns you before using an
+independent store. Memory commands name the project directory on standard
+error. Removing a worktree leaves the project's history intact. Running
+`kuru memory purge --yes` in a linked worktree removes the whole project's
+memory across all its worktrees.
 
 Changing frameworks selects a different topology. It does not give the new pool unrestricted access to other identities' private histories. Jungian Collective memory is also project-scoped.
 
+### Earlier worktree stores
+
+Kuru tells you once if a linked checkout already has its own memory.
+Conversations use shared project memory. The earlier data and revisions
+stay separate.
+
+Inside the original worktree, use `.` to select the earlier store. For
+another worktree, use an absolute directory or a path below `-C`. Kuru
+refuses parent components (`..`).
+
+```sh
+kuru memory --separate-store . status
+kuru memory --separate-store . history
+kuru sessions --separate-store .
+kuru sessions --separate-store . export SESSION_ID --output conversation.md
+kuru memory --separate-store . export --output earlier.json
+kuru memory --separate-store . backup /private/backups/earlier
+kuru memory verify /private/backups/earlier
+```
+
+These commands leave the original schema in place. The catalog includes
+removed sessions. To continue that history, [restore the verified
+backup](#migration-and-backups) into a fresh project with `--remap-project`.
+Kuru cannot merge two stores.
+
+To remove **only the earlier store**, use
+`kuru memory --separate-store . purge --yes`. Without the selector, purge
+removes the shared project's memory. Finish any inspection or backup
+before moving or deleting the linked checkout.
+
 ## Local storage
+
+Commands open on the same project can share its private memory service.
+When the last client disconnects, the service finishes any work it already
+accepted and shuts down with its Dolt engine. A later command can reopen the
+project and use the saved sessions.
+
+If the command that started the service exits before connecting, the
+service still finishes work for any other clients. As soon as it has no
+clients or outstanding work, it closes.
 
 Kuru stores durable state in a separate Dolt database for each project:
 
@@ -151,7 +206,9 @@ provider-free and refuses fresh stores, legacy import, and overwriting an output
 path; it is not a history-rewrite, purge, or secure-erasure operation.
 
 The export is full-project data for its invoking owner and can contain
-producer-private state, including settled provider reasoning summaries. Keep its
+[composer submissions](../reference/commands#recall-project-prompts), including
+literal pasted text and custom commands, as well as producer-private state
+such as settled provider reasoning summaries. Keep its
 output private. Transcript, peer context, fork presentation, and session export
 do not project that state. During an active selected-speaker turn, the existing
 TUI may show a bounded transient text-only reasoning preview; it carries no
@@ -197,6 +254,33 @@ An operating-system writer lock prevents two Kuru processes from overwriting the
 ## Migration and backups
 
 Close older Kuru sessions before the first launch with Dolt. Kuru imports the current project's rows from `memory.sqlite3`, verifies them, and preserves the original plus a complete snapshot under `memory/legacy/`. Other projects are imported when opened. After migration, older Kuru versions write only to the old SQLite store, so avoid using them with the same data directory.
+
+Run `kuru memory inventory` to see which legacy projects are present. To
+import them together, close older clients and run
+`kuru memory import --all-projects`. Each project keeps its original identity.
+Kuru applies user memory settings and managed policy. It skips workspace
+configuration, `--config`, and `-c` overrides. Select another data directory
+with `--data-dir` if needed. Use `--source-scope` separately for a moved project.
+
+The command returns JSON. An absent source returns `null`. If the inventory
+exceeds its limits, the whole command stops before the first import.
+Otherwise, `scopes` contains one result per project and `unresolved_rows`
+counts rows that could not be attributed.
+
+| Status           | Meaning                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `imported`       | The validated receipt gives the row counts, revision and snapshot digest.             |
+| `already_active` | The existing project was left alone.                                                  |
+| `suppressed`     | A previous purge prevents re-import.                                                  |
+| `unresolved`     | Kuru could not verify the destination safely.                                         |
+| `refused`        | The listed reason prevented this import. Other projects can proceed.                  |
+| `unconfirmed`    | The operation may have taken effect. Check inventory and the project before retrying. |
+| `not_attempted`  | An interrupt stopped new imports.                                                     |
+
+Ctrl+C lets the current import settle and sets `interrupted`. The command
+exits nonzero on interruption, unresolved rows, a refusal or uncertain work.
+Preserve the SQLite file and WAL, review the report, then run the command
+again to pick up eligible projects. Active projects are skipped.
 
 Memory-owned directories must be private. On macOS and Linux, Kuru names a
 rejected real current-user-owned directory with group or other access and asks
@@ -272,7 +356,7 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 10.
+start at schema 11.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,
@@ -295,11 +379,20 @@ publishing a partial result. Legacy project-wide focus is left unassigned.
 Complete topology reads use a single committed revision, with bounded pages for
 larger inventories, so updates during inspection cannot mix old and new records.
 
+Schema 11 lets each new session record its starting directory and workspace
+identity. A fork records its own destination. Existing sessions keep their
+earlier records and history. Exports and backups can include directory names.
+Workspace records grant no permission to run tools.
+
 Use `kuru memory backup PATH` to capture a restorable native image while other
 sessions continue writing, and `kuru memory verify PATH` to check it through an
 independent native restore. Images retain revision history, candidates, sessions,
 private memory and usage, so keep them private. They exclude credentials, trust
 grants, live claims, service endpoints and runtime caches.
+
+Large backups can run longer than four hours while work advances. If a
+connection drops and the destination exists, use `kuru memory verify PATH`
+to check whether the backup was published successfully.
 
 `kuru --data-dir NEW_DIRECTORY memory restore PATH` requires an absent target.
 Restoring from another canonical workspace also requires `--remap-project`.

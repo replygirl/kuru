@@ -88,10 +88,49 @@ fn draft_frame(terminal: &mut Terminal, cursor_after: &str, labels: &[&str]) -> 
     }
 }
 
+fn exercise_word_editing(terminal: &mut Terminal) -> Result<()> {
+    let ctrl = Modifiers::CONTROL;
+    terminal.committed_text("alpha beta tail")?;
+    terminal.composer("alpha beta tail")?;
+    terminal.committed_key(Key::Left, ctrl)?;
+    terminal.composer("alpha beta ")?;
+    terminal.committed_key(Key::Left, ctrl)?;
+    terminal.composer("alpha ")?;
+    terminal.committed_key(Key::Right, ctrl | Modifiers::SHIFT)?;
+    draft_frame(terminal, "alpha beta", &["Selection"])?;
+    terminal.committed_text("word")?;
+    draft_frame(terminal, "alpha word", &["alpha word tail"])?;
+    terminal.committed_key(Key::Char('z'), ctrl)?;
+    draft_frame(terminal, "alpha beta", &["Selection", "alpha beta tail"])?;
+    terminal.committed_key(Key::Char('y'), ctrl)?;
+    draft_frame(terminal, "alpha word", &["alpha word tail"])?;
+    terminal.committed_key(Key::Backspace, ctrl)?;
+    draft_frame(terminal, "alpha ", &["alpha  tail"])?;
+    terminal.committed_key(Key::Char('z'), ctrl)?;
+    terminal.composer("alpha word")?;
+    terminal.committed_key(Key::Char('b'), Modifiers::ALT)?;
+    terminal.composer("alpha ")?;
+    terminal.committed_key(Key::Delete, ctrl)?;
+    draft_frame(terminal, "alpha ", &["alpha  tail"])?;
+    terminal.committed_key(Key::Char('z'), ctrl)?;
+    draft_frame(terminal, "alpha ", &["alpha word tail"])?;
+    terminal.committed_key(Key::Char('f'), Modifiers::ALT)?;
+    terminal.composer("alpha word")?;
+    terminal.committed_key(Key::End, ctrl)?;
+    terminal.composer("alpha word tail")?;
+    terminal.committed_key(Key::Home, ctrl | Modifiers::SHIFT)?;
+    // Ctrl+Shift+Home leaves the selected text in place. Bind the native
+    // cursor to its start before deleting it and checking the placeholder.
+    terminal.text(&["Selection", "alpha word tail"], READY)?;
+    terminal.composer_projection("", "alpha word tail")?;
+    terminal.committed_key(Key::Backspace, Modifiers::NONE)?;
+    terminal.composer("")
+}
+
 fn settled_turn(terminal: &mut Terminal, count: usize) -> Result<()> {
     // The count comes from the refreshed durable runtime projection. A final
     // answer can appear in provisional preview before the turn is settled.
-    terminal.frame_text(&[&format!("{count} turns"), "enter send"], READY)
+    terminal.frame_text(&[&format!("{count} turns"), "↵ send"], READY)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -109,7 +148,8 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
                 &[],
             )?;
             terminal.resize(30, columns)?;
-            terminal.frame_text(&["enter send"], sandbox.startup)?;
+            terminal.frame_text(&["↵ send"], sandbox.startup)?;
+            exercise_word_editing(&mut terminal)?;
             let oldest = "recall oldest 猫";
             let newest = "recall newest 日本語";
             for (index, prompt) in [oldest, newest].into_iter().enumerate() {
@@ -124,14 +164,14 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             if columns >= 90 {
                 terminal.text(&[&format!("{} chars", draft.chars().count())], READY)?;
             }
-            draft_frame(&mut terminal, draft, &["enter send"])?;
+            draft_frame(&mut terminal, draft, &["↵ send"])?;
             for (key, prompt, label) in [
                 (Key::Up, newest, "history 1/2"),
-                (Key::Down, draft, "enter send"),
+                (Key::Down, draft, "↵ send"),
                 (Key::Up, newest, "history 1/2"),
                 (Key::Up, oldest, "history 2/2"),
                 (Key::Down, newest, "history 1/2"),
-                (Key::Esc, draft, "enter send"),
+                (Key::Esc, draft, "↵ send"),
             ] {
                 terminal.committed_key(key, Modifiers::NONE)?;
                 draft_frame(&mut terminal, prompt, &[label])?;
@@ -150,7 +190,7 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             terminal.committed_text("NO_NATIVE_RECALL_MATCH")?;
             draft_frame(&mut terminal, draft, &["reverse search", "0/0"])?;
             terminal.committed_key(Key::Esc, Modifiers::NONE)?;
-            draft_frame(&mut terminal, draft, &["enter send"])?;
+            draft_frame(&mut terminal, draft, &["↵ send"])?;
             // Submit the restored decomposed draft so the durable byte check
             // proves the accent survived independently of ConPTY's projection.
             terminal.committed_key(Key::Enter, Modifiers::NONE)?;
@@ -160,7 +200,7 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             draft_frame(&mut terminal, oldest, &["reverse search", "1/1"])?;
             // Enter accepts a recalled draft; the next Enter submits it.
             terminal.committed_key(Key::Enter, Modifiers::NONE)?;
-            draft_frame(&mut terminal, oldest, &["enter send"])?;
+            draft_frame(&mut terminal, oldest, &["↵ send"])?;
             terminal.committed_key(Key::Enter, Modifiers::NONE)?;
             settled_turn(&mut terminal, 4)?;
 
@@ -171,16 +211,16 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             // not atomic bracketed-paste events. Exercise actual key transport;
             // paste-chip controls remain covered by Unix PTYs and event tests.
             terminal.committed_text(&edited_draft)?;
-            draft_frame(&mut terminal, &edited_draft, &["enter send"])?;
+            draft_frame(&mut terminal, &edited_draft, &["↵ send"])?;
             terminal.committed_key(Key::Up, Modifiers::NONE)?;
             draft_frame(&mut terminal, oldest, &["history 1/4"])?;
             terminal.committed_key(Key::Down, Modifiers::NONE)?;
-            draft_frame(&mut terminal, &edited_draft, &["enter send"])?;
+            draft_frame(&mut terminal, &edited_draft, &["↵ send"])?;
             terminal.committed_key(Key::Char('r'), Modifiers::CONTROL)?;
             terminal.committed_text("newest")?;
             draft_frame(&mut terminal, newest, &["reverse search", "1/1"])?;
             terminal.committed_key(Key::Esc, Modifiers::NONE)?;
-            draft_frame(&mut terminal, &edited_draft, &["enter send"])?;
+            draft_frame(&mut terminal, &edited_draft, &["↵ send"])?;
 
             for _ in 0..4 {
                 terminal.committed_key(Key::Left, Modifiers::NONE)?;
@@ -203,7 +243,7 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             let long_text = "日本語猫".repeat(50);
             let literal = format!("literal-input:{long_text}:end");
             terminal.committed_text(&literal)?;
-            draft_frame(&mut terminal, ":end", &["enter send"])?;
+            draft_frame(&mut terminal, ":end", &["↵ send"])?;
             terminal.committed_key(Key::Enter, Modifiers::NONE)?;
             settled_turn(&mut terminal, 6)?;
             // Submitted history carries canonical Unicode text. Its wrapped

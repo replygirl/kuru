@@ -1,0 +1,8 @@
+# Verification
+
+## 1. Bounded reporting copy [critical]
+
+- [x] 1.1 @regression (agent) reproduce the over-limit private input in the Linux job and compare an instrumented ELF before and after stripping -> Job 158591131932 at 18fdea43 rejected a 134,788,712 byte private copy. On linked x86_64 and riscv64 Linux ELF fixtures, LLVM in GNU compatibility mode and GNU strip respectively retained both sections under --strip-all. Explicit removal dropped only the two source maps while preserving the three profile sections on each copy. Both original files still held all five.
+- [~] 1.2 @integration (agent) exercise the Linux strip path on an instrumented binary and inspect its counters and raw profile -> defer: native Linux execution requires its runner. The local macOS machine checked both linked ELF inventories with llvm-readelf. The added Linux test compiles a tiny instrumented binary, checks its sections and requires a nonempty profile after execution.
+- [x] 1.3 @e2e (agent) run embedded offline acceptance with native packaging and report platform coverage separately -> All eight embedded runtime cases passed locally on aarch64-apple-darwin. The 109,012,552 byte executable and 56,628,163 byte archive passed the unchanged bounds. Both cold direct installation and self-update persisted conversations. Native Linux coverage follows in CI.
+- [x] 1.4 @regression (agent) check formatting, documentation, affected tests, lint and strict change validation -> Format, host and Windows-target TUI lint, fixture closing scope, docs build, content and links passed. Strict validation and apply were clear before implementation.

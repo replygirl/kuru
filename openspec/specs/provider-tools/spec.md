@@ -69,101 +69,44 @@ The application SHALL own peer context and tool execution independently of the p
 
 ### Requirement: Explicit bounded tools
 
-Filesystem tools MUST enforce canonical workspace containment and protect
-instruction/configuration paths.
+Filesystem tools MUST enforce canonical workspace containment and protect instruction/configuration paths. Mutations and shell execution MUST require explicit opt-ins and matching workspace approval when automatic ancestor configuration contributes their effective grant. Shell execution MUST have independent stdout and stderr retention bounds, bounded inactivity or an explicit timeout, and checked native settlement.
 
-#### Scenario: Invoke a registered capability
-- **WHEN** a part asks Kuru to execute a tool
-- **THEN** Mutations and shell execution MUST require
-  explicit opt-ins and matching workspace approval when automatic ancestor
-  configuration contributes their effective grant.
-- **AND** Shell execution MUST have time
-  and independent stdout and stderr retained-output bounds and SHALL be described
-  as process authority rather than a filesystem sandbox; workspace approval does
-  not widen tool roots or make private same-user state inaccessible to a shell.
+#### Scenario: Built-in shell authority
+- **WHEN** the shell is enabled
+- **THEN** it SHALL be described as process authority rather than a filesystem sandbox
+- **AND** workspace approval does not widen tool roots or make private same-user state inaccessible to a shell
 
-#### Scenario: Select the shell environment
-- **WHEN** the built-in shell inherits values from the launching process
-- **THEN** The built-in shell MUST receive only this finite inherited compatibility
-  environment when each entry exists.
-- **AND** Unix entries are `PATH`, `HOME`, `USER`,
-  `LOGNAME`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`,
-  `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`, `TZ`, `NO_COLOR`,
-  `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and
-  `XDG_RUNTIME_DIR`.
-- **AND** Windows entries are that same set plus `USERNAME`,
-  `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`,
-  `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `PROCESSOR_ARCHITECTURE`,
-  `PROCESSOR_ARCHITEW6432` and `PATHEXT`, using ordinal case-insensitive names.
-- **AND** Windows MUST derive `SystemRoot`, `WINDIR` and `ComSpec` from the native system
-  directory instead of inheriting their values, and MUST use the conventional
-  `.COM;.EXE;.BAT;.CMD` `PATHEXT` only when the parent has none. Case-equivalent
-  duplicates of inherited compatibility names MUST fail deterministically rather
-  than select an ambiguous value.
-- **AND** Duplicates of excluded names and native-derived
-  OS path names MUST NOT affect the projection.
-- **AND** Every other inherited entry, including provider/authentication values, proxy
-  configuration, SSH-agent handles, arbitrary `KURU_*` entries and shell startup
-  inputs, MUST be absent. `PSModulePath` MUST remain absent so the selected stock
-  Windows PowerShell reconstructs its standard modules.
-- **AND** This variable reduction
-  MUST NOT be described as containing the shell's filesystem, process or network
-  authority, and an allowlisted name MUST NOT be treated as proof that its value
-  is nonsecret. Configured stdio MCP inheritance and `McpConfig.env` overrides
-  MUST remain unchanged.
+#### Scenario: Finite shell environment
+- **WHEN** the built-in shell starts
+- **THEN** The built-in shell MUST receive only this finite inherited compatibility environment when each entry exists. Unix entries are `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`, `TZ`, `NO_COLOR`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`. Windows entries are that same set plus `USERNAME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA`, `ProgramData`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `PROCESSOR_ARCHITECTURE`, `PROCESSOR_ARCHITEW6432` and `PATHEXT`, using ordinal case-insensitive names. Windows MUST derive `SystemRoot`, `WINDIR` and `ComSpec` from the native system directory instead of inheriting their values, and MUST use the conventional `.COM;.EXE;.BAT;.CMD` `PATHEXT` only when the parent has none. Case-equivalent duplicates of inherited compatibility names MUST fail deterministically rather than select an ambiguous value. Duplicates of excluded names and native-derived OS path names MUST NOT affect the projection.
+- **AND** Every other inherited entry, including provider/authentication values, proxy configuration, SSH-agent handles, arbitrary `KURU_*` entries and shell startup inputs, MUST be absent. `PSModulePath` MUST remain absent so the selected stock Windows PowerShell reconstructs its standard modules. This variable reduction MUST NOT be described as containing the shell's filesystem, process or network authority, and an allowlisted name MUST NOT be treated as proof that its value is nonsecret. Configured stdio MCP inheritance and `McpConfig.env` overrides MUST remain unchanged.
 
-#### Scenario: Reserve a worker and bound its lifetime
-- **WHEN** the Unix tool host accepts a shell invocation
-- **THEN** The built-in Unix shell MUST reserve one fixed process-wide retained-owner
-  admission slot before it creates an OS worker or process; no registry, dropped
-  registry, caller, or parent runtime may bypass that shared bound. Capacity
-  exhaustion MUST fail immediately with fixed Kuru-authored text, without a queued
-  waiter, worker, or process.
-- **AND** That slot MUST follow the independent owner through
-  its root child, stdout/stderr readers, exact workspace `Directory`, and every
-  unconfirmed cleanup retry; it MUST release exactly once only after a worker
-  terminates before spawning a child or confirmed root reap and group absence.
-- **AND** Its public timeout MUST begin at invocation acceptance and its caller wait MUST
-  end within that operation deadline plus one five-second cleanup-confirmation
-  allowance.
-- **AND** Natural completion MUST require both pipe EOFs and non-reaping
-  root-exit observation, terminate remaining members of the original group before
-  reaping the root, preserve that root's original status, and observe group
-  absence before returning success.
-- **AND** Timeout, overflow, read failure, caller loss,
-  parent-runtime loss, and shutdown MUST enter the same owned cleanup path without
-  replacing the primary failure.
+#### Scenario: Reserved Unix worker admission
+- **WHEN** Kuru receives a Unix shell invocation
+- **THEN** The built-in Unix shell MUST reserve one fixed process-wide retained-owner admission slot before it creates an OS worker or process; no registry, dropped registry, caller, or parent runtime may bypass that shared bound. Capacity exhaustion MUST fail immediately with fixed Kuru-authored text, without a queued waiter, worker, or process. That slot MUST follow the independent owner through its root child, stdout/stderr readers, exact workspace `Directory`, and every unconfirmed cleanup retry; it MUST release exactly once only after a worker terminates before spawning a child or confirmed root reap and group absence.
 
-#### Scenario: Release retained worker capacity
-- **WHEN** a shell worker exits or the tool host begins shutting down
-- **THEN** After confirmed cleanup, or after a worker terminates before spawning a child,
-  the worker MUST remove only its own registry reservation before publishing its
-  result to the caller. A spawned worker whose cleanup remains unconfirmed MUST
-  remain registered and retain its admission slot until later confirmation.
-- **AND** Its
-  indefinite retained cleanup MUST make one phase-safe existing cleanup
-  observation, then use capped exponential retry intervals before its next actual
-  platform observation; it MUST never abandon confirmed ownership, introduce a
-  give-up deadline, or signal a numeric PID after the owned group’s phase no
-  longer permits it.
-- **AND** `ToolHost` shutdown MUST close shell registration, request cancellation, and
-  await all registered owners within one bounded observation window while still
-  running MCP cleanup.
-- **AND** A bounded unconfirmed result MUST leave the independent
-  worker holding its process, pipe, workspace capability, and admission slot until
-  later reap and absence confirmation; it MUST NOT claim synchronous cleanup. This ownership is limited to the built-in shell and MUST NOT claim control of
-  escaped processes, the memory writer lease, or configured MCP lifecycles.
+#### Scenario: Shell progress and time limits
+- **WHEN** a shell invocation is accepted
+- **THEN** the default MUST detect 30 seconds without progress from acceptance, renewable only on bounded per-stream output and lifecycle milestones
+- **AND** an explicit caller timeout MUST remain fixed from acceptance even as output arrives
+- **AND** excess output, polling or UI redraws MUST NOT extend either bound
 
-#### Scenario: Indicate partial output
-- **WHEN** a built-in reader or shell returns more output than can be retained
-- **THEN** Built-in file-read and shell output that exceeds its retained-output budget MUST
-  remain a bounded visible head-and-tail excerpt after recognized-secret projection,
-  rather than fail solely for crossing that retention budget. The excerpt MUST keep
-  UTF-8 boundaries and every visible recognized-secret marker whole.
-- **AND** Model-facing
-  tool receipts MUST retain the call ID and valid JSON while applying the same
-  bounded excerpt rule. MCP stdio, HTTP JSON, and SSE framing/parser admission
-  bounds remain separate protocol limits.
+#### Scenario: Settled shell outcomes
+- **WHEN** a Unix shell worker reaches a terminal condition
+- **THEN** Natural completion MUST require both pipe EOFs and non-reaping root-exit observation, terminate remaining members of the original group before reaping the root, preserve that root's original status, and observe group absence before returning success. Timeout, overflow, read failure, caller loss, parent-runtime loss, and shutdown MUST enter the same owned cleanup path without replacing the primary failure.
+
+#### Scenario: Worker publication order
+- **WHEN** a Unix worker resolves its own cleanup attempt
+- **THEN** After confirmed cleanup, or after a worker terminates before spawning a child, the worker MUST remove only its own registry reservation before publishing its result to the caller. A spawned worker whose cleanup remains unconfirmed MUST remain registered and retain its admission slot until later confirmation. Its indefinite retained cleanup MUST make one phase-safe existing cleanup observation, then use capped exponential retry intervals before its next actual platform observation; it MUST never abandon confirmed ownership, introduce a give-up deadline, or signal a numeric PID after the owned group’s phase no longer permits it.
+
+#### Scenario: Shell registry shutdown
+- **WHEN** the tool host closes
+- **THEN** `ToolHost` shutdown MUST close shell registration, request cancellation, and await all registered owners while each makes checked progress while still running MCP cleanup. A bounded unconfirmed result MUST leave the independent worker holding its process, pipe, workspace capability, and admission slot until later reap and absence confirmation; it MUST NOT claim synchronous cleanup. This ownership is limited to the built-in shell and MUST NOT claim control of escaped processes, the memory writer lease, or configured MCP lifecycles.
+- **AND** elapsed time alone MUST NOT establish exit or confer signal authority
+
+#### Scenario: Bounded tool projections
+- **WHEN** Kuru publishes tool output
+- **THEN** Built-in file-read and shell output that exceeds its retained-output budget MUST remain a bounded visible head-and-tail excerpt after recognized-secret projection, rather than fail solely for crossing that retention budget. The excerpt MUST keep UTF-8 boundaries and every visible recognized-secret marker whole. Model-facing tool receipts MUST retain the call ID and valid JSON while applying the same bounded excerpt rule. MCP stdio, HTTP JSON, and SSE framing/parser admission bounds remain separate protocol limits.
 
 #### Scenario: Unix shell admission is process-wide
 - **WHEN** independent shell registries retain owners until their shared fixed admission cap is occupied
@@ -174,7 +117,7 @@ instruction/configuration paths.
 - **THEN** the retained worker keeps its admission slot and later releases it exactly once only after phase-safe reap and group-absence confirmation.
 
 #### Scenario: Retained shell observations are paced
-- **WHEN** cleanup remains unconfirmed beyond the caller’s five-second cleanup allowance
+- **WHEN** cleanup remains unconfirmed after the observer reports stalled cleanup
 - **THEN** the worker retains the owned group indefinitely but makes actual phase-safe cleanup observations at capped exponential intervals rather than repeatedly running a short polling window.
 
 #### Scenario: Symlink escape
@@ -206,7 +149,7 @@ instruction/configuration paths.
 - **THEN** the independent registered owner retains the child, pipes, and workspace capability through bounded cleanup, and `ToolHost` shutdown observes confirmation or reports that ownership remains unconfirmed.
 
 #### Scenario: Unix worker is delayed before launch
-- **WHEN** a registered worker is delayed beyond the accepted operation deadline and cleanup allowance while no child has spawned
+- **WHEN** a registered worker is delayed beyond its command and cleanup silence bounds while no child has spawned
 - **THEN** the caller returns a fixed bounded cancellation or unconfirmed-cleanup result, and the later worker observes cancellation and starts no child.
 
 #### Scenario: Confirmed worker publication has no stale reservation
@@ -214,7 +157,7 @@ instruction/configuration paths.
 - **THEN** its own reservation is already absent and the other owner remains registered.
 
 #### Scenario: Unix ownership observation remains interrupted
-- **WHEN** repeated bounded `EINTR` leaves an owned root anchored beyond the caller's cleanup allowance
+- **WHEN** repeated bounded `EINTR` leaves an owned root anchored without cleanup progress
 - **THEN** the caller receives a fixed unconfirmed result while the registered worker retains ownership, later makes its one destructive transition after a valid observation, and never signals again after that transition starts.
 
 #### Scenario: Oversized built-in shell streams
@@ -264,17 +207,13 @@ Kuru-owned diagnostic class. The application MUST render only fixed Kuru text
 and an HTTP status where present; it MUST NOT render provider message, parameter,
 header, unknown code/type, endpoint URL/query, or other remote diagnostic text.
 
-#### Scenario: Present a failed provider request
-- **WHEN** the connector constructs a diagnostic from a provider failure
-- **THEN** Provider failed-body inspection MUST be limited to 8 KiB and a two-second total
-  reader deadline within the existing operation deadline. A malformed, oversized,
-  stalled, or dribbling body MUST retain its fixed status-derived diagnostic.
-- **AND** The
-  application MUST sanitize every error-chain element exposed to callers under
-  both Display and Debug formatting, including unexpected HTTP-success status
-  strings, and MUST
-  preserve the existing single rejected-401 rotation and no-replay-after-partial
-  completion rules.
+#### Scenario: Protect a failed response
+- **WHEN** the connector inspects a failed response
+- **THEN** inspection MUST stop at 8 KiB or after two seconds with no arriving
+  body data. Malformed, oversized or stalled bodies keep a fixed status message.
+  Every error-chain element exposed by Display or Debug MUST be sanitized,
+  including unexpected HTTP-success status strings. The single rejected-401
+  rotation and no-replay-after-partial-completion rules remain in effect.
 
 #### Scenario: Known API model error is redacted
 - **WHEN** a Responses completion receives HTTP 400 with `error.code` equal to
@@ -301,21 +240,27 @@ header, unknown code/type, endpoint URL/query, or other remote diagnostic text.
   code, type, message, or secret and without replaying the completion
 
 #### Scenario: Dribbling failed body times out within the operation budget
-- **WHEN** a non-success provider response dribbles its diagnostic body beyond
-  the two-second diagnostic-reader deadline
-- **THEN** it returns the fixed status-derived diagnostic before the containing
-  catalog or completion deadline expires
+- **WHEN** a fragmented diagnostic does not supply another byte within the
+  two-second read silence window
+- **THEN** the connector stops reading and retains the fixed status diagnostic
+
+#### Scenario: Diagnostic body advances across a silence window
+- **WHEN** fragments of a valid bounded error arrive less than two seconds apart
+- **THEN** the connector reads the entire diagnostic and classifies it without
+  exposing remote text, even if its total transfer exceeds two seconds
 
 ### Requirement: Bounded provider retry and credential rotation
 
 Responses API-key and native ChatGPT subscription catalog and completion
-operations SHALL use one private absolute operation budget across provider
+operations SHALL use one private send and attempt budget across provider
 retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 
 #### Scenario: Recover from a provider error
 - **WHEN** the connector evaluates a failed attempt for retry or a change of credentials
-- **THEN** The catalog deadline MUST remain 60 seconds and the completion deadline MUST
-  remain 600 seconds.
+- **THEN** the connector MUST detect missing headers on each attempt and
+  silence between catalog reads. It MUST allow progressing reads to finish
+  across any number of silence windows within the existing byte limit.
+  Successful completion headers begin the existing stream silence checks.
 - **AND** An operation MUST execute at most four application HTTP
   sends in total, at most three provider endpoint sends, at most two retry
   delays, at most one logical credential rotation, and at most two refresh HTTP
@@ -347,11 +292,10 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 - **THEN** The implementation MUST inspect at most one bounded Retry-After value without
   rendering it. It MAY accept delta-seconds or an exact canonical IMF-fixdate and
   otherwise uses a bounded jittered fallback.
-- **AND** It MUST NOT shorten a valid server
-  minimum, sleep more than 30 seconds per retry or 60 seconds total, reset the
-  operation deadline, or send after the chosen delay cannot fit the remaining
-  budget. An all-digit delay that overflows the represented duration is an unfit
-  server minimum and MUST terminate without a fallback replay.
+- **AND** It MUST NOT shorten a valid server minimum or count the authorized
+  wait as provider silence. A delay outside the representable clock range
+  MUST terminate without a fallback replay. Cancellation MUST end a scheduled
+  wait before another attempt.
 - **AND** Exhaustion MUST
   return fixed redacted text and the application attempt count, without remote
   body, header, URL, token, or raw transport-chain values.
@@ -367,8 +311,8 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 - **WHEN** a refresh operation may replace the stored credential
 - **THEN** Refresh remains an owned rotating-credential operation under the existing
   credential lease. The caller MUST grant its RefreshAllowance with an absolute
-  `std::time::Instant` capped by the caller's then-remaining operation deadline
-  and the auth 60-second limit; a worker starting later MUST NOT re-anchor or
+  `std::time::Instant` capped by the auth dispatch limit when granted.
+  A worker starting later MUST NOT re-anchor or
   extend that authorization.
 - **AND** The owner MUST check caller closure and this
   deadline before its first and each subsequent OAuth POST.
@@ -449,10 +393,13 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 - **THEN** the owner does not replay it and reconciles an exact durable pending
   or newer-generation record, or reports unknown state, before lease release
 
+#### Scenario: Delay exceeds former sleep allowance
+- **WHEN** a retryable rejection supplies a representable minimum longer than
+  thirty seconds and the shared send budget allows another request
+- **THEN** cancellation remains available and a replay cannot precede that minimum
+
 #### Scenario: Delay cannot fit the operation deadline
-- **WHEN** a retryable rejected response has a valid Retry-After minimum that
-  exceeds the remaining operation budget, retry-delay cap, or representable
-  duration
+- **WHEN** the selected delay cannot be represented
 - **THEN** the operation returns a fixed exhaustion failure without sleeping or
   sending a replay
 
@@ -624,14 +571,12 @@ tool's source or side-effect data remain unchanged.
 
 ### Requirement: Alias-local MCP availability
 
-MCP discovery SHALL validate and publish each configured server alias as one complete unit.
+MCP discovery SHALL validate and publish each configured server alias as one complete unit. Initialization, every catalog page, tool calls, close, and alias-state publication MUST be serialized as logical operations per alias without serializing independent aliases. A failed or cancelled call MUST NOT be automatically resent. A session-bound HTTP 404 MAY restore availability only through fresh, completely validated discovery.
 
-#### Scenario: Resolve tools for each configured server
-- **WHEN** the connector builds or updates the catalog of MCP tools
-- **THEN** A start, initialization, catalog transport, pagination, size, or schema failure MUST mark only that alias unavailable, omit all of its tools from the returned catalog, and report a fixed alias-specific status while built-in tools and completely validated healthy aliases remain usable.
-- **AND** Previously known routes for an unavailable alias MUST reject without dispatch until a later explicit catalog operation completely validates and republishes that alias.
-- **AND** Initialization, every catalog page, tool calls, close, and alias-state publication MUST be serialized as logical operations per alias without serializing independent aliases. A call transport or protocol failure after possible dispatch, including caller cancellation, MUST make that alias unavailable and MUST NOT automatically resend the call.
-- **AND** An MCP `isError=true` response MUST remain a projected application result and MUST NOT degrade a healthy session.
+#### Scenario: Alias discovery or dispatch fails
+
+- **WHEN** an alias encounters a start, initialization, catalog transport, pagination, size or schema failure or a call transport or protocol failure after possible dispatch, including caller cancellation
+- **THEN** Kuru MUST mark only that alias unavailable, omit its live tools, report fixed alias-specific status and reject use of its previous routes until a complete catalog operation validates and republishes that alias
 
 #### Scenario: One failed alias does not abort the turn
 
@@ -645,30 +590,44 @@ MCP discovery SHALL validate and publish each configured server alias as one com
 
 #### Scenario: Ambiguous call is not replayed
 
-- **WHEN** a server receives a tool call and the response fails or the caller disappears before completion
+- **WHEN** a server receives a tool call and the response fails without recoverable session expiration or the caller disappears before completion
 - **THEN** Kuru sends that call at most once, marks the alias unavailable, and rejects another call on its prior route without network or stdin dispatch until explicit successful rediscovery
 
 #### Scenario: Application error keeps the alias healthy
 
 - **WHEN** a server completes a tool call with `isError=true`
-- **THEN** Kuru returns its recognizable-secret-projected useful content and later calls may use the same healthy session
+- **THEN** Kuru MUST keep the session healthy and return its recognizable-secret-projected useful content and later calls may use the same healthy session
+
+#### Scenario: Expired listing or call
+
+- **WHEN** a request carrying an MCP session ID receives HTTP 404
+- **THEN** Kuru abandons that ID, initializes at most one fresh session without it and restarts the entire filtered listing before publishing routes. A failed call stays failed and later calls can use only newly validated routes.
+
+#### Scenario: Replacement session refused
+
+- **WHEN** initialization or listing fails during session replacement
+- **THEN** the alias stays unavailable, the previous routes cannot dispatch and other aliases remain usable
 
 ### Requirement: Owned MCP stderr diagnostics
 
-A configured stdio MCP session MUST keep one independent connector owner for the native child tree, stdin, stdout, stderr, retained workspace capability, request framing, and bounded cleanup.
+A configured stdio MCP session MUST keep one independent connector owner for the native child tree, stdin, stdout, stderr, retained workspace capability, request framing and bounded cleanup. Shutdown MUST close admission, attempt clients concurrently and follow observable progress through confirmation or an explicit unconfirmed result. The independent owner MUST retain authority after caller loss or unconfirmed cleanup until checked settlement.
 
-#### Scenario: Collect diagnostics from a local MCP server
-- **WHEN** Kuru owns a server process with a standard error stream
-- **THEN** The owner MUST revalidate the original retained workspace immediately before process creation, continuously drain stderr until EOF or cleanup, and survive loss of a request future or its parent asynchronous runtime.
-- **AND** Unix cleanup MUST consume group and root signal authority before exact root reap and perform no destructive numeric signal afterward; Windows cleanup MUST retain Job ownership through tree quiescence.
-- **AND** Shutdown MUST reject new sessions before attempting every existing client within one aggregate bound, and any unconfirmed result MUST leave the independent owner retaining authority until later confirmation.
-- **AND** Recognizable-secret scanning MUST occur on stderr byte chunks before bounded retention. Only a bounded, terminal-escaped human diagnostic tail with saturating byte-count and truncation metadata MAY reach direct CLI stderr.
-- **AND** Runtime events, tool errors, provider prompts, memory, serialization, and ordinary error chains MUST contain fixed Kuru-owned status metadata and MUST NOT contain captured stderr, command, arguments, environment, endpoint, response, or raw process error text.
+#### Scenario: Native session startup and loss
+
+- **WHEN** a configured stdio server starts
+- **THEN** the owner revalidates the original retained workspace immediately before process creation, continuously drains stderr until EOF or cleanup and survives loss of a request future or its parent asynchronous runtime
+
+#### Scenario: Native closure evidence
+
+- **WHEN** the owner closes a stdio transport
+- **THEN** Unix consumes group and root signal authority before exact root reap and performs no destructive numeric signal afterward
+- **AND** Windows retains Job ownership through tree quiescence
 
 #### Scenario: Stderr is drained and projected before retention
 
 - **WHEN** a stdio server emits more than the diagnostic limit including a recognizable fake credential split across read boundaries, invalid UTF-8, and terminal controls
 - **THEN** the server does not block, the human diagnostic is bounded and escaped with the credential replaced, and no raw captured byte reaches runtime metadata, prompts, memory, errors, or debug formatting
+- **AND** Recognizable-secret scanning MUST occur on stderr byte chunks before bounded retention. Only a bounded, terminal-escaped human diagnostic tail with saturating byte-count and truncation metadata MAY reach direct CLI stderr. Runtime events, tool errors, provider prompts, memory, serialization, and ordinary error chains MUST contain fixed Kuru-owned status metadata and MUST NOT contain captured stderr, command, arguments, environment, endpoint, response, or raw process error text.
 
 #### Scenario: Owner survives caller and runtime loss
 
@@ -678,7 +637,17 @@ A configured stdio MCP session MUST keep one independent connector owner for the
 #### Scenario: Shutdown closes admission once
 
 - **WHEN** shutdown races starting, active, and idle aliases
-- **THEN** no new alias is admitted after closure, every already-admitted client receives a cleanup attempt, successful shutdown confirms their cleanup, and the aggregate wait is bounded once rather than once per configured server
+- **THEN** no new alias is admitted after closure, every already-admitted client receives a cleanup attempt, successful shutdown confirms their cleanup, and stalled handoffs are bounded concurrently without summing per-server waits
+
+#### Scenario: Active cleanup outlives a previous limit
+
+- **WHEN** a close advances through lock acquisition, transport closure, bounded pipe progress or shrinking native membership
+- **THEN** Kuru recognizes those transitions and waits for the owner or the checked HTTP close response
+
+#### Scenario: No progress toward settlement
+
+- **WHEN** cleanup remains stalled, including repeated unchanged observations or pipe output beyond the progress bound
+- **THEN** Kuru stops waiting for that phase, confirms independent cleanup or reports uncertainty, and never replays the request
 
 ### Requirement: Turn cancellation stops dispatch admission
 
@@ -1047,36 +1016,27 @@ For each admitted provider tool call, Kuru SHALL preserve its original call iden
 
 ### Requirement: Completion progress and silence bounds
 
-A model completion SHALL remain bounded by the 600-second completion deadline
-and SHALL otherwise fail only when its provider has made no progress for the
-300-second stream silence budget.
+An accepted completion SHALL have no total time limit. Responses streams MUST fail after 300 seconds without a wire chunk. Turn and compaction model calls MUST each fail after 300 seconds without a provider event, including for providers outside the connector's HTTP client. Event forwarding MUST preserve order and content. Nothing in this rule relaxes cancellation, parser bounds or deterministic usage budgets.
 
 #### Scenario: Track provider progress
-- **WHEN** the runtime is waiting for a completion or additional provider events
-- **THEN** The Responses stream MUST fail when no wire
-  chunk arrives within that budget. The runtime's turn and context compaction
-  model calls MUST each use the same silence budget, restarted by every provider
-  event the call observes, and MUST enforce the 600-second completion deadline
-  themselves, so a provider outside the connector's HTTP client is bounded too.
-- **AND** The runtime MUST NOT impose a shorter flat bound on a completion that keeps
-  making progress. Forwarding provider events to the runtime's observers for this
-  purpose MUST NOT alter, drop or reorder them.
-- **AND** A silence failure MUST name the
-  model call and the silence; a deadline failure MUST name the model call and the
-  completion budget; a provider failure MUST be returned unchanged. Cancellation
-  MUST still end the call before either bound.
+- **WHEN** a provider emits events during a turn or compaction
+- **THEN** every event restarts the silence window. Time spent forwarding events to an observer never counts as provider silence. A provider failure is returned unchanged.
 
 #### Scenario: Completion streaming past three minutes
-- **WHEN** a provider delivers events at intervals shorter than the silence budget for longer than 180 seconds and then completes within the completion deadline
+- **WHEN** a provider delivers events at intervals shorter than the silence budget for longer than 180 seconds and then completes
 - **THEN** the turn or compaction model call succeeds and its observers receive every event unchanged
+
+#### Scenario: Completion streaming past ten minutes
+- **WHEN** an API-key or subscription response streams for longer than 600 seconds with ongoing provider events and then completes
+- **THEN** the connector returns its validated answer without interrupting the stream or sending a new request
 
 #### Scenario: Provider falls silent
 - **WHEN** a provider delivers an event and then none for the silence budget
-- **THEN** the model call fails one silence budget after that event with a message naming the call and the absence of provider progress
+- **THEN** the model call fails one silence budget after that event with a typed failure naming the call and the absence of provider progress
 
 #### Scenario: Stream that never settles
-- **WHEN** a provider keeps delivering events within the silence budget but never completes
-- **THEN** the model call fails at the 600-second completion deadline with a message naming the call and the completion budget
+- **WHEN** a provider keeps delivering events within the silence budget but never completes and the caller cancels
+- **THEN** cancellation stops the call without waiting for silence or replaying the request
 
 ### Requirement: Separate chunk-safe partial shell presentation
 
@@ -1097,3 +1057,153 @@ An admitted shell call MAY expose a separately bounded partial preview consistin
 #### Scenario: Incomplete timeout diagnostic
 - **WHEN** timeout cleanup has not observed stderr EOF
 - **THEN** the operational diagnostic retains its existing pending-EOF contract even when a separate safe partial card preview exists.
+
+### Requirement: Request-scoped MCP event stream recovery
+
+Kuru SHALL accept empty priming events and resume an interrupted Streamable HTTP response by GET to the same endpoint with the latest committed `Last-Event-ID`, authorization, static, session and version headers. Kuru MUST NOT follow redirects, repeat the originating POST or increase the response byte limit across reconnects. Retry waits MUST honor server milliseconds, remain cancellable and stop after three consecutive GETs without cursor progress.
+
+#### Scenario: Primed tool response disconnects
+
+- **WHEN** a server disconnects after a completed event ID and before the matching response
+- **THEN** Kuru waits only the requested retry interval, resumes with the committed cursor, answers server requests as before, and returns the matching result after exactly one tool POST
+
+#### Scenario: Cursor cannot advance
+
+- **WHEN** the stream ends without a usable cursor, exhausts resume attempts, exceeds the shared byte limit or is cancelled
+- **THEN** recovery ends with no further request and no replay of the originating operation
+
+#### Scenario: The endpoint replays earlier events
+
+- **WHEN** a resumed body ends at a cursor already used for this response, even after several intermediate events
+- **THEN** Kuru counts that GET toward the stall limit and resets the count only for a previously unused resume cursor
+
+### Requirement: Progress-aware outbound protocol I/O
+
+MCP and outbound A2A requests SHALL end on completion, failure, cancellation or lost progress. Kuru MUST detect stalled setup, response reads and MCP pipe writes without imposing a total request time. Existing request identities, byte limits, alias isolation, cancellation and uncertainty rules MUST survive every wait.
+
+#### Scenario: Response exceeds the silence interval in total
+
+- **WHEN** HTTP body chunks or parts of a stdio frame arrive with each gap inside the inactivity allowance
+- **THEN** Kuru accepts the bounded response even after the previous total limit
+
+#### Scenario: An operation stalls
+
+- **WHEN** dispatch or response data stops progressing
+- **THEN** Kuru ends the stalled operation without treating an unconfirmed effect as absent or replaying its dispatch
+
+#### Scenario: A server reports progress without completing
+
+- **WHEN** an MCP peer keeps sending side messages without a matching result
+- **THEN** the exchange remains bounded by the protocol's existing response bytes or side-message count and can still be cancelled
+
+### Requirement: Native ChatGPT logout reports remote and local outcomes
+
+Kuru SHALL serialize sign-out with credential publication and attempt exactly one revocation of the latest stored refresh token with the fixed ChatGPT client at the fixed issuer before clearing local credentials. It MUST disable redirects and retries, bound receipt processing and keep all secret and remote text out of results and diagnostics.
+
+#### Scenario: Sign out of the ChatGPT account
+- **WHEN** Kuru receives a sign-out request
+- **THEN** an absent grant SHALL make no HTTP request.
+- **AND** Local sign-out SHALL retain its revision fence for every remote outcome, including cancellation.
+- **AND** The command MUST distinguish local failure from provider refusal or uncertainty and MUST NOT affect API keys, MCP credentials or other applications' stores.
+
+#### Scenario: Rotation settles first
+- **WHEN** logout arrives during a successful refresh
+- **THEN** the connector sends the rotated refresh token once, publishes the local sign-out revision under the same lease, and reports a complete successful response as an acknowledgement only.
+
+#### Scenario: Unconfirmed revocation
+- **WHEN** the issuer refuses, the reply cannot be completed, the attempt is cancelled or rotation was left pending
+- **THEN** local sign-out still completes and the result distinguishes a definite refusal from an unknown outcome, without claiming invalidation or replaying the request.
+
+#### Scenario: No local grant
+- **WHEN** logout runs with no stored session, including during a first login
+- **THEN** the command reports there was nothing to revoke, sends nothing and invalidates the pending login.
+
+#### Scenario: Local failure
+- **WHEN** the connector cannot establish local sign-out
+- **THEN** the command reports failure without claiming the local grant is gone or exposing its contents.
+
+### Requirement: Bounded actor tool results
+
+Every tool result and error delivered to a part SHALL use a single byte allowance after credential projection. Cuts MUST report omitted amounts, keep UTF-8 and redaction markers whole and preserve structured status, exit and paging fields. Shortened text SHALL keep its head and tail. Producer safety limits and protocol rejections SHALL remain independent.
+
+#### Scenario: Structured and plain results cross the allowance
+
+- **WHEN** a built-in, cognitive, peer or MCP result exceeds its allowance
+- **THEN** the part receives a bounded result with an omission count, complete text boundaries and valid JSON for structured results, and the corresponding hook receives only bounded projected data
+
+#### Scenario: A producer reaches its safety limit
+
+- **WHEN** a file, shell stream or web body reaches its capture limit or an MCP record exceeds its hard limit
+- **THEN** Kuru identifies capture loss before any actor cut or rejects the oversized protocol record without offering it for recovery
+
+### Requirement: Private recovery during an open session
+
+A part SHALL be able to read omitted, redacted output of an effectful tool using bounded pages during the current session, subject to bounded retention. Recovery MUST NOT repeat the effect, restore secrets, expose the payload to another part, hooks or the public transcript, or persist the retained data. Evicted and foreign references SHALL be unavailable.
+
+#### Scenario: Read a shell or MCP result
+
+- **WHEN** the calling part follows a retained result reference
+- **THEN** the live continuation receives a page of the projected result with a byte cursor, and the private receipt and post-tool hook retain only page metadata
+
+#### Scenario: Session or reader changes
+
+- **WHEN** another part requests a result or the caller switches or closes its session
+- **THEN** the result cannot be read from that other part, session or a later reopen
+
+### Requirement: Cancellable direct user shell
+
+A direct composer command SHALL execute through the existing shell authority, native launch, finite environment, closed input, bounded capture and recognizable-secret projection. The direct operation MUST skip actor hooks. Cancellation SHALL preserve native ownership through cleanup and surface uncertainty without replay.
+
+#### Scenario: Deny or ask
+
+- **WHEN** policy denies a typed command
+- **THEN** no prompt or process appears. An unresolved ask offers the usual once, session, always or deny choices and refusal or cancellation executes nothing.
+
+#### Scenario: One-time decision
+
+- **WHEN** the person allows one typed command once
+- **THEN** only that command is authorized. A later actor call has to satisfy its own policy check.
+
+#### Scenario: Captured native execution
+
+- **WHEN** the shell reads stdin, inspects its environment or exits unsuccessfully
+- **THEN** stdin is closed, unrelated variables stay absent, Windows uses the built-in stock shell protections and bounded redacted output and exit status return.
+
+#### Scenario: Cancel while running
+
+- **WHEN** cancellation or driver loss wins while the process is active
+- **THEN** the owned Unix group or Windows Job is stopped and checked. The invocation retains its lease through cleanup and never signals from a stale numeric identity.
+
+### Requirement: Native authorization and transfer progress
+
+Native authentication SHALL distinguish waiting for valid authorization, the permission to dispatch a refresh, and lack of transport progress. Once a request is admitted, crossing an earlier deadline MUST NOT by itself lose a progressing bounded response or abandon an accepted rotation.
+
+#### Scenario: Accepted authorization
+- **WHEN** a valid browser callback arrives or an authorized device poll begins within its grant
+- **THEN** exchange and publication may finish after the waiting window, subject to cancellation and the existing identity and revision checks
+- **AND** malformed callbacks do not extend that window and no new poll starts after device expiry
+
+#### Scenario: Owned rotation
+- **WHEN** a refresh starts within its absolute permission and the issuer sends bounded data across the end of that permission
+- **THEN** the owner reads through completion or lost progress and reconciles under the lease
+- **AND** expiry never permits another refresh send and lost responses never authorize replay
+
+#### Scenario: Stalled issuer
+- **WHEN** an authentication endpoint stops sending headers or body data
+- **THEN** missing progress still ends the wait without exposing secrets or switching providers
+
+### Requirement: Checked subscription destination for project context
+
+Before sending existing project context to a new ChatGPT account Kuru SHALL require explicit affirmative terminal review once per canonical project, physical store and destination. Only a verified unused project MAY establish an initial destination without a prior approval. Persist only opaque project-bound evidence outside conversation data. Authentication and model listing MUST remain separate from content authorization.
+
+#### Scenario: Reopen, resume or fork
+- **WHEN** a project already has memory, including a pre-upgrade store, and opens under an unrecognized account
+- **THEN** the conversation stays readable and no content reaches the provider before confirmation. Declining preserves that state. Accepting continues the session and authorizes later sessions in this store under this account.
+
+#### Scenario: Replaced store or ambiguous start
+- **WHEN** a store was restored, remapped, already exists without reliable destination evidence, or another writer has consumed first-use eligibility
+- **THEN** Kuru cannot infer prior approval from the current login, session labels or imported history.
+
+#### Scenario: Idle login change
+- **WHEN** the user renews their login
+- **THEN** the connector can bind the checked new session only between requests. Same-account renewal keeps the conversation usable. A changed or superseded login cannot carry pending requests, authorize another account or fall back to API keys.

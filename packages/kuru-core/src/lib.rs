@@ -4,6 +4,7 @@
 //! They do not describe clinical treatment or establish machine consciousness.
 
 mod accounting;
+mod activation;
 mod config;
 mod context;
 mod framework;
@@ -12,18 +13,23 @@ mod permissions;
 mod policy;
 mod prompt_sources;
 mod types;
+mod work;
 
 pub use accounting::{
     InvocationOutcome, InvocationStart, InvocationUsage, MoneyEstimate, SessionUsage,
     UnappliedPriceTerm, UsageCompleteness, UsageObservation, UsagePhase,
+};
+pub use activation::{
+    ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, PriorActivation,
+    SilentChoice, SpeakerPassing,
 };
 pub use config::{
     AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ClaimDigest, Config,
     ConfigDisplayBounds, ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot, HookCommand,
     HookEvent, InvocationOverrides, LifecycleHooks, ManifestDigest, McpConfig, McpOAuthConfig,
     MemoryConfig, ModelPreference, ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay,
-    SafeManifest, SafeSource, SelectionOverrides, ToolHookMatcher, UiConfig, UiThemeName,
-    UpdateConfig, load_instructions,
+    SafeManifest, SafeSource, SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig,
+    UiNotifications, UiThemeName, UpdateConfig, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,
@@ -42,16 +48,24 @@ pub use model_catalog::{
 pub use permissions::{
     NativeTool, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
 };
+pub use policy::declaration;
+pub use policy::facing::{
+    Designation, FacingDynamic, FallbackCause, SelectionEvidence, SpeakerEligibility, Voice,
+};
 pub use policy::{
-    ActorPhase, ConsolidationPlan, ContextSource, Contribution, FacingDecision, FacingInput,
-    FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy, RelationshipOrigin,
-    RolesPolicy, StateKeys, VisibilityPolicy, validate_consolidation_plan,
+    ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory, FacingDecision,
+    FacingInput, FacingPolicy, FlowPolicy, MemoryPolicy, ModeProfile, PeeringPolicy,
+    RelationshipOrigin, RolesPolicy, StateKeys, VisibilityPolicy, validate_consolidation_plan,
     validate_context_sources, validate_contributions, validate_facing, validate_identity_namespace,
     validate_peer_edge, validate_recipients, validate_relationship_members,
 };
+pub use policy::{development, edges, visibility};
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,
     Message, ModelInfo, ModelMetadata, PriceBasis, PriceSchedule, SourceCitation, Sourced,
     ToolCall, ToolSpec, Usage,
+};
+pub use work::{
+    BackgroundAccess, Handoffs, SpeakerInputs, TurnOrder, WorkPolicy, WorkResults, WorkspaceTools,
 };

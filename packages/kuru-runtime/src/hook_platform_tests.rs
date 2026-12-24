@@ -178,9 +178,15 @@ async fn speaker_stop_preserves_the_selected_peer_before_speaking_dispatch() -> 
         let target = harness.topology.parts[0].id.clone();
         let checked = async {
             let original = serde_json::to_value(&harness.topology)?;
+            let mut events = harness.subscribe();
             let error = harness.run_for("stop before speaking", Some(&target)).await
                 .err().ok_or_else(|| anyhow::anyhow!("speaker stop allowed a speaking dispatch"))?;
             ensure!(error.to_string().contains("fixture stopped speaker"), "{error:#}");
+            let live = std::iter::from_fn(|| events.try_recv().ok()).collect::<Vec<_>>();
+            ensure!(live.iter().any(|event| matches!(event, Event::Hook { actor, observation }
+                if actor == &target && observation.event == "speaker_selected" && observation.outcome == "stopped")));
+            ensure!(!live.iter().any(|event| matches!(event, Event::SpeakerSelection { .. })));
+            ensure!(harness.session.last_completed_speaker.is_none());
             let requests = provider.requests.lock().unwrap().clone();
             ensure!(requests.len() == 1 && requests[0].instructions.contains("Phase: deliberate"));
             ensure!(std::fs::read(project.path().join("speaker-hook-ran"))? == b"x");
@@ -733,7 +739,7 @@ async fn cancelled_pre_turn_hook_is_reaped_before_the_turn_returns() {
             "$null = [Console]::In.ReadToEnd(); [System.IO.File]::WriteAllText([System.IO.Path]::Combine([Environment]::CurrentDirectory, 'hook-started'), 'x'); [Threading.Thread]::Sleep(30000)",
         );
         // The hook marks its start before its own timeout or not at all.
-        let budget_wait = Duration::from_millis(hook.timeout_ms);
+        let budget_wait = hook.timeout_or_idle();
         let hooks = LifecycleHooks {
             pre_turn: vec![hook],
             ..LifecycleHooks::default()

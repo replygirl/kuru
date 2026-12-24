@@ -64,6 +64,40 @@ fn published_schema_accepts_defaults_and_documented_configuration() {
 }
 
 #[test]
+fn syntax_palette_roles_are_optional_and_share_the_exact_schema_and_parser_bounds() {
+    let validator = schema();
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let palette = &schema["properties"]["ui"]["properties"]["palette"];
+    let roles = palette["propertyNames"]["enum"].as_array().unwrap();
+    assert_eq!(palette["maxProperties"], roles.len());
+    let mut text = String::from("[ui.palette]\n");
+    for role in roles {
+        text.push_str(&format!("{} = '#5AB378'\n", role.as_str().unwrap()));
+    }
+    assert!(validator.is_valid(&json_from_toml(&text)));
+    let parsed = parse_config(&text).unwrap();
+    assert_eq!(parsed.ui.palette.len(), roles.len());
+    for name in [
+        "comment",
+        "keyword",
+        "string",
+        "number",
+        "type",
+        "function",
+        "variable",
+        "operator",
+        "punctuation",
+    ] {
+        assert_eq!(parsed.ui.palette[name], "#5AB378");
+    }
+    for invalid in ["keyword = '#abc'", "commentary = '#0055aa'"] {
+        let text = format!("[ui.palette]\n{invalid}");
+        assert!(!validator.is_valid(&json_from_toml(&text)));
+        assert!(parse_config(&text).is_err());
+    }
+}
+
+#[test]
 fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim() {
     let validator = schema();
     for text in [
@@ -77,7 +111,10 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
     }
     for text in [
         "[ui]\nunknown=true",
-        "[ui]\ntheme='solarized'",
+        "[ui]\ntheme='../project'",
+        "[ui]\ntheme=''",
+        "[ui]\ntheme='Name'",
+        "[ui]\ntheme='name01234567890123456789012345678901234567890123456789'",
         "[ui.palette]\nunknown='#ffffff'",
         "[ui.palette]\ntext='ffffff'",
         "[ui.palette]\ntext='#fffffff'",
@@ -186,8 +223,268 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
 }
 
 #[test]
+fn notification_preferences_match_the_schema_and_layering() {
+    use kuru_core::UiNotifications::{Bell, Desktop, Off};
+    let validator = schema();
+    let ui = &serde_json::from_str::<Value>(SCHEMA).unwrap()["properties"]["ui"];
+    assert_eq!(ui["default"]["notifications"], "desktop");
+    assert_eq!(ui["properties"]["notifications"]["default"], "desktop");
+    assert_eq!(parse_config("").unwrap().ui.notifications, Desktop);
+    for (value, preference) in [("desktop", Desktop), ("bell", Bell), ("off", Off)] {
+        let text = format!("[ui]\nnotifications='{value}'");
+        assert!(validator.is_valid(&json_from_toml(&text)));
+        assert_eq!(parse_config(&text).unwrap().ui.notifications, preference);
+    }
+    for value in ["true", "0", "'quiet'", "'Bell'"] {
+        let text = format!("[ui]\nnotifications={value}");
+        assert!(!validator.is_valid(&json_from_toml(&text)));
+        assert!(parse_config(&text).is_err());
+    }
+    let dir = TempDir::new().unwrap();
+    let user = dir.path().join("user.toml");
+    let managed = dir.path().join("managed.toml");
+    write(&user, "[ui]\nnotifications='off'");
+    let constraints = "[constraints.ui]\nnotifications='bell'";
+    write(&managed, constraints);
+    assert!(managed_schema().is_valid(&json_from_toml(constraints)));
+    let effective = |policy: Option<&Path>| {
+        ConfigSnapshot::parse_with_layers(
+            Some(&user),
+            dir.path(),
+            None,
+            None,
+            policy,
+            InvocationOverrides {
+                typed_config: vec!["ui.notifications='desktop'".into()],
+                ..InvocationOverrides::default()
+            },
+        )
+        .and_then(|snapshot| snapshot.finalize(&Default::default()))
+        .map(|config| config.ui.notifications)
+    };
+    assert_eq!(effective(None).unwrap(), Desktop);
+    assert!(effective(Some(&managed)).is_err());
+}
+
+#[test]
+fn theme_selector_schema_matches_every_builtin_and_checked_name() {
+    let validator = schema();
+    let document: Value = serde_json::from_str(SCHEMA).unwrap();
+    let names = &document["properties"]["ui"]["properties"]["theme"]["anyOf"][0]["enum"];
+    assert_eq!(names, &serde_json::json!(kuru_core::UiThemeName::BUILTINS));
+    for name in kuru_core::UiThemeName::BUILTINS {
+        let text = format!("[ui]\ntheme='{}'", name.as_str());
+        assert!(validator.is_valid(&json_from_toml(&text)));
+        assert_eq!(parse_config(&text).unwrap().ui.theme, name);
+    }
+    let missing = "[ui]\ntheme='ocean-blue_2'";
+    assert!(validator.is_valid(&json_from_toml(missing)));
+    assert!(
+        parse_config(missing)
+            .unwrap_err()
+            .to_string()
+            .contains("themes/ocean-blue_2.toml")
+    );
+}
+
+#[test]
+fn user_themes_are_captured_once_with_inline_overrides_and_managed_locks() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let user = root.path().join("authored/config.toml");
+    let file = root.path().join("authored/themes/ocean-blue_2.toml");
+    let managed = root.path().join("managed.toml");
+    write(
+        &user,
+        "[ui]\ntheme='ocean-blue_2'\n[ui.palette]\naccent='#ab37ab'",
+    );
+    write(
+        &file,
+        "base='high-contrast-light'\n[palette]\naccent='#ab3581'\nstring='#063361'",
+    );
+    write(file.with_file_name("dark.toml"), "base='light'");
+    write(
+        file.with_file_name("other.toml"),
+        "[palette]\nmuted='#123456'",
+    );
+    write(file.with_file_name("Bad.Name.toml"), "base='light'");
+    let snapshot = ConfigSnapshot::parse(Some(&user), &project, None, Default::default()).unwrap();
+    let projection = snapshot
+        .display_projection(&Default::default(), Default::default())
+        .unwrap();
+    let leaf = projection
+        .rows
+        .iter()
+        .find(|row| row.path == "ui.theme")
+        .unwrap();
+    assert_eq!(leaf.value, "ocean-blue_2");
+    assert!(leaf.source.ends_with("config.toml"));
+    write(&file, "base='ember'");
+    let mut ui = snapshot.finalize(&Default::default()).unwrap().ui;
+    let inline = toml::to_string(&ui).unwrap();
+    assert!(inline.contains("ocean-blue_2"));
+    assert!(!inline.contains("063361") && !inline.contains("other"));
+    assert_eq!(ui.base_theme().as_str(), "high-contrast-light");
+    assert_eq!(ui.color_override("accent"), Some("#ab37ab"));
+    assert_eq!(ui.color_override("string"), Some("#063361"));
+    assert_eq!(
+        ui.theme_names().collect::<Vec<_>>(),
+        vec![
+            "dark",
+            "light",
+            "high-contrast-dark",
+            "high-contrast-light",
+            "ember",
+            "auto",
+            "ocean-blue_2",
+            "other"
+        ]
+    );
+    ui.select_theme("dark").unwrap();
+    assert_eq!(ui.base_theme().as_str(), "dark");
+    assert_eq!(ui.color_override("string"), None);
+    ui.select_theme("other").unwrap();
+    assert_eq!(ui.base_theme().as_str(), "dark");
+    assert_eq!(ui.color_override("muted"), Some("#123456"));
+    ui.select_theme("ocean-blue_2").unwrap();
+    assert_eq!(ui.base_theme().as_str(), "high-contrast-light");
+
+    write(&managed, "[constraints.ui]\ntheme='ocean-blue_2'");
+    let mut ui = ConfigSnapshot::parse_with_layers(
+        Some(&user),
+        &project,
+        None,
+        None,
+        Some(&managed),
+        Default::default(),
+    )
+    .unwrap()
+    .finalize(&Default::default())
+    .unwrap()
+    .ui;
+    assert!(ui.theme_locked());
+    assert!(ui.select_theme("light").is_err());
+    assert_eq!(ui.base_theme().as_str(), "ember");
+}
+
+#[test]
+fn invalid_theme_entries_identify_the_failure_without_revealing_unrelated_values() {
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let user = root.path().join("user.toml");
+    let themes = root.path().join("themes");
+    write(&user, "");
+    for (name, body) in [
+        ("syntax", "base = '\nsecret = 'private-value'"),
+        ("field", "other = 'private-value'"),
+        ("cyclic", "base = 'cyclic'"),
+        ("dynamic", "base = 'auto'"),
+        ("unknown", "[palette]\nnot_a_role = 'private-value'"),
+        ("invalid", "[palette]\ntext = 'private-value'"),
+    ] {
+        write(themes.join(format!("{name}.toml")), body);
+    }
+    write(themes.join("large.toml"), &" ".repeat(16 * 1024 + 1));
+    write(themes.join("limit.toml"), &" ".repeat(16 * 1024));
+    fs::create_dir(themes.join("directory.toml")).unwrap();
+    fs::write(themes.join("binary.toml"), [0xff]).unwrap();
+    let mut ui = Config::load(Some(&user), &project, None).unwrap().ui;
+    ui.select_theme("limit").unwrap();
+    for (name, diagnostic) in [
+        ("syntax", "line"),
+        ("field", "line"),
+        ("cyclic", "base"),
+        ("dynamic", "base"),
+        ("unknown", "not_a_role"),
+        ("invalid", "palette.text"),
+        ("directory", "open"),
+        ("binary", "UTF-8"),
+        ("large", "16384"),
+    ] {
+        let error = ui.select_theme(name).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("themes/{name}.toml")) && error.contains(diagnostic),
+            "{error}"
+        );
+        assert!(!error.contains("private-value") && error.len() < 256);
+        assert_eq!(ui.theme.as_str(), "limit");
+    }
+    for i in 0..55 {
+        write(themes.join(format!("extra{i}.toml")), "");
+    }
+    let mut ui = Config::load(Some(&user), &project, None).unwrap().ui;
+    ui.select_theme("ember").unwrap();
+    let error = ui.select_theme("limit").unwrap_err().to_string();
+    assert!(error.contains("64 entries"), "{error}");
+}
+
+#[test]
+fn user_theme_discovery_excludes_workspace_private_and_linked_sources() {
+    use std::sync::Arc;
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    let user = root.path().join("user");
+    let private = root.path().join("state");
+    let workspace_file = project.join("themes/untrusted.toml");
+    write(&workspace_file, "[palette]\nworkspace_secret='theme'");
+    write(
+        private.join("themes/untrusted.toml"),
+        "[palette]\nprivate_secret='theme'",
+    );
+    fs::create_dir_all(user.join("themes")).unwrap();
+    fs::hard_link(&workspace_file, user.join("themes/linked.toml")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&workspace_file, user.join("themes/alias.toml")).unwrap();
+    for root in [&project, &private, &user] {
+        let exclusion = Arc::new(kuru_platform::fs::DirectoryExclusion::new(&private).unwrap());
+        let mut ui = ConfigSnapshot::parse_with_sources_excluding(
+            None,
+            Some(root),
+            &project,
+            None,
+            None,
+            None,
+            &[],
+            Default::default(),
+            exclusion,
+        )
+        .unwrap()
+        .finalize(&Default::default())
+        .unwrap()
+        .ui;
+        for name in ["untrusted", "linked", "alias"] {
+            let error = ui.select_theme(name).unwrap_err().to_string();
+            assert!(
+                error.contains("unknown ui.theme") || error.contains("safely open"),
+                "{error}"
+            );
+            assert!(!error.contains("secret"));
+        }
+    }
+}
+
+#[test]
 fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
     let validator = schema();
+    let published: Value = serde_json::from_str(SCHEMA).unwrap();
+    let hooks = &published["properties"]["hooks"]["default"];
+    assert_eq!(
+        *hooks,
+        serde_json::to_value(Config::default().hooks).unwrap()
+    );
+    for (section, field) in [("hooks", "max_total_ms"), ("hookCommand", "timeout_ms")] {
+        let property = &published["$defs"][section]["properties"][field];
+        assert_eq!(property["type"], "integer");
+        assert!(property.get("default").is_none());
+    }
+    let explicit =
+        "[hooks]\nmax_total_ms=120000\n[[hooks.pre_turn]]\ncommand='test'\ntimeout_ms=5000";
+    assert!(validator.is_valid(&json_from_toml(explicit)));
+    let hooks = parse_config(explicit).unwrap().hooks;
+    assert_eq!(hooks.max_total_ms, Some(120_000));
+    assert_eq!(hooks.pre_turn[0].timeout_ms, Some(5_000));
     for (text, accepted) in [
         (
             "[[hooks.pre_turn]]\ncommand='turn-policy'\nargs=['--strict']\ntimeout_ms=5000\nmax_output_bytes=65536\n[[hooks.post_tool]]\ncommand='tool-observer'",
@@ -197,11 +494,16 @@ fn lifecycle_hook_schema_matches_native_parser_and_bounds() {
         ("[[hooks.pre_turn]]\ncommand=''", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\ntimeout_ms=0", false),
         (
+            "[[hooks.pre_turn]]\ncommand='policy'\ntimeout_ms=120001",
+            false,
+        ),
+        (
             "[[hooks.pre_turn]]\ncommand='policy'\nmax_output_bytes=262145",
             false,
         ),
         ("[hooks]\nmax_invocations=0", false),
         ("[hooks]\nmax_total_ms=600001", false),
+        ("[hooks]\nmax_total_ms=0", false),
         ("[hooks]\nmax_annotation_bytes=1048577", false),
         ("[[hooks.pre_turn]]\ncommand='policy'\nunknown=true", false),
         (
@@ -341,7 +643,7 @@ fn schema_and_parser_reject_unknown_keys_and_shared_bounds() {
 }
 
 #[test]
-fn memory_service_idle_retention_has_schema_parser_parity() {
+fn legacy_memory_service_idle_key_has_schema_parser_parity() {
     let validator = schema();
     assert_eq!(Config::default().memory.service_idle_timeout_secs, 30);
     for seconds in [0, 30, 300] {
@@ -415,6 +717,7 @@ fn mcp_catalog_controls_keep_native_and_schema_validation_in_parity() {
     for text in [
         "[mcp.local]\ncommand='runner'\nheader_env={Authorization='MCP_AUTH'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Host='MCP_HOST'}",
+        "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={'Last-Event-ID'='MCP_CURSOR'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={'bad name'='MCP_AUTH'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Authorization='BAD-NAME'}",
         "[mcp.remote]\nurl='https://example.test/mcp'\nallow_tools=['bad[set]']",
@@ -447,6 +750,7 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
     for text in [
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={X-Tenant='MCP_TENANT'}\n[mcp.remote.oauth]\nenabled=true\nclient_id='kuru'\nclient_secret_env='MCP_SECRET'\nscopes=['files:read']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test/kuru.json'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://Client.example.test:443/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true",
         "[mcp.remote]\nurl='https://example.test/mcp'\nheader_env={Authorization='MCP_AUTH'}\n[mcp.remote.oauth]\nenabled=false",
     ] {
@@ -462,12 +766,26 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_id='a'\nclient_metadata_url='https://client.example.test/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_secret_env='MCP_SECRET'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='http://client.example.test/kuru.json'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test/'",
+        "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='https://client.example.test?doc=/kuru.json'",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nscopes=['same','same']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nscopes=['bad scope']",
         "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nrefresh_token='secret'",
     ] {
         assert!(!validator.is_valid(&json_from_toml(text)), "schema: {text}");
         assert!(parse_config(text).is_err(), "parser: {text}");
+    }
+
+    // The native OAuth credential format limits client IDs to 2048 bytes.
+    for bytes in [2048, 2049] {
+        let prefix = "https://client.example.test/";
+        let url = format!("{prefix}{}", "x".repeat(bytes - prefix.len()));
+        let text = format!(
+            "[mcp.remote]\nurl='https://example.test/mcp'\n[mcp.remote.oauth]\nenabled=true\nclient_metadata_url='{url}'"
+        );
+        assert_eq!(validator.is_valid(&json_from_toml(&text)), bytes == 2048);
+        assert_eq!(parse_config(&text).is_ok(), bytes == 2048);
     }
 
     let too_many = (0..65)

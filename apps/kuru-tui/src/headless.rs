@@ -1,6 +1,7 @@
 //! One-shot input and bounded public delivery. Workers own stdio only.
 
 use std::{
+    collections::VecDeque,
     future::Future,
     io::{self, IsTerminal, Read, Write},
     pin::Pin,
@@ -27,6 +28,7 @@ const INPUT_LIMIT: usize = 131_072;
 const PIPE_LABEL: &str = "\n\nPiped input (literal data):\n";
 const RECORD_LIMIT: usize = 256 * 1024;
 const TEXT_LIMIT: usize = 32 * 1024;
+const ACTOR_NOTICE_LIMIT: usize = 256;
 
 /// One signal subscription survives input, setup, work and final delivery.
 pub(crate) type RunSignal = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
@@ -38,6 +40,19 @@ pub enum OutputFormat {
 
 #[derive(Debug)]
 pub(crate) struct RunExit(pub(crate) i32);
+
+#[derive(Debug)]
+pub(crate) struct DestinationRefusal;
+
+impl std::fmt::Display for DestinationRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The ChatGPT account changed or this project has no record of sharing with it.")
+    }
+}
+
+pub(crate) fn destination_refusal() -> anyhow::Error {
+    anyhow::Error::new(RunExit(3)).context(DestinationRefusal)
+}
 
 impl std::fmt::Display for RunExit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,13 +77,15 @@ pub(crate) fn compose_input(
         );
     }
     let piped = String::from_utf8(piped).context("stdin must be UTF-8")?;
+    // The literal-data label is not user input.
+    let blank = argv.is_none_or(|text| text.trim().is_empty()) && piped.trim().is_empty();
     let prompt = match (argv, piped.is_empty()) {
         (Some(argv), true) => argv.to_owned(),
         (Some(argv), false) => format!("{argv}{PIPE_LABEL}{piped}"),
         (None, _) => piped,
     };
     ensure!(
-        !prompt.trim().is_empty() && prompt.len() <= INPUT_LIMIT,
+        !blank && prompt.len() <= INPUT_LIMIT,
         "prompt must contain 1–131072 bytes; provide an argument or piped UTF-8 input"
     );
     Ok(prompt)
@@ -77,7 +94,16 @@ pub(crate) fn compose_input(
 /// This runs before any project authority. The ordinary thread is not a Tokio
 /// blocking task: interrupted stdin cannot hold runtime shutdown open.
 pub(crate) async fn read_input(argv: Option<String>) -> Result<(String, RunSignal)> {
+    #[cfg(unix)]
     let mut signal: RunSignal = Box::pin(crate::cli::ctrl_c_cancellation());
+    #[cfg(windows)]
+    let mut signal: RunSignal = Box::pin(async {
+        let mut process_group = tokio::signal::windows::ctrl_break()?;
+        tokio::select! {
+            interrupt = crate::cli::ctrl_c_cancellation() => interrupt,
+            _ = process_group.recv() => Ok(()),
+        }
+    });
     // Register the same signal future that remains in select. A ready signal
     // has already completed and must never be polled again.
     if let std::task::Poll::Ready(result) = futures::poll!(&mut signal) {
@@ -253,6 +279,35 @@ fn public_text(input: &str, limit: usize) -> (String, bool) {
     (text, truncated)
 }
 
+/// A completed retry can have no live statuses. Both projections read
+/// the same event and never consult the current mode or private reason.
+fn public_selection(event: &Event) -> Option<Value> {
+    let Event::SpeakerSelection {
+        actor,
+        evidence: Some(evidence),
+        ..
+    } = event
+    else {
+        return None;
+    };
+    if !evidence.valid() || actor.is_empty() {
+        return None;
+    }
+    // Modes may use private, human-readable keys instead of the shipped UUIDs.
+    let speaker = uuid::Uuid::parse_str(actor).unwrap_or_else(|_| {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("kuru.headless-speaker.v1\0{actor}").as_bytes(),
+        )
+    });
+    let mut choice =
+        json!({"speaker": speaker, "dynamic": evidence.dynamic, "rule": evidence.rule});
+    if let Some(cause) = evidence.fallback {
+        choice["fallback"] = json!(cause);
+    }
+    Some(choice)
+}
+
 struct PublicRecord {
     kind: &'static str,
     detail: Value,
@@ -263,6 +318,7 @@ struct Encoder {
     turn: String,
     seq: u64,
     status: Option<PublicRecord>,
+    actor_notices: VecDeque<PublicRecord>,
     snapshot: Option<PublicRecord>,
     broadcast_omitted: u64,
     coalesced: u64,
@@ -287,6 +343,7 @@ impl Encoder {
             turn,
             seq: 0,
             status: None,
+            actor_notices: VecDeque::new(),
             snapshot: None,
             broadcast_omitted: 0,
             coalesced: 0,
@@ -314,9 +371,29 @@ impl Encoder {
 
     fn event(&mut self, event: Event) {
         let detail = match event {
+            Event::ActorLifecycle { actor, notice } => {
+                // A crash and its replacement often arrive together. Retain
+                // both through a pending write, up to the live channel depth.
+                if self.status.take().is_some() {
+                    self.coalesced = self.coalesced.saturating_add(1);
+                }
+                if self.actor_notices.len() == ACTOR_NOTICE_LIMIT {
+                    self.actor_notices.pop_front();
+                    self.coalesced = self.coalesced.saturating_add(1);
+                }
+                self.actor_notices.push_back(PublicRecord {
+                    kind: "status",
+                    detail: json!({"phase":"actor-lifecycle", "actor": public_text(&actor, 256).0,
+                        "action":notice.action, "reason":notice.reason,
+                        "replacements":notice.replacements, "limit":kuru_runtime::ActorNotice::LIMIT}),
+                });
+                return;
+            }
             Event::Active { .. } => json!({"phase":"active"}),
             Event::Idle { .. } => json!({"phase":"idle"}),
-            Event::SpeakerSelection { .. } => json!({"phase":"selecting"}),
+            Event::SpeakerSelection { .. } => {
+                json!({"phase":"selecting","selection":public_selection(&event)})
+            }
             Event::ToolStarted { call_id, name, .. } => json!({"tool":"started",
                 "call_id": public_text(&call_id, 256).0, "name":public_text(&name, 256).0}),
             Event::ToolSettled { observation, .. } => json!({"tool":"settled",
@@ -390,6 +467,9 @@ impl Encoder {
     }
 
     fn next_data(&mut self) -> Option<PublicRecord> {
+        if let Some(record) = self.actor_notices.pop_front() {
+            return Some(record);
+        }
         let record = if self.prefer_snapshot {
             self.snapshot.take().or_else(|| self.status.take())
         } else {
@@ -448,6 +528,7 @@ pub(crate) async fn drive(
     turn_id: &str,
     json: bool,
     format: Option<OutputFormat>,
+    stored: Option<Result<ControlledTurnOutput>>,
     mut signal: RunSignal,
 ) -> Result<Delivery> {
     let mut writer = OutputWriter::new()?;
@@ -478,7 +559,14 @@ pub(crate) async fn drive(
     }
     let mut events = harness.subscribe();
     let mut progress = harness.subscribe_progress();
-    let operation = harness.run_local_controlled(prompt, None, turn_id, &cancellation);
+    let operation = async {
+        if let Some(result) = stored {
+            return result;
+        }
+        harness
+            .run_local_controlled(prompt, None, turn_id, &cancellation)
+            .await
+    };
     tokio::pin!(operation);
     let mut output_error = None;
     let mut signalled = false;
@@ -570,8 +658,38 @@ fn classify(error: &anyhow::Error) -> (&'static str, &'static str, i32) {
 impl Delivery {
     /// Keep exit dreaming and cleanup on the original operation token. A
     /// signal cannot turn a completed journal into a cancelled journal.
-    pub(crate) async fn shutdown(&mut self, harness: &mut Harness, dream: bool) -> Result<()> {
-        let shutdown = harness.shutdown_controlled(dream, &self.cancellation);
+    pub(crate) async fn shutdown(
+        &mut self,
+        harness: &mut Harness,
+        sender: Option<crate::exit_dream::Sender>,
+    ) -> Result<()> {
+        // A failed batch has no answer to serialize. Submit only public
+        // settlement metadata to the existing stdout worker while owned
+        // cleanup proceeds. A signal never waits on a blocked destination.
+        if self.json
+            && let Err(error) = &self.result
+        {
+            let tools = harness
+                .settled_tools()
+                .map(|(actor, observation)| {
+                    json!({
+                        "actor": public_text(actor, 256).0,
+                        "call_id": public_text(&observation.call_id, 256).0,
+                        "name": public_text(&observation.name, 256).0,
+                        "outcome": observation.outcome,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !tools.is_empty() {
+                let (status, settlement, _) = classify(error);
+                let report = json!({"status":status,"settlement":settlement,"tools":tools});
+                if let Err(error) = self.writer.submit(format!("{report}\n").into_bytes()) {
+                    self.output_error.get_or_insert(error);
+                }
+            }
+        }
+        let fresh = self.result.as_ref().is_ok_and(|result| !result.reused);
+        let shutdown = crate::exit_dream::shutdown(harness, fresh, sender, &self.cancellation);
         tokio::pin!(shutdown);
         let cleanup = loop {
             tokio::select! {
@@ -611,6 +729,7 @@ impl Delivery {
                     "answer":answer,"truncated":truncated,"input_tokens":result.output.input_tokens,
                     "output_tokens":result.output.output_tokens,"limited":result.output.limited,
                     "limit_reasons":result.output.limit_reasons,"response_outcome":result.output.response_outcome,
+                    "selection":result.output.events.iter().rev().find(|event| matches!(event, Event::SpeakerSelection { .. })).and_then(public_selection),
                     "reused":result.reused})
             }
             Err(error) => {
@@ -735,6 +854,7 @@ mod tests {
         );
         assert!(compose_input(None, true, TerminalReader).is_err());
         assert!(compose_input(None, false, b" \n".as_slice()).is_err());
+        assert!(compose_input(Some(" "), false, b" \n".as_slice()).is_err());
         assert!(compose_input(None, false, [0xff].as_slice()).is_err());
         let exact = "x".repeat(INPUT_LIMIT);
         assert_eq!(
@@ -760,11 +880,91 @@ mod tests {
     }
 
     #[test]
+    fn headless_actor_lifecycle_retains_paired_statuses_and_bounds_backpressure() {
+        use kuru_runtime::{ActorAction, ActorLoss, ActorNotice};
+        let mut encoder = Encoder::new("worker");
+        let event = |action, replacements| Event::ActorLifecycle {
+            actor: "part\u{1b}".into(),
+            notice: ActorNotice {
+                action,
+                reason: ActorLoss::ProviderSilence,
+                replacements,
+            },
+        };
+        encoder.event(event(ActorAction::Stalled, 0));
+        encoder.event(event(ActorAction::Recreated, 1));
+        for (action, count) in [("stalled", 0), ("recreated", 1)] {
+            let status = encoder.next().unwrap();
+            assert_eq!(status.kind, "status");
+            assert_eq!(
+                status.detail,
+                json!({"phase":"actor-lifecycle", "actor":"part",
+                "reason":"provider_silence", "action":action, "replacements":count, "limit":3})
+            );
+        }
+        for _ in 0..=ACTOR_NOTICE_LIMIT {
+            encoder.event(event(ActorAction::Exhausted, 3));
+        }
+        assert_eq!(encoder.next().unwrap().detail["observed_coalesced"], 1);
+        assert_eq!(encoder.next().unwrap().detail["action"], "exhausted");
+    }
+
+    #[test]
+    fn public_selection_whitelists_labels_and_never_exposes_private_actor_keys() {
+        let selection = |evidence| Event::SpeakerSelection {
+            actor: "PRIVATE_ACTOR".into(),
+            activation: Some(0.879),
+            reason: "PRIVATE_REASON".into(),
+            evidence,
+        };
+        let labels = kuru_core::SelectionEvidence {
+            dynamic: "designated".into(),
+            rule: "declared-fallback".into(),
+            fallback: Some(kuru_core::FallbackCause::RequiredDraftFailed),
+        };
+        let event = selection(Some(labels.clone()));
+        let mut encoder = Encoder::new("exact");
+        encoder.event(event.clone());
+        let status = encoder.next().unwrap();
+        assert_eq!(status.detail["phase"], "selecting");
+        let choice = &status.detail["selection"];
+        assert_eq!(Some(choice.clone()), public_selection(&event));
+        let speaker = uuid::Uuid::parse_str(choice["speaker"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            choice,
+            &json!({"speaker":speaker,"dynamic":"designated","rule":"declared-fallback","fallback":"required-draft-failed"})
+        );
+        assert!(!status.detail.to_string().contains("PRIVATE_"));
+        assert!(public_selection(&selection(None)).is_none());
+        assert!(
+            public_selection(&selection(Some(kuru_core::SelectionEvidence {
+                rule: "a".repeat(49),
+                ..labels
+            })))
+            .is_none()
+        );
+        encoder.event(event);
+        encoder.event(Event::Idle {
+            actor: "private".into(),
+            detail: "private".into(),
+        });
+        assert_eq!(encoder.next().unwrap().detail["observed_coalesced"], 1);
+        assert_eq!(encoder.next().unwrap().detail, json!({"phase":"idle"}));
+    }
+
+    #[test]
     fn headless_allowlist_withholds_private_payloads_and_preserves_round_identity() {
         let mut encoder = Encoder::new("exact");
         encoder.event(Event::Peer {
             actor: "PRIVATE_ACTOR".into(),
             envelope: json!({"body":"PRIVATE_PEER"}),
+        });
+        encoder.event(Event::PeerWork {
+            actor: "PRIVATE_ACTOR".into(),
+            route: kuru_runtime::WorkRoute {
+                recipient: "PRIVATE_RECIPIENT".into(),
+                movement: kuru_runtime::WorkMovement::Task(1),
+            },
         });
         encoder.event(Event::State {
             actor: "PRIVATE_ACTOR".into(),

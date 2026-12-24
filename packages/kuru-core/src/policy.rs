@@ -7,6 +7,15 @@ use std::{
     sync::Arc,
 };
 
+pub mod declaration;
+pub mod edges;
+pub mod facing;
+
+const MAX_PROPOSALS: usize = 2;
+pub mod development;
+pub mod visibility;
+use visibility::{SharedStore, VisibilityRule, VisibilityRules};
+
 pub trait RolesPolicy: Send + Sync {
     fn seeds(&self) -> Vec<Part>;
     fn authored_order(&self) -> Vec<String> {
@@ -21,6 +30,12 @@ pub trait RolesPolicy: Send + Sync {
 }
 
 pub trait PeeringPolicy: Send + Sync {
+    fn edges(&self) -> &edges::Edges {
+        static REFERENCE: std::sync::LazyLock<edges::Edges> =
+            std::sync::LazyLock::new(edges::Edges::default);
+        &REFERENCE
+    }
+
     fn allows_direct(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool;
     fn relationship(
         &self,
@@ -55,6 +70,10 @@ pub struct Contribution {
 pub trait FlowPolicy: Send + Sync {
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String>;
     fn next_recipients(&self, pending: &BTreeSet<String>) -> Vec<String>;
+    /// Select only from requests the current flow already scheduled.
+    fn added_input_recipients(&self, scheduled: &BTreeSet<String>) -> Vec<String> {
+        scheduled.iter().cloned().collect()
+    }
     fn consultation_recipients(
         &self,
         recipient: &str,
@@ -72,7 +91,8 @@ pub struct FacingInput<'a> {
     pub target: Option<&'a str>,
     pub focus: Option<(&'a str, usize)>,
     pub live: &'a BTreeSet<String>,
-    pub drafts: &'a BTreeSet<String>,
+    /// Eligible identities, from successful drafts or direct admission.
+    pub candidates: &'a BTreeSet<String>,
     pub activation: &'a BTreeMap<String, f64>,
     pub previous_completed: Option<&'a str>,
     pub authored_order: &'a [String],
@@ -82,9 +102,20 @@ pub struct FacingInput<'a> {
 pub struct FacingDecision {
     pub speaker: String,
     pub reason: &'static str,
+    /// Bounded label for public status. The reason remains private.
+    pub public_rule: &'static str,
 }
 
 pub trait FacingPolicy: Send + Sync {
+    fn public_id(&self) -> &'static str {
+        "custom"
+    }
+    fn designation(&self) -> Option<&facing::Designation> {
+        None
+    }
+    fn validate(&self) -> Result<()> {
+        Ok(())
+    }
     fn choose(&self, input: FacingInput<'_>) -> Result<FacingDecision>;
 }
 
@@ -107,7 +138,18 @@ pub enum ContextSource {
 
 pub trait VisibilityPolicy: Send + Sync {
     fn context_sources(&self, identity: &str, phase: ActorPhase) -> Vec<ContextSource>;
+    fn context_sources_at(
+        &self,
+        identity: &str,
+        phase: ActorPhase,
+        _stages: &development::Stages,
+    ) -> Vec<ContextSource> {
+        self.context_sources(identity, phase)
+    }
     fn allows_delivery(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool;
+    fn rules(&self) -> &[VisibilityRule] {
+        &[]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +172,8 @@ impl StateKeys {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConsolidationPlan {
     pub participants: Vec<String>,
     pub prompt: String,
@@ -139,6 +182,12 @@ pub struct ConsolidationPlan {
 }
 
 pub trait MemoryPolicy: Send + Sync {
+    fn development(&self) -> &[development::DevelopmentTrack] {
+        &[]
+    }
+    fn declared_stores(&self) -> &[SharedStore] {
+        &[]
+    }
     fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String;
     fn transcript_namespace(&self, scope: &str, session: &str) -> String;
     fn state_keys(&self, scope: &str, mode: Mode) -> StateKeys;
@@ -148,76 +197,45 @@ pub trait MemoryPolicy: Send + Sync {
 #[derive(Clone)]
 pub struct ModeProfile {
     pub mode: Mode,
+    pub inspection: Arc<declaration::ModeInspection>,
     pub roles: Arc<dyn RolesPolicy>,
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
+    pub eligible: facing::SpeakerEligibility,
+    pub activation: crate::ActivationPolicy,
+    pub work: crate::WorkPolicy,
     pub visibility: Arc<dyn VisibilityPolicy>,
     pub memory: Arc<dyn MemoryPolicy>,
 }
 
 impl ModeProfile {
     pub fn builtin(mode: Mode) -> Self {
-        let profile = Self {
-            mode,
-            roles: Arc::new(ReferenceRoles(mode)),
-            peering: Arc::new(ReferencePeering),
-            flow: Arc::new(ReferenceFlow),
-            facing: Arc::new(ReferenceFacing),
-            visibility: Arc::new(ReferenceVisibility),
-            memory: Arc::new(ReferenceMemory),
-        };
-        profile
-            .validate(usize::MAX)
-            .expect("built-in mode profile is valid");
-        profile
+        declaration::builtin(mode)
     }
 
     pub fn validate(&self, max_parts: usize) -> Result<()> {
+        self.activation.validate()?;
+        self.peering.edges().validate()?;
+        self.work.validate()?;
         let seeds = self.roles.seeds();
-        ensure!(
-            !seeds.is_empty() && seeds.len() <= max_parts,
-            "invalid mode seed count"
-        );
+        self.eligible.validate(&seeds)?;
+        facing::validate_policy(self.facing.as_ref(), &seeds, &self.eligible)?;
+        if let Some(fault) = declaration::role_faults(
+            &seeds,
+            &self.roles.authored_order(),
+            &self.roles.required_roles(),
+            max_parts,
+        )
+        .first()
+        {
+            anyhow::bail!("{}", fault.reason);
+        }
         let ids = seeds
             .iter()
             .map(|part| part.id.as_str())
             .collect::<BTreeSet<_>>();
-        ensure!(ids.len() == seeds.len(), "duplicate mode seed ID");
-        let names = seeds
-            .iter()
-            .map(|part| part.name.to_ascii_lowercase())
-            .collect::<BTreeSet<_>>();
-        ensure!(names.len() == seeds.len(), "duplicate mode seed name");
-        ensure!(
-            seeds.iter().all(|part| {
-                part.active
-                    && !part.id.trim().is_empty()
-                    && !part.id.contains('\0')
-                    && !part.name.trim().is_empty()
-                    && !part.name.contains('\0')
-                    && !part.role.trim().is_empty()
-                    && !part.instruction.trim().is_empty()
-                    && crate::canonical_peer_instruction(&part.instruction)
-                        .is_ok_and(|wrapped| wrapped == part.instruction)
-            }),
-            "invalid mode seed identity or instruction"
-        );
-        let authored = self.roles.authored_order();
-        ensure!(
-            authored.len() == seeds.len()
-                && authored.iter().collect::<BTreeSet<_>>().len() == seeds.len()
-                && authored.iter().all(|id| ids.contains(id.as_str())),
-            "invalid authored seed order"
-        );
-        let required = self.roles.required_roles();
-        ensure!(
-            !required.is_empty()
-                && required
-                    .iter()
-                    .all(|role| seeds.iter().any(|part| &part.role == role)),
-            "required mode role is uncovered"
-        );
+        self.validate_visibility(&ids)?;
         for seed in &seeds {
             for phase in [
                 ActorPhase::Deliberate,
@@ -257,6 +275,7 @@ impl ModeProfile {
         let active = seeds.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
         let active_set = active.iter().cloned().collect::<BTreeSet<_>>();
         validate_consolidation_plan(&self.memory.consolidation_plan(&active), &active_set)?;
+        development::validate(self.memory.development(), &active_set)?;
         Ok(())
     }
 }
@@ -296,7 +315,7 @@ pub fn validate_consolidation_plan(
         "mode consolidation plan has blank prompt or phase"
     );
     ensure!(
-        plan.max_proposals_per_part <= 2,
+        plan.max_proposals_per_part <= MAX_PROPOSALS,
         "mode consolidation plan exceeds proposal ceiling"
     );
     Ok(())
@@ -388,23 +407,44 @@ pub fn validate_contributions(
 
 pub fn validate_facing(decision: &FacingDecision, live: &BTreeSet<String>) -> Result<()> {
     ensure!(
+        facing::public_label(decision.public_rule),
+        "invalid public facing rule"
+    );
+    ensure!(
         live.contains(&decision.speaker) && !decision.reason.is_empty(),
         "mode selected an inactive speaking identity"
     );
     Ok(())
 }
 
-struct ReferenceRoles(Mode);
+struct ReferenceRoles {
+    seeds: Vec<Part>,
+    order: Vec<String>,
+    required: BTreeSet<String>,
+}
 impl RolesPolicy for ReferenceRoles {
     fn seeds(&self) -> Vec<Part> {
-        crate::framework::builtin_seed_parts(self.0)
+        self.seeds.clone()
+    }
+    fn authored_order(&self) -> Vec<String> {
+        self.order.clone()
+    }
+    fn required_roles(&self) -> BTreeSet<String> {
+        self.required.clone()
     }
 }
 
-struct ReferencePeering;
+struct ReferencePeering {
+    direct: bool,
+    edges: edges::Edges,
+}
 impl PeeringPolicy for ReferencePeering {
+    fn edges(&self) -> &edges::Edges {
+        &self.edges
+    }
+
     fn allows_direct(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool {
-        sender != recipient && active.contains(sender) && active.contains(recipient)
+        self.direct && sender != recipient && active.contains(sender) && active.contains(recipient)
     }
     fn relationship(
         &self,
@@ -418,6 +458,7 @@ impl PeeringPolicy for ReferencePeering {
             "relationship members must be active parts"
         );
         let relationship = Relationship::new(kind, members)?;
+        self.edges.rule(kind)?.check_membership(&relationship)?;
         if let RelationshipOrigin::Peer {
             sender,
             sender_members,
@@ -456,7 +497,9 @@ impl PeeringPolicy for ReferencePeering {
     }
 }
 
-struct ReferenceFlow;
+struct ReferenceFlow {
+    contributions: bool,
+}
 impl FlowPolicy for ReferenceFlow {
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String> {
         target.map_or_else(
@@ -488,6 +531,9 @@ impl FlowPolicy for ReferenceFlow {
         relationship: Option<&Relationship>,
         drafts: &BTreeMap<String, String>,
     ) -> Vec<Contribution> {
+        if !self.contributions {
+            return vec![];
+        }
         let ids: Vec<&str> = relationship.map_or_else(
             || vec![speaker],
             |relation| relation.members.iter().map(String::as_str).collect(),
@@ -510,6 +556,7 @@ impl FacingPolicy for ReferenceFacing {
             ensure!(input.live.contains(target), "caller target is inactive");
             return Ok(FacingDecision {
                 speaker: target.into(),
+                public_rule: "caller-target",
                 reason: "caller-target",
             });
         }
@@ -519,57 +566,58 @@ impl FacingPolicy for ReferenceFacing {
         {
             return Ok(FacingDecision {
                 speaker: focus.into(),
+                public_rule: "active-focus",
                 reason: "active-focus",
             });
         }
         let maximum = input
-            .drafts
+            .candidates
             .iter()
-            .map(|id| input.activation.get(id).copied().unwrap_or(0.0))
-            .max_by(f64::total_cmp)
-            .ok_or_else(|| anyhow::anyhow!("no successful deliberating peers"))?;
+            .filter_map(|id| input.activation.get(id).copied())
+            .max_by(f64::total_cmp);
         let tied = input
-            .drafts
+            .candidates
             .iter()
-            .filter(|id| {
-                input
-                    .activation
-                    .get(*id)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .total_cmp(&maximum)
-                    .is_eq()
-            })
+            .filter(|id| input.activation.get(*id).copied() == maximum)
             .collect::<Vec<_>>();
-        if tied.len() > 1 {
+        ensure!(!tied.is_empty(), "no eligible speaking peers");
+        if tied.len() > 1 || maximum.is_none() {
             if let Some(previous) = input.previous_completed
+                && maximum.is_some()
                 && tied.iter().any(|id| id.as_str() == previous)
             {
                 return Ok(FacingDecision {
                     speaker: previous.into(),
+                    public_rule: "previous-completed-speaker",
                     reason: "previous-completed-speaker",
                 });
             }
             if let Some(authored) = input.authored_order.iter().find(|id| tied.contains(id)) {
                 return Ok(FacingDecision {
                     speaker: authored.clone(),
+                    public_rule: "mode-authored-order",
                     reason: "mode-authored-order",
                 });
             }
         }
+        let public_rule = if tied.len() > 1 || maximum.is_none() {
+            "stable-id-order"
+        } else {
+            "maximum-activation"
+        };
         Ok(FacingDecision {
             speaker: (*tied[0]).clone(),
-            reason: if tied.len() > 1 {
-                "stable-id-order"
-            } else {
-                "maximum-activation"
-            },
+            public_rule,
+            reason: public_rule,
         })
     }
 }
 
-struct ReferenceVisibility;
-impl VisibilityPolicy for ReferenceVisibility {
+impl VisibilityPolicy for VisibilityRules {
+    fn rules(&self) -> &[VisibilityRule] {
+        &self.withhold
+    }
+
     fn context_sources(&self, identity: &str, _phase: ActorPhase) -> Vec<ContextSource> {
         vec![
             ContextSource::OwnHistory(identity.into()),
@@ -583,8 +631,57 @@ impl VisibilityPolicy for ReferenceVisibility {
     }
 }
 
-struct ReferenceMemory;
-impl MemoryPolicy for ReferenceMemory {
+struct ReferenceVisibility {
+    history: bool,
+    notes: bool,
+    transcript: bool,
+    withhold: Vec<VisibilityRule>,
+}
+impl VisibilityPolicy for ReferenceVisibility {
+    fn rules(&self) -> &[VisibilityRule] {
+        &self.withhold
+    }
+
+    fn context_sources(&self, identity: &str, _phase: ActorPhase) -> Vec<ContextSource> {
+        let mut sources = Vec::with_capacity(4);
+        if self.history {
+            sources.push(ContextSource::OwnHistory(identity.into()));
+        }
+        if self.notes {
+            sources.push(ContextSource::OwnNotes(identity.into()));
+        }
+        if self.transcript {
+            sources.push(ContextSource::PublicTranscript);
+        }
+        sources.push(ContextSource::ExplicitInput);
+        sources
+    }
+    fn allows_delivery(&self, sender: &str, recipient: &str, active: &BTreeSet<String>) -> bool {
+        sender != recipient && active.contains(sender) && active.contains(recipient)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredMemory {
+    #[serde(default)]
+    pub stores: Vec<SharedStore>,
+    #[serde(default)]
+    pub proposal_limit: Option<usize>,
+    #[serde(default)]
+    pub consolidation: Option<ConsolidationPlan>,
+    #[serde(default)]
+    pub development: Vec<development::DevelopmentTrack>,
+}
+
+impl MemoryPolicy for DeclaredMemory {
+    fn development(&self) -> &[development::DevelopmentTrack] {
+        &self.development
+    }
+    fn declared_stores(&self) -> &[SharedStore] {
+        &self.stores
+    }
+
     fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
         format!("{scope}/{mode}/identity/{identity}")
     }
@@ -600,11 +697,23 @@ impl MemoryPolicy for ReferenceMemory {
         }
     }
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan {
+        if let Some(plan) = &self.consolidation {
+            return plan.clone();
+        }
+        let proposals = self.proposal_limit.unwrap_or(MAX_PROPOSALS);
+        if proposals == 0 {
+            return ConsolidationPlan {
+                participants: active_parts.to_vec(),
+                prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. No membership suggestions or other tools are available.".into(),
+                phase: "dream: consolidate your own memory".into(),
+                max_proposals_per_part: 0,
+            };
+        }
         ConsolidationPlan {
             participants: active_parts.to_vec(),
             prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. You may suggest a new complementary member of an existing role or retire yourself if your role is redundantly covered. A suggestion is optional; do not manufacture changes. No other tools are available during dreaming.".into(),
             phase: "dream: consolidate your own memory, optionally propose membership changes".into(),
-            max_proposals_per_part: 2,
+            max_proposals_per_part: proposals,
         }
     }
 }

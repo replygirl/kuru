@@ -55,7 +55,6 @@
       "$ref": "#/$defs/hooks",
       "default": {
         "max_invocations": 256,
-        "max_total_ms": 120000,
         "max_annotation_bytes": 262144,
         "pre_turn": [],
         "post_turn": [],
@@ -93,10 +92,34 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "theme": { "type": "string", "enum": ["dark", "light"], "default": "dark" },
+        "theme": {
+          "type": "string",
+          "default": "dark",
+          "description": "Named theme or a user themes/NAME.toml file with an optional built-in base and palette table. Inline ui.palette wins. Auto opens dark and follows an available light terminal background. Installed user names are checked at launch.",
+          "anyOf": [
+            {
+              "enum": [
+                "dark",
+                "light",
+                "high-contrast-dark",
+                "high-contrast-light",
+                "ember",
+                "auto"
+              ]
+            },
+            { "pattern": "^[a-z][a-z0-9_-]{0,47}$" }
+          ]
+        },
+        "notifications": {
+          "type": "string",
+          "enum": ["desktop", "bell", "off"],
+          "default": "desktop",
+          "description": "Signal when a turn completes or needs review after the terminal reports focus loss. Desktop sends one bell and a fixed notification through recognized terminals. Bell sends only the bell. Off stays silent. Titles are independent."
+        },
         "palette": {
           "type": "object",
-          "maxProperties": 13,
+          "description": "Optional #RRGGBB overrides. Fenced code uses inherited token roles by default for Rust, Python, JavaScript, TypeScript, JSX, TSX, Go, Java, Kotlin, Swift, C, C++, C#, Ruby, PHP, SQL, shell, PowerShell, JSON, YAML, TOML, HTML, XML, CSS, Markdown, Dockerfile, Makefile and diff. Missing or unknown labels, oversized blocks and unclosed settled code keep a single color. An open draft can use a retained label. A nonempty NO_COLOR or an unsupported terminal disables token colors.",
+          "maxProperties": 22,
           "propertyNames": {
             "enum": [
               "background",
@@ -111,14 +134,23 @@
               "info",
               "error",
               "scene_ghost",
-              "scene_trace"
+              "scene_trace",
+              "comment",
+              "keyword",
+              "string",
+              "number",
+              "type",
+              "function",
+              "variable",
+              "operator",
+              "punctuation"
             ]
           },
           "additionalProperties": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
           "default": {}
         }
       },
-      "default": { "theme": "dark", "palette": {} }
+      "default": { "theme": "dark", "notifications": "desktop", "palette": {} }
     }
   },
   "$defs": {
@@ -173,7 +205,7 @@
       "additionalProperties": false,
       "properties": {
         "max_invocations": { "type": "integer", "minimum": 1, "maximum": 1024, "default": 256 },
-        "max_total_ms": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 120000 },
+        "max_total_ms": { "type": "integer", "minimum": 1, "maximum": 600000 },
         "max_annotation_bytes": {
           "type": "integer",
           "minimum": 1,
@@ -221,8 +253,7 @@
         "timeout_ms": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 120000,
-          "default": 5000
+          "maximum": 120000
         },
         "max_output_bytes": {
           "type": "integer",
@@ -295,6 +326,8 @@
         "offline": { "type": "boolean", "default": false },
         "startup_timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 },
         "service_idle_timeout_secs": {
+          "description": "Accepted for compatibility. The service shuts down after the last attachment and all accepted work finish, regardless of this value.",
+          "deprecated": true,
           "type": "integer",
           "minimum": 0,
           "maximum": 300,
@@ -341,7 +374,7 @@
               { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$" },
               {
                 "not": {
-                  "pattern": "(?i)^(accept|connection|content-length|content-type|host|mcp-protocol-version|mcp-session-id|te|trailer|transfer-encoding|upgrade)$"
+                  "pattern": "(?i)^(accept|connection|content-length|content-type|host|last-event-id|mcp-protocol-version|mcp-session-id|te|trailer|transfer-encoding|upgrade)$"
                 }
               }
             ]
@@ -372,7 +405,8 @@
             "client_metadata_url": {
               "type": ["string", "null"],
               "format": "uri",
-              "pattern": "(?i)^https://",
+              "maxLength": 2048,
+              "pattern": "(?i)^https://[^/?#@\\s]+/[^?#\\s]+(?:\\?[^#\\s]*)?$",
               "default": null
             },
             "scopes": {

@@ -22,6 +22,8 @@ use serde_json::json;
 
 use crate::{DreamProposal, Event, Harness, ToolOutcome};
 
+mod turn_inputs;
+
 #[derive(Clone, Copy)]
 enum Script {
     Plain,
@@ -29,6 +31,7 @@ enum Script {
     DeliberateRelate,
     SpeakingPeer,
     SpeakingFileWrite,
+    SpeakingHeldShell,
 }
 
 struct ScriptedProvider {
@@ -84,6 +87,11 @@ impl Provider for ScriptedProvider {
                     name: "peer_send".into(),
                     arguments: json!({"to":self.recipient,"message":"consult once"}),
                 }]
+            }
+            Script::SpeakingHeldShell
+                if speak && !self.speaking_call_issued.swap(true, Ordering::SeqCst) =>
+            {
+                vec![turn_inputs::held_tool()]
             }
             Script::SpeakingFileWrite
                 if speak && !self.speaking_call_issued.swap(true, Ordering::SeqCst) =>
@@ -182,6 +190,10 @@ enum FlowChange {
     NoConsultation,
     ForgedContribution,
     OmitContributions,
+    AddFirst,
+    AddLast,
+    AddNobody,
+    AddUnscheduled,
 }
 
 struct AlternateFlow {
@@ -210,6 +222,16 @@ impl FlowPolicy for AlternateFlow {
             FlowChange::NonpendingNext if !pending.is_empty() => vec!["not-pending".into()],
             FlowChange::PausePending => vec![],
             _ => self.base.next_recipients(pending),
+        }
+    }
+
+    fn added_input_recipients(&self, scheduled: &BTreeSet<String>) -> Vec<String> {
+        match self.change {
+            FlowChange::AddFirst => scheduled.first().cloned().into_iter().collect(),
+            FlowChange::AddLast => scheduled.last().cloned().into_iter().collect(),
+            FlowChange::AddNobody => vec![],
+            FlowChange::AddUnscheduled => vec!["unscheduled".into()],
+            _ => self.base.added_input_recipients(scheduled),
         }
     }
 
@@ -258,14 +280,19 @@ struct AlternateFacing {
 }
 
 impl FacingPolicy for AlternateFacing {
+    fn public_id(&self) -> &'static str {
+        "alternate"
+    }
     fn choose(&self, input: FacingInput<'_>) -> Result<FacingDecision> {
         match self.change {
             FacingChange::SecondDraft if input.target.is_none() => Ok(FacingDecision {
-                speaker: input.drafts.iter().nth(1).unwrap().clone(),
+                speaker: input.candidates.iter().nth(1).unwrap().clone(),
+                public_rule: "alternate-eligible-draft",
                 reason: "alternate-eligible-draft",
             }),
             FacingChange::Ineligible => Ok(FacingDecision {
                 speaker: "inactive-speaker".into(),
+                public_rule: "invalid-test-choice",
                 reason: "invalid-test-choice",
             }),
             FacingChange::RedirectTarget if input.target.is_some() => Ok(FacingDecision {
@@ -275,6 +302,7 @@ impl FacingPolicy for AlternateFacing {
                     .find(|id| Some(id.as_str()) != input.target)
                     .unwrap()
                     .clone(),
+                public_rule: "redirected-target",
                 reason: "redirected-target",
             }),
             _ => self.base.choose(input),
@@ -415,7 +443,17 @@ async fn alternate_flow_changes_actual_first_provider_and_valid_facing_changes_s
         )
         .await
         .unwrap();
-        let output = harness.run("alternate speaker").await.unwrap();
+        let mut stream = harness.subscribe();
+        let token = crate::CancellationToken::new();
+        let output = harness.run_controlled("alternate speaker",None,"alternate-turn",&token).await.unwrap();
+        let choice = |event:&Event| matches!(event, Event::SpeakerSelection {actor,evidence:Some(evidence),..}
+            if actor == &seeds[1].id && evidence.dynamic=="alternate" && evidence.rule=="alternate-eligible-draft");
+        assert_eq!(output.events.iter().filter(|event|choice(event)).count(),1);
+        assert_eq!(std::iter::from_fn(||stream.try_recv().ok()).filter(choice).count(),1);
+        let sent = provider.requests().len();
+        let replay = harness.run_controlled("alternate speaker",None,"alternate-turn",&token).await.unwrap();
+        assert_eq!(replay.events.iter().filter(|event|choice(event)).count(),1);
+        assert_eq!(provider.requests().len(),sent);
         assert_eq!(output.speaker, seeds[1].id);
         assert_eq!(
             output

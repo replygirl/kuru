@@ -35,6 +35,7 @@ pub(crate) use served_owner::{
 };
 /// Opt-in aged-store fixture for open-time measurement (`age-store`).
 pub mod aged_store;
+pub use crate::store::schema_fixture::NewerStore;
 /// The teardown scope that closes a test body's stores on every exit path.
 pub(crate) mod closing;
 /// Data-tree copy, byte scan and cross-OS capture format for the engine
@@ -138,6 +139,23 @@ impl Receipt {
 /// Private fixture root, including a protected Windows DACL.
 pub fn tempdir() -> Result<TempDir> {
     TempDir::new("kuru-fixture-", None)
+}
+
+/// A paired, relative-link checkout nested in a canonical empty project.
+pub fn linked_checkout(project: &Path) -> Result<crate::project::Project> {
+    let checkout = project.join("topic");
+    let record = project.join(".git/worktrees/topic");
+    fs::create_dir_all(&record)?;
+    fs::create_dir(project.join(".git/objects"))?;
+    fs::create_dir(&checkout)?;
+    fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    fs::write(project.join(".git/config"), "[core]\nbare = false\n")?;
+    fs::write(checkout.join(".git"), "gitdir: ../.git/worktrees/topic\n")?;
+    fs::write(record.join("gitdir"), "../../../topic/.git\n")?;
+    fs::write(record.join("commondir"), "../..\n")?;
+    let destination = crate::project::Project::resolve(&checkout)?;
+    ensure!(destination.is_linked() && destination.memory_path() == project);
+    Ok(destination)
 }
 
 /// The directory levels a store template occupies beneath the engine cache
@@ -726,8 +744,6 @@ pub fn open_options(data_dir: PathBuf, project_scope: String) -> Result<OpenOpti
     let mut options = OpenOptions::new(data_dir, project_scope);
     options.config.cache_dir = Some(crate::store::test_cache());
     options.config.offline = true;
-    // Isolated fixtures own teardown, rather than waiting for product retention.
-    options.config.service_idle_timeout_secs = 0;
     options.supervisor = Some(crate::store::test_supervisor()?);
     options.fixture = Some(crate::store::Fixture::Unwarmed);
     Ok(options)
@@ -811,9 +827,9 @@ pub async fn open_fixture(options: OpenOptions) -> Result<MemoryStore> {
 /// refuses with attached clients, until one deadline carried across those
 /// retries: the product's own maintenance request budget,
 /// `service::maintenance_deadline` (the longer of the owner's close budget and
-/// `memory.startup_timeout_secs`), from the first attempt. That is the budget
-/// each attempt itself enforces on its start-lock wait, owner response and
-/// owner-lock wait, so the fixture chooses no bound of its own. The asking
+/// `memory.startup_timeout_secs`), from the first attempt. The product
+/// restarts that interval on verified phase transitions. The fixture
+/// uses a single backstop across all attempts. The asking
 /// phase covers an owner that has not shown it is closing (a client still
 /// attached, the start lock held, or no reply yet), including
 /// one still opening: a request that finds no live endpoint while the
@@ -926,9 +942,8 @@ pub(crate) async fn retire_idle_service_traced(
         }
     })
     .await;
-    // An attempt's own deadline is never shorter than this one, so an attempt
-    // failing at or after it is the same expiry as the timeout's and is
-    // reported alike.
+    // A failure that coincides with the fixture backstop reports that
+    // expiry and preserves the underlying attempt's error.
     let expired = |error: Error| {
         error.context(format!(
             "managed owner retirement asking phase: no request found the owner closing within \

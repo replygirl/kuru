@@ -72,11 +72,15 @@ depends = ["//apps/kuru-tui:typecheck", "//packages/*:typecheck"]
 depends = ["lint:rust", "lint:shell", "//apps/kuru-docs:lint"]
 
 [tasks."lint:rust"]
-depends = ["//apps/kuru-tui:lint", "//packages/*:lint"]
+depends = ["//apps/kuru-tui:lint", "//packages/*:lint", "//packages/kuru-delivery:check:repo"]
 
 [tasks."lint:windows"]
 description = "Lint Windows-only Rust for x86_64-pc-windows-msvc in every package that owns the task"
-depends = ["//apps/kuru-tui:lint:windows", "//packages/*:lint:windows"]
+depends = [
+  "//apps/kuru-tui:lint:windows",
+  "//packages/*:lint:windows",
+  "//packages/kuru-delivery:check:repo",
+]
 
 [tasks."format:check"]
 depends = ["format:code", "//apps/kuru-docs:format:check"]

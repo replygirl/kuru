@@ -24,11 +24,12 @@ For an OAuth-enabled HTTP MCP alias, Kuru SHALL discover Protected Resource Meta
 
 ### Requirement: Client registration uses supported mechanisms in stable order
 
-Kuru SHALL prefer configured preregistered client information for an alias, otherwise use a configured HTTPS Client ID Metadata Document only when the authorization server advertises `client_id_metadata_document_supported`, and otherwise use deprecated compatibility Dynamic Client Registration only when the server advertises a registration endpoint.
+Kuru SHALL prefer alias-specific preregistration, then a configured HTTPS Client ID Metadata Document when advertised. Kuru MUST use the exact configured metadata URL as a public client ID during login, storage, validation, refresh and revocation, without normalization or a client secret. Kuru MUST bind registered client information to the exact alias, canonical resource and issuer, and store returned client secrets only through the native secret store.
 
-#### Scenario: Choose an OAuth client
-- **WHEN** Kuru needs a client identity for an MCP authorization server
-- **THEN** DCR requests MUST declare `application_type` as `native`. Kuru MUST bind registered client information to the exact alias, canonical resource and issuer, store returned client secrets only through the native secret store, and MUST NOT invent a universal client identifier or submit registration to an unadvertised endpoint.
+#### Scenario: Compatibility registration
+
+- **WHEN** neither client identity is configured and the issuer advertises a registration endpoint
+- **THEN** Kuru MAY use deprecated compatibility Dynamic Client Registration with `application_type` set to `native` and MUST NOT invent a universal client identifier or submit registration to an unadvertised endpoint
 
 #### Scenario: Advertised registration choices overlap
 - **WHEN** an alias has valid preregistered client information and its issuer also advertises CIMD and DCR
@@ -37,6 +38,14 @@ Kuru SHALL prefer configured preregistered client information for an alias, othe
 #### Scenario: No registration mechanism is usable
 - **WHEN** no configured registration is valid and the issuer advertises neither a usable configured CIMD nor DCR
 - **THEN** login stops with setup guidance before authorization and stores no client or token material
+
+#### Scenario: Public metadata client consumes a stored grant
+- **WHEN** an issuer advertises metadata support and a browser or device flow uses an HTTPS document URL with an explicit default port
+- **THEN** the original spelling is the client identity for authorization, token exchange, status, refresh, protected use and logout, with no registration POST or client secret
+
+#### Scenario: Configured metadata is unsupported
+- **WHEN** an alias declares a metadata identity but the issuer omits support even while advertising dynamic registration
+- **THEN** Kuru refuses login before issuing authorization requests or storing credentials
 
 ### Requirement: Interactive authorization binds state code and resource
 
@@ -124,3 +133,27 @@ Kuru SHALL serialize logout with refresh/login publication for the selected alia
 #### Scenario: Remote revocation is absent or fails
 - **WHEN** the issuer did not advertise revocation or its bounded revocation request refuses or fails
 - **THEN** Kuru reports that exact remote outcome, deletes the local record, and does not claim that the server-side grant was revoked
+
+### Requirement: Authorization timing follows observable grant state
+
+MCP browser login SHALL detect a missing callback and stalled loopback I/O. Each request fragment MUST renew only the I/O allowance. State, issuer and code MUST validate within the original authorization lifetime. Device login MUST honor representable server expiry from receipt, wait at least the required interval between polls and apply each `slow_down` increase. It MUST stop on cancellation, denial or expiry without issuing another poll.
+
+#### Scenario: A fragmented callback arrives near the idle limit
+
+- **WHEN** a bounded callback keeps progressing and validates before state expiry
+- **THEN** Kuru accepts it once, while invalid peers cannot renew the original wait for authorization
+
+#### Scenario: A partial callback outlasts authorization
+
+- **WHEN** a peer connects before expiry but the state and code arrive too late
+- **THEN** Kuru expires the attempt without exchanging a token
+
+#### Scenario: The issuer slows polling beyond one minute
+
+- **WHEN** a pending device grant has a long polling interval and receives `slow_down`
+- **THEN** Kuru respects the increased interval up to issuer expiry and accepts a valid subsequent grant
+
+#### Scenario: The user returns after expiry
+
+- **WHEN** presentation or an earlier poll consumed the remaining grant lifetime
+- **THEN** Kuru refuses a new token poll for that device code

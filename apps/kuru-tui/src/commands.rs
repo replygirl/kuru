@@ -11,9 +11,11 @@ pub(crate) const CANDIDATE_PAGE_LIMIT: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandId {
+    Auth,
     Clear,
     Compact,
     Config,
+    Copy,
     Cost,
     Dream,
     Effort,
@@ -24,6 +26,8 @@ pub(crate) enum CommandId {
     FileUndo,
     Focus,
     Help,
+    Login,
+    Logout,
     Memory,
     MemoryCandidateAbandon,
     MemoryCandidateStatus,
@@ -31,6 +35,7 @@ pub(crate) enum CommandId {
     MemoryHistory,
     MemoryStatus,
     Mcp,
+    Metrics,
     Mode,
     Model,
     New,
@@ -48,6 +53,7 @@ pub(crate) enum CommandId {
     SessionRestore,
     Sessions,
     Status,
+    Theme,
     Tools,
     UndoDream,
 }
@@ -62,6 +68,12 @@ pub(crate) struct CommandSpec {
 
 /// Sorted by canonical name so help and completion have stable order.
 pub(crate) const BUILT_INS: &[CommandSpec] = &[
+    CommandSpec {
+        id: CommandId::Auth,
+        name: "/auth",
+        usage: "/auth",
+        summary: "Show local ChatGPT status and review project sharing",
+    },
     CommandSpec {
         id: CommandId::Clear,
         name: "/clear",
@@ -79,6 +91,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/config",
         usage: "/config",
         summary: "Inspect captured effective configuration and provenance",
+    },
+    CommandSpec {
+        id: CommandId::Copy,
+        name: "/copy",
+        usage: "/copy",
+        summary: "Send the selected message or latest reply to the terminal clipboard",
     },
     CommandSpec {
         id: CommandId::Cost,
@@ -141,6 +159,18 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Show working commands and keys",
     },
     CommandSpec {
+        id: CommandId::Login,
+        name: "/login",
+        usage: "/login [--device|--no-browser]",
+        summary: "Sign in to ChatGPT with a browser or device code",
+    },
+    CommandSpec {
+        id: CommandId::Logout,
+        name: "/logout",
+        usage: "/logout",
+        summary: "Sign out of ChatGPT across this Kuru data directory",
+    },
+    CommandSpec {
         id: CommandId::Mcp,
         name: "/mcp",
         usage: "/mcp login [--device|--no-browser] ALIAS | status ALIAS | logout ALIAS",
@@ -181,6 +211,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/memory-status",
         usage: "/memory-status",
         summary: "Inspect managed memory status",
+    },
+    CommandSpec {
+        id: CommandId::Metrics,
+        name: "/metrics",
+        usage: "/metrics [json]",
+        summary: "Show operation totals for this invocation",
     },
     CommandSpec {
         id: CommandId::Mode,
@@ -233,8 +269,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Resume,
         name: "/resume",
-        usage: "/resume SESSION",
-        summary: "Select one active durable session",
+        usage: "/resume [SESSION]",
+        summary: "Browse, resume or fork sessions, or resume an exact ID",
     },
     CommandSpec {
         id: CommandId::Retry,
@@ -285,6 +321,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Show this session's current status",
     },
     CommandSpec {
+        id: CommandId::Theme,
+        name: "/theme",
+        usage: "/theme [NAME]",
+        summary: "Preview or apply a theme for this run (F1)",
+    },
+    CommandSpec {
         id: CommandId::Tools,
         name: "/tools",
         usage: "/tools",
@@ -308,6 +350,67 @@ pub(crate) struct CommandRequest<'a> {
     pub args: &'a str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BusyAction {
+    Now,
+    Queue,
+    Refuse(&'static str),
+}
+
+impl CommandRequest<'_> {
+    pub(crate) fn while_busy(self) -> BusyAction {
+        use CommandId::*;
+        match self.id {
+            Theme => BusyAction::Now,
+            Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
+            Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
+            Auth | Help | Config | Copy | Status | Parts | Cost | Quit if self.args.is_empty() => {
+                BusyAction::Now
+            }
+            Auth => BusyAction::Refuse("Usage: /auth"),
+            Login | Logout => {
+                BusyAction::Refuse("Wait for current work to finish before changing sign-in")
+            }
+            Help | Config | Copy | Status | Parts | Cost | Quit => {
+                BusyAction::Refuse("This command takes no arguments")
+            }
+            Permissions | Sessions | SessionBoundaries => {
+                BusyAction::Refuse("Wait for this operation to finish before opening a picker")
+            }
+            Model | Effort | Mode if self.args.is_empty() => BusyAction::Refuse(
+                "Supply a value to queue this change, or open the picker after this operation",
+            ),
+            New | Resume | SessionFork | SessionRemove | SessionRename | SessionRestore => {
+                BusyAction::Refuse("Wait for this operation to finish before changing sessions")
+            }
+            Clear
+            | Compact
+            | Dream
+            | Effort
+            | Export
+            | FileCheckpoints
+            | FileInspect
+            | FilePrune
+            | FileUndo
+            | Focus
+            | Mcp
+            | Memory
+            | MemoryCandidateAbandon
+            | MemoryCandidateStatus
+            | MemoryCandidates
+            | MemoryHistory
+            | MemoryStatus
+            | Mode
+            | Model
+            | Notes
+            | Relate
+            | Retry
+            | Tools
+            | UndoDream => BusyAction::Queue,
+        }
+    }
+}
+
 pub(crate) fn parse(text: &str) -> Option<CommandRequest<'_>> {
     let (name, args) = text.split_once(' ').unwrap_or((text, ""));
     let id = BUILT_INS.iter().find(|spec| spec.name == name)?.id;
@@ -317,20 +420,109 @@ pub(crate) fn parse(text: &str) -> Option<CommandRequest<'_>> {
     })
 }
 
-pub(crate) fn names_matching(prefix: &str) -> Vec<&'static str> {
-    if !prefix.starts_with('/') || prefix.chars().any(char::is_whitespace) {
-        return Vec::new();
+#[derive(Debug, Clone)]
+pub(crate) struct Suggestion {
+    pub name: String,
+    pub usage: String,
+    pub summary: String,
+    pub id: Option<CommandId>,
+    rank: Rank,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Exact,
+    Equivalent,
+    Prefix,
+    Word,
+    Summary,
+}
+
+impl Suggestion {
+    pub fn named(&self) -> bool {
+        self.rank != Rank::Summary
     }
-    BUILT_INS
-        .iter()
-        .filter(|spec| spec.name.starts_with(prefix))
-        .map(|spec| spec.name)
-        .collect()
+
+    pub fn while_busy(&self, args: &str) -> BusyAction {
+        self.id.map_or(BusyAction::Queue, |id| {
+            CommandRequest { id, args }.while_busy()
+        })
+    }
+
+    pub fn needs_selection(&self) -> bool {
+        use CommandId::*;
+        matches!(
+            self.id,
+            Some(
+                Copy | Quit
+                    | Login
+                    | Logout
+                    | UndoDream
+                    | FileUndo
+                    | FilePrune
+                    | MemoryCandidateAbandon
+                    | SessionRemove
+                    | SessionRestore
+                    | Mcp
+            )
+        )
+    }
+
+    /// Some commands with documented values also open a picker when bare.
+    pub fn missing_args(&self, args: &str) -> bool {
+        use CommandId::*;
+        let required = match self.id {
+            Some(MemoryCandidateAbandon) => 3,
+            Some(Mcp | Relate | SessionRename | SessionFork) => 2,
+            Some(
+                Export
+                | FileInspect
+                | FilePrune
+                | FileUndo
+                | Focus
+                | Memory
+                | MemoryCandidateStatus
+                | Notes
+                | SessionBoundaries,
+            ) => 1,
+            _ => 0,
+        };
+        args.split_whitespace().take(required).count() < required
+    }
+}
+
+fn folded(value: &str) -> String {
+    value.replace('-', "").to_ascii_lowercase()
+}
+
+fn rank(name: &str, description: &str, prefix: &str, query: &str) -> Option<Rank> {
+    if name == prefix {
+        return Some(Rank::Exact);
+    }
+    let name = &name[1..];
+    let key = folded(name);
+    if key == query {
+        Some(Rank::Equivalent)
+    } else if key.starts_with(query) {
+        Some(Rank::Prefix)
+    } else if name
+        .match_indices('-')
+        .any(|(i, _)| folded(&name[i + 1..]).starts_with(query))
+    {
+        Some(Rank::Word)
+    } else if description
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.to_ascii_lowercase().starts_with(query))
+    {
+        Some(Rank::Summary)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn help_text() -> String {
     let mut help = String::from(
-        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nTab completes a leading slash command.\n",
+        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nF11 select messages · Alt+Y copy · F12 release or retake mouse\nCtrl+O while idle · edit in VISUAL or EDITOR (default Notepad on Windows, nano or vi on Unix)\n!command while idle · Enter on Unix, F9 on Windows · Esc cancel · ordinary shell permissions\nFinite shell environment · no sandbox · only recognizable secrets filtered from history\nType / to search names, then summary words. Case and hyphens are ignored.\n↑/↓ select · Tab/Shift+Tab fill or cycle · Esc dismiss · Enter run or fill a selected value.\nDuring a prompt, Enter adds text at the next request. F9 queues a separate turn.\nDuring other work both keys queue. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
     );
     for spec in BUILT_INS {
         help.push_str(spec.usage);
@@ -407,7 +599,28 @@ pub(crate) struct Registry {
     custom: BTreeMap<String, kuru_core::CustomCommand>,
 }
 
+const CUSTOM_USAGE: &str = "[arguments]";
+
 impl Registry {
+    pub(crate) fn usage(&self, name: &str) -> Option<&str> {
+        if let Some(spec) = BUILT_INS.iter().find(|spec| spec.name == name) {
+            return Some(spec.usage[spec.name.len()..].trim_start());
+        }
+        self.custom
+            .get(name.strip_prefix('/')?)
+            .map(|_| CUSTOM_USAGE)
+    }
+
+    pub(crate) fn while_busy(&self, text: &str) -> BusyAction {
+        if let Some(command) = parse(text) {
+            command.while_busy()
+        } else if text.starts_with('/') && self.custom(text).is_none() {
+            BusyAction::Refuse("Unknown command · use /help")
+        } else {
+            BusyAction::Queue
+        }
+    }
+
     pub(crate) fn from_catalog(catalog: &PromptCatalog) -> Self {
         let custom = catalog
             .commands()
@@ -430,21 +643,43 @@ impl Registry {
             .map(|entry| (entry, args.trim()))
     }
 
-    pub(crate) fn names_matching(&self, prefix: &str) -> Vec<String> {
-        let mut names = names_matching(prefix)
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if prefix.starts_with('/') && !prefix.chars().any(char::is_whitespace) {
-            names.extend(
-                self.custom
-                    .keys()
-                    .map(|name| format!("/{name}"))
-                    .filter(|name| name.starts_with(prefix)),
-            );
+    pub(crate) fn suggestions(&self, prefix: &str) -> Vec<Suggestion> {
+        let Some(raw) = prefix.strip_prefix('/') else {
+            return Vec::new();
+        };
+        if raw.contains(char::is_whitespace) {
+            return Vec::new();
         }
-        names.sort();
-        names
+        let query = folded(raw);
+        if !raw.is_empty() && query.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for spec in BUILT_INS {
+            if let Some(rank) = rank(spec.name, spec.summary, prefix, &query) {
+                hits.push(Suggestion {
+                    name: spec.name.into(),
+                    usage: spec.usage.into(),
+                    summary: spec.summary.into(),
+                    id: Some(spec.id),
+                    rank,
+                });
+            }
+        }
+        for entry in self.custom.values() {
+            let name = format!("/{}", entry.name);
+            if let Some(rank) = rank(&name, &entry.description, prefix, &query) {
+                hits.push(Suggestion {
+                    usage: format!("{name} {CUSTOM_USAGE}"),
+                    name,
+                    summary: entry.description.clone(),
+                    id: None,
+                    rank,
+                });
+            }
+        }
+        hits.sort_unstable_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.name.cmp(&b.name)));
+        hits
     }
 
     pub(crate) fn help_text(&self) -> String {
@@ -453,7 +688,9 @@ impl Registry {
             help.push('\n');
             help.push('/');
             help.push_str(&entry.name);
-            help.push_str(" [arguments] · ");
+            help.push(' ');
+            help.push_str(CUSTOM_USAGE);
+            help.push_str(" · ");
             help.push_str(&entry.description);
         }
         help
@@ -483,19 +720,29 @@ mod tests {
     use super::*;
     use kuru_core::{ConfigSnapshot, InvocationOverrides};
 
+    fn names_matching(prefix: &str) -> Vec<String> {
+        Registry::default()
+            .suggestions(prefix)
+            .into_iter()
+            .map(|hit| hit.name)
+            .collect()
+    }
+
     #[test]
     fn catalog_names_are_unique_sorted_and_parse_to_their_dispatch_ids() {
         let names = BUILT_INS.iter().map(|spec| spec.name).collect::<Vec<_>>();
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
         let help = help_text();
+        assert!(help.contains("Ctrl+O while idle"));
+        assert!(help.contains("!command while idle"));
         for spec in BUILT_INS {
             assert_eq!(parse(spec.name).map(|request| request.id), Some(spec.id));
             assert!(help.contains(spec.usage));
-            assert!(names_matching(spec.name).contains(&spec.name));
+            assert_eq!(names_matching(spec.name)[0], spec.name);
         }
-        for unavailable in ["/instruction-once", "/approval-always"] {
+        for unavailable in ["/instruction-once", "/approval-always", "/---"] {
             assert!(parse(unavailable).is_none());
-            assert!(!names_matching(unavailable).contains(&unavailable));
+            assert!(names_matching(unavailable).is_empty());
         }
     }
 
@@ -509,10 +756,23 @@ mod tests {
                 "/memory-candidate-status",
                 "/memory-candidates",
                 "/memory-history",
-                "/memory-status"
+                "/memory-status",
+                "/undo-dream" // "membership" in its summary
             ]
         );
         assert_eq!(names_matching("/cle"), vec!["/clear"]);
+        assert_eq!(names_matching("/m-Ode")[..2], ["/mode", "/model"]);
+        assert_eq!(
+            names_matching("/STATUS")[..3],
+            ["/status", "/memory-candidate-status", "/memory-status"]
+        );
+        assert_eq!(names_matching("/fileprune")[0], "/file-prune");
+        assert!(
+            Registry::default()
+                .suggestions("/reversibly")
+                .iter()
+                .all(|hit| !hit.named())
+        );
         assert!(names_matching("ordinary").is_empty());
         assert!(names_matching("/memory ").is_empty());
         assert!(
@@ -587,7 +847,19 @@ mod tests {
         )
         .unwrap();
         let registry = Registry::from_catalog(snapshot.prompt_catalog());
-        assert_eq!(registry.names_matching("/rev"), ["/review"]);
+        let approved = registry.suggestions("/rev");
+        assert_eq!(approved[0].usage, "/review [arguments]");
+        assert_eq!(approved[0].summary, "Review this change");
+        assert!(
+            Registry::default()
+                .suggestions("/rev")
+                .iter()
+                .all(|hit| hit.name != "/review")
+        );
+        assert_eq!(
+            registry.suggestions("/help")[0].summary,
+            "Show working commands and keys"
+        );
         assert!(
             registry
                 .help_text()

@@ -1,8 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use futures::future::join_all;
-use kuru_core::{
-    ActorPhase, Config, Mode, Part, ToolSpec, screen_dream_addition, validate_consolidation_plan,
-};
+use kuru_core::{ActorPhase, Config, Mode, Part, ToolSpec, screen_dream_addition};
 use kuru_memory::{
     Candidate, CandidateConflict, CandidateReconciliationResolution, CandidateReconciliationResult,
     MemoryStore, StateExpectation,
@@ -12,7 +10,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
-    Event,
+    Event, development,
     engine::{
         CancellationToken, CandidatePromotionStatus, CandidateResolutionRequired, Harness,
         OfferedTools, PendingCandidateResolution, PendingPublication, PublicationProof,
@@ -20,6 +18,8 @@ use crate::{
         prepared_actor_namespaces, run_post_tool_hooks, spec, turn_was_cancelled, user,
         validate_topology_with_profile,
     },
+    metrics::{Operation, Outcome},
+    tool_results::Receipt,
     topology_state::{self, MembershipRecord},
 };
 
@@ -46,6 +46,13 @@ pub struct DreamReport {
     pub summaries: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DreamTrigger {
+    Explicit,
+    DuringTurn,
+    Exit,
+}
+
 impl Harness {
     pub async fn dream(&mut self) -> Result<DreamReport> {
         let cancellation = CancellationToken::new();
@@ -57,23 +64,42 @@ impl Harness {
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<DreamReport> {
-        self.dream_controlled_inner(cancellation, true).await
+        self.dream_controlled_inner(cancellation, DreamTrigger::Explicit)
+            .await
     }
 
     pub(crate) async fn dream_controlled_during_turn(
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<DreamReport> {
-        self.dream_controlled_inner(cancellation, false).await
+        self.dream_controlled_inner(cancellation, DreamTrigger::DuringTurn)
+            .await
+    }
+
+    pub(crate) async fn dream_at_exit(
+        &mut self,
+        cancellation: &CancellationToken,
+    ) -> Result<DreamReport> {
+        self.dream_controlled_inner(cancellation, DreamTrigger::Exit)
+            .await
     }
 
     async fn dream_controlled_inner(
         &mut self,
         cancellation: &CancellationToken,
-        reset_context: bool,
+        trigger: DreamTrigger,
+    ) -> Result<DreamReport> {
+        let measurement = self.metrics.start(Operation::Dream);
+        measurement.settle(self.run_dream(cancellation, trigger).await)
+    }
+
+    async fn run_dream(
+        &mut self,
+        cancellation: &CancellationToken,
+        trigger: DreamTrigger,
     ) -> Result<DreamReport> {
         let _driver_work = self.driver_work(cancellation)?;
-        if reset_context {
+        if trigger != DreamTrigger::DuringTurn {
             self.reset_context_snapshot();
         }
         #[cfg(test)]
@@ -82,6 +108,7 @@ impl Harness {
         self.reconcile().await?;
         #[cfg(test)]
         self.step_timings.mark("reconcile finished");
+        self.profile.validate(self.config.max_parts)?;
         cancellation.check()?;
         let _dream_lease = cancellation.wait(self.memory.acquire_dream_lease()).await?;
         #[cfg(test)]
@@ -103,29 +130,31 @@ impl Harness {
             let memory = candidate.view();
             let snapshot = topology_state::load(&memory, &checked_state_keys(&self.scope, &self.profile)?, &self.profile, None, None).await?;
             validate_topology_with_profile(&snapshot.topology, &self.config, &self.profile)?;
+            let (plan, development) = self.dream_plan(&memory, &snapshot.topology).await?;
             self.prepare_candidate_actors(&snapshot.topology)?;
-            let active = snapshot.topology.parts.iter().filter(|part| part.active).map(|part| part.id.clone()).collect::<Vec<_>>();
-            let plan = self.profile.memory.consolidation_plan(&active);
-            validate_consolidation_plan(&plan, &active.iter().cloned().collect())?;
             self.emit_event(Event::Dream { actor: "pool".into(), detail: "parts are consolidating their own memories".into() });
             let ids = &plan.participants;
-            let replies = join_all(ids.iter().map(|id| self.ask_in_controlled_with_invocation(&memory, &snapshot.topology, id,
+            let offers = ids.iter().map(|id| self.finding_tools(id, &dream_tools)).collect::<Vec<_>>();
+            let replies = join_all(ids.iter().zip(&offers).map(|(id,tools)| self.ask_in_controlled_with_invocation(&memory, &snapshot.topology, id,
                 vec![user(&plan.prompt)],
-                (&plan.phase, ActorPhase::Dream), dream_tools.clone(), cancellation))).await;
+                (&plan.phase, ActorPhase::Dream), tools.to_vec(), cancellation))).await;
             let mut report = DreamReport::default();
             let mut proposals = vec![];
-            for (id, reply) in ids.iter().cloned().zip(replies) {
+            for ((id, dream_tools), reply) in ids.iter().cloned().zip(offers).zip(replies) {
                 match reply {
                     Err(error) if error.is::<crate::actor::MemoryFailure>() || error.is::<crate::actor::AccountingFailure>() => return Err(error),
                     Err(error) if turn_was_cancelled(&error) => return Err(error),
+                    // An exit worker has no interactive recipient for a partial
+                    // report. Preserve the failure and resolve the candidate.
+                    Err(error) if trigger == DreamTrigger::Exit => return Err(error),
                     Err(error) => report.rejected.push(format!("{id}: {error:#}")),
                     Ok((reply, invocation_id)) => {
+                        let access = self.actor_memory(&memory, &id, ActorPhase::Dream).await?;
                         let summary = reply.text_projection();
                         if !summary.trim().is_empty() {
                             cancellation.check()?;
-                            memory
-                                .append(
-                                    &format!("{}/notes", self.checked_namespace(&id)?),
+                            access
+                                .note(
                                     "dream",
                                     &crate::actor::truncate_text(&summary, 8192),
                                 )
@@ -134,20 +163,29 @@ impl Harness {
                             report.summaries += 1;
                         }
                         for (index, original) in reply.calls().into_iter().enumerate() {
+                            // Dream suggestions settle locally on the candidate. They
+                            // do not pass through a conversational tool batch.
+                            let measurement = self.metrics.start(Operation::ToolCall);
                             // The authored proposal cap is checked before any hook sees
                             // the call; the shared pre-tool admission then settles a call
                             // outside the offered dream tool before any hook runs.
                             let admission = if index >= plan.max_proposals_per_part {
                                 ToolHookAdmission::Dispatch(original)
                             } else {
-                                self.run_pre_tool_hooks(
+                                match self.run_pre_tool_hooks(
                                     &hook_host,
                                     &hook_budget,
                                     (&id, &invocation_id, None),
                                     OfferedTools::Exact(&dream_tools),
                                     original,
                                     cancellation,
-                                ).await?
+                                ).await {
+                                    Ok(admission) => admission,
+                                    Err(error) => {
+                                        measurement.finish(Outcome::failure(&error));
+                                        return Err(error);
+                                    }
+                                }
                             };
                             let (call, pre_settled) = match admission {
                                 ToolHookAdmission::Dispatch(call) => (call, None),
@@ -164,46 +202,64 @@ impl Harness {
                                 }))
                             } else if let Some(result) = pre_settled {
                                 result.and_then(|_| Err(anyhow::anyhow!("pre-tool hook did not settle a dream proposal")))
+                            } else if call.name == "record_finding" {
+                                match self.checked_finding(&id, call.arguments.clone()) {
+                                    Ok((key, value)) => {
+                                        cancellation.check()?;
+                                        memory.put(&key, &value).await?;
+                                        Ok(None)
+                                    }
+                                    Err(error) => Err(error),
+                                }
                             } else if call.name != "dream_suggest" {
                                 // Unreachable: admission settles unoffered calls above.
                                 Err(anyhow::anyhow!("tool is not offered in this phase"))
                             } else {
                                 serde_json::from_value::<DreamProposal>(call.arguments.clone())
+                                    .map(Some)
                                     .map_err(Into::into)
                             };
                             let (outcome, succeeded) = match result {
-                                Ok(proposal) => {
+                                Ok(None) => ("finding recorded".to_owned(), true),
+                                Ok(Some(proposal)) => {
                                     if matches!(&proposal, DreamProposal::Retire { id: target } if target != &id)
                                     {
                                         let error =
                                             format!("{id}: parts may only retire themselves");
                                         report.rejected.push(error.clone());
+                                        measurement.finish(Outcome::Error);
                                         (error, false)
                                     } else {
                                         proposals.push(proposal);
+                                        measurement.finish(Outcome::Ok);
                                         ("proposal submitted for validation".to_string(), true)
                                     }
                                 }
                                 Err(error) => {
+                                    let status = if kuru_connectors::is_permission_denied(&error) {
+                                        Outcome::Denied
+                                    } else {
+                                        Outcome::failure(&error)
+                                    };
                                     let error = format!("{id}: {error}");
                                     report.rejected.push(error.clone());
+                                    measurement.finish(status);
                                     (error, false)
                                 }
                             };
-                            cancellation.check()?;
-                            memory
-                                .append(
-                                    &self.checked_namespace(&id)?,
-                                    "tool",
-                                    &json!({"call_id":call.id,"output":outcome}).to_string(),
-                                )
-                                .await?;
-                            cancellation.check()?;
                             let settled: Result<String> = if succeeded {
                                 Ok(outcome)
                             } else {
                                 Err(anyhow::anyhow!(outcome))
                             };
+                            let receipt = Receipt::without_recovery(&call, &settled);
+                            cancellation.check()?;
+                            access
+                                .dream_receipt(
+                                    &json!({"call_id":call.id,"output":receipt.output}).to_string(),
+                                )
+                                .await?;
+                            cancellation.check()?;
                             let post = cancellation.wait(async {
                                 Ok(run_post_tool_hooks(
                                     hook_host.clone(),
@@ -212,7 +268,7 @@ impl Harness {
                                     invocation_id.clone(),
                                     None,
                                     call.clone(),
-                                    &settled,
+                                    &receipt,
                                 ).await)
                             }).await?;
                             self.finish_post_tool_hooks(
@@ -230,7 +286,7 @@ impl Harness {
             let (topology, changes) = self.plan_dream(&snapshot.topology, proposals)?;
             report.accepted = changes.accepted;
             report.rejected.extend(changes.rejected);
-            self.finish_dream(&candidate, &snapshot.topology, snapshot.expectation, topology, &report, cancellation)
+            self.finish_dream(&candidate, (&snapshot.topology, snapshot.expectation), topology, &report, development, cancellation)
                 .await?;
             self.emit_event(Event::Dream {
                 actor: "pool".into(),
@@ -250,7 +306,16 @@ impl Harness {
     }
 
     pub async fn apply_dream(&mut self, proposals: Vec<DreamProposal>) -> Result<DreamReport> {
+        let measurement = self.metrics.start(Operation::Dream);
+        measurement.settle(self.apply_dream_proposals(proposals).await)
+    }
+
+    async fn apply_dream_proposals(
+        &mut self,
+        proposals: Vec<DreamProposal>,
+    ) -> Result<DreamReport> {
         self.reconcile().await?;
+        self.profile.validate(self.config.max_parts)?;
         let _dream_lease = self.memory.acquire_dream_lease().await?;
         let candidate = self.memory.begin_candidate("dream").await?;
         self.pending_candidate = Some(candidate.clone());
@@ -265,13 +330,16 @@ impl Harness {
             )
             .await?;
             validate_topology_with_profile(&snapshot.topology, &self.config, &self.profile)?;
+            let (_, development) = self
+                .dream_plan(&candidate.view(), &snapshot.topology)
+                .await?;
             let (topology, report) = self.plan_dream(&snapshot.topology, proposals)?;
             self.finish_dream(
                 &candidate,
-                &snapshot.topology,
-                snapshot.expectation,
+                (&snapshot.topology, snapshot.expectation),
                 topology,
                 &report,
+                development,
                 &cancellation,
             )
             .await?;
@@ -284,31 +352,49 @@ impl Harness {
     async fn finish_dream(
         &mut self,
         candidate: &Candidate,
-        original: &Topology,
-        expectation: StateExpectation,
+        (original, expectation): (&Topology, StateExpectation),
         topology: Topology,
         report: &DreamReport,
+        development: Option<development::Advancement>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         cancellation.check()?;
         let memory = candidate.view();
         let keys = checked_state_keys(&self.scope, &self.profile)?;
         let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
-        let mut extra = vec![(
+        let mut last = json!({"id":Uuid::new_v4(), "base":candidate.base()});
+        let mut updates = vec![];
+        let membership =
+            (!report.accepted.is_empty()).then(|| MembershipRecord::from_topology(original));
+        if let Some(change) = development {
+            last["development"] = change.evidence;
+            let changed = change.before.stages != change.after.stages;
+            if changed {
+                updates.push((
+                    development::key(&self.scope, self.profile.mode),
+                    serde_json::to_value(change.after)?,
+                ));
+            }
+            if changed || membership.is_some() {
+                let undo = development::Undo {
+                    membership,
+                    previous: change.before,
+                };
+                updates.push((keys.dream_undo.clone(), serde_json::to_value(undo)?));
+            }
+        } else if let Some(before) = membership {
+            updates.push((keys.dream_undo.clone(), serde_json::to_value(before)?));
+        }
+        updates.push((
             format!("{}/{}/last-dream", self.scope, self.config.mode),
-            json!({"id":Uuid::new_v4(), "base":candidate.base()}),
-        )];
+            last,
+        ));
         if !report.accepted.is_empty() {
-            extra.push((
-                keys.dream_undo.clone(),
-                serde_json::to_value(MembershipRecord::from_topology(original))?,
-            ));
-            extra.push((
+            updates.push((
                 keys.membership.clone(),
                 serde_json::to_value(MembershipRecord::from_topology(&topology))?,
             ));
         }
-        let updates = extra;
         cancellation.check()?;
         if report.accepted.is_empty() {
             memory.put_many(&updates).await?;
@@ -785,14 +871,8 @@ impl Harness {
             Some(&self.profile),
         )
         .await?;
-        self.persist_membership(
-            undo.topology,
-            undo.expectation,
-            vec![(undo.key, json!(null))],
-            false,
-            None,
-        )
-        .await
+        self.persist_membership(undo.topology, undo.expectation, undo.updates, false, None)
+            .await
     }
 }
 
@@ -808,18 +888,13 @@ pub async fn undo_dream(
     memory.ensure_project_scope(scope)?;
     let scope = memory.history_scope(scope)?;
     let _dream_lease = memory.acquire_dream_lease().await?;
-    let undo = prepare_undo_dream(config, scope, memory, resume, None).await?;
+    let mut undo = prepare_undo_dream(config, scope, memory, resume, None).await?;
+    undo.updates.push((
+        undo.membership_key.clone(),
+        serde_json::to_value(MembershipRecord::from_topology(&undo.topology))?,
+    ));
     memory
-        .put_many_conditional(
-            &[(undo.membership_key.clone(), undo.expectation)],
-            &[
-                (
-                    undo.membership_key,
-                    serde_json::to_value(MembershipRecord::from_topology(&undo.topology))?,
-                ),
-                (undo.key, json!(null)),
-            ],
-        )
+        .put_many_conditional(&[(undo.membership_key, undo.expectation)], &undo.updates)
         .await?;
     memory.reconcile().await?;
     Ok(())
@@ -829,7 +904,7 @@ struct UndoDream {
     membership_key: String,
     expectation: StateExpectation,
     topology: Topology,
-    key: String,
+    updates: Vec<(String, serde_json::Value)>,
 }
 
 async fn prepare_undo_dream(
@@ -865,7 +940,25 @@ async fn prepare_undo_dream(
         .await?
         .filter(|value| !value.is_null())
         .context("no dreaming change to undo")?;
-    let previous = MembershipRecord::decode(value, true)?;
+    let mut updates = vec![(key, json!(null))];
+    let previous = if value.get("previous").is_some() {
+        let undo: development::Undo = serde_json::from_value(value)?;
+        undo.previous.check(scope, profile)?;
+        ensure!(
+            undo.membership
+                .as_ref()
+                .is_none_or(|previous| previous.record_format == topology_state::MEMBERSHIP_FORMAT),
+            "unsupported dream membership record format"
+        );
+        updates.push((
+            development::key(scope, mode),
+            serde_json::to_value(undo.previous)?,
+        ));
+        undo.membership
+            .unwrap_or_else(|| MembershipRecord::from_topology(&current))
+    } else {
+        MembershipRecord::decode(value, true)?
+    };
     let previous = Topology {
         parts: previous.parts,
         relationships: previous.relationships,
@@ -879,7 +972,7 @@ async fn prepare_undo_dream(
         membership_key: keys.membership,
         expectation: snapshot.expectation,
         topology: restored,
-        key,
+        updates,
     })
 }
 
@@ -1410,10 +1503,10 @@ mod cancellation_tests {
             let error = harness
                 .finish_dream(
                     &candidate,
-                    &harness.topology.clone(),
-                    StateExpectation::Absent,
+                    (&harness.topology.clone(), StateExpectation::Absent),
                     harness.topology.clone(),
                     &DreamReport::default(),
+                    None,
                     &cancellation,
                 )
                 .await
@@ -1505,10 +1598,10 @@ mod cancellation_tests {
                 let result = harness
                     .finish_dream(
                         &candidate,
-                        &original,
-                        expectation,
+                        (&original, expectation),
                         topology,
                         &report,
+                        None,
                         &controlled,
                     )
                     .await;
