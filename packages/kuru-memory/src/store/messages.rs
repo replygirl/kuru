@@ -1,0 +1,424 @@
+//! Privileged inspection of one logical message stream. Never make these
+//! revision reads available through the actor's context facade.
+
+use super::*;
+use crate::service::rpc::encoded_bytes;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageStream {
+    History {
+        mode: Mode,
+        owner: String,
+    },
+    Notes {
+        mode: Mode,
+        owner: String,
+    },
+    /// A fixed stream with an existing stable name, such as a transcript,
+    /// composer history, declared store or legacy application namespace.
+    Named {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageNamespace {
+    /// The retained history scope, including after a checked restore.
+    pub history_scope: String,
+    pub stream: MessageStream,
+}
+
+/// The caller selects an authorized namespace independently of an ID.
+/// A session constraint excludes every row without recorded attribution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageScope {
+    pub namespace: MessageNamespace,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageId {
+    pub namespace: MessageNamespace,
+    pub sequence: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressedMessage {
+    pub id: MessageId,
+    pub session_id: Option<String>,
+    pub message: Message,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageDirection {
+    Older,
+    Newer,
+}
+
+/// Opaque continuation. Persist and pass back as a unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageCursor {
+    pub(crate) project: String,
+    pub(crate) instance: String,
+    pub(crate) view: String,
+    pub(crate) scope: MessageScope,
+    pub(crate) direction: MessageDirection,
+    pub(crate) revision: String,
+    pub(crate) after: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "position", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageStart {
+    /// Include the named row, or start at the end selected by direction.
+    From {
+        id: Option<MessageId>,
+        revision: Option<String>,
+    },
+    /// Resume strictly after the previous page in the selected direction.
+    Continue { cursor: MessageCursor },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "read", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessageRead {
+    Lookup {
+        id: MessageId,
+        revision: Option<String>,
+    },
+    Page {
+        direction: MessageDirection,
+        start: MessageStart,
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSnapshot {
+    pub view: String,
+    pub revision: String,
+    /// True for an earlier revision, including after the selected view has
+    /// changed since the first page. Such rows are historical evidence.
+    pub historical: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageLookup {
+    pub snapshot: MessageSnapshot,
+    pub row: Option<AddressedMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagePage {
+    pub snapshot: MessageSnapshot,
+    pub rows: Vec<AddressedMessage>,
+    pub next: Option<MessageCursor>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRefusal {
+    Scope,
+    Cursor,
+    Revision,
+    MissingAnchor,
+    Limit,
+    RowTooLarge,
+}
+
+impl std::fmt::Display for MessageRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Scope => "message does not belong to the selected scope",
+            Self::Cursor => "message continuation does not match this view, scope or direction",
+            Self::Revision => "message revision is unavailable in this view",
+            Self::MissingAnchor => "selected starting message is absent from this scope",
+            Self::Limit => "invalid message page size",
+            Self::RowTooLarge => "one stored message exceeds the inspection byte limit",
+        })
+    }
+}
+
+impl std::error::Error for MessageRefusal {}
+
+impl MessageNamespace {
+    async fn location(&self, pool: &MemoryPool, commit: &str) -> Result<String> {
+        let scope = &self.history_scope;
+        let (mode, owner) = match &self.stream {
+            MessageStream::Named { name } => {
+                identifier("message namespace", name, 1024)?;
+                // A caller cannot use a fixed name to bypass revision-specific
+                // layout resolution, including after a history/notes swap.
+                ensure!(
+                    layout::private_owner(name).is_none()
+                        && (!name.starts_with("project/")
+                            || name == scope
+                            || name.strip_prefix(scope).is_some_and(|s| s.starts_with('/'))),
+                    MessageRefusal::Scope
+                );
+                return Ok(name.clone());
+            }
+            MessageStream::History { mode, owner } | MessageStream::Notes { mode, owner } => {
+                (*mode, owner)
+            }
+        };
+        session_identity("message owner", owner, 1024)?;
+        let key = layout::PublishedLayout::key(scope, mode);
+        let value: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT value FROM state AS OF '{}' WHERE `key` = ?",
+            migrations::commit_hash(commit)?
+        )))
+        .bind(key.as_bytes())
+        .fetch_optional(pool)
+        .await?;
+        crate::pool::advanced();
+        let layout = layout::PublishedLayout::decode(
+            value.as_deref().map(serde_json::from_str).transpose()?,
+        )?;
+        let locations = layout.layout.resolve(scope, mode, owner)?;
+        Ok(if matches!(self.stream, MessageStream::Notes { .. }) {
+            locations.notes
+        } else {
+            locations.history
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Anchor {
+    Edge,
+    At(i64),
+    After(i64),
+    Exact(i64),
+}
+
+impl MemoryStore {
+    pub(crate) async fn read_messages(
+        &self,
+        scope: MessageScope,
+        read: MessageRead,
+    ) -> Result<MessagePage> {
+        self.readable()?;
+        self.ensure_history_scope(&scope.namespace.history_scope)
+            .map_err(|_| MessageRefusal::Scope)?;
+        if let Some(session) = &scope.session_id {
+            session_identity("message session", session, 128)?;
+        }
+        let sequence = |id: MessageId| -> Result<i64> {
+            ensure!(id.namespace == scope.namespace, MessageRefusal::Scope);
+            Ok(id.sequence)
+        };
+        let (anchor, direction, limit, requested) = match read {
+            MessageRead::Lookup { id, revision } => (
+                Anchor::Exact(sequence(id)?),
+                MessageDirection::Newer,
+                1,
+                revision,
+            ),
+            MessageRead::Page {
+                direction,
+                limit,
+                start,
+            } => {
+                ensure!(
+                    (1..=MAX_SESSION_SOURCE_ROWS).contains(&limit),
+                    MessageRefusal::Limit
+                );
+                match start {
+                    MessageStart::From { id, revision } => (
+                        id.map(sequence)
+                            .transpose()?
+                            .map_or(Anchor::Edge, Anchor::At),
+                        direction,
+                        limit,
+                        revision,
+                    ),
+                    MessageStart::Continue { cursor } => {
+                        ensure!(
+                            cursor.project == self.shared.project_scope
+                                && cursor.instance == self.service_instance()
+                                && cursor.view == self.branch
+                                && cursor.scope == scope
+                                && cursor.direction == direction,
+                            MessageRefusal::Cursor
+                        );
+                        (
+                            Anchor::After(cursor.after),
+                            direction,
+                            limit,
+                            Some(cursor.revision),
+                        )
+                    }
+                }
+            }
+        };
+
+        let head = revision(&self.pool).await?;
+        let commit = requested.as_deref().unwrap_or(&head);
+        migrations::commit_hash(commit).map_err(|_| MessageRefusal::Revision)?;
+        if commit != head {
+            let base = crate::pool::within(
+                QUERY_TIMEOUT,
+                sqlx::query_scalar::<_, Option<String>>("SELECT DOLT_MERGE_BASE(?, ?)")
+                    .bind(commit)
+                    .bind(&head)
+                    .fetch_one(self.pool.as_ref()),
+            )
+            .await
+            .context("message ancestry lookup stalled")?
+            .map_err(|_| MessageRefusal::Revision)?;
+            ensure!(base.as_deref() == Some(commit), MessageRefusal::Revision);
+            crate::pool::advanced();
+        }
+        // Read every table AS OF the same checked immutable commit. No
+        // transaction or writer resource survives the request.
+        let version = migrations::version_as_of(&self.pool, commit).await?;
+        ensure!(
+            (1..=migrations::CURRENT_VERSION).contains(&version),
+            MessageRefusal::Revision
+        );
+        let mut page = MessagePage {
+            snapshot: MessageSnapshot {
+                view: self.branch.clone(),
+                revision: commit.to_owned(),
+                historical: false,
+            },
+            rows: Vec::new(),
+            next: Some(MessageCursor {
+                project: self.shared.project_scope.clone(),
+                instance: self.service_instance().to_owned(),
+                view: self.branch.clone(),
+                scope,
+                direction,
+                revision: commit.to_owned(),
+                after: i64::MIN,
+            }),
+        };
+        crate::pool::within(QUERY_TIMEOUT, page.fill(&self.pool, version, anchor, limit))
+            .await
+            .context("message inspection stalled")??;
+        page.snapshot.historical = commit != revision(&self.pool).await?;
+        Ok(page)
+    }
+}
+
+impl MessagePage {
+    async fn fill(
+        &mut self,
+        pool: &MemoryPool,
+        version: i32,
+        anchor: Anchor,
+        limit: usize,
+    ) -> Result<()> {
+        // Charge the entire empty envelope, including the longest possible
+        // signed cursor and one comma per row. Returning no cursor only saves bytes.
+        let mut budget = SessionSourceBudget {
+            serialized_bytes: encoded_bytes(self)?,
+            ..SessionSourceBudget::new(limit)
+        };
+        let cursor = self.next.as_mut().expect("continuation prepared");
+        let scope = &cursor.scope;
+        let namespace = scope.namespace.location(pool, &cursor.revision).await?;
+        let (mut compare, order, edge) = match cursor.direction {
+            MessageDirection::Older => ("<=", "DESC", i64::MAX),
+            MessageDirection::Newer => (">=", "ASC", i64::MIN),
+        };
+        let mut verify = false;
+        let start = match anchor {
+            Anchor::Edge => edge,
+            Anchor::Exact(id) => {
+                compare = "=";
+                id
+            }
+            Anchor::At(id) | Anchor::After(id) => {
+                verify = true;
+                id
+            }
+        };
+        let format = if version >= 3 {
+            "content_format"
+        } else {
+            "'text-v1'"
+        };
+        let session = if version >= 5 { "session_id" } else { "NULL" };
+        let filter = match &scope.session_id {
+            None => "",
+            Some(_) if version >= 5 => "AND session_id = ?",
+            Some(_) => "AND FALSE",
+        };
+        let commit = migrations::commit_hash(&cursor.revision)?;
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT sequence, role, {format} AS content_format, {session} AS session_id,
+                    IF(OCTET_LENGTH(content) <= {MAX_SESSION_SOURCE_BYTES}, content, NULL) AS content
+             FROM messages AS OF '{commit}'
+             WHERE namespace = ? {filter} AND sequence {compare} ?
+             ORDER BY sequence {order} LIMIT ?"
+        ))).bind(namespace.as_bytes());
+        if let Some(session) = &scope.session_id
+            && version >= 5
+        {
+            query = query.bind(session.as_bytes());
+        }
+        let count = limit + 1 + usize::from(matches!(anchor, Anchor::After(_)));
+        let mut rows = query.bind(start).bind(i64::try_from(count)?).fetch(pool);
+        while let Some(row) = rows.try_next().await? {
+            crate::pool::advanced();
+            let sequence = row.try_get("sequence")?;
+            // An inclusive anchor proves the starting row exists in this
+            // session. A cursor resumes strictly beyond its own proven row.
+            if verify {
+                ensure!(sequence == start, MessageRefusal::MissingAnchor);
+                verify = false;
+                if matches!(anchor, Anchor::After(_)) {
+                    continue;
+                }
+            }
+            if self.rows.len() == limit {
+                return Ok(());
+            }
+            let Some(content) = row.try_get::<Option<String>, _>("content")? else {
+                ensure!(!self.rows.is_empty(), MessageRefusal::RowTooLarge);
+                return Ok(());
+            };
+            let entry = AddressedMessage {
+                id: MessageId {
+                    namespace: scope.namespace.clone(),
+                    sequence,
+                },
+                session_id: row
+                    .try_get::<Option<Vec<u8>>, _>("session_id")?
+                    .map(String::from_utf8)
+                    .transpose()?,
+                message: decode_message(
+                    String::from_utf8(row.try_get("role")?)?,
+                    &row.try_get::<String, _>("content_format")?,
+                    &content,
+                )?,
+            };
+            if !budget.try_include(encoded_bytes(&entry)? + 1)? {
+                ensure!(!self.rows.is_empty(), MessageRefusal::RowTooLarge);
+                return Ok(());
+            }
+            self.rows.push(entry);
+            cursor.after = sequence;
+        }
+        ensure!(!verify, MessageRefusal::MissingAnchor);
+        // The owner issues cursors only with a proven successor. A forged
+        // end marker must not look like the ordinary end of this snapshot.
+        ensure!(
+            !matches!(anchor, Anchor::After(_)) || !self.rows.is_empty(),
+            MessageRefusal::Cursor
+        );
+        self.next = None;
+        Ok(())
+    }
+}

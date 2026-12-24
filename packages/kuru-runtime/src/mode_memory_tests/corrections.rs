@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::ensure;
 use kuru_core::{DeclaredMemory, Message};
-use kuru_memory::{NoteEdit, NoteEditor};
+use kuru_memory::{MessageId, MessageNamespace, MessageScope, MessageStream, NoteEdit, NoteEditor};
 
 #[tokio::test]
 async fn only_the_visible_owner_sees_the_correction_and_notice_follows_the_mode() -> Result<()> {
@@ -116,6 +116,7 @@ async fn check_correction(notify: bool) -> Result<()> {
                 previous: selected.content
             }]
     );
+    inspect_forgotten(&mut h, &memory, actor, &private.notes).await?;
     Box::pin(h.run_for("Respond to this turn", Some(actor))).await?;
     Box::pin(h.run_for("Now the other peer", Some(peer))).await?;
     let requests = provider.requests();
@@ -124,6 +125,7 @@ async fn check_correction(notify: bool) -> Result<()> {
     for request in requests {
         let body = serde_json::to_string(&request)?;
         ensure!(!body.contains("OLD-WORDING"));
+        ensure!(!body.contains("FORGOTTEN-EARLIER"));
         let owner = request.actor == private.history;
         if body.contains("CURRENT-WORDING") {
             ensure!(owner);
@@ -138,4 +140,41 @@ async fn check_correction(notify: bool) -> Result<()> {
     ensure!(received && other);
     h.shutdown(false).await?;
     memory.close().await
+}
+
+async fn inspect_forgotten(
+    h: &mut Harness,
+    memory: &MemoryStore,
+    owner: &str,
+    notes: &str,
+) -> Result<()> {
+    memory.append(notes, "note", "FORGOTTEN-EARLIER").await?;
+    let revision = memory.revision().await?;
+    let scope = MessageScope {
+        namespace: MessageNamespace {
+            history_scope: h.scope.clone(),
+            stream: MessageStream::Notes {
+                mode: Mode::Ifs,
+                owner: owner.into(),
+            },
+        },
+        session_id: None,
+    };
+    let id = MessageId {
+        namespace: scope.namespace.clone(),
+        sequence: h.notes_for(owner, 1).await?.notes.remove(0).sequence,
+    };
+    h.forget_displayed_note(Mode::Ifs, owner, id.sequence)
+        .await?;
+    let prior = memory.lookup_message(&scope, &id, Some(&revision)).await?;
+    ensure!(prior.snapshot.historical && prior.snapshot.revision == revision);
+    ensure!(prior.row.unwrap().message.plain_text() == Some("FORGOTTEN-EARLIER"));
+    ensure!(
+        memory
+            .lookup_message(&scope, &id, None)
+            .await?
+            .row
+            .is_none()
+    );
+    Ok(())
 }

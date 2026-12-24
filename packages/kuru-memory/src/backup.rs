@@ -1447,6 +1447,7 @@ mod tests {
     async fn managed_backup_keeps_writer_admitted_and_restores_the_captured_cut() -> Result<()> {
         kuru_memory::test_support::closing(async {
             use crate::{MemoryStore, SessionDriverTarget, service, test_support};
+            use crate::store::messages::{MessageDirection, MessageNamespace, MessageRead, MessageRefusal, MessageScope, MessageStart, MessageStream};
             use kuru_core::{Message, Mode};
             use std::time::Duration;
 
@@ -1524,6 +1525,20 @@ mod tests {
                     Ok::<_, anyhow::Error>((result, head, usage_head))
                 };
                 let ((), (result, head, usage_head)) = tokio::try_join!(writing, capturing)?;
+                let selected = MessageScope {
+                    namespace: MessageNamespace {
+                        history_scope: scope.clone(),
+                        stream: MessageStream::History {mode: Mode::Ifs, owner: note_owner.clone()},
+                    },
+                    session_id: None,
+                };
+                let original = writer.message_page(&selected, MessageDirection::Newer,
+                    MessageStart::From {id:None, revision:Some(head.clone())}, 1).await?;
+                let direct=inspection.read_messages(selected.clone(),MessageRead::Page {
+                    direction:MessageDirection::Newer, limit:1,
+                    start: MessageStart::From{id:None,revision:Some(head.clone())},
+                }).await?;
+                ensure!(direct == original, "direct and service message pages differ");
                 let checked = CheckedBackup::read(&target)?;
                 ensure!(checked.manifest.source_project_path == service::project_path_bytes(&project));
                 for (branch, expected) in [("main", head), ("kuru_usage_v1", usage_head)] {
@@ -1550,6 +1565,15 @@ mod tests {
                 let published = crate::store::layout::PublishedLayout::decode(offline.get(&layout_key).await?)?;
                 let checked_location = published.layout.resolve(offline.history_scope(), Mode::Ifs, &note_owner)?;
                 ensure!(checked_location.history == actor && checked_location.notes == locations.notes);
+                let exact = offline.read_messages(selected.clone(), MessageRead::Lookup {
+                    id:original.rows[0].id.clone(), revision: None,
+                }).await?;
+                ensure!(exact.rows == original.rows, "remap changed a stable message identity");
+                let rejected = offline.read_messages(selected, MessageRead::Page {
+                    direction: MessageDirection::Newer, limit:1,
+                    start:MessageStart::Continue {cursor:original.next.context("missing source cursor")?},
+                }).await.unwrap_err();
+                ensure!(rejected.downcast_ref::<MessageRefusal>() == Some(&MessageRefusal::Cursor), "restore accepted a source cursor");
                 ensure!(offline.notes(&checked_location.notes, 1).await?[0].content == "captured revised wording");
                 let prompts = offline.composer_history("writer").await?;
                 ensure!(prompts.prompts.len() == 1 && prompts.prompts[0].text == "captured literal prompt", "remapped restore did not retain the exact composer history cut");

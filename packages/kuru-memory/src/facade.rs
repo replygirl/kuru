@@ -20,8 +20,14 @@ use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 use uuid::Uuid;
 
 use crate::service::rpc::{CandidateTransitionKind, LedgerOperation, ViewOperation};
+use crate::store::messages::{
+    MessageDirection, MessageId, MessageLookup, MessagePage, MessageRead, MessageScope,
+    MessageStart,
+};
 mod actor;
 mod driver;
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod note_tests;
 mod separate;
@@ -2386,6 +2392,81 @@ impl MemoryStore {
                 )
             }
         }
+    }
+
+    /// Inspect one exact ID in an independently authorized namespace.
+    /// A missing or forgotten row in that scope yields an empty lookup.
+    pub async fn lookup_message(
+        &self,
+        scope: &MessageScope,
+        id: &MessageId,
+        revision: Option<&str>,
+    ) -> Result<MessageLookup> {
+        let mut page = self
+            .read_messages(
+                scope,
+                MessageRead::Lookup {
+                    id: id.clone(),
+                    revision: revision.map(str::to_owned),
+                },
+            )
+            .await?;
+        ensure!(
+            page.next.is_none()
+                && page.rows.len() <= 1
+                && page.rows.first().is_none_or(|row| &row.id == id),
+            "invalid message lookup response"
+        );
+        Ok(MessageLookup {
+            snapshot: page.snapshot,
+            row: page.rows.pop(),
+        })
+    }
+
+    /// Traverse one stream, starting with the selected row or continuing
+    /// beyond the cursor. An earlier revision is for human inspection only.
+    pub async fn message_page(
+        &self,
+        scope: &MessageScope,
+        direction: MessageDirection,
+        start: MessageStart,
+        limit: usize,
+    ) -> Result<MessagePage> {
+        self.read_messages(
+            scope,
+            MessageRead::Page {
+                direction,
+                start,
+                limit,
+            },
+        )
+        .await
+    }
+
+    async fn read_messages(&self, scope: &MessageScope, read: MessageRead) -> Result<MessagePage> {
+        let page = match &self.backend {
+            Backend::Local(store) => store.read_messages(scope.clone(), read).await?,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::ReadMessages {
+                    scope: scope.clone(),
+                    read,
+                })
+                .await?
+            {
+                ServiceValue::MessagePage(page) => *page,
+                _ => bail!("memory service returned the wrong message response"),
+            },
+        };
+        ensure!(
+            page.snapshot.view == self.selected_view_name()
+                && page
+                    .rows
+                    .iter()
+                    .all(|row| row.id.namespace == scope.namespace
+                        && (scope.session_id.is_none() || row.session_id == scope.session_id)),
+            "message response escaped the selected scope"
+        );
+        Ok(page)
     }
 
     pub async fn history(&self, namespace: &str, limit: usize) -> Result<Vec<Message>> {

@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::service::{PROTOCOL_MAJOR, PROTOCOL_MINOR};
+use crate::store::messages::{
+    AddressedMessage, MessageCursor, MessageDirection, MessageId, MessageNamespace, MessagePage,
+    MessageRead, MessageRefusal, MessageScope, MessageSnapshot, MessageStart, MessageStream,
+};
 use kuru_core::{Usage, UsagePhase};
 use serde_json::json;
 
@@ -192,6 +196,64 @@ fn invocation_start() -> kuru_core::InvocationStart {
     }
 }
 
+fn message_scope() -> MessageScope {
+    MessageScope {
+        namespace: MessageNamespace {
+            history_scope: "project/sample".into(),
+            stream: MessageStream::History {
+                mode: Mode::Ifs,
+                owner: "part".into(),
+            },
+        },
+        session_id: Some("session".into()),
+    }
+}
+
+fn message_id() -> MessageId {
+    MessageId {
+        namespace: message_scope().namespace,
+        sequence: -7,
+    }
+}
+
+fn message_cursor() -> MessageCursor {
+    MessageCursor {
+        project: "project/sample".into(),
+        instance: GENERATION.into(),
+        view: "main".into(),
+        scope: message_scope(),
+        direction: MessageDirection::Older,
+        revision: "revision".into(),
+        after: -7,
+    }
+}
+
+fn message_starts() -> [MessageStart; 2] {
+    [
+        MessageStart::From {
+            id: Some(message_id()),
+            revision: Some("revision".into()),
+        },
+        MessageStart::Continue {
+            cursor: message_cursor(),
+        },
+    ]
+}
+
+fn message_reads() -> [MessageRead; 2] {
+    [
+        MessageRead::Lookup {
+            id: message_id(),
+            revision: Some("revision".into()),
+        },
+        MessageRead::Page {
+            direction: MessageDirection::Newer,
+            start: message_starts()[0].clone(),
+            limit: 1,
+        },
+    ]
+}
+
 /// One sample per `ViewOperation` variant, every optional field populated so
 /// the wire pin sees each field name.
 pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
@@ -231,6 +293,10 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
                 expected_mode: Mode::Ifs,
                 mode: Mode::Jungian,
             }),
+        },
+        ViewOperation::ReadMessages {
+            scope: message_scope(),
+            read: message_reads()[1].clone(),
         },
         ViewOperation::History {
             namespace: "actor".into(),
@@ -704,6 +770,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
         true,
         Some("view.checkpoint_session"),
     ),
+    ("view.read_messages", false, None),
     ("view.history", false, None),
     ("view.history_window", false, None),
     ("view.session_history_window", false, None),
@@ -965,6 +1032,26 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             serde_variants::<kuru_core::ContentBlock>("ContentBlock", unknown_tag("type"))?,
         ),
         ("mode", serde_variants::<Mode>("Mode", unknown_unit())?),
+        (
+            "message_read",
+            serde_variants::<MessageRead>("MessageRead", unknown_tag("read"))?,
+        ),
+        (
+            "message_start",
+            serde_variants::<MessageStart>("MessageStart", unknown_tag("position"))?,
+        ),
+        (
+            "message_stream",
+            serde_variants::<MessageStream>("MessageStream", unknown_tag("kind"))?,
+        ),
+        (
+            "message_direction",
+            serde_variants::<MessageDirection>("MessageDirection", unknown_unit())?,
+        ),
+        (
+            "message_refusal",
+            serde_variants::<MessageRefusal>("MessageRefusal", unknown_unit())?,
+        ),
         (
             "note_revision_editor",
             serde_variants::<crate::store::layout::Editor>("Editor", unknown_tag("by"))?,
@@ -1410,6 +1497,24 @@ fn wire_surface() -> Result<String> {
             internal(&ledger_operation_samples(), "operation")?,
         ),
         ("content_block", internal(&content_block_samples(), "type")?),
+        ("message_read", internal(&message_reads(), "read")?),
+        ("message_start", internal(&message_starts(), "position")?),
+        (
+            "message_stream",
+            internal(
+                &[
+                    message_scope().namespace.stream,
+                    MessageStream::Notes {
+                        mode: Mode::Ifs,
+                        owner: "part".into(),
+                    },
+                    MessageStream::Named {
+                        name: "named".into(),
+                    },
+                ],
+                "kind",
+            )?,
+        ),
         (
             "note_revision_editor",
             internal(
@@ -1497,6 +1602,25 @@ fn wire_surface() -> Result<String> {
     for (name, shapes) in sets {
         sampled(name, shapes, variants(name)?, &mut lines)?;
     }
+    let page = MessagePage {
+        snapshot: MessageSnapshot {
+            view: "main".into(),
+            revision: "revision".into(),
+            historical: true,
+        },
+        rows: vec![AddressedMessage {
+            id: message_id(),
+            session_id: Some("session".into()),
+            message: message(),
+        }],
+        next: Some(message_cursor()),
+    };
+    lines.push(format!(
+        "reply message_page {}",
+        shape(&serde_json::to_value(ServiceValue::MessagePage(Box::new(
+            page
+        )))?)
+    ));
     lines.push(format!(
         "reply note_edits {}",
         shape(&serde_json::to_value(ServiceValue::NoteEdits(

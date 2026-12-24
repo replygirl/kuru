@@ -436,6 +436,10 @@ pub enum ViewOperation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::SessionModeCheckpoint>,
     },
+    ReadMessages {
+        scope: crate::MessageScope,
+        read: crate::store::messages::MessageRead,
+    },
     History {
         namespace: String,
         limit: usize,
@@ -587,6 +591,7 @@ impl ViewOperation {
             }
             Self::Checkpoint { .. } => C::write(Receipt::Unit("view.checkpoint")),
             Self::CheckpointSession { .. } => C::write(Receipt::Unit("view.checkpoint_session")),
+            Self::ReadMessages { .. } => C::READ,
             Self::History { .. } => C::READ,
             Self::HistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindow { .. } => C::READ,
@@ -730,6 +735,7 @@ pub enum ServiceValue {
         accepted: bool,
     },
     Messages(Vec<Message>),
+    MessagePage(Box<crate::MessagePage>),
     HistoryWindow(HistoryWindow),
     SessionHistoryWindowAfter(crate::SessionHistoryWindowAfter),
     ComposerHistory(crate::ComposerHistory),
@@ -843,6 +849,7 @@ pub enum CandidateTransitionResult {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceFault {
+    MessageRejected(crate::MessageRefusal),
     LayoutRejected(crate::store::layout::LayoutRefusal),
     SessionDriverRejected(crate::SessionDriverRefusal),
     GenerationChanged,
@@ -1774,6 +1781,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                     error.downcast_ref::<crate::store::layout::LayoutRefusal>()
                 {
                     ServiceFault::LayoutRejected(reason.clone())
+                } else if let Some(reason) = error.downcast_ref::<crate::MessageRefusal>() {
+                    ServiceFault::MessageRejected(*reason)
                 } else if error
                     .downcast_ref::<crate::store::CandidateConflict>()
                     .is_some()
@@ -1821,6 +1830,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                         ServiceFault::SessionTurnRejected(_) => "session_turn_rejected",
                         ServiceFault::StorageFailed => "storage_failed",
                         ServiceFault::LayoutRejected(_) => "layout_rejected",
+                        ServiceFault::MessageRejected(_) => "message_rejected",
                         ServiceFault::GenerationChanged => "generation_changed",
                     };
                     eprintln!("{record} fault={kind}");
@@ -2854,6 +2864,7 @@ pub(super) fn resolve_response(response: ServiceResponse) -> Result<ServiceValue
             Err(crate::SessionDriverRejected(reason).into())
         }
         ServiceResponse::Rejected(ServiceFault::LayoutRejected(reason)) => Err(reason.into()),
+        ServiceResponse::Rejected(ServiceFault::MessageRejected(reason)) => Err(reason.into()),
         ServiceResponse::Success(value) => Ok(*value),
         ServiceResponse::Rejected(ServiceFault::GenerationChanged) => {
             bail!("memory service generation changed during the operation")
@@ -3310,6 +3321,9 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
                     .await?;
             }
             ServiceValue::Unit
+        }
+        ViewOperation::ReadMessages { scope, read } => {
+            ServiceValue::MessagePage(Box::new(store.read_messages(scope, read).await?))
         }
         ViewOperation::History { namespace, limit } => {
             ServiceValue::Messages(store.history(&namespace, limit).await?)
