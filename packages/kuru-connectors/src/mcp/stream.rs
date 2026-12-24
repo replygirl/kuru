@@ -11,21 +11,8 @@ use crate::{MAX_BYTES, http};
 
 const MAX_STALLED_GETS: usize = 3;
 
-fn event_stream(response: &Response) -> bool {
-    response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
-        })
-}
-
 pub(super) async fn read(rpc: &mut HttpRpc, mut response: Response, id: &Value) -> Result<Value> {
-    if !event_stream(&response) {
+    if !http::event_stream(&response) {
         return http::rpc_result(http::json(response).await?, id);
     }
     let mut stream = Sse::default();
@@ -57,7 +44,7 @@ pub(super) async fn read(rpc: &mut HttpRpc, mut response: Response, id: &Value) 
             if let Ok(resumed) = request.send().await {
                 let resumed = rpc.check(resumed)?;
                 ensure!(
-                    event_stream(&resumed),
+                    http::event_stream(&resumed),
                     "MCP resume did not return an event stream"
                 );
                 break resumed;
@@ -68,8 +55,7 @@ pub(super) async fn read(rpc: &mut HttpRpc, mut response: Response, id: &Value) 
 
 #[derive(Default)]
 struct Sse {
-    pending: Vec<u8>,
-    after_cr: bool,
+    lines: http::EventLines,
     data: String,
     pending_id: Option<String>,
     cursor: String,
@@ -100,8 +86,7 @@ impl Sse {
         );
         self.stalled_gets += 1;
         // Only the committed cursor, pacing and request budget survive.
-        self.pending.clear();
-        self.after_cr = false;
+        self.lines = http::EventLines::default();
         self.data.clear();
         self.pending_id = None;
         if !self.retry.is_zero() {
@@ -117,20 +102,7 @@ impl Sse {
             "MCP SSE response exceeds size limit"
         );
         let mut events = Vec::new();
-        // Accept CR, LF and CRLF even across chunks. Consume each byte once,
-        // including long lines fragmented across many network reads.
-        for part in bytes.split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
-            let skip_lf = self.after_cr && part == b"\n";
-            self.after_cr = part.ends_with(b"\r");
-            if skip_lf {
-                continue;
-            }
-            self.pending.extend_from_slice(part);
-            if !self.after_cr && !part.ends_with(b"\n") {
-                continue;
-            }
-            self.pending.pop();
-            let line = std::str::from_utf8(&self.pending).context("invalid SSE UTF-8")?;
+        self.lines.push(bytes, |line| {
             if line.is_empty() {
                 // Commit only complete frames. A priming event can advance
                 // the cursor without supplying a JSON-RPC message.
@@ -163,8 +135,8 @@ impl Sse {
                     _ => {}
                 }
             }
-            self.pending.clear();
-        }
+            Ok(())
+        })?;
         Ok(events)
     }
 }

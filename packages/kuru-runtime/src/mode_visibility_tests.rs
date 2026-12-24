@@ -921,6 +921,51 @@ async fn own_history_admits_only_typed_same_actor_cross_session_summaries() {
             current_cursor
         );
 
+        // Even a mode that ordinarily uses foreign continuity must not
+        // carry it into a public agent's conversation.
+        harness.profile.visibility = ModeProfile::builtin(Mode::Ifs).visibility;
+        // This full turn carries the workspace tool catalog in addition
+        // to the tool-free requests used to test the narrow window above.
+        harness.config.assumed_context_window_tokens = Some(8192);
+        assert!(
+            harness
+                .actor_memory(&memory, &actor, ActorPhase::Speak)
+                .await
+                .unwrap()
+                .grant()
+                .cross_session()
+        );
+        provider.requests.lock().unwrap().clear();
+        let incoming = crate::engine::ingress::AgentMessage {
+            context: "external".into(),
+            id: "agent-one".into(),
+            role: crate::engine::ingress::AgentRole::User,
+            target: Some(actor.clone()),
+            prompt: "inbound-only".into(),
+            admitted: None,
+        };
+        harness
+            .run_agent(&incoming, &crate::CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(
+            !harness
+                .actor_memory(&memory, &actor, ActorPhase::Speak)
+                .await
+                .unwrap()
+                .grant()
+                .cross_session()
+        );
+        {
+            let requests = provider.requests.lock().unwrap();
+            assert!(requests.iter().any(|r| r.request.actor == namespace));
+            for request in &*requests {
+                let encoded = serde_json::to_string(&request.request).unwrap();
+                assert!(!encoded.contains("ALLOWED_SHARED_SUMMARY"));
+                assert!(!encoded.contains("CURRENT_SESSION_SUMMARY_ONCE"));
+                assert!(!encoded.contains("FOREIGN_REASONING_MUST_NOT_APPEAR"));
+            }
+        }
         harness.shutdown(false).await.unwrap();
         memory.close().await.unwrap();
     })

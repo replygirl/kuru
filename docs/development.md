@@ -2639,6 +2639,13 @@ memory. Reuse bounded message pages for reads and an attributed append
 with its existing unit receipt for each note. Its session ID records origin.
 All project driver and state operations are refused by this owner.
 
+Use `StateReadCut::agent_page` for inbound task discovery. The owner checks
+the selected main history scope, retains one revision across cursor pages
+and sends only binding and settlement evidence. Matching names alone do
+not establish origin. The runtime verifies the session, journal and endpoint
+before reading selected records through that same cut. Close the cut after
+use. No separate task index is written.
+
 `bind_project_driver` gives each runtime its own authenticated client identity
 and dedicated presence connection. `SessionDriver::select` checks the exact old
 claim and captured target catalog under the owner's mutation guard. Refusal

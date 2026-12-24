@@ -219,6 +219,35 @@ fn provider(in_deliberation: bool) -> Arc<OneExternalCall> {
     })
 }
 
+pub(crate) fn with_card(app: Router, url: &str, hits: Option<Arc<AtomicUsize>>) -> Router {
+    agent_card(app, url, hits, false)
+}
+
+pub(crate) fn agent_card(
+    app: Router,
+    url: &str,
+    hits: Option<Arc<AtomicUsize>>,
+    streaming: bool,
+) -> Router {
+    let card = json!({
+        "name":"fixture","description":"Review","version":"1",
+        "supportedInterfaces":[{"url":url,"protocolBinding":"JSONRPC","protocolVersion":"1.0"}],
+        "capabilities":{"streaming":streaming},"defaultInputModes":["text/plain"],
+        "defaultOutputModes":["text/plain"],
+        "skills":[{"id":"review","name":"Review","description":"Review","tags":["review"]}]
+    });
+    app.route(
+        "/.well-known/agent-card.json",
+        axum::routing::get(move || {
+            if let Some(count) = &hits {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+            let card = card.clone();
+            async move { Json(card) }
+        }),
+    )
+}
+
 async fn peer() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let hits = Arc::new(AtomicUsize::new(0));
     let observed = hits.clone();
@@ -231,6 +260,7 @@ async fn peer() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
+    let app = with_card(app, &url, Some(hits.clone()));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (url, hits, server)
 }
@@ -286,13 +316,14 @@ fn settled(output: &crate::TurnOutput) -> Vec<ToolOutcome> {
 #[tokio::test]
 async fn outbound_a2a_allow_ask_and_deny_have_real_network_effect_boundaries() {
     kuru_memory::test_support::closing(async {
-        for (action, expected, outcome) in [
-            (PermissionAction::Allow, 1, ToolOutcome::Ok),
-            (PermissionAction::Ask, 0, ToolOutcome::Denied),
-            (PermissionAction::Deny, 0, ToolOutcome::Denied),
+        for (action, deliberating, expected, outcome) in [
+            (PermissionAction::Allow, false, 2, ToolOutcome::Ok),
+            (PermissionAction::Ask, false, 0, ToolOutcome::Denied),
+            (PermissionAction::Deny, false, 0, ToolOutcome::Denied),
+            (PermissionAction::Deny, true, 0, ToolOutcome::Denied),
         ] {
             let (url, hits, server) = peer().await;
-            let (_project, mut harness) = harness(config(url, Some(action)), false).await;
+            let (_project, mut harness) = harness(config(url, Some(action)), deliberating).await;
             let target = harness.topology.parts[0].id.clone();
             let output = harness
                 .run_controlled(
@@ -309,6 +340,25 @@ async fn outbound_a2a_allow_ask_and_deny_have_real_network_effect_boundaries() {
             harness.memory.close().await.unwrap();
             server.abort();
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a2a_card_mismatch_is_a_local_refusal_before_message_dispatch() {
+    kuru_memory::test_support::closing(async {
+        let (url, hits, server) = peer().await;
+        let (_project, mut harness) = harness(config(format!("{url}different"), None), false).await;
+        let output = harness.run("review once").await.unwrap();
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "only the card should be fetched"
+        );
+        assert_eq!(settled(&output), [ToolOutcome::Error]);
+        harness.shutdown(false).await.unwrap();
+        harness.memory.close().await.unwrap();
+        server.abort();
     })
     .await
 }
@@ -344,14 +394,14 @@ async fn foreground_approval_is_operation_scoped_and_completed_retry_has_no_effe
         decision.await.unwrap();
         assert_eq!(settled(&first.output), [ToolOutcome::Ok]);
         assert!(harness.actor_lifecycle_events().is_empty());
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
         let (unused, _receiver) = mpsc::channel(1);
         let reused = harness
             .retry_last_with_approval(&CancellationToken::new(), ApprovalSender::new(unused))
             .await
             .unwrap();
         assert!(reused.reused);
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
         harness.shutdown(false).await.unwrap();
         harness.memory.close().await.unwrap();
         server.abort();
@@ -360,12 +410,12 @@ async fn foreground_approval_is_operation_scoped_and_completed_retry_has_no_effe
 }
 
 #[tokio::test]
-async fn deliberation_a2a_is_refused_as_an_unoffered_tool_without_dispatch() {
+async fn mode_can_withhold_a2a_even_when_the_alias_is_allowed() {
     kuru_memory::test_support::closing(async {
-        // Workspace participation leaves explicit outbound A2A restricted
-        // to speaking. An unoffered send never reaches the network.
         let (url, hits, server) = peer().await;
-        let (_project, mut harness) = harness(config(url, Some(PermissionAction::Ask)), true).await;
+        let (_project, mut harness) =
+            harness(config(url, Some(PermissionAction::Allow)), true).await;
+        harness.profile.work.workspace = kuru_core::WorkspaceTools::None;
         let target = harness.topology.parts[0].id.clone();
         let output = harness
             .run_controlled(

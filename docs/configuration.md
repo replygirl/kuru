@@ -814,11 +814,27 @@ replace them.
 ```toml
 [external_agents]
 research_peer = "https://example.com/a2a"
+
+[external_agent_headers.research_peer]
+Authorization = "KURU_RESEARCH_HEADER"
 ```
 
-At most 64 endpoints are accepted. Use explicit trusted endpoints; credentials
-and fragments in URLs are rejected. See [protocols](protocols.md) for the supported
-A2A subset and local ingress controls.
+Use up to 64 trusted endpoints. URLs reject embedded credentials and fragments.
+The optional header table names environment variables for one configured alias.
+For a bearer peer, set `KURU_RESEARCH_HEADER` to the complete `Bearer <token>`
+value via a secret manager. Keep secrets out of URLs and configuration.
+Use HTTPS or a literal loopback IP for credentialed endpoints.
+
+Each alias accepts up to 32 header references. Header names are unique ignoring
+case. Transport and protocol headers are reserved. Environment variable names
+use ASCII letters, digits and underscores and cannot start with a digit.
+Resolved values are plain ASCII, up to 16 KiB each and 64 KiB total including
+header names. Runtime checks include case, alias and endpoint relationships
+that the schema cannot express. Changing a reference affects workspace trust
+and saved permissions. The reviewed card selects streaming automatically.
+Recovery and cancellation stay on this exact URL and header set. See
+[outbound recovery](protocols.md#outbound-streams-and-recovery) and
+[listener shutdown](protocols.md#stopping-a-listener).
 
 ## Storage and authority
 

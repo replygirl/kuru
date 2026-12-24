@@ -208,7 +208,7 @@ impl Harness {
                         inputs,
                         prompts::PEER_WORK,
                         ActorPhase::Deliberate,
-                        turn.available(self, actor, ActorPhase::Deliberate),
+                        turn.available(self, actor),
                         turn.cancellation,
                         turn.public_input_override,
                     )
@@ -222,13 +222,7 @@ impl Harness {
                     ))
                 } else {
                     let inputs = self
-                        .dispatch_calls(
-                            turn,
-                            (actor, &invocation_id),
-                            calls,
-                            generation,
-                            dispatch::Origin::PeerWork,
-                        )
+                        .dispatch_calls(turn, (actor, &invocation_id), calls, generation, None)
                         .await?;
                     if allowed {
                         replies.insert(actor.clone(), inputs);

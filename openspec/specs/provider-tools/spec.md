@@ -1226,3 +1226,53 @@ Inbound MCP calls MUST use their own typed selector and the shared authority, pe
 
 - **WHEN** applicable ancestor authority has not been reviewed for this workspace
 - **THEN** preflight blocks configured access before the server accepts requests
+
+### Requirement: Authenticated A2A routes
+
+An authorized A2A call SHALL validate the configured agent's public card before sending a message. The connector MUST restrict credentials to the reviewed interface, refuse redirects and prevent reflected secrets and raw diagnostics from reaching any projected result. A failed negotiation MUST NOT be treated as an uncertain message send.
+
+#### Scenario: Compatible configured interface
+
+- **WHEN** a public card describes the exact reviewed endpoint with compatible A2A 1.0 JSON-RPC, text modes, capabilities and static security
+- **THEN** Kuru sends the scoped headers only to the configured endpoint
+- **AND** the message carries only the actor's explicit text and protocol fields
+
+#### Scenario: Incompatible or untrusted card
+
+- **WHEN** a peer advertises only a different URL, version, binding, content mode or unsupported security, requires a missing credential, or attempts a redirect
+- **THEN** Kuru refuses the affected request without sharing text or forwarding credentials to any new destination
+
+#### Scenario: Private errors and external content
+
+- **WHEN** a peer rejects authentication, returns a malformed or non-text result, reflects a credential, or a local turn fails
+- **THEN** Kuru exposes a safe category or an explicit omission
+- **AND** neither raw peer diagnostics nor private local provider errors reach protocol callers or tool records.
+
+### Requirement: Checked outbound A2A task streams
+
+A permitted A2A call SHALL use streaming when negotiated and preserve direct text interoperability otherwise. Kuru MUST consume only a confirmed answer or explicit task outcome. Recovery and cancellation MUST stay on the reviewed alias, credentials, caller context and verified task. A transport loss MUST NOT trigger another send. Missing or contradictory evidence MUST preserve uncertainty.
+
+#### Scenario: A streaming peer responds
+
+- **WHEN** a negotiated peer sends fragmented JSON-RPC events
+- **THEN** the caller gets one bounded authoritative answer with supported text and explicit non-text omissions. No provisional text or reflected credential enters a receipt.
+
+#### Scenario: An acknowledged stream ends early
+
+- **WHEN** a stream drops after naming an active task
+- **THEN** the connector can resubscribe and read that task within a finite recovery path. It never repeats the original SendStreamingMessage or follows a peer-provided address.
+
+#### Scenario: A first acknowledgement is missing
+
+- **WHEN** no task address arrived before a stream was lost
+- **THEN** Kuru can list only the caller's context and requires one unambiguous match for the exact originating message. An incomplete, foreign, missing or conflicting result cannot grant authority.
+
+#### Scenario: A turn is cancelled
+
+- **WHEN** a running turn is cancelled after proving an active remote task
+- **THEN** the connector stops the stream and awaits one scoped cancellation attempt. Unconfirmed outcomes, changed workspace and unknown tasks cannot be treated as delivery failures safe to retry.
+
+#### Scenario: Authenticated native federation
+
+- **WHEN** a configured Kuru part sends to a streaming Kuru peer
+- **THEN** the peer receives one explicit text message with an approved bearer. Missing or wrong credentials yield no remote turn and no credential appears in local records.

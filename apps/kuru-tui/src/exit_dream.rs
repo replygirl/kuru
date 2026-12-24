@@ -63,6 +63,7 @@ pub(crate) async fn shutdown(
         // environment values, unrelated routes or user-turn hooks across.
         config.mcp.clear();
         config.external_agents.clear();
+        config.external_agent_headers.clear();
         config
             .permissions
             .retain(|rule| matches!(rule.selector, PermissionSelector::Native { .. }));

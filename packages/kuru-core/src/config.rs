@@ -842,6 +842,9 @@ pub struct Config {
     pub api_key_env: String,
     pub mcp: BTreeMap<String, McpConfig>,
     pub external_agents: BTreeMap<String, String>,
+    /// Per-alias HTTP field names mapped to environment references. Values
+    /// are resolved by the connector only after negotiation and approval.
+    pub external_agent_headers: BTreeMap<String, BTreeMap<String, String>>,
     pub memory: MemoryConfig,
     pub update: UpdateConfig,
     pub ui: UiConfig,
@@ -876,6 +879,7 @@ impl Default for Config {
             api_key_env: "OPENAI_API_KEY".into(),
             mcp: BTreeMap::new(),
             external_agents: BTreeMap::new(),
+            external_agent_headers: BTreeMap::new(),
             memory: MemoryConfig::default(),
             update: UpdateConfig::default(),
             ui: UiConfig::default(),
@@ -960,6 +964,7 @@ fn is_redacted_config_path(path: &[String]) -> bool {
     // read into the snapshot and the names are useful routing information.
     if path.last().is_some_and(|leaf| leaf.ends_with("_env"))
         || (path.len() >= 3 && path[0] == "mcp" && path[2] == "header_env")
+        || (path.len() >= 3 && path[0] == "external_agent_headers")
     {
         return false;
     }
@@ -2263,10 +2268,6 @@ impl Config {
             self.mcp.len() <= 64,
             "at most 64 MCP servers may be configured"
         );
-        ensure!(
-            self.external_agents.len() <= 64,
-            "at most 64 external agents may be configured"
-        );
         for (name, mcp) in &self.mcp {
             alias("MCP server", name)?;
             match (&mcp.command, &mcp.url) {
@@ -2308,7 +2309,7 @@ impl Config {
                 "stdio MCP servers cannot specify HTTP headers"
             );
             for (header, environment) in &mcp.header_env {
-                validate_mcp_header_name(header)?;
+                validate_header_name(header, "MCP", &["mcp-protocol-version", "mcp-session-id"])?;
                 environment_name("MCP header environment reference", environment)?;
             }
             if let Some(oauth) = &mcp.oauth {
@@ -2338,9 +2339,61 @@ impl Config {
                 }
             }
         }
+        self.validate_agent_routes()
+    }
+
+    /// Validate endpoints and static header references without looking up
+    /// environment values. Connector hosts can also be built from raw Config.
+    pub fn validate_agent_routes(&self) -> Result<()> {
+        ensure!(
+            self.external_agents.len() <= 64,
+            "at most 64 external agents may be configured"
+        );
         for (name, url) in &self.external_agents {
             alias("external agent", name)?;
             endpoint("external agent URL", url)?;
+        }
+        for (name, headers) in &self.external_agent_headers {
+            let endpoint = self
+                .external_agents
+                .get(name)
+                .context("external agent headers require a configured alias")?;
+            if headers.is_empty() {
+                continue;
+            }
+            let endpoint = Url::parse(endpoint)?;
+            ensure!(
+                endpoint.scheme() == "https"
+                    || matches!(endpoint.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+                    || matches!(endpoint.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()),
+                "authenticated external agents require HTTPS or a loopback IP address"
+            );
+            ensure!(
+                headers.len() <= 32,
+                "A2A static headers are limited to 32 entries"
+            );
+            let mut names = BTreeSet::new();
+            for (header, environment) in headers {
+                validate_header_name(
+                    header,
+                    "A2A",
+                    &[
+                        "a2a-version",
+                        "a2a-extensions",
+                        "proxy-authorization",
+                        "proxy-connection",
+                        "accept-encoding",
+                        "content-encoding",
+                        "expect",
+                        "cookie",
+                    ],
+                )?;
+                ensure!(
+                    names.insert(header.to_ascii_lowercase()),
+                    "duplicate A2A static header"
+                );
+                environment_name("A2A header environment reference", environment)?;
+            }
         }
         Ok(())
     }
@@ -2424,32 +2477,31 @@ fn tool_glob_matches(pattern: &str, name: &str) -> bool {
     matched[name.len()]
 }
 
-fn validate_mcp_header_name(name: &str) -> Result<()> {
+fn validate_header_name(name: &str, protocol: &str, reserved: &[&str]) -> Result<()> {
     ensure!(
         !name.is_empty()
             && name.len() <= 128
             && name
                 .bytes()
                 .all(|byte| { byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte) }),
-        "MCP static header names must be valid bounded HTTP field names"
+        "{protocol} static header names must be valid bounded HTTP field names"
     );
+    let canonical = name.to_ascii_lowercase();
     ensure!(
         !matches!(
-            name.to_ascii_lowercase().as_str(),
+            canonical.as_str(),
             "accept"
                 | "connection"
                 | "content-length"
                 | "content-type"
                 | "host"
                 | "last-event-id"
-                | "mcp-protocol-version"
-                | "mcp-session-id"
                 | "te"
                 | "trailer"
                 | "transfer-encoding"
                 | "upgrade"
-        ),
-        "MCP static header name is reserved for HTTP or MCP protocol ownership"
+        ) && !reserved.contains(&canonical.as_str()),
+        "{protocol} static header name is reserved for HTTP or {protocol} protocol ownership"
     );
     Ok(())
 }
@@ -3083,15 +3135,29 @@ fn derive_manifest(
         }
     }
     for (name, url) in &config.external_agents {
-        let agent_origins = automatic_origins(origins, &format!("external_agents.{name}"));
+        let mut agent_origins = automatic_origins(origins, &format!("external_agents.{name}"));
+        agent_origins.extend(automatic_origins(
+            origins,
+            &format!("external_agent_headers.{name}"),
+        ));
         if !agent_origins.is_empty() {
-            push_claim(
-                &mut claims,
-                AuthorityClaimCategory::ExternalAgent,
-                (name, url),
-                &agent_origins,
-                format!("{}: external agent", safe_text(name, 64)),
-            )?;
+            let category = AuthorityClaimCategory::ExternalAgent;
+            let display = format!("{}: external agent", safe_text(name, 64));
+            if let Some(headers) = config
+                .external_agent_headers
+                .get(name)
+                .filter(|h| !h.is_empty())
+            {
+                push_claim(
+                    &mut claims,
+                    category,
+                    (name, url, headers),
+                    &agent_origins,
+                    format!("{display} with configured HTTP credentials"),
+                )?;
+            } else {
+                push_claim(&mut claims, category, (name, url), &agent_origins, display)?;
+            }
         }
     }
     if !instruction_sources.is_empty() {

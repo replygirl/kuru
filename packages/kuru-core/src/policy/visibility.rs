@@ -464,6 +464,13 @@ impl NamespaceGrant {
     pub fn cross_session(&self) -> bool {
         self.cross_session
     }
+    /// A caller-specific boundary can narrow a mode's grant, never widen it.
+    pub fn withhold_cross_session(&mut self, rule: &'static str) {
+        if self.cross_session {
+            self.cross_session = false;
+            self.withheld.push(("cross-session-summaries", rule.into()));
+        }
+    }
     pub fn readable_stores(&self) -> impl Iterator<Item = &str> {
         self.stores
             .iter()

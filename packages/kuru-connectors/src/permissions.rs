@@ -6,7 +6,7 @@
 //! process-wide prompt handler.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -453,6 +453,7 @@ impl PermissionService {
         store: Arc<dyn PermissionGrantStore>,
     ) -> Result<Self> {
         binding.validate()?;
+        config.validate_agent_routes()?;
         ensure!(
             binding.context_digest == permission_context_digest(&config)?,
             "permission binding does not match the effective tool-route context"
@@ -501,6 +502,10 @@ impl PermissionService {
             "outbound A2A endpoint does not match the reviewed permission route"
         );
         Ok(())
+    }
+
+    pub(crate) fn a2a_header_refs(&self, alias: &str) -> Option<&BTreeMap<String, String>> {
+        self.config.external_agent_headers.get(alias)
     }
 
     /// A path-scoped rule cannot hide a whole file tool because another checked
@@ -735,13 +740,19 @@ fn digest(domain: &str, bytes: &[u8]) -> String {
 }
 
 fn permission_context_digest(config: &Config) -> Result<String> {
-    let encoded = serde_json::to_vec(&(
+    let routes = (
         &config.permissions,
         &config.mcp,
         &config.external_agents,
         config.allow_write,
         config.allow_shell,
-    ))
+    );
+    // Preserve saved approvals for configurations without A2A credentials.
+    let encoded = if config.external_agent_headers.is_empty() {
+        serde_json::to_vec(&routes)
+    } else {
+        serde_json::to_vec(&(routes, &config.external_agent_headers))
+    }
     .context("permission context cannot be encoded")?;
     Ok(digest("kuru.permission.context", &encoded))
 }
@@ -881,6 +892,74 @@ mod tests {
                 PermissionOutcome::PermissionRequired
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a2a_header_reference_changes_require_a_fresh_grant() {
+        let (directory, root, mut config, _) = fixture();
+        let manifest =
+            ConfigSnapshot::parse(None, directory.path(), None, InvocationOverrides::default())
+                .unwrap();
+        let binding = |config: &Config| {
+            PermissionBinding::checked(&root, manifest.manifest().full_digest(), config).unwrap()
+        };
+        let selector = PermissionSelector::a2a("reviewer").unwrap();
+        config
+            .external_agents
+            .insert("reviewer".into(), "https://example.test/a2a".into());
+        config.permissions.push(PermissionRule {
+            action: PermissionAction::Ask,
+            selector: selector.clone(),
+            path: None,
+        });
+        let original = serde_json::to_vec(&(
+            &config.permissions,
+            &config.mcp,
+            &config.external_agents,
+            config.allow_write,
+            config.allow_shell,
+        ))
+        .unwrap();
+        assert_eq!(
+            binding(&config).context_digest,
+            digest("kuru.permission.context", &original)
+        );
+        config.external_agent_headers.insert(
+            "reviewer".into(),
+            [("Authorization".into(), "FIRST_REFERENCE".into())].into(),
+        );
+        let reviewed = binding(&config);
+        let store = Arc::new(MemoryStore::default());
+        store
+            .add(&PersistentGrant {
+                binding: reviewed.clone(),
+                scope: GrantScope::WholeTool {
+                    selector: selector.clone(),
+                },
+            })
+            .unwrap();
+        let arguments = serde_json::json!({"agent":"reviewer","message":"hello"});
+        let invocation = PermissionInvocation::new(selector, None, &arguments).unwrap();
+        let service =
+            PermissionService::new(config.clone(), reviewed.clone(), store.clone()).unwrap();
+        assert!(
+            service
+                .authorize(&invocation, None)
+                .await
+                .unwrap()
+                .is_authorized()
+        );
+        config
+            .external_agent_headers
+            .get_mut("reviewer")
+            .unwrap()
+            .insert("Authorization".into(), "CHANGED_REFERENCE".into());
+        assert!(PermissionService::new(config.clone(), reviewed, store.clone()).is_err());
+        let changed = PermissionService::new(config.clone(), binding(&config), store).unwrap();
+        assert_eq!(
+            changed.authorize(&invocation, None).await.unwrap(),
+            PermissionOutcome::PermissionRequired
+        );
     }
 
     #[tokio::test]

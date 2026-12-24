@@ -26,7 +26,7 @@ pub struct StateReadPage {
 }
 
 struct Reader {
-    _shared: Arc<Shared>,
+    shared: Arc<Shared>,
     pool: Arc<MemoryPool>,
     transcript_proof: StdMutex<Option<PublicTranscriptProof>>,
 }
@@ -91,7 +91,7 @@ impl MemoryStore {
             },
             id: Uuid::new_v4(),
             reader: RwLock::new(Some(Reader {
-                _shared: self.shared.clone(),
+                shared: self.shared.clone(),
                 pool,
                 transcript_proof: StdMutex::default(),
             })),
@@ -115,7 +115,7 @@ impl StateReadCut {
                 .bind(key.as_bytes())
                 .fetch_optional(reader.pool.as_ref())
                 .await?;
-            row.map(decode).transpose()
+            row.map(|row| decode(row, None)).transpose()
         })
         .await
         .context("state cut read budget elapsed")??;
@@ -129,27 +129,69 @@ impl StateReadCut {
         cursor: Option<StateReadCursor>,
     ) -> Result<StateReadPage> {
         identifier("state prefix", prefix, 1024)?;
+        self.read_page(prefix, cursor, None).await
+    }
+
+    pub(crate) async fn agent_page(
+        &self,
+        scope: &str,
+        cursor: Option<StateReadCursor>,
+    ) -> Result<StateReadPage> {
+        identifier("project history scope", scope, 256)?;
+        let prefix = format!("{scope}/session/a2a-");
+        self.read_page(&prefix, cursor, Some(scope)).await
+    }
+
+    async fn read_page(
+        &self,
+        prefix: &str,
+        cursor: Option<StateReadCursor>,
+        agent_scope: Option<&str>,
+    ) -> Result<StateReadPage> {
+        let retained = self.0.reader.read().await;
+        let reader = retained.as_ref().context("state cut is closed")?;
+        ensure!(!reader.pool.is_closed(), "state cut owner is closed");
+        let tag;
+        let binding = if let Some(scope) = agent_scope {
+            let shared = &reader.shared;
+            let expected = shared
+                .history_scope
+                .as_deref()
+                .unwrap_or(&shared.project_scope);
+            ensure!(
+                self.provenance().branch == "main"
+                    && scope.starts_with("project/")
+                    && (shared.fixture_unbound_scope || scope == expected),
+                "agent evidence requires the checked main project history"
+            );
+            // Ordinary state identifiers never contain NUL.
+            tag = format!("agent\0{scope}");
+            tag.as_str()
+        } else {
+            prefix
+        };
         let after = match cursor {
             None => Vec::new(),
             Some(cursor) => {
                 ensure!(
-                    cursor.snapshot == self.0.id && cursor.prefix == prefix,
+                    cursor.snapshot == self.0.id && cursor.prefix == binding,
                     "state cursor belongs to a different cut or prefix"
                 );
                 ensure!(cursor.after.len() <= 1024, "state cursor key is oversized");
                 cursor.after
             }
         };
-        let retained = self.0.reader.read().await;
-        let reader = retained.as_ref().context("state cut is closed")?;
-        ensure!(!reader.pool.is_closed(), "state cut owner is closed");
+        // VARBINARY order. A nonempty UTF-8 prefix always has a last byte
+        // below 0xff. Stop the index walk before unrelated key families.
+        let mut upper = prefix.as_bytes().to_vec();
+        *upper.last_mut().context("empty state prefix")? += 1;
         crate::pool::within(QUERY_TIMEOUT, async {
             let mut rows = sqlx::query(
-                "SELECT `key`, OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ?, value, NULL) AS value, version FROM state WHERE LEFT(`key`, ?) = ? AND `key` > ? ORDER BY `key` LIMIT 256",
+                "SELECT `key`, OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ?, value, NULL) AS value, version FROM state WHERE `key` >= ? AND `key` < ? AND `key` > ? ORDER BY `key` LIMIT 256",
             )
             .bind(crate::service::rpc::OPERATION_FRAME_LIMIT as u64)
-            .bind(prefix.len() as i64)
             .bind(prefix.as_bytes())
+            .bind(upper)
             .bind(after)
             .fetch(reader.pool.as_ref());
             let mut page = StateReadPage { values: Vec::new(), next: None };
@@ -157,16 +199,28 @@ impl StateReadCut {
             while let Some(row) = rows.try_next().await? {
                 let key = String::from_utf8(row.try_get("key")?)
                     .context("stored state key is not UTF-8")?;
-                let value = decode(row)?;
-                let encoded = crate::service::rpc::encoded_bytes(&(&key, &value))?;
+                let suffix = if agent_scope.is_some() {
+                    Some(key.strip_prefix(prefix).context("state key outside agent scope")?)
+                } else {
+                    None
+                };
+                // Do not turn a small projection into permission to scan a
+                // full batch of individually large source records at once.
+                let source_bytes = if suffix.is_some() {
+                    usize::try_from(row.try_get::<i64, _>("value_bytes")?)?
+                } else {
+                    0
+                };
+                let value = decode(row, suffix)?;
+                let encoded = crate::service::rpc::encoded_bytes(&(&key, &value))?.max(source_bytes);
                 if !page.values.is_empty() && bytes.saturating_add(encoded) > MAX_STATE_BATCH_BYTES {
-                    page.next = Some(self.cursor(prefix, &page.values));
+                    page.next = Some(self.cursor(binding, &page.values));
                     break;
                 }
                 bytes = bytes.saturating_add(encoded);
                 page.values.push((key, value));
                 if bytes >= MAX_STATE_BATCH_BYTES || page.values.len() == MAX_STATE_BATCH_KEYS {
-                    page.next = Some(self.cursor(prefix, &page.values));
+                    page.next = Some(self.cursor(binding, &page.values));
                     break;
                 }
             }
@@ -254,7 +308,7 @@ impl StateReadCut {
     }
 }
 
-fn decode(row: sqlx::mysql::MySqlRow) -> Result<VersionedValue> {
+fn decode(row: sqlx::mysql::MySqlRow, agent_suffix: Option<&str>) -> Result<VersionedValue> {
     ensure!(
         usize::try_from(row.try_get::<i64, _>("value_bytes")?)?
             <= crate::service::rpc::OPERATION_FRAME_LIMIT,
@@ -262,11 +316,62 @@ fn decode(row: sqlx::mysql::MySqlRow) -> Result<VersionedValue> {
     );
     let version = u64::try_from(row.try_get::<i64, _>("version")?)
         .context("stored state version is negative")?;
-    Ok(VersionedValue {
-        value: serde_json::from_str(&row.try_get::<String, _>("value")?)
+    let value = match agent_suffix {
+        Some(suffix) if !agent_key(suffix) => Value::Null,
+        Some(_) => agent_evidence(&row.try_get::<String, _>("value")?)?,
+        None => serde_json::from_str(&row.try_get::<String, _>("value")?)
             .context("stored state contains invalid JSON")?,
-        version,
-    })
+    };
+    Ok(VersionedValue { value, version })
+}
+
+// Other session subkeys have independent schemas. This is only a shape
+// check. The runtime still verifies each digest and the actual origin.
+fn agent_key(suffix: &str) -> bool {
+    let digest = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    match suffix.split_once("/turn/") {
+        Some((session, turn)) => digest(session) && digest(turn),
+        None => digest(suffix),
+    }
+}
+
+// Decode only proof fields. Serde skips labels, prompts, answers and event
+// arrays without materializing the potentially large private objects.
+fn agent_evidence(raw: &str) -> Result<Value> {
+    #[derive(Deserialize, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Origin {
+        context: String,
+        role: String,
+        updated_ns: u64,
+        stop: Option<String>,
+    }
+    #[derive(Deserialize, Serialize)]
+    struct Output {
+        session: String,
+    }
+    #[derive(Deserialize, Serialize)]
+    struct Evidence {
+        id: Option<String>,
+        agent_context: Option<String>,
+        ingress: Option<Origin>,
+        format: Option<u32>,
+        target: Option<String>,
+        transitions: Option<Vec<String>>,
+        possible_dispatch: Option<bool>,
+        interruption_marker: Option<bool>,
+        output: Option<Output>,
+    }
+    let evidence: Evidence = serde_json::from_str(raw).context("invalid agent evidence")?;
+    if evidence.agent_context.is_none() && evidence.ingress.is_none() {
+        // Preserve scan progress even across an entire page of local rows.
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::to_value(evidence)?)
 }
 
 #[cfg(test)]
@@ -294,6 +399,105 @@ mod tests {
             .fetch_all(pool)
             .await?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn state_read_cut_agent_evidence_keeps_only_the_captured_proof() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let store = MemoryStore::temporary().await?;
+            crate::test_support::closing::register(store.server_for_teardown());
+            let scope = format!("project/{}", "a".repeat(64));
+            let prefix = format!("{scope}/session/a2a-");
+            let session = format!("a2a-{}", "a".repeat(64));
+            let key = format!("{scope}/session/{session}");
+            let journal = format!("{key}/turn/{}", "b".repeat(64));
+            let mut rows: Vec<_> = (0..253)
+                .map(|n| {
+                    (
+                        format!("{prefix}{n:064x}"),
+                        json!({"id":"local", "label":"PRIVATE"}),
+                    )
+                })
+                .collect();
+            let local = format!("{prefix}{}", "0".repeat(64));
+            rows.push((format!("{local}/aux"), json!(7)));
+            rows.push((
+                format!("{local}/turn/{}", "A".repeat(64)),
+                json!({"ingress":false}),
+            ));
+            rows.push((
+                format!("{local}/turn/{}/extra", "a".repeat(64)),
+                json!({"agent_context":"PRIVATE"}),
+            ));
+            rows.push((
+                key.clone(),
+                json!({"id":session,"agent_context":"c","label":"PRIVATE"}),
+            ));
+            rows.push((
+                journal.clone(),
+                json!({
+                    "id":"t","target":"peer","prompt":"PRIVATE","format":2,
+                    "transitions":["started","possible_dispatch","ended"],
+                    "possible_dispatch":true,"interruption_marker":false,
+                    "ingress":{"context":"c","role":"ROLE_USER","updated_ns":77},
+                    "output":{"session":session,"text":"PRIVATE","events":[{"secret":"PRIVATE"}]}
+                }),
+            ));
+            for k in ["語", "語尾", "誟", "誝"] {
+                rows.push((k.to_owned(), json!("neighbor")));
+            }
+            store.put_many(&rows).await?;
+            let cut = store.begin_state_read_cut().await?;
+            assert_eq!(cut.page("語", None).await?.values.len(), 2);
+            let first = cut.agent_page(&scope, None).await?;
+            assert_eq!(first.values.len(), 256);
+            assert!(first.values.iter().all(|(_, row)| row.value.is_null()));
+            let cursor = first.next.context("agent page must continue")?;
+            assert!(cut.page(&prefix, Some(cursor.clone())).await.is_err());
+            let ordinary = cut.page(&prefix, None).await?;
+            assert!(cut.agent_page(&scope, ordinary.next).await.is_err());
+            store
+                .put(&journal, &json!({"id":"local replacement"}))
+                .await?;
+            let fresh = store.begin_state_read_cut().await?;
+            assert!(
+                fresh
+                    .agent_page(&scope, Some(cursor.clone()))
+                    .await
+                    .is_err()
+            );
+            let selected = cut.agent_page(&scope, Some(cursor)).await?;
+            assert_eq!(selected.values.len(), 2);
+            assert_eq!(selected.values[0].1.value["agent_context"], "c");
+            let proof = &selected.values[1].1.value;
+            assert_eq!(proof["ingress"]["updated_ns"], 77);
+            assert_eq!(proof["target"], "peer");
+            assert_eq!(proof["output"]["session"], session);
+            assert!(!serde_json::to_string(&selected)?.contains("PRIVATE"));
+            assert_eq!(
+                cut.get_versioned(&journal).await?.unwrap().value["prompt"],
+                "PRIVATE"
+            );
+            let first = fresh.agent_page(&scope, None).await?;
+            assert!(
+                fresh.agent_page(&scope, first.next).await?.values[1]
+                    .1
+                    .value
+                    .is_null()
+            );
+            cut.close().await?;
+            assert!(cut.agent_page(&scope, None).await.is_err());
+            fresh.close().await?;
+            store
+                .put(&journal, &json!({"id":"t","ingress":{"role":42}}))
+                .await?;
+            let corrupt = store.begin_state_read_cut().await?;
+            let first = corrupt.agent_page(&scope, None).await?;
+            assert!(corrupt.agent_page(&scope, first.next).await.is_err());
+            corrupt.close().await?;
+            store.close().await
+        })
+        .await
     }
 
     #[tokio::test]
@@ -351,6 +555,12 @@ mod tests {
             view.put("reports/0300", &json!({"candidate":true})).await?;
             let candidate_cut = view.begin_state_read_cut().await?;
             assert_eq!(candidate_cut.provenance().branch, view.pinned_view());
+            assert!(
+                candidate_cut
+                    .agent_page("project/blocked", None)
+                    .await
+                    .is_err()
+            );
             view.put("reports/0300", &json!({"candidate":"later"}))
                 .await?;
             assert_eq!(
@@ -378,39 +588,49 @@ mod tests {
         kuru_memory::test_support::closing(async {
             let store = MemoryStore::temporary().await?;
             crate::test_support::closing::register(store.server_for_teardown());
-            let large = json!("x".repeat(MAX_STATE_BATCH_BYTES + 1024));
+            let prefix = "project/large/session/a2a-";
+            let key = format!("{prefix}{}", "a".repeat(64));
+            let large = json!({"id":"large","agent_context":"c","label":"x".repeat(MAX_STATE_BATCH_BYTES + 1024)});
             store
                 .put_many_conditional(
-                    &[("large/value".into(), StateExpectation::Absent)],
-                    &[("large/value".into(), large.clone())],
+                    &[(key.clone(), StateExpectation::Absent)],
+                    &[(key.clone(), large.clone())],
                 )
                 .await?;
             assert!(
                 store
-                    .get_many_versioned(&["large/value".into()])
+                    .get_many_versioned(std::slice::from_ref(&key))
                     .await
                     .is_err()
             );
             let cut = store.begin_state_read_cut().await?;
-            let page = cut.page("large/", None).await?;
+            let page = cut.page(prefix, None).await?;
             assert_eq!(page.values.len(), 1);
             assert_eq!(page.values[0].1.value, large);
             assert_eq!(
-                cut.get_versioned("large/value").await?.unwrap().value,
+                cut.get_versioned(&key).await?.unwrap().value,
                 large
             );
-            assert!(cut.page("large/", page.next).await?.values.is_empty());
+            assert!(cut.page(prefix, page.next).await?.values.is_empty());
+            let reduced = cut.agent_page("project/large", None).await?;
+            assert_eq!(reduced.values[0].1.value["agent_context"], "c");
+            assert!(reduced.values[0].1.value.get("label").is_none());
+            assert!(reduced.next.is_some());
+            assert!(cut.agent_page("project/large", reduced.next).await?.values.is_empty());
             cut.close().await?;
+            let prefix = "project/oversized/session/a2a-";
+            let oversized = format!("{prefix}{}", "f".repeat(64));
             sqlx::query("INSERT INTO state (`key`, value, version) VALUES (?, REPEAT('x', ?), 0)")
-                .bind(b"oversized/value".as_slice())
+                .bind(oversized.as_bytes())
                 .bind((crate::service::rpc::OPERATION_FRAME_LIMIT + 1) as u64)
                 .execute(store.pool.as_ref())
                 .await?;
             commit(&store.pool, "Oversized corrupt state fixture").await?;
             let cut = store.begin_state_read_cut().await?;
             for result in [
-                cut.get_versioned("oversized/value").await.map(|_| ()),
-                cut.page("oversized/", None).await.map(|_| ()),
+                cut.get_versioned(&oversized).await.map(|_| ()),
+                cut.page(prefix, None).await.map(|_| ()),
+                cut.agent_page("project/oversized", None).await.map(|_| ()),
             ] {
                 assert!(
                     format!("{:#}", result.unwrap_err()).contains("exceeds the service envelope")

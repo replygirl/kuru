@@ -279,7 +279,7 @@ impl Harness {
         grant: &NamespaceGrant,
         topology: &crate::Topology,
     ) -> Option<Arc<Active>> {
-        if !grant.uses_personal() {
+        if self.is_agent_conversation() || !grant.uses_personal() {
             return None;
         }
         let personal = self.personal.as_ref().filter(|p| !p.withheld)?;
@@ -296,7 +296,7 @@ impl Harness {
 
     pub(crate) async fn prepare_personal(&mut self) -> Result<()> {
         self.release_personal().await?;
-        if self.profile.memory.personal().is_none() {
+        if self.is_agent_conversation() || self.profile.memory.personal().is_none() {
             return Ok(());
         }
         let Some(personal) = self.personal.as_mut().filter(|p| !p.withheld) else {
@@ -346,6 +346,9 @@ impl Harness {
     }
 
     pub(crate) async fn check_personal_dream(&mut self) -> Result<()> {
+        if self.is_agent_conversation() {
+            return Ok(());
+        }
         if self.profile.memory.personal().is_some()
             && let Some(personal) = self.personal.as_mut().filter(|p| !p.withheld)
         {

@@ -37,7 +37,7 @@ mod windows_shell;
 #[cfg(test)]
 mod test_support;
 
-pub use a2a::a2a_send;
+pub use a2a::{PreparedA2a, a2a_send};
 pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin, LoginIssue};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{

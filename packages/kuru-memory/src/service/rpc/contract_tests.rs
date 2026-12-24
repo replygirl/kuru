@@ -741,6 +741,11 @@ pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
                 "snapshot": HANDLE, "prefix": "prefix/", "after": [1],
             }))?),
         },
+        ServiceCall::StateReadCutAgentPage {
+            handle: HANDLE,
+            scope: "project/test".into(),
+            cursor: None,
+        },
         ServiceCall::StateReadCutCatalog {
             handle: HANDLE,
             lifecycle_state: Some(crate::SessionLifecycleState::Active),
@@ -844,6 +849,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("begin_state_read_cut", false, None),
     ("state_read_cut_get", false, None),
     ("state_read_cut_page", false, None),
+    ("state_read_cut_agent_page", false, None),
     ("state_read_cut_catalog", false, None),
     ("state_read_cut_session", false, None),
     ("state_read_cut_transcript", false, None),

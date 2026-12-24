@@ -34,8 +34,8 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-// Includes ledger timings, personal owners, scoped note edits, message pages and dream reviews.
-pub const PROTOCOL_MINOR: u16 = 16;
+// Includes projected agent evidence on an existing checked main state cut.
+pub const PROTOCOL_MINOR: u16 = 17;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake

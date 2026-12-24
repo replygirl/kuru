@@ -2,18 +2,86 @@ use super::*;
 use kuru_connectors::{ProviderEvent, ProviderSink, STREAM_IDLE_TIMEOUT, TextDeltaSource};
 use tokio::{sync::Notify, time::timeout};
 
+mod stream;
+mod tasks;
+
 const TOKEN: &str = "test-token-123456";
 const BEARER: &str = "Bearer test-token-123456";
 
 fn message(id: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"method":"SendMessage","params":{"message":{
-        "messageId":id,"role":"ROLE_USER","parts":[{"text":id}]
+        "messageId":id,"contextId":"lifetime","role":"ROLE_USER","parts":[{"text":id}]
     }}})
+}
+
+#[tokio::test]
+async fn a2a_never_reuses_a_lookalike_session_or_another_origin() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use crate::engine::ingress::session_id;
+        let provider = Fake::new(|_| answer("the selected reply"));
+        let (_project, mut harness) = fixture(Mode::Freudian, provider.clone()).await;
+        let memory = harness.memory.clone();
+        let lookalike = session_id("untrusted");
+        memory
+            .create_session(&lookalike, Mode::Freudian, "local")
+            .await?;
+        harness.resume_session(&lookalike).await?;
+        harness
+            .run_controlled("shared", None, "shared", &CancellationToken::new())
+            .await?;
+        let shared = Arc::new(tokio::sync::Mutex::new(harness));
+        let app = crate::server::router(shared.clone(), "http://localhost", TOKEN)?;
+        let mut request = message("shared");
+        request["params"]["message"]["contextId"] = json!("untrusted");
+        let calls = provider.requests.lock().unwrap().len();
+        let (_, same_session) = rpc(app.clone(), request.clone(), BEARER, "1.0").await;
+        assert!(same_session["error"].is_object());
+        assert_eq!(shared.lock().await.session.id, lookalike);
+        let local = shared.lock().await.new_session().await?;
+        let (_, denied) = rpc(app.clone(), request.clone(), BEARER, "1.0").await;
+        assert!(denied["error"].is_object());
+        assert!(!denied.to_string().contains("the selected reply"));
+        assert_eq!(shared.lock().await.session.id, local);
+        assert_eq!(provider.requests.lock().unwrap().len(), calls);
+
+        request["params"]["message"]
+            .as_object_mut()
+            .unwrap()
+            .remove("contextId");
+        let (_, first) = rpc(app.clone(), request.clone(), BEARER, "1.0").await;
+        let (_, second) = rpc(app.clone(), request.clone(), BEARER, "1.0").await;
+        let a = &first["result"]["message"]["contextId"];
+        let b = &second["result"]["message"]["contextId"];
+        assert!(a.is_string() && b.is_string() && a != b);
+        let calls = provider.requests.lock().unwrap().len();
+        request["params"]["message"]["contextId"] = a.clone();
+        let (_, retry) = rpc(app.clone(), request.clone(), BEARER, "1.0").await;
+        assert_eq!(retry["result"]["message"]["contextId"], *a);
+        request["params"]["message"]["role"] = json!("ROLE_AGENT");
+        let (_, mismatch) = rpc(app, request, BEARER, "1.0").await;
+        assert_eq!(mismatch["error"]["code"], -32603);
+        let mut harness = shared.lock().await;
+        assert!(harness.is_agent_conversation());
+        let agent = harness.session.id.clone();
+        let denied = harness.resume_session(&agent).await.unwrap_err();
+        assert!(denied.to_string().contains("sessions fork"));
+        assert!(
+            harness
+                .run_controlled("shared", None, "shared", &CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(provider.requests.lock().unwrap().len(), calls);
+        harness.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
 }
 
 #[derive(Default)]
 struct TurnProvider {
     hold_first: bool,
+    fail_first: bool,
     speaking: AtomicUsize,
     started: Notify,
     dropped: AtomicUsize,
@@ -38,6 +106,9 @@ impl Provider for TurnProvider {
             return sink.emit(ProviderEvent::Completed(answer("ready"))).await;
         }
         if self.speaking.fetch_add(1, Ordering::SeqCst) == 0 {
+            if self.fail_first {
+                anyhow::bail!("PRIVATE provider request details");
+            }
             if self.hold_first {
                 let _pending = Pending(&self.dropped);
                 self.started.notify_one();
@@ -63,6 +134,24 @@ impl Provider for TurnProvider {
         )))
         .await
     }
+}
+
+#[tokio::test]
+async fn a2a_turn_errors_keep_provider_diagnostics_private() {
+    kuru_memory::test_support::closing(async {
+        let provider = Arc::new(TurnProvider {
+            fail_first: true,
+            ..Default::default()
+        });
+        let (_project, harness) = fixture(Mode::Freudian, provider).await;
+        let shared = Arc::new(tokio::sync::Mutex::new(harness));
+        let app = crate::server::router(shared.clone(), "http://localhost", TOKEN).unwrap();
+        let (_, reply) = rpc(app, message("failure"), BEARER, "1.0").await;
+        assert_eq!(reply["error"]["message"], "agent turn failed");
+        assert!(!reply.to_string().contains("PRIVATE"));
+        shared.lock().await.shutdown(false).await.unwrap();
+    })
+    .await
 }
 
 #[tokio::test]
@@ -132,16 +221,37 @@ async fn cancel_pending(stop: Stop) {
     let started = timeout(turn_admission_deadline(), provider.started.notified());
     let loopback = match stop {
         Stop::AbortHandler | Stop::Shutdown => {
-            let shutdown = CancellationToken::new();
+            let shutdown = crate::server::Shutdown::default();
             let serving = app.clone().layer(axum::Extension(shutdown.clone()));
             let handler = tokio::spawn(rpc(serving.clone(), active.clone(), BEARER, "1.0"));
             started.await.expect("handler never reached the provider");
             if matches!(stop, Stop::Shutdown) {
+                let mut card = Box::pin(
+                    serving.clone().oneshot(
+                        Request::builder()
+                            .uri("/agents/ego/.well-known/agent-card.json")
+                            .body(Body::empty())
+                            .unwrap(),
+                    ),
+                );
+                assert!(futures::poll!(card.as_mut()).is_pending());
                 let mut queued = Box::pin(rpc(serving, message("queued"), BEARER, "1.0"));
                 assert!(futures::poll!(queued.as_mut()).is_pending());
-                shutdown.cancel();
+                shutdown.drain.cancel();
+                assert_eq!(
+                    timeout(TURN_SETTLEMENT, card)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .status(),
+                    503
+                );
                 let (_, refused) = timeout(TURN_SETTLEMENT, queued).await.unwrap();
                 assert_eq!(refused["error"]["message"], "agent service is stopping");
+                assert!(!handler.is_finished());
+                assert_eq!(provider.dropped.load(Ordering::SeqCst), 0);
+                assert_eq!(provider.speaking.load(Ordering::SeqCst), 1);
+                shutdown.cancel.cancel();
                 let (_, reply) = timeout(TURN_SETTLEMENT, handler).await.unwrap().unwrap();
                 assert_eq!(reply["error"]["code"], -32603, "{reply}");
                 assert!(

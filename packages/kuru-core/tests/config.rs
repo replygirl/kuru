@@ -803,6 +803,70 @@ fn manifest_binds_active_mcp_catalog_policy_and_omits_disabled_authority() {
 }
 
 #[test]
+fn external_agent_headers_join_endpoint_claims_across_automatic_and_explicit_layers() {
+    let project = TempDir::new().unwrap();
+    let explicit = project.path().join("local.toml");
+    let workspace = project.path().join(".kuru/config.toml");
+    let snapshot = |url: &str, reference: &str, reverse: bool| {
+        let (endpoints, headers) = if reverse {
+            (&workspace, &explicit)
+        } else {
+            (&explicit, &workspace)
+        };
+        write(endpoints, format!("[external_agents]\npeer='{url}'"));
+        write(
+            headers,
+            format!("[external_agent_headers.peer]\nAuthorization='{reference}'"),
+        );
+        ConfigSnapshot::parse(
+            None,
+            project.path(),
+            Some(&explicit),
+            InvocationOverrides::default(),
+        )
+        .unwrap()
+    };
+    let route = "https://example.test/a2a";
+    let first = snapshot(route, "FIRST_AGENT_AUTH", false);
+    let digest = |s: &ConfigSnapshot| {
+        let claims = s
+            .manifest()
+            .claims()
+            .iter()
+            .filter(|c| c.category() == AuthorityClaimCategory::ExternalAgent)
+            .collect::<Vec<_>>();
+        assert_eq!(claims.len(), 1);
+        assert!(claims[0].display().as_str().contains("HTTP credentials"));
+        assert!(!claims[0].display().as_str().contains("AGENT_AUTH"));
+        claims[0].digest()
+    };
+    let shown = first
+        .display_projection(
+            &kuru_core::ProjectPreferences::default(),
+            kuru_core::ConfigDisplayBounds::default(),
+        )
+        .unwrap();
+    let row = shown
+        .rows
+        .iter()
+        .find(|r| r.path == "external_agent_headers.peer.Authorization")
+        .unwrap();
+    assert_eq!(row.value, "FIRST_AGENT_AUTH");
+    assert_ne!(
+        digest(&first),
+        digest(&snapshot("https://another.test", "FIRST_AGENT_AUTH", false))
+    );
+    assert_ne!(
+        digest(&first),
+        digest(&snapshot(route, "SECOND_AGENT_AUTH", false))
+    );
+    assert_eq!(
+        digest(&first),
+        digest(&snapshot(route, "FIRST_AGENT_AUTH", true))
+    );
+}
+
+#[test]
 fn external_agent_claims_follow_effective_automatic_values_and_provenance() {
     let dir = TempDir::new().unwrap();
     let parent = dir.path().join("parent");

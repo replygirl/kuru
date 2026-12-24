@@ -99,6 +99,27 @@
       "additionalProperties": { "type": "string", "format": "uri" },
       "default": {}
     },
+    "external_agent_headers": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+      "additionalProperties": {
+        "type": "object",
+        "maxProperties": 32,
+        "propertyNames": {
+          "allOf": [
+            { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$" },
+            {
+              "not": {
+                "pattern": "(?i)^(accept|connection|content-length|content-type|host|last-event-id|te|trailer|transfer-encoding|upgrade|a2a-version|a2a-extensions|proxy-authorization|proxy-connection|accept-encoding|content-encoding|expect|cookie)$"
+              }
+            }
+          ]
+        },
+        "additionalProperties": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$" }
+      },
+      "default": {}
+    },
     "update": { "$ref": "#/$defs/update" },
     "memory": {
       "$ref": "#/$defs/memory",
