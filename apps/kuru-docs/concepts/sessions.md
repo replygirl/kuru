@@ -203,7 +203,22 @@ kuru --resume SESSION_ID dream
 kuru --resume SESSION_ID undo-dream
 ```
 
-The terminal command `/undo-dream` restores the previous membership change. It is not an undo of every action or tool effect from a session.
+Open `/dreams` to read the current mode's published changes, including
+dreams from other sessions. It shows new and retired parts, stage movements,
+refusal reasons and summary counts. Kuru tries to publish each dream as
+soon as it validates, including periodic, exit and headless dreams.
+
+Only the latest dream that changed membership or stages can be undone.
+`/undo-dream` opens a confirmation if that change is on the first page.
+If recent dreams only added summaries, use → to find the **can undo**
+marker and press **u** on that change to open the same confirmation.
+F2 restores membership and stages, keeping summaries, later conversations
+and tool effects. Esc cancels. The direct CLI command above runs immediately.
+
+Use Tab in `/dreams` to inspect a dream left open after interruption or
+conflict. Only a verified complete proposal can be accepted or rejected.
+Use the [review controls](../reference/commands) and check the
+[effects on memory](./memory#dream-review) before acting.
 
 Every dream reads membership from its isolated Dolt candidate before inference. Its histories, summaries and proposed membership become active together after validation. Dream writes leave session focus and modeled-state reports unchanged. Cancellation before promotion leaves live memory unchanged. An accepted promotion may finish after cancellation; Kuru reconciles its result before further work. Dream writers are serialized within the project. New conversations and reports are retained when live memory advances: Kuru merges the captured live revision into the private candidate, then promotes only its exact checked result. If both sides changed membership, the candidate remains open for explicit resolution, including when their membership values match. This never repeats proposal inference. An outdated candidate cannot overwrite later conversations. Undo adds a compensating revision while preserving chats, modeled-state reports and preferences written afterward. Inspect revisions with `/memory-history` or `kuru memory history`.
 

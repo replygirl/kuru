@@ -442,7 +442,7 @@ impl Harness {
             },
             scope: PublicationScope::Membership { session: false },
         });
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.pause_before_dream_promotion().await?;
         self.drive_dream_promotion(true, cancellation).await?;
         #[cfg(test)]
@@ -551,7 +551,7 @@ impl Harness {
             let target = target.clone();
             // Adoption above replaces handle, effective base and target before
             // the facade captures the next exact promotion tuple.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(barrier) = self.dream_transition_reply_pause.take() {
                 candidate
                     .view()

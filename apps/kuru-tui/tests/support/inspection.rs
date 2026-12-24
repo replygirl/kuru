@@ -19,7 +19,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-fn open(sandbox: &Sandbox) -> Result<Terminal> {
+#[path = "dreams.rs"]
+mod dreams;
+
+fn open(sandbox: &Sandbox, _label: &str) -> Result<Terminal> {
     #[cfg(unix)]
     {
         let mut command = sandbox.command("demo");
@@ -32,8 +35,7 @@ fn open(sandbox: &Sandbox) -> Result<Terminal> {
     }
     #[cfg(windows)]
     {
-        let mut terminal =
-            sandbox.start("inspection", "app", &["--mode", "ifs"], true, "demo", &[])?;
+        let mut terminal = sandbox.start(_label, "app", &["--mode", "ifs"], true, "demo", &[])?;
         terminal.frame_text(&["↵ send"], sandbox.startup)?;
         terminal.resize(24, 80)?;
         terminal.frame_text(&["↵ send"], READY)?;
@@ -46,7 +48,7 @@ fn panel(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
     let present = |t: &Terminal| {
         let frame = t.screen();
         words.iter().all(|word| frame.contains(word))
-            && frame.contains("Esc close")
+            && (frame.contains("Esc close") || frame.contains("Esc cancel"))
             && t.frame().hide_cursor()
     };
     #[cfg(unix)]
@@ -211,7 +213,7 @@ async fn native_pool_panels_keep_draft_and_release_activity_reads() -> Result<()
         store.put(&membership, &state).await?;
         store.close().await?;
 
-        let mut terminal = open(&sandbox)?;
+        let mut terminal = open(&sandbox, "inspection")?;
         terminal.send(b"keep my draft\x10")?;
         panel(
             &mut terminal,

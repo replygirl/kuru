@@ -53,7 +53,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::Notify;
+#[cfg(any(test, feature = "test-support"))]
+use tokio::sync::oneshot;
 use tokio::sync::{OnceCell, Semaphore, broadcast, watch};
 use tracing::Instrument;
 use uuid::Uuid;
@@ -723,11 +725,11 @@ pub struct Harness {
     >,
     #[cfg(test)]
     resume_publication_pause: Option<PublicationPause>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     dream_promotion_pause: Option<PublicationPause>,
     #[cfg(test)]
     dream_abandon_pause: Option<PublicationPause>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) dream_transition_reply_pause: Option<kuru_memory::test_support::ReplyBarrier>,
     #[cfg(test)]
     pub(crate) reject_next_hook_annotation: std::sync::atomic::AtomicBool,
@@ -877,7 +879,7 @@ impl HarnessAdmission {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct PublicationPause {
     reached: oneshot::Sender<()>,
     release: oneshot::Receiver<()>,
@@ -1235,11 +1237,11 @@ impl Harness {
             annotation_reply_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
             resume_publication_pause: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             dream_promotion_pause: None,
             #[cfg(test)]
             dream_abandon_pause: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             dream_transition_reply_pause: None,
             #[cfg(test)]
             reject_next_hook_annotation: std::sync::atomic::AtomicBool::new(false),
@@ -3408,8 +3410,9 @@ impl Harness {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn pause_before_next_dream_promotion(
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn pause_before_next_dream_promotion(
         &mut self,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (reached, observed) = oneshot::channel();
@@ -3463,8 +3466,9 @@ impl Harness {
         self.driver.disconnect_presence_for_test().await
     }
 
-    #[cfg(test)]
-    pub(crate) fn pause_after_next_dream_transition_frame(
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn pause_after_next_dream_transition_frame(
         &mut self,
     ) -> kuru_memory::test_support::ReplyBarrier {
         assert!(
@@ -3476,7 +3480,7 @@ impl Harness {
         barrier
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn pause_before_dream_promotion(&mut self) -> Result<()> {
         let Some(pause) = self.dream_promotion_pause.take() else {
             return Ok(());

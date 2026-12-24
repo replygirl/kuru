@@ -18,6 +18,7 @@ pub(crate) enum CommandId {
     Copy,
     Cost,
     Dream,
+    Dreams,
     Effort,
     Export,
     FileCheckpoints,
@@ -110,6 +111,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/dream",
         usage: "/dream",
         summary: "Run a dream cycle",
+    },
+    CommandSpec {
+        id: CommandId::Dreams,
+        name: "/dreams",
+        usage: "/dreams [BRANCH]",
+        summary: "Review live dreams or a staged candidate",
     },
     CommandSpec {
         id: CommandId::Effort,
@@ -343,7 +350,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::UndoDream,
         name: "/undo-dream",
         usage: "/undo-dream",
-        summary: "Undo the latest dream membership change",
+        summary: "Review undo of the latest dream membership or stage change",
     },
 ];
 
@@ -381,7 +388,7 @@ impl CommandRequest<'_> {
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
-            Permissions | Relationships | Sessions | SessionBoundaries => {
+            Dreams | Permissions | Relationships | Sessions | SessionBoundaries | UndoDream => {
                 BusyAction::Refuse("Wait for this operation to finish before opening a picker")
             }
             Model | Effort | Mode if self.args.is_empty() => BusyAction::Refuse(
@@ -412,8 +419,7 @@ impl CommandRequest<'_> {
             | Notes
             | Relate
             | Retry
-            | Tools
-            | UndoDream => BusyAction::Queue,
+            | Tools => BusyAction::Queue,
         }
     }
 }
