@@ -13,7 +13,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 source_files() {
     local status=0
-    git grep -h --no-color --no-textconv -e '' "$head" -- "$1/*.rs" > "$2" || status=$?
+    git grep -h "$3" --no-color --no-textconv -e '' "$head" -- "$1/*.rs" > "$2" || status=$?
     if ((status > 1)); then exit "$status"; fi
 }
 
@@ -25,7 +25,7 @@ diff_files() {
 if [[ -n $project && $project != --cargo ]]; then
     diff_files "$project/*.rs" "$scratch/diff"
     if [[ ! -s $scratch/diff ]]; then exit 0; fi
-    source_files "$project" "$scratch/source"
+    source_files "$project" "$scratch/source" --line-number
     awk -f "$parser" "$scratch/diff" "$scratch/source" > "$scratch/matches"
     # No matches means the caller runs the full package. Only widen an
     # existing filter. Separate integration targets commonly reuse names.
@@ -67,7 +67,7 @@ while IFS= read -r manifest; do
     mkdir -p "$dir"
     git show "$head:$manifest" > "$dir/manifest"
     if [[ $project == --cargo ]]; then inputs+=("$dir/manifest"); continue; fi
-    source_files "$owner" "$dir/source"
+    source_files "$owner" "$dir/source" --no-line-number
     inputs+=("$dir/manifest" "$dir/source")
     if [[ $owner == packages/* ]]; then
         diff_files "$owner/src/*.rs" "$dir/diff"

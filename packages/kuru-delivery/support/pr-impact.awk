@@ -35,6 +35,8 @@ function reference(id, form,    symbol) {
     if (arm) edge(symbol, arm, form)
 }
 function edge(symbol, caller, form) {
+    if (counts && unit && caller in tests)
+        test_in_file[unit, symbol] = test_in_file[unit, symbol] " " caller
     if (symbol != caller && !seen[symbol, caller, form]++)
         callers[symbol] = callers[symbol] " " form caller
 }
@@ -68,12 +70,14 @@ function matches_label(token,    keys, i, n) {
         if (keys[i] in affected) return 1
     return 0
 }
-function labels(line,    token, keys, i, n, choice) {
+function labels(line,    token, keys, i, n, choice, counted) {
     # A formatter may reorder fields while leaving status words unchanged.
-    # Limit short labels to literal match results in the edited function.
+    # Bare nouns such as "turn" are common elsewhere in Rust. An inline
+    # pair of alternatives counts only with a rendered decimal prefix.
     choice = diff && !data
     if (choice) {
-        if (!match(line, /=> *"[^"\\]+"/)) return
+        counted = match(line, /[{] *"[^"\\]+" *[}] *else *[{] *"[^"\\]+" *[}]/)
+        if (!counted && !match(line, /=> *"[^"\\]+"/)) return
         line = substr(line, RSTART, RLENGTH)
     }
     while (match(line, /"[^"\\]+"/)) {
@@ -81,14 +85,23 @@ function labels(line,    token, keys, i, n, choice) {
         line = substr(line, RSTART + RLENGTH)
         if (diff) {
             if (choice ? length(token) < 4 : (length(token) < 5 || token !~ /[ \/]/)) continue
+            if (counted) {
+                counts = 1
+                token = SUBSEP token
+            }
             if (!listed[token, name]++) tables[token] = tables[token] " " name
             if (choice) choices[token] = 1
         } else {
-            if (matches_label(token)) uses_label[name] = 1
+            if ((data || name in tests) && matches_label(token)) uses_label[name] = 1
             if (!index(token, " ")) continue
             n = split(token, keys, / +[^[:alnum:]_ ]+ +/)
-            for (i = 1; i <= n; ++i)
-                if (keys[i] in choices && matches_label(keys[i])) uses_label[name] = 1
+            for (i = 1; i <= n; ++i) {
+                if ((data || name in tests) && keys[i] in choices && matches_label(keys[i])) uses_label[name] = 1
+                if (counts && sub(/^[0-9]+ +/, "", keys[i]) && matches_label(SUBSEP keys[i])) {
+                    if (name in tests) uses_label[name] = 1
+                    else count_reader[unit, name] = 1
+                }
+            }
         }
     }
 }
@@ -195,8 +208,12 @@ function scan(line, edited,    id, token, rest, before, form) {
             data = 1
         }
     }
-    if (!workspace && index(line, "\"") &&
-        (data || (diff ? name && !(name in tests) && index(line, "=>") : name in tests))) labels(line)
+    if (!workspace && index(line, "\"")) {
+        if (data) labels(line)
+        else if (diff) {
+            if (name && !(name in tests) && (index(line, "=>") || index(line, "else"))) labels(line)
+        } else if (name in tests || (counts && name && line ~ /[0-9]+ +/)) labels(line)
+    }
     if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
     if (edited) wire_edit(line)
     if (name && edited) mark_edit()
@@ -261,6 +278,12 @@ manifest {
     next
 }
 !diff {
+    # The first numbered line identifies a source unit without reading
+    # filenames as text. Test modules often repeat the same helper names.
+    if (!workspace && !integration) {
+        if (substr($0, 1, 2) == "1:") ++unit
+        sub(/^[0-9]+:/, "")
+    }
     if (container || !name) field_types($0)
     scan($0, 0)
     next
@@ -350,6 +373,10 @@ END {
             mark(symbol)
         }
         if (!workspace) for (symbol in uses_label) if (uses_label[symbol]) mark(symbol)
+        for (reader in count_reader) {
+            count = split(test_in_file[reader], refs, " ")
+            for (j = 1; j <= count; ++j) mark(refs[j])
+        }
         walk(first)
     }
 }

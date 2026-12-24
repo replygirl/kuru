@@ -2362,6 +2362,52 @@ fn touched() { check(3); }
         )]
     );
 
+    // A count can be asserted in another terminal field, with no source
+    // reference to the formatter. Preserve old and new alternatives.
+    let counts = r#"fn summary(total: usize) -> String {
+    let unit = if total == 1 { "item" } else { "items" };
+    format!("{total} {unit}")
+}
+#[test]
+fn single() { assert_row("1 item"); }
+fn fixture() { wait_for("2 items"); }
+#[test]
+fn indirect() { fixture(); }
+#[test]
+fn same_noun() { store_key("item"); }
+#[test]
+fn plural() { assert_row("list · 12 items"); }
+#[test]
+fn prior_spelling() { assert_row("1 items"); }
+#[test]
+fn changed_label() { assert_row("1 entry | info"); }
+#[test]
+fn larger_word() { assert_row("1 entries_extra"); }
+#[test]
+fn prose() { assert_row("found 3 items"); }
+#[test]
+fn unrelated() { assert_row("1 task"); }
+#[test]
+fn touched() { check(0); }
+"#;
+    repo.write(
+        "apps/kuru-tui/tests/unrelated.rs",
+        "fn fixture() { wait_for(\"2 tasks\"); }\n#[test]\nfn other_fixture() { fixture(); }\n",
+    );
+    repo.write(consumer, counts);
+    let before = tree().await;
+    let after = counts
+        .replacen("\"item\"", "\"entry\"", 1)
+        .replace("\"items\"", "\"entries\"")
+        .replace("check(0)", "check(1)");
+    repo.write(consumer, &after);
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- changed_label indirect plural prior_spelling single touched"
+        )]
+    );
+
     // A derive can assemble a command from nested types. The audit calls
     // the outer type alone, without a direct use of either inner enum.
     let fields = r#"enum Leaf {
