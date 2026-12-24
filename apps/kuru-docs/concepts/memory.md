@@ -37,6 +37,17 @@ Use IDs from `/parts`. A relationship has an identity derived from its kind and 
 
 A relationship can become the voice you are talking to. Use `/focus NAME_OR_ID` to select a speaking identity and `/focus auto` to return to contextual selection. Names must be unambiguous; an ID is useful when several parts share a role.
 
+New relationship activity records who proposed each formation or
+activation, the session and the turn when one exists. An explicit
+selection outside a turn has no turn attached. Kuru keeps older gaps
+visible when it has no record of a formation.
+
+History and notes are separate. History identifies private work without
+revealing its text. A plain reply can show its wording when it matches
+a confirmed public answer by that relationship in the same session.
+Ordinary notes and dream summaries remain readable when the relationship
+stops speaking.
+
 ## Project scope
 
 Histories persist across sessions within their project and framework scope.

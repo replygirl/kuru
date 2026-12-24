@@ -1,4 +1,5 @@
 use super::*;
+mod inspection;
 use crate::Event;
 use kuru_core::{
     ActivationFade, DirectionPriority, ModeProfile,

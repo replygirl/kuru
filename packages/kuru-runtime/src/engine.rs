@@ -1,5 +1,11 @@
 mod dispatch;
 mod edges;
+mod inspection;
+pub use inspection::{
+    ActivityPage, OlderActivity, PartReview, PoolReview, RelationshipActivity, RelationshipContent,
+    RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
+    RelationshipStream,
+};
 mod selection;
 mod work;
 
@@ -4358,11 +4364,17 @@ impl Harness {
             .transpose()?;
         let mut topology = self.topology.clone();
         topology.focus = next;
+        let mut updates = vec![];
+        if let Some(focus) = &topology.focus
+            && topology.relationships.iter().any(|r| r.id == focus.id)
+        {
+            updates.push(self.engagement(&focus.id, false, RelationshipProposer::User)?);
+        }
         self.persist_state_with_scope(
             self.config.clone(),
             topology,
             self.session.clone(),
-            vec![],
+            updates,
             PublicationScope::Session,
         )
         .await
@@ -4473,11 +4485,16 @@ impl Harness {
             topology.relationships.push(relation.clone());
         }
         topology.focus = Some(next);
+        let proposer = match origin {
+            RelationshipOrigin::User => RelationshipProposer::User,
+            RelationshipOrigin::Peer { sender, .. } => RelationshipProposer::Peer(sender),
+        };
+        let updates = vec![self.engagement(&relation.id, changed, proposer)?];
         if changed {
             self.persist_membership(
                 topology,
                 snapshot.expectation,
-                vec![],
+                updates,
                 true,
                 Some(relation.clone()),
             )
@@ -4487,7 +4504,7 @@ impl Harness {
                 self.config.clone(),
                 topology,
                 self.session.clone(),
-                vec![],
+                updates,
                 PublicationScope::Relationship(relation.clone()),
             )
             .await?;
@@ -5896,6 +5913,15 @@ impl Harness {
             .state_updates(&self.profile, &topology, &session, vec![])
             .await?;
         updates.push((journal_key.into(), serde_json::to_value(&*journal)?));
+        if let edges::Change::Engage { focus, .. } = &self.activation.edge {
+            updates.push(self.engagement(&focus.id, false, RelationshipProposer::Mode)?);
+        }
+        if output.relationship.is_some() {
+            updates.push((
+                self.public_answer_key(&speaker, &session.id, &text),
+                Value::Bool(true),
+            ));
+        }
         ensure!(
             self.pending_publication.is_none(),
             "pending memory publication must be reconciled before turn completion"
