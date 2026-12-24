@@ -23,14 +23,19 @@ integer bounds
 
 The published schema SHALL reject unknown root, nested memory, and per-MCP-entry
 keys and SHALL accept the supported documented configuration examples after
-TOML-to-JSON conversion. Its supported key inventory and default values SHALL
-remain aligned with `Config` serialization and defaults; model and effort values
-SHALL remain open strings rather than catalog-derived enums. A parser rejection
-of an unknown key SHALL carry the documented forward-compatibility policy — that
-unknown keys are rejected, that a configuration needing a new key requires a
-newer Kuru version, and that authority never changes silently — without echoing
-the offending key, and an in-range key with an invalid value SHALL NOT borrow
-that message.
+TOML-to-JSON conversion.
+
+#### Scenario: Check a configuration document
+- **WHEN** an editor or Kuru evaluates a configuration against the published schema
+- **THEN** Its supported key inventory and default values SHALL
+  remain aligned with `Config` serialization and defaults; model and effort values
+  SHALL remain open strings rather than catalog-derived enums.
+- **AND** A parser rejection
+  of an unknown key SHALL carry the documented forward-compatibility policy — that
+  unknown keys are rejected, that a configuration needing a new key requires a
+  newer Kuru version, and that authority never changes silently — without echoing
+  the offending key, and an in-range key with an invalid value SHALL NOT borrow
+  that message.
 
 #### Scenario: Unknown authority field is rejected
 - **WHEN** configuration contains an unknown root, memory, or MCP-entry key
@@ -51,7 +56,11 @@ that message.
 
 ### Requirement: Strict permission-rule schema parity
 
-The published versioned configuration schema and native TOML parser SHALL accept a bounded `permissions` array whose entries have only action `allow`, `ask` or `deny`, a stable exact tool selector and an optional anchored project-relative file pattern. They SHALL reject unknown rule keys, invalid actions/selectors, absolute or traversing patterns and an unsupported pattern grammar; documented examples SHALL validate in both. Existing config layering SHALL replace a lower-priority rule array with a higher-priority one rather than merging entries, and unknown configuration keys SHALL remain errors.
+The published versioned configuration schema and native TOML parser SHALL accept a bounded `permissions` array whose entries have only action `allow`, `ask` or `deny`, a stable exact tool selector and an optional anchored project-relative file pattern.
+
+#### Scenario: Validate a permission rule
+- **WHEN** a configuration supplies a rule controlling tool access
+- **THEN** They SHALL reject unknown rule keys, invalid actions/selectors, absolute or traversing patterns and an unsupported pattern grammar; documented examples SHALL validate in both. Existing config layering SHALL replace a lower-priority rule array with a higher-priority one rather than merging entries, and unknown configuration keys SHALL remain errors.
 
 #### Scenario: Published rule example is accepted
 - **WHEN** a documented native or MCP rule is parsed from TOML and the equivalent JSON is checked against the published schema
@@ -67,7 +76,12 @@ The published versioned configuration schema and native TOML parser SHALL accept
 
 ### Requirement: Bounded context configuration parity
 
-P7 SHALL reuse the existing bounded `assumed_context_window_tokens` setting and add only an optional bounded `context_output_reserve_tokens` override for fitting. The native configuration parser and published `configuration.v1.schema.json` SHALL accept the same supported fields, reject unknown keys and out-of-range values, and retain ordinary model and effort values as open strings. An override SHALL not grant tool authority or mutate the frozen provider route; an output reserve greater than the selected effective window SHALL cause a pre-dispatch fit refusal.
+P7 SHALL reuse the existing bounded `assumed_context_window_tokens` setting and add only an optional bounded `context_output_reserve_tokens` override for fitting.
+
+#### Scenario: Check the context limits
+- **WHEN** a configuration defines a context budget or compaction setting
+- **THEN** The native configuration parser and published `configuration.v1.schema.json` SHALL accept the same supported fields, reject unknown keys and out-of-range values, and retain ordinary model and effort values as open strings.
+- **AND** An override SHALL not grant tool authority or mutate the frozen provider route; an output reserve greater than the selected effective window SHALL cause a pre-dispatch fit refusal.
 
 #### Scenario: Explicit window override
 - **WHEN** a user configures a valid context window for an unfamiliar model
@@ -92,7 +106,12 @@ native tool names.
 
 ### Requirement: Managed configuration policy schema
 
-Kuru SHALL accept a managed TOML document only from an explicitly provisioned absolute path outside the workspace. It SHALL contain optional `defaults` using supported ordinary configuration keys and `constraints` using schema-valid configuration leaves as exact-value locks. Arrays and each named MCP alias table SHALL lock atomically; scalar external-agent endpoints SHALL lock by alias, and empty managed tables SHALL lock the whole empty table. Unknown keys, invalid types and contradictory managed values MUST fail before activation. Ordinary managed defaults SHALL be lower precedence than user and project preferences; constraints SHALL be checked against the final typed configuration after every override and MUST NOT be disabled by those layers.
+Kuru SHALL accept a managed TOML document only from an explicitly provisioned absolute path outside the workspace.
+
+#### Scenario: Validate an administrator policy
+- **WHEN** Kuru or a configuration editor evaluates a managed policy document
+- **THEN** It SHALL contain optional `defaults` using supported ordinary configuration keys and `constraints` using schema-valid configuration leaves as exact-value locks. Arrays and each named MCP alias table SHALL lock atomically; scalar external-agent endpoints SHALL lock by alias, and empty managed tables SHALL lock the whole empty table.
+- **AND** Unknown keys, invalid types and contradictory managed values MUST fail before activation. Ordinary managed defaults SHALL be lower precedence than user and project preferences; constraints SHALL be checked against the final typed configuration after every override and MUST NOT be disabled by those layers.
 
 #### Scenario: Locked shell policy
 - **WHEN** a managed constraint locks `allow_shell` to false and a project, local file or CLI input sets it true
@@ -132,7 +151,14 @@ The native parser and published configuration schema SHALL define the same bound
 
 ### Requirement: MCP OAuth configuration has strict parser-schema parity
 
-The native parser and published configuration schema SHALL define the same bounded optional OAuth table for HTTP MCP aliases, including explicit enablement, configured client identity, optional environment reference for a preregistered client secret, optional HTTPS Client ID Metadata Document identity and a bounded scope allowlist. A nonempty allowlist MUST constrain rather than override authoritative challenge scopes and MUST restrict protected-resource metadata fallback and later step-up unions; the default empty list adds no configuration ceiling. Both paths MUST reject unknown fields, literal client secrets or tokens, invalid or duplicate scopes, non-HTTPS metadata identities, mutually incompatible registration choices, OAuth on STDIO, and OAuth combined with static `Authorization` or `Proxy-Authorization` header references. Other validated static headers MAY remain configured for protected MCP resource requests but MUST NOT be forwarded to OAuth discovery, registration, authorization, device, token or revocation endpoints. OAuth configuration and its final-leaf provenance SHALL participate in the alias's reviewed workspace authority and catalog context without resolving a secret before trust preflight; a disabled alias MAY retain valid OAuth configuration but MUST NOT resolve its secret reference, discover authority or access the native store.
+The native parser and published configuration schema SHALL define the same bounded optional OAuth table for HTTP MCP aliases, including explicit enablement, configured client identity, optional environment reference for a preregistered client secret, optional HTTPS Client ID Metadata Document identity and a bounded scope allowlist.
+
+#### Scenario: Validate an HTTP server's login settings
+- **WHEN** an MCP server declares OAuth configuration
+- **THEN** A nonempty allowlist MUST constrain rather than override authoritative challenge scopes and MUST restrict protected-resource metadata fallback and later step-up unions; the default empty list adds no configuration ceiling.
+- **AND** Both paths MUST reject unknown fields, literal client secrets or tokens, invalid or duplicate scopes, non-HTTPS metadata identities, mutually incompatible registration choices, OAuth on STDIO, and OAuth combined with static `Authorization` or `Proxy-Authorization` header references.
+- **AND** Other validated static headers MAY remain configured for protected MCP resource requests but MUST NOT be forwarded to OAuth discovery, registration, authorization, device, token or revocation endpoints.
+- **AND** OAuth configuration and its final-leaf provenance SHALL participate in the alias's reviewed workspace authority and catalog context without resolving a secret before trust preflight; a disabled alias MAY retain valid OAuth configuration but MUST NOT resolve its secret reference, discover authority or access the native store.
 
 #### Scenario: Configured public client is valid
 - **WHEN** an enabled HTTP MCP alias declares a bounded preregistered public client and OAuth scopes with no literal secret
