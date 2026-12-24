@@ -27,13 +27,41 @@ if changed apps/kuru-docs packages/kuru-delivery/src/docs.rs mise.toml mise.lock
     checks+=(docs:check)
 fi
 
+# Compare complete release sections so package overrides and removals count.
+manifest_part() {
+    local entry
+    entry=$(git ls-tree --name-only "$1" -- Cargo.toml)
+    if [[ -n $entry ]]; then
+        git cat-file blob "$1:Cargo.toml" | awk -v wanted="$2" '
+            BEGIN { part = "other" }
+            /^[[:space:]]*\[/ {
+                part = /^[[:space:]]*\[[[:space:]]*profile[[:space:]]*\.[[:space:]]*release[[:space:]]*[].]/ ? "release" : "other"
+            }
+            part == wanted { print }
+        '
+    fi
+}
+package=false
+other_manifest=false
+if changed Cargo.toml; then
+    old_release=$(manifest_part "$base" release)
+    new_release=$(manifest_part "$head" release)
+    if [[ $old_release != "$new_release" ]]; then package=true; fi
+    old_other=$(manifest_part "$base" other)
+    new_other=$(manifest_part "$head" other)
+    if [[ $old_other != "$new_other" ]]; then other_manifest=true; fi
+fi
+if changed packages/kuru-memory/support/dolt-assets.json packages/kuru-connectors/support/speech-model.json; then
+    package=true
+fi
+
 # Shared dependency changes can affect every crate. Otherwise compile and
 # test the owners, including both sides of a cross-package move.
 shared=false
 dependency_owners=
 if changed .cargo rust-toolchain.toml; then
     shared=true
-elif changed Cargo.toml Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml'; then
+elif "$other_manifest" || changed Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml'; then
     dependency_owners=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" --cargo)
     if [[ -z $dependency_owners ]]; then shared=true; fi
 fi
@@ -60,10 +88,14 @@ if ((${#checks[@]})); then tools+=(rust); fi
 checks+=(cospec:validate cospec:managed:check)
 # Even a test without cfg annotations can depend on native filesystem,
 # process or terminal behavior. Tooling-only diffs keep their Linux checks.
-hosts='["ubuntu-latest"]'
+native=$package
 if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed 'apps/kuru-tui' 'packages/*/*.rs' \
         'packages/*/Cargo.toml' 'packages/*/mise.toml' 'packages/*/tests' \
         packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
+    native=true
+fi
+hosts='["ubuntu-latest"]'
+if "$native"; then
     hosts='["ubuntu-latest","macos-latest","windows-latest"]'
 fi
 printf 'hosts=%s\n' "$hosts"
@@ -82,7 +114,7 @@ for ((i=0; i<${#tests[@]}; i++)); do
 done
 groups=$(( (${#small[@]} + 3) / 4 ))
 workers=$(( groups + ${#large[@]} ))
-if ((workers == 0)); then workers=1; fi
+if ((workers == 0)) && ! "$package"; then workers=1; fi
 printf 'batches=['
 for ((i=0; i<workers; i++)); do
     batch=()
@@ -97,4 +129,8 @@ for ((i=0; i<workers; i++)); do
     # Only the validated task addresses above enter this string.
     printf '{"id":%d,"tests":"%s"}' "$((i+1))" "${batch[*]-}"
 done
+if "$package"; then
+    if ((workers)); then printf ','; fi
+    printf '{"id":%d,"tests":"","package":true}' "$((workers+1))"
+fi
 printf ']\n'

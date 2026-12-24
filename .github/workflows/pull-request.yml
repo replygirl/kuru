@@ -188,6 +188,15 @@ jobs:
           for task in "${tasks[@]}"; do
             "${runner[@]}" bash packages/kuru-delivery/support/pr-tests.sh HEAD^1 HEAD "$task"
           done
+      - name: Package the native release after a build input change
+        if: matrix.batch.package == true
+        run: |
+          target=$(rustc --print host-tuple)
+          mise run //apps/kuru-tui:build:release -- --target "$target"
+          binary="target/$target/release/kuru"
+          if [[ $RUNNER_OS == Windows ]]; then binary+=.exe; fi
+          version=$("$binary" --version)
+          mise run package -- --binary "$binary" --target "$target" --version "${version#kuru }"
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock packages/kuru-memory/mise.lock Cargo.lock
 
