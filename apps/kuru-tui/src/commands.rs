@@ -254,7 +254,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::Parts,
         name: "/parts",
         usage: "/parts",
-        summary: "Inspect parts and modeled state · Ctrl+P while idle",
+        summary: "Inspect parts and their states · Ctrl+P while idle",
     },
     CommandSpec {
         id: CommandId::Permissions,
