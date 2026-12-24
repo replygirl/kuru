@@ -17,6 +17,7 @@ mod tool_results;
 mod topology_state;
 
 pub use bus::PeerMessage;
+pub use development::{StageDetails, StageEffect};
 pub use dream::review::{
     CandidateReview, DreamChange, DreamDecision, DreamHistory, DreamOutcome, DreamReview,
     StageChange,
@@ -29,11 +30,12 @@ pub use engine::{
     INTERRUPTION_TEXT, InputOutcome, InputTicket, InstructionEvidence, InstructionWording,
     NoteEditHistory, NotesView, OlderActivity, PartModel, PartReview, PoolReview,
     RelationshipActivity, RelationshipContent, RelationshipPage, RelationshipProposer,
-    RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevisionDetail,
-    Session, SessionSummary, SessionWorkspace, Showing, Topology, TurnInbox, TurnInputMismatch,
-    TurnOutput, UnitChange, UserShellEvidence, WordingComparison, WorkspaceStatus,
-    compare_revisions, compare_wording, edit_note, forget_note, inspect_revision, project_scope,
-    read_note_edits, read_notes, turn_was_cancelled,
+    RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevertReceipt,
+    RevisionDetail, Session, SessionSummary, SessionWorkspace, Showing, Topology, TurnInbox,
+    TurnInputMismatch, TurnOutput, UnitChange, UserShellEvidence, WordingComparison,
+    WorkspaceStatus, apply_revert, compare_revisions, compare_wording, edit_note, forget_note,
+    inspect_revision, preview_revert, project_scope, read_note_edits, read_notes, record_origin,
+    turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,

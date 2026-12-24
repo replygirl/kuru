@@ -3781,6 +3781,72 @@ impl MemoryStore {
         }
     }
 
+    pub async fn record_origin(
+        &self,
+        at: crate::RevisionTarget,
+        owner: crate::HistoryOwner,
+        record: crate::RecordKey,
+    ) -> Result<crate::RecordOrigin> {
+        match &self.backend {
+            Backend::Local(store) => Box::pin(store.record_origin(at, owner, record)).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::RecordOrigin { at, owner, record })
+                .await?
+            {
+                ServiceValue::RecordOrigin(origin) => Ok(*origin),
+                _ => bail!("memory service returned the wrong record origin"),
+            },
+        }
+    }
+
+    pub async fn preview_revert(
+        &self,
+        owner: crate::HistoryOwner,
+        target: String,
+    ) -> Result<crate::RevertPreview> {
+        match &self.backend {
+            Backend::Local(store) => Box::pin(store.preview_revert(owner, target)).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::PreviewRevert { owner, target })
+                .await?
+            {
+                ServiceValue::RevertPreview(preview) => Ok(*preview),
+                _ => bail!("memory service returned the wrong revert preview"),
+            },
+        }
+    }
+
+    pub async fn apply_revert(&self, request: &crate::RevertRequest) -> Result<()> {
+        match &self.backend {
+            Backend::Local(store) => Box::pin(store.apply_revert(request)).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(
+                    remote
+                        .call(ViewOperation::ApplyRevert {
+                            request: Box::new(request.clone()),
+                        })
+                        .await?,
+                )
+            }
+        }
+    }
+
+    pub async fn revert_revision(&self, request: &crate::RevertRequest) -> Result<String> {
+        match &self.backend {
+            Backend::Local(store) => store.revert_revision(request).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::RevertRevision {
+                    request: Box::new(request.clone()),
+                })
+                .await?
+            {
+                ServiceValue::Revision(revision) => Ok(revision),
+                _ => bail!("memory service returned the wrong revert receipt"),
+            },
+        }
+    }
+
     pub async fn revision_record(
         &self,
         hash: &str,

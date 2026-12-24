@@ -268,8 +268,8 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     if area.width == 0 || area.height == 0 {
         return;
     }
-    if let Some(exercise) = &view.exercise {
-        draw_exercise(frame, view, area, exercise);
+    if let Some(program) = view.active_program() {
+        draw_program(frame, view, area, program);
     }
     let area = body_area(view, area);
     if area.height == 0 {
@@ -683,7 +683,7 @@ fn draw_tiny(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targe
 // Keep the exit key outside every popup, including full-screen editors.
 // On ordinary screens it occupies the existing header's spare row.
 fn body_area(view: &View, mut area: Rect) -> Rect {
-    if view.exercise.is_some() && area.height > 0 {
+    if view.active_program().is_some() && area.height > 0 {
         area.y += 1;
         area.height -= 1;
     }
@@ -691,26 +691,26 @@ fn body_area(view: &View, mut area: Rect) -> Rect {
 }
 
 fn header_rows(view: &View, area: Rect) -> u16 {
-    if area.height >= 16 && view.exercise.is_none() {
+    if area.height >= 16 && view.active_program().is_none() {
         2
     } else {
         1
     }
 }
 
-fn draw_exercise(
+fn draw_program(
     frame: &mut Frame<'_>,
     view: &View,
     area: Rect,
-    exercise: &kuru_runtime::ExerciseProgress,
+    program: super::conversation::Program,
 ) {
     let width = usize::from(area.width);
     let exit = if width >= 40 {
-        "  Ctrl+Q or /exercise exit  "
+        format!("  Ctrl+Q or {}  ", program.exit())
     } else {
-        " Ctrl+Q "
+        " Ctrl+Q ".to_owned()
     };
-    let status = format!("  {}", exercise.indicator());
+    let status = format!("  {}", program.indicator(view));
     let line = if width < 18 {
         Line::from(Span::styled("Ctrl+Q exit", bold(&view.theme, AMBER)))
     } else {

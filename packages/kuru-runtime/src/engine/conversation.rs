@@ -27,6 +27,10 @@ impl Session {
             ConversationNotice::Exercise {
                 progress: next.exercise()?.clone(),
             }
+        } else if next.mode == self.mode && next.procedure != self.procedure {
+            ConversationNotice::Procedure {
+                progress: next.procedure()?.clone(),
+            }
         } else {
             return None;
         };
@@ -147,7 +151,7 @@ impl ExerciseStatus {
 }
 
 impl ExerciseProgress {
-    fn initial(exercise: &Exercise) -> Self {
+    pub(super) fn initial(exercise: &Exercise) -> Self {
         Self {
             name: exercise.name.clone(),
             step: exercise.steps[0].name.clone(),
@@ -190,34 +194,41 @@ impl ExerciseProgress {
             }
     }
 
-    pub fn indicator(&self) -> String {
+    fn describe(&self, kind: &str, status: bool) -> String {
         if !self.valid() {
-            return "Exercise unavailable".into();
+            return format!("{kind} unavailable");
         }
+        let label = if status {
+            format!("{} · ", self.status.label())
+        } else {
+            String::new()
+        };
         format!(
-            "Exercise {} · {} · {}/{} turns",
+            "{kind} {} · {label}{} · {}/{} turns",
             self.name, self.step, self.completed, self.max_turns
         )
     }
 
+    pub fn indicator(&self) -> String {
+        self.describe("Exercise", false)
+    }
+
     pub fn summary(&self) -> String {
-        if !self.valid() {
-            return "Exercise unavailable".into();
-        }
-        format!(
-            "Exercise {} · {} · {} · {}/{} turns",
-            self.name,
-            self.status.label(),
-            self.step,
-            self.completed,
-            self.max_turns
-        )
+        self.describe("Exercise", true)
+    }
+
+    pub fn procedure_indicator(&self) -> String {
+        self.describe("Procedure", false)
+    }
+
+    pub fn procedure_summary(&self) -> String {
+        self.describe("Procedure", true)
     }
 
     /// The final event keeps the step actually reached. A skipped step costs
     /// no turn and a return must land on an unconditional step, so this scan
     /// visits the remainder of the declaration at most once.
-    fn advance(&mut self, exercise: &Exercise) -> Result<()> {
+    pub(super) fn advance(&mut self, exercise: &Exercise) -> Result<()> {
         let index = exercise
             .steps
             .iter()

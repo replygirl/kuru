@@ -45,19 +45,27 @@ impl Provider for Scripted {
                 .await;
         }
         ensure!(request.instructions.contains("BRIEF-REGISTER"));
-        ensure!(request.instructions.contains("PRIVATE-STEP"));
+        let exercise = request.instructions.contains("PRIVATE-STEP");
+        if exercise {
+            ensure!(!request.instructions.contains("Current internal matter"));
+        }
         ensure!(request.instructions.contains("FRAME-CUE"));
         ensure!(!request.instructions.contains("hidden-alternative"));
         ensure!(!request.instructions.contains("polarization"));
         ensure!(request.tools.iter().any(|tool| tool.name == "relate"
             && tool.parameters["properties"]["kind"]["enum"] == json!(["chorus"])));
         if request.instructions.contains("Phase: speak and act") {
-            for label in [
-                "temporary chorus",
-                "starting",
-                "replying",
-                "first_to_others",
-            ] {
+            let expected: &[&str] = if exercise {
+                &[
+                    "temporary chorus",
+                    "starting",
+                    "replying",
+                    "first_to_others",
+                ]
+            } else {
+                &["Current internal matter: clarify."]
+            };
+            for &label in expected {
                 ensure!(
                     request.instructions.contains(label),
                     "missing interaction label {label}"
@@ -68,7 +76,12 @@ impl Provider for Scripted {
                 output_index: 0,
                 content_index: 0,
                 source: TextDeltaSource::OutputText,
-                text: "EXERCISE_WAITING".into(),
+                text: if exercise {
+                    "EXERCISE_WAITING"
+                } else {
+                    "PROCEDURE_WAITING"
+                }
+                .into(),
             })
             .await?;
             return std::future::pending().await;
@@ -118,6 +131,19 @@ fn test_declaration(mode: Mode, presentation: bool) -> ModeDeclaration {
         return declaration;
     }
     let mut declaration = ModeDeclaration::builtin(mode);
+    let parts = kuru_core::ModeProfile::builtin(mode).roles.seeds();
+    declaration.statements.insert(
+        "attention.order".into(),
+        Statement::Value(json!({"by":"fixed","matters":[{"name":"clarify","part":parts[0].id}]})),
+    );
+    declaration.statements.insert(
+        "attention.procedure".into(),
+        Statement::Value(
+            json!({"name":"review","scope":"shared","max_turns":2,"steps":[
+                {"name":"first","instruction":"clarify","repeat":2}
+            ]}),
+        ),
+    );
     declaration.statements.insert(
         "peering.relationships".into(),
         Statement::Value(json!({"chorus":{
@@ -327,6 +353,53 @@ async fn native_profile_and_exercise_show_the_exit_and_stop_busy_dispatch() -> R
             "---\nname: brief\ndescription: Test register\n---\nBRIEF-REGISTER",
         )?;
         let mut terminal = start(&sandbox, &cache)?;
+        terminal.send(b"/procedure\r")?;
+        frame(
+            &mut terminal,
+            &[
+                "Procedure review",
+                "first",
+                "Shared across sessions",
+                "Ctrl+Q or /procedure stop",
+                "↵ send",
+            ],
+        )?;
+        for width in [80u16, 120] {
+            if width == 120 {
+                terminal.resize(36, 120)?;
+            }
+            frame(
+                &mut terminal,
+                &[
+                    "Procedure review",
+                    "first",
+                    "Ctrl+Q or /procedure stop",
+                    "↵ send",
+                ],
+            )?;
+            if let Some(target) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&target)?;
+                std::fs::write(
+                    PathBuf::from(target).join(format!("procedure-{width}.txt")),
+                    terminal.screen(),
+                )?;
+            }
+        }
+        terminal.send(b"start internal work\r")?;
+        frame(
+            &mut terminal,
+            &["PROCEDURE_WAITING", "Ctrl+Q or /procedure stop"],
+        )?;
+        #[cfg(unix)]
+        terminal.send(b"\x11")?;
+        #[cfg(windows)]
+        terminal.committed_key(
+            crossterm::event::KeyCode::Char('q'),
+            crossterm::event::KeyModifiers::CONTROL,
+        )?;
+        frame(&mut terminal, &["Procedure review · exited", "↵ send"])?;
+        ensure!(!terminal.screen().contains("PROCEDURE_WAITING"));
+        terminal.resize(24, 80)?;
         terminal.send(b"/relate chorus Desire,Reality,Standards\r")?;
         frame(&mut terminal, &["Activated chorus", "↵ send"])?;
         terminal.send(b"/exercise sample\r")?;

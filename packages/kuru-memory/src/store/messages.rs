@@ -166,7 +166,7 @@ impl std::fmt::Display for MessageRefusal {
 impl std::error::Error for MessageRefusal {}
 
 impl MessageNamespace {
-    async fn location(&self, pool: &MemoryPool, commit: &str) -> Result<String> {
+    pub(super) async fn location(&self, pool: &MemoryPool, commit: &str) -> Result<String> {
         let scope = &self.history_scope;
         let (mode, owner) = match &self.stream {
             MessageStream::Named { name } => {

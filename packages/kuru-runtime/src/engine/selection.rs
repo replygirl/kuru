@@ -5,6 +5,8 @@ use kuru_core::{Contribution, FacingDecision, PriorActivation, SilentChoice, Spe
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
+    pub(super) learned: Option<Box<kuru_core::development::Settings>>,
+    pub(super) matter: Option<(String, kuru_core::attention::Priority)>,
     pub(super) grants: interaction::Grants,
     pub(super) conflicts: BTreeMap<String, kuru_core::interaction::Conflict>,
     pub(super) condition: Option<Box<conditions::Snapshot>>,
@@ -24,6 +26,7 @@ pub(super) struct Choice {
     addressed: bool,
     evidence: kuru_core::SelectionEvidence,
     activation: Option<f64>,
+    priority: Option<Box<crate::ConversationNotice>>,
 }
 
 impl Harness {
@@ -56,6 +59,18 @@ impl Harness {
             })
             .collect();
         self.influence(candidates, &mut levels, record);
+        if let Some(settings) = &self.activation.learned {
+            // Include admitted outside signals and links. A missing signal
+            // stays missing, and history cannot restore a withheld one.
+            levels.retain(|id, level| {
+                if let Some(adjusted) = settings.signal(id, *level) {
+                    *level = adjusted;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         levels
     }
 
@@ -144,7 +159,7 @@ impl Harness {
                 "all peers failed to produce a contribution; inspect provider/model configuration and event errors"
             );
         }
-        let decision = dynamic.choose(FacingInput {
+        let mut decision = dynamic.choose(FacingInput {
             target,
             focus,
             live: &live,
@@ -154,6 +169,14 @@ impl Harness {
             authored_order: &authored_order,
         })?;
         validate_facing(&decision, &live)?;
+        let priority = if direction.is_none()
+            && dynamic.designation().is_none()
+            && self.session.running_exercise().is_none()
+        {
+            self.prioritize(&mut decision, &candidates, &activation)?
+        } else {
+            None
+        };
         if let Some(target) = target {
             ensure!(
                 decision.speaker == target,
@@ -189,6 +212,7 @@ impl Harness {
         Ok(Choice {
             // An effective /focus is also an explicit address. Inferred activation never is.
             addressed: direction == Some(decision.speaker.as_str()),
+            priority,
             evidence,
             activation: activation.get(&decision.speaker).copied(),
             decision,
@@ -259,6 +283,7 @@ impl Harness {
         let Choice {
             addressed,
             decision,
+            priority,
             evidence,
             activation,
         } = choice;
@@ -352,6 +377,16 @@ impl Harness {
         } else {
             None
         };
+        self.activation.matter = None;
+        if let Some(notice) = priority {
+            if let crate::ConversationNotice::Priority { matter, rule, .. } = notice.as_ref() {
+                self.activation.matter = Some((matter.clone(), *rule));
+            }
+            self.emit_event(Event::Conversation {
+                actor: "pool".into(),
+                notice: *notice,
+            });
+        }
         self.emit_event(Event::SpeakerSelection {
             actor: speaker.clone(),
             reason: selection_reason.into(),

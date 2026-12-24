@@ -77,12 +77,15 @@ impl Zone {
     /// A zone can narrow a plan. It cannot turn a direct answer into a
     /// deliberation or authorize a new route into an existing shortlist.
     pub fn restrict(&self, shape: Shape) -> Shape {
-        let Some(limit) = self.limit else {
-            return shape;
-        };
+        self.limit.map_or(shape, |limit| shape.restrict(limit))
+    }
+}
+
+impl Shape {
+    pub(crate) fn restrict(self, limit: NonZeroU16) -> Shape {
         let scope = super::participation::Scope::Turn;
-        match shape {
-            Shape::FacingOnly => shape,
+        match self {
+            Shape::FacingOnly => self,
             Shape::All => Shape::Shortlist {
                 k: limit,
                 scope,

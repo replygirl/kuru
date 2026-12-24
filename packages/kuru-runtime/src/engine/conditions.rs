@@ -345,7 +345,7 @@ impl Harness {
         actor: &str,
         catalog: &'a [ToolSpec],
     ) -> std::borrow::Cow<'a, [ToolSpec]> {
-        let mut offered = self.finding_tools(actor, catalog);
+        let mut offered = self.finding_tools(actor, catalog, false);
         if let Some(zone) = self.zone()
             && !zone.withhold.is_empty()
         {

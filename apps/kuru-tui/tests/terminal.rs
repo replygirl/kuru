@@ -1611,6 +1611,7 @@ fn terminal_fixture_process() -> Result<()> {
                     runtime: kuru::ui::RuntimeSnapshot {
                         profile: "default".into(),
                         exercise: None,
+                        procedure: None,
                         turns: 0,
                         mode: "freudian".into(),
                         mode_version: None,

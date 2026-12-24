@@ -534,6 +534,7 @@ mod tests {
                 runtime: RuntimeSnapshot {
                     profile: "default".into(),
                     exercise: None,
+                    procedure: None,
                     turns: 0,
                     mode: mode.to_string(),
                     mode_version: None,

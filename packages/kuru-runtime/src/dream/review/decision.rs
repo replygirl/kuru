@@ -1,7 +1,7 @@
 //! Only an explicit decision can leave the read-only review boundary.
 //! Use the ordinary publisher, checked abandonment and compensating undo.
 use super::*;
-use kuru_core::development::{self as rules, Observations, Stages};
+use kuru_core::development::Observations;
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -268,7 +268,8 @@ impl Harness {
         );
         let mut prior = staged.clone();
         let mut before = None;
-        if !report.accepted.is_empty() || !proof.stages.is_empty() {
+        let membership_changed = !report.accepted.is_empty() || changed_membership(&proof.stages);
+        if membership_changed || !proof.stages.is_empty() || !proof.adjustments.is_empty() {
             let undo = memory
                 .get(&keys.dream_undo)
                 .await?
@@ -280,13 +281,13 @@ impl Harness {
             let members = if undo.get("previous").is_some() {
                 let undo: development::Undo = serde_json::from_value(undo)?;
                 undo.previous.check(&self.scope, &self.profile)?;
-                before = Some(undo.previous.stages);
+                before = Some((undo.previous, undo.consumption));
                 undo.membership
             } else {
                 Some(MembershipRecord::decode(undo, false)?)
             };
             ensure!(
-                members.is_none() == report.accepted.is_empty(),
+                members.is_some() == membership_changed,
                 "membership differs from report"
             );
             if let Some(members) = members {
@@ -295,6 +296,7 @@ impl Harness {
                     "unsupported membership format"
                 );
                 prior.parts = members.parts;
+                prior.changes = members.changes;
                 prior.relationships = members.relationships;
                 validate_topology_with_profile(&prior, &self.config, &self.profile)?;
             }
@@ -315,12 +317,14 @@ impl Harness {
             Uuid::parse_str(&stored.id)?;
             added.id.clone_from(&stored.id);
         }
-        ensure!(
-            expected.parts == staged.parts && expected.relationships == staged.relationships,
-            "staged membership differs from the reviewed proposals"
-        );
-        self.validate_development(memory, &last, &prior, proof, before)
+        Box::pin(self.validate_development(memory, &last, &prior, proof, before, &mut expected))
             .await?;
+        ensure!(
+            expected.parts == staged.parts
+                && expected.relationships == staged.relationships
+                && expected.changes == staged.changes,
+            "staged membership differs from the reviewed proposals or stage effects"
+        );
         Ok(staged)
     }
 
@@ -330,41 +334,94 @@ impl Harness {
         last: &Value,
         prior: &Topology,
         proof: &Completion,
-        before: Option<Stages>,
+        before: Option<(development::Record, Option<development::Consumption>)>,
+        expected: &mut Topology,
     ) -> Result<()> {
-        let tracks = self.profile.memory.development();
+        let declared = !self.profile.memory.development().is_empty()
+            || !self.profile.memory.experience().is_empty();
         let Some(evidence) = last.get("development") else {
             ensure!(
-                tracks.is_empty() && proof.stages.is_empty() && before.is_none(),
+                !declared
+                    && proof.stages.is_empty()
+                    && proof.adjustments.is_empty()
+                    && before.is_none(),
                 "development evidence missing"
             );
             return Ok(());
         };
         ensure!(
-            !tracks.is_empty()
+            declared
                 && evidence["scope"] == self.scope
                 && evidence["mode"] == json!(self.config.mode)
                 && evidence["session"] == proof.session,
             "development evidence changed scope"
         );
         let observations: Observations = serde_json::from_value(evidence["observations"].clone())?;
-        let staged = self.stages(memory).await?;
-        let initial = before.as_ref().unwrap_or(&staged);
+        let staged = self.development_record(memory).await?;
+        let used: Option<development::Consumption> =
+            serde_json::from_value(evidence["consumption"].clone())?;
+        let checked = self
+            .capture_fresh(memory, prior, &proof.session, Some(&self.memory))
+            .await?
+            .map(|(record, _)| record);
+        ensure!(
+            used == checked,
+            "staged observations no longer match their versions"
+        );
+        let initial = match &before {
+            Some((previous, recorded)) => {
+                ensure!(&used == recorded, "undo observations disagree");
+                previous
+            }
+            None => {
+                ensure!(
+                    proof.stages.is_empty() && proof.adjustments.is_empty(),
+                    "missing previous development"
+                );
+                &staged
+            }
+        };
+        // Only another dream may update this record. Even a report
+        // claiming no changes cannot supply its own earlier values.
+        ensure!(
+            initial == &self.development_record(&self.memory).await?,
+            "development changed since this dream started"
+        );
         let active = prior
             .parts
             .iter()
-            .filter(|p| p.active)
+            .filter(|p| p.active && self.profile.units.voiced(&p.id))
             .map(|p| p.id.clone())
             .collect::<Vec<_>>();
-        let (expected, plan) = rules::evaluate(
-            tracks,
-            initial,
-            &observations,
+        let (after, plan, adjustments) = initial.advance(
+            &self.profile,
+            observations,
+            used.as_ref(),
             self.profile.memory.consolidation_plan(&active),
         )?;
         kuru_core::validate_consolidation_plan(&plan, &active.into_iter().collect())?;
+        let mut stages = self.apply_stages(expected, proof.id, &initial.stages, &after.stages)?;
+        if evidence.get("format").is_none() {
+            // Earlier reports carried stage indices in name order. They
+            // never authorize the later roster or experience extensions.
+            ensure!(
+                self.profile.memory.experience().is_empty()
+                    && self.fresh_findings().next().is_none()
+                    && !changed_membership(&stages),
+                "earlier evidence cannot authorize stage effects"
+            );
+            stages.sort_by(|a, b| a.track.cmp(&b.track));
+            for stage in &mut stages {
+                stage.details = None;
+            }
+        } else {
+            ensure!(
+                evidence["format"] == 2,
+                "unsupported developmental evidence"
+            );
+        }
         ensure!(
-            staged == expected && movements(initial, &staged) == proof.stages,
+            staged == after && stages == proof.stages && adjustments == proof.adjustments,
             "reviewed developmental changes no longer validate"
         );
         Ok(())

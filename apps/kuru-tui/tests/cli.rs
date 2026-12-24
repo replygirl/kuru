@@ -4466,6 +4466,8 @@ fn fresh_inspection_never_provisions_memory_and_history_is_read_only() {
         vec!["memory", "history", "--revision", "missing"],
         vec!["memory", "history", "--check-wording"],
         vec!["memory", "diff", "missing", "missing"],
+        vec!["memory", "blame", "part", "--note", "1"],
+        vec!["memory", "revert", "part", "--to", "missing"],
     ] {
         let output = env.run(&args);
         assert!(!output.status.success());
@@ -4683,6 +4685,130 @@ async fn compare_named_memory_changes_without_a_provider_or_candidate_authority(
             retained_status["candidate"]["head"] == head
                 && retained_status["candidate"]["base"] == latest
         );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn trace_and_restore_only_confirmed_part_notes_without_a_provider() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use anyhow::ensure;
+        use kuru_core::{Mode, ModeProfile};
+        use kuru_memory::{MemoryStore, WriteProvenance};
+
+        let env = Sandbox::warmed().await;
+        let scope = kuru_runtime::project_scope(&env.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), scope.clone()).await?;
+        let memory = MemoryStore::open(options).await?;
+        let profile = ModeProfile::builtin(Mode::Freudian);
+        let parts = profile.roles.seeds();
+        let id = &parts[0].id;
+        let notes = profile.locations(&scope, id)?.notes;
+        memory
+            .put(
+                &format!("{scope}/freudian/membership"),
+                &serde_json::json!({
+                    "record_format":"membership.v1","parts":parts,"relationships":[]
+                }),
+            )
+            .await?;
+        let mut writes = WriteProvenance::runtime(profile.version([4; 32]), Some("session".into()));
+        writes.turn_id = Some("producing-turn".into());
+        writes.project = Some(scope.clone());
+        memory
+            .with_provenance(writes)
+            .append(&notes, "note", "newspaper article")
+            .await?;
+        let introduced = memory.revision().await?;
+        memory.append(&notes, "dream", "once forgotten").await?;
+        let target = memory.revision().await?;
+        let initial = memory.notes(&notes, 2).await?;
+        let edited = initial[0].sequence.to_string();
+        let missing = initial[1].sequence.to_string();
+        memory
+            .edit_note(&notes, initial[0].sequence, None, "corrected article")
+            .await?;
+        memory.forget_note(&notes, initial[1].sequence).await?;
+        memory.append(&notes, "note", "later note").await?;
+        let later = memory.notes(&notes, 1).await?[0].sequence;
+        let current = memory.revision().await?;
+        memory.close().await?;
+
+        let call = |args: &[&str]| -> anyhow::Result<Value> {
+            let output = env
+                .command_for("responses")
+                .env_remove("OPENAI_API_KEY")
+                .args(["--mode", "freudian", "memory"])
+                .args(args)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(serde_json::from_slice(&output.stdout)?)
+        };
+        let origin = call(&["blame", id, "--note", &edited, "--at", &target])?;
+        ensure!(origin["introduced"]["revision"] == introduced);
+        ensure!(origin["introduced"]["producer"]["turn_id"] == "producing-turn");
+        ensure!(!origin.to_string().contains("article"));
+        let preview = call(&["revert", id, "--to", &target])?;
+        ensure!(preview["current"] == current && preview["target"] == target);
+        ensure!(preview["records"][0]["action"] == "replace");
+        ensure!(preview["records"][1]["action"] == "restore_forgotten");
+        ensure!(preview["records"][2]["action"] == "forget_later");
+        let warning = preview["warning"].as_str().unwrap();
+        ensure!(
+            warning.contains("leave current memory") && warning.contains("unrelated later work")
+        );
+        let token = preview["confirmation"].as_str().unwrap();
+        ensure!(call(&["revert", id, "--to", &target, "--apply", "invalid"]).is_err());
+        ensure!(
+            call(&[
+                "revert",
+                id,
+                "--to",
+                &target,
+                "--forget",
+                &later.to_string()
+            ])
+            .is_err()
+        );
+        ensure!(call(&["blame", id, "--note", &edited, "--summary", "invalid"]).is_err());
+        ensure!(call(&["blame", id, "--summary", "invalid"]).is_err());
+        ensure!(call(&["status"])?["revision"] == current);
+        let receipt = call(&[
+            "revert",
+            id,
+            "--to",
+            &target,
+            "--apply",
+            token,
+            "--keep",
+            &edited,
+            "--restore",
+            &missing,
+            "--forget",
+            &later.to_string(),
+        ])?;
+        ensure!(receipt["previous"] == current && receipt["target"] == target);
+        ensure!(
+            receipt["forget_receipts"][0]
+                == serde_json::json!({
+                    "mode":"freudian","identity":id,"sequence":later,"history_retained":true
+                })
+        );
+        ensure!(receipt["decisions"][0]["outcome"] == "retained");
+        ensure!(receipt["decisions"][1]["outcome"] == "restored");
+        ensure!(receipt["decisions"][2]["outcome"] == "forgotten");
+        let retained = call(&["notes", id])?;
+        ensure!(retained["notes"][0]["content"] == "corrected article");
+        ensure!(retained["notes"][1]["content"] == "once forgotten");
+        ensure!(retained["notes"].as_array().unwrap().len() == 2);
+        ensure!(call(&["revert", id, "--to", &target, "--apply", token]).is_err());
+        ensure!(call(&["status"])?["revision"] == receipt["revision"]);
         Ok(())
     })
     .await

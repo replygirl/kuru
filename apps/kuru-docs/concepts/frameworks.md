@@ -120,6 +120,23 @@ you left off. Forks need their own opt-in. Completion, the turn limit, a
 mode change or your exit ends the exercise. The session records the last
 step and the reason it ended.
 
+## Internal procedures
+
+A mode can give a named matter priority over the most active one,
+either in a fixed order or by the largest unmet target. Kuru chooses
+among eligible speakers and records the decision in activity.
+
+A **procedure** orders the peers' own work. Your sessions in this
+project and mode share its progress. Use `/procedure` to refresh the
+status. The top row shows a running procedure. Press
+<kbd>Ctrl</kbd>+<kbd>Q</kbd> or enter `/procedure stop` to cancel
+your current turn and stop the procedure. Another session's current
+turn may finish. Later turns honor the stop.
+
+Any exercise you choose takes precedence in your session, including
+the exit key. Internal work never opts you into an exercise. The
+built-in modes currently have no procedures.
+
 ## Who can see what
 
 Each part has private history and notes. A relationship has its own memory.

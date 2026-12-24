@@ -331,6 +331,7 @@ impl DispatchOutcome {
 pub struct RuntimeSnapshot {
     pub profile: String,
     pub exercise: Option<kuru_runtime::ExerciseProgress>,
+    pub procedure: Option<kuru_runtime::ExerciseProgress>,
     pub turns: usize,
     pub mode: String,
     pub mode_version: Option<kuru_core::ModeVersion>,
@@ -355,6 +356,7 @@ pub struct InitialViewData {
 pub struct View {
     profile: String,
     exercise: Option<kuru_runtime::ExerciseProgress>,
+    procedure: Option<kuru_runtime::ExerciseProgress>,
     tool_card_cache_identity: tool_cards::CacheIdentity,
     pub transcript: Transcript,
     completion_metadata: BTreeMap<transcript::ItemId, String>,
@@ -510,6 +512,7 @@ impl View {
             profile: runtime.profile,
             exercise: runtime.exercise,
             mode_version: runtime.mode_version,
+            procedure: runtime.procedure,
             model: runtime.model,
             effort: runtime.effort,
             config_projection: None,
@@ -720,6 +723,7 @@ impl View {
         self.turns = runtime.turns;
         self.profile = runtime.profile;
         self.exercise = runtime.exercise;
+        self.procedure = runtime.procedure;
         self.mode = runtime.mode;
         self.mode_version = runtime.mode_version;
         self.model = runtime.model;
@@ -1406,12 +1410,12 @@ impl View {
         if key.kind == KeyEventKind::Release {
             return None;
         }
-        if self.exercise.is_some()
-            && key.code == KeyCode::Char('q')
+        if key.code == KeyCode::Char('q')
             && key.modifiers == KeyModifiers::CONTROL
             && key.kind == KeyEventKind::Press
+            && let Some(program) = self.active_program()
         {
-            return Some("/exercise exit".into());
+            return Some(program.exit().into());
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.mentions = None;
@@ -2396,6 +2400,7 @@ pub fn project_runtime_snapshot(harness: &Harness) -> RuntimeSnapshot {
         turns: harness.session.turns,
         profile: harness.session.conversation_profile().to_owned(),
         exercise: harness.session.running_exercise().cloned(),
+        procedure: harness.session.running_procedure().cloned(),
         mode: harness.config.mode.to_string(),
         mode_version: harness
             .memory()
@@ -4138,9 +4143,9 @@ where
                     .map(|(entry, args)| commands::expand_custom(entry, args));
                 let command_id = registered.map(|request| request.id);
                 let no_args = registered.is_some_and(|request| request.args.is_empty());
-                let exiting = registered.is_some_and(|request| request.id == CommandId::Exercise && request.args == "exit");
-                if exiting && (!view.busy || view.exercise.is_none()) {
-                    Box::pin(conversation::leave(&mut view, &harness, None)).await;
+                let exiting = registered.and_then(conversation::Program::requested_exit);
+                if let Some(program) = exiting && (!view.busy || !program.present(&view)) {
+                    Box::pin(conversation::leave(&mut view, &harness, program, None)).await;
                     dirty = true;
                 } else if let Some(answer) = match command.as_str() {
                     "/instruction-once" => Some(InstructionReviewAnswer::Once),
@@ -4180,8 +4185,8 @@ where
                         "Select a running parallel read with F6"
                     });
                     dirty = true;
-                } else if command == "/cancel" || exiting {
-                    let session = exiting.then(|| view.session.clone());
+                } else if command == "/cancel" || exiting.is_some() {
+                    let exit = exiting.map(|program| (program, view.session.clone(), view.mode.clone()));
                     // Signal first so closing a pending approval cannot race
                     // cancellation and report an absent permission channel.
                     if let Some(token) = cancellation.take() {
@@ -4216,8 +4221,8 @@ where
                     // the terminal should stay quiet.
                     view.notification_pending = false;
                     view.withdraw_queue();
-                    if let Some(session) = session {
-                        Box::pin(conversation::leave(&mut view, &harness, Some(&session))).await;
+                    if let Some((program,session,mode)) = exit {
+                        Box::pin(conversation::leave(&mut view, &harness, program, Some((&session,&mode)))).await;
                     }
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {
@@ -4853,6 +4858,9 @@ async fn dispatch_command(
         CommandId::Units => Box::pin(unit_command(harness, args)).await?,
         CommandId::Profile => return conversation::profile(harness, args).await,
         CommandId::Exercise => return conversation::exercise(harness, args).await,
+        CommandId::Procedure => {
+            return Box::pin(conversation::procedure(harness, args)).await;
+        }
         CommandId::Mode => {
             harness.set_mode(args.parse::<Mode>()?).await?;
             models::opened(harness, models, format!("Mode: {args}"))?
@@ -4960,7 +4968,8 @@ async fn dispatch_command(
                     usage: None,
                 });
             }
-            serde_json::to_string_pretty(&harness.memory_revisions(20).await?)?
+            let panel = inspection::Panel::versions(harness, inspection, cancellation).await;
+            return Ok(DispatchOutcome::Review(Box::new(panel)));
         }
         CommandId::Cost => return models::report(harness).await,
         CommandId::Metrics => crate::metrics::terminal(&harness.metrics(), args),
@@ -5364,6 +5373,7 @@ mod tests {
         let runtime = RuntimeSnapshot {
             profile: "default".into(),
             exercise: None,
+            procedure: None,
             turns: 0,
             mode: "ifs".into(),
             mode_version: None,
@@ -5938,6 +5948,7 @@ mod tests {
         RuntimeSnapshot {
             profile: "default".into(),
             exercise: None,
+            procedure: None,
             turns: 2,
             mode: "ifs".into(),
             mode_version: None,
@@ -9683,6 +9694,7 @@ mod tests {
         view.apply_runtime(RuntimeSnapshot {
             profile: "default".into(),
             exercise: None,
+            procedure: None,
             turns: 9,
             mode: "freudian".into(),
             mode_version: None,

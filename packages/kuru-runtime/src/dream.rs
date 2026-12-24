@@ -132,12 +132,12 @@ impl Harness {
             let memory = candidate.view();
             let snapshot = topology_state::load(&memory, &checked_state_keys(&self.scope, &self.profile)?, &self.profile, None, None).await?;
             validate_topology_with_profile(&snapshot.topology, &self.config, &self.profile)?;
-            let (plan, development) = self.dream_plan(&memory, &snapshot.topology).await?;
+            let (plan, development) = Box::pin(self.dream_plan(&memory, &snapshot.topology)).await?;
             self.prepare_candidate_actors(&snapshot.topology)?;
             self.prepare_parents(memory.clone(), &plan.participants, &[ActorPhase::Dream], cancellation).await?;
             self.emit_event(Event::Dream { actor: "pool".into(), detail: "parts are consolidating their own memories".into() });
             let ids = &plan.participants;
-            let offers = ids.iter().map(|id| self.finding_tools(id, &dream_tools)).collect::<Vec<_>>();
+            let offers = ids.iter().map(|id| self.finding_tools(id, &dream_tools, true)).collect::<Vec<_>>();
             let replies = join_all(ids.iter().zip(&offers).map(|(id,tools)| self.ask_in_controlled_with_invocation(&memory, &snapshot.topology, id,
                 vec![user(&plan.prompt)],
                 (&plan.phase, ActorPhase::Dream), tools.to_vec(), cancellation))).await;
@@ -206,7 +206,7 @@ impl Harness {
                             } else if let Some(result) = pre_settled {
                                 result.and_then(|_| Err(anyhow::anyhow!("pre-tool hook did not settle a dream proposal")))
                             } else if call.name == "record_finding" {
-                                match self.checked_finding(&id, call.arguments.clone()) {
+                                match self.finding_for(&id, call.arguments.clone(), true) {
                                     Ok((key, value)) => {
                                         cancellation.check()?;
                                         crate::engine::writers::by(&memory, &writer)?.put(&key, &value).await?;
@@ -289,14 +289,17 @@ impl Harness {
             let (topology, changes) = self.plan_dream(&snapshot.topology, proposals)?;
             report.accepted = changes.accepted;
             report.rejected.extend(changes.rejected);
-            self.finish_dream((&candidate, creation), (&snapshot.topology, snapshot.expectation), topology, &report, development, cancellation)
+            let movements=development.as_ref().map_or(0,|change| {
+                change.after.stages.iter().filter(|(name, stage)|change.before.stages.get(*name)!=Some(*stage)).count()+change.adjustments.len()
+            });
+            Box::pin(self.finish_dream((&candidate, creation), (&snapshot.topology, snapshot.expectation), topology, &report, development, cancellation))
                 .await?;
             self.emit_event(Event::Dream {
                 actor: "pool".into(),
                 detail: format!(
                     "{} summaries, {} changes, {} rejected proposals",
                     report.summaries,
-                    report.accepted.len(),
+                    report.accepted.len() + movements,
                     report.rejected.len()
                 ),
             });
@@ -334,18 +337,17 @@ impl Harness {
             )
             .await?;
             validate_topology_with_profile(&snapshot.topology, &self.config, &self.profile)?;
-            let (_, development) = self
-                .dream_plan(&candidate.view(), &snapshot.topology)
-                .await?;
+            let (_, development) =
+                Box::pin(self.dream_plan(&candidate.view(), &snapshot.topology)).await?;
             let (topology, report) = self.plan_dream(&snapshot.topology, proposals)?;
-            self.finish_dream(
+            Box::pin(self.finish_dream(
                 (&candidate, creation),
                 (&snapshot.topology, snapshot.expectation),
                 topology,
                 &report,
                 development,
                 &cancellation,
-            )
+            ))
             .await?;
             Ok(report)
         }
@@ -357,24 +359,38 @@ impl Harness {
         &mut self,
         (candidate, creation): (&Candidate, Uuid),
         (original, expectation): (&Topology, StateExpectation),
-        topology: Topology,
+        mut topology: Topology,
         report: &DreamReport,
-        development: Option<development::Advancement>,
+        development: Option<Box<development::Advancement>>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         cancellation.check()?;
         let memory = candidate.view();
         let keys = checked_state_keys(&self.scope, &self.profile)?;
-        let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
         let id = Uuid::new_v4();
         let mut last = json!({"id":id, "base":candidate.base()});
-        let stages = review::stage_changes(development.as_ref());
+        let stages = match &development {
+            Some(change) => self.apply_stages(
+                &mut topology,
+                id,
+                &change.before.stages,
+                &change.after.stages,
+            )?,
+            None => vec![],
+        };
+        let mut adjustments = vec![];
+        let membership_changed = !report.accepted.is_empty() || review::changed_membership(&stages);
+        topology_state::clear_inactive_focus(&mut topology);
+        let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
         let mut updates = vec![];
-        let membership =
-            (!report.accepted.is_empty()).then(|| MembershipRecord::from_topology(original));
+        let membership = membership_changed.then(|| MembershipRecord::from_topology(original));
         if let Some(change) = development {
             last["development"] = change.evidence;
-            let changed = change.before.stages != change.after.stages;
+            let changed = change.before != change.after || !change.adjustments.is_empty();
+            adjustments = change.adjustments;
+            if let Some(cursor) = change.cursor {
+                updates.push(cursor);
+            }
             if changed {
                 updates.push((
                     development::key(&self.scope, self.profile.mode),
@@ -386,6 +402,7 @@ impl Harness {
                     dream_id: Some(id),
                     membership,
                     previous: change.before,
+                    consumption: change.consumption,
                 };
                 updates.push((keys.dream_undo.clone(), serde_json::to_value(undo)?));
             }
@@ -398,14 +415,14 @@ impl Harness {
             format!("{}/{}/last-dream", self.scope, self.config.mode),
             last,
         ));
-        if !report.accepted.is_empty() {
+        if membership_changed {
             updates.push((
                 keys.membership.clone(),
                 serde_json::to_value(MembershipRecord::from_topology(&topology))?,
             ));
         }
         cancellation.check()?;
-        if report.accepted.is_empty() {
+        if !membership_changed {
             memory.put_many(&updates).await?;
         } else {
             memory
@@ -422,6 +439,7 @@ impl Harness {
             base: candidate.base().to_owned(),
             parent: memory.revision().await?,
             stages,
+            adjustments,
         };
         memory
             .append(&self.dream_log_name(), "dream", &completion.record(report)?)
@@ -984,6 +1002,9 @@ async fn prepare_undo_dream(
     let previous = if value.get("previous").is_some() {
         let undo: development::Undo = serde_json::from_value(value)?;
         undo.previous.check(scope, profile)?;
+        if let Some(record) = undo.consumption {
+            updates.push(record.restore(memory, scope, mode).await?);
+        }
         ensure!(
             undo.membership
                 .as_ref()
@@ -1007,7 +1028,7 @@ async fn prepare_undo_dream(
         focus: None,
     };
     validate_topology_with_profile(&previous, &config, profile)?;
-    let restored = restore_topology(previous, &current);
+    let restored = restore_topology(previous, &current, dream_id);
     validate_topology_with_profile(&restored, &config, profile)?;
     Ok(UndoDream {
         mode,
@@ -1037,10 +1058,11 @@ async fn resume_mode(
     Ok(session.mode)
 }
 
-fn restore_topology(mut previous: Topology, current: &Topology) -> Topology {
+fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uuid>) -> Topology {
     // Keep newly created identities archived so their memories remain inspectable.
     for part in &current.parts {
         if let Some(change) = current.changes.get(&part.id)
+            && Some(change.revision) != dream
             && previous
                 .changes
                 .get(&part.id)

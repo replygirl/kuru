@@ -65,10 +65,9 @@ labels and fallback cause in the existing selection event. See
 `development::DevelopmentTrack` steps. These are closed data declarations.
 The runtime checks static plans before candidate creation, then checks the
 selected plan against the captured active parts. Pure development evaluation
-uses recorded observations and earlier stages. A stage can select a plan or
-inform another policy's decision. Membership, permissions and persistence stay
-under the usual runtime checks. Leaving both fields out keeps the reference
-plan and disables development.
+uses recorded observations and earlier stages. A step may select a plan
+and apply [checked effects](#development-and-experience) in that dream.
+Omitting development and experience keeps the reference behavior.
 
 Configuration overlays defaults with an explicit user file, ancestor
 `.kuru/config.toml` files from outermost to most local, and an explicit local file.
@@ -146,6 +145,8 @@ The label accompanies the two digests even if the author reuses a label.
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
 | `conversation.exercises` | List of session-scoped exercises, empty by default | No exercises |
+| `attention.order` | Named matters ordered by `fixed` list or `need`, absent by default | Ordinary speaker choice |
+| `attention.procedure` | One shared sequence of internal matters, absent by default | No procedure |
 | `models.codex_parts` | Map stable IDs to a Codex `model` and optional `effort`. Personal selections take priority over the mode, then the optional draft tier, then project settings | Inherit the phase's ordinary choice |
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
@@ -165,7 +166,8 @@ The label accompanies the two digests even if the author reuses a label.
 | `memory.stores` | Named shared stores with explicit readers and writers, default empty | Keep stores private |
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
-| `memory.development` | Named tracks and validated stage conditions with optional plans, default empty | No stage changes |
+| `memory.development` | Named tracks, conditions, optional plans and ordered membership effects, default empty | No stage changes |
+| `memory.experience` | Parameter bounds and finding increments, default `fixed_values` | No learned adjustments |
 
 Each `conversation.exercises` entry declares `name`, `scope: "session"`,
 `max_turns` and ordered `steps`. A mode may offer at most 16 exercises.
@@ -181,6 +183,49 @@ finished since opt-in, `{"action":"skip"}` skips that step and
 step named `first`. Counts, thresholds and the turn limit must be 1–64.
 Only the runtime advances or ends an opted-in exercise. Separate
 conversation profile choices supply instructions across modes.
+
+A matter names a distinct eligible voice. For example, the following
+`attention.order` value selects the first admitted voice in this list.
+
+```json
+{
+  "by": "fixed",
+  "matters": [
+    { "name": "clarify", "part": "part-b" },
+    { "name": "options", "part": "part-a" }
+  ]
+}
+```
+
+For `"by": "need"` each matter also declares a positive `target` up to
+one. The largest positive gap between target and current selection score
+wins. Ties follow list order. With no measured shortfall, the ordinary
+choice stands. An explicit direction under the mode's precedence rules
+keeps priority. A designated voice cannot be reordered. An unavailable
+or ineligible voice cannot win.
+
+A mode may add this `attention.procedure` value. Its checked step
+instructions refer only to matter names. The procedure asks the runtime
+to prioritize a speaking task and gives the person no assigned task.
+
+```json
+{
+  "name": "review",
+  "scope": "shared",
+  "max_turns": 4,
+  "steps": [
+    { "name": "open", "instruction": "options" },
+    { "name": "listen", "instruction": "clarify", "repeat": 2 }
+  ]
+}
+```
+
+The current internal step takes precedence over ordinary matter order
+when its voice is eligible. Progress requires a completed answer from
+that step. Exercise conditions, bounds and returns apply to these
+completions. A personal exercise pauses internal priority in its session.
+The same project, mode and effective order and procedure share progress
+and a durable stop. No extra model call or tool grant follows from an order.
 
 The flow's `shape` can be `"all"`, `"facing_only"` or a shortlist. A direct
 work order permits only facing-only. This `flow.participation` value asks
@@ -515,3 +560,56 @@ record a departure under `runtime.equal_peers`. Use `replace_contested` to
 check a different statement and its own account without changing the rest.
 A rejected replacement leaves the original intact. These records are for
 human inspection and do not enter requests or grant capabilities.
+
+## Development and experience
+
+Each track has its own `name`, `subject` and ordered `steps`. A subject can
+be a mode, part, theme, pair of voice IDs in ascending order or relationship.
+Each dream evaluates only the next step. Its `standing` defaults to
+`in_progress` and may be `stalled` or `reopened`. A step may use
+`completed-turns`, `elapsed-since-dream` or a standing `finding`. The
+`misfit` and `contradiction` conditions need a fresh finding from the named
+actor. A `finding` on a step with roster effects also requires a fresh
+turn report. Both increments and these conditions consume the version seen
+on that dream. The two forms of observation use distinct codes per actor.
+
+A step's `effects` may contain `form` or `revise` entries from `units.roster`.
+A revision targets a declared voice by ID and may change its role or set
+its standing to `active`, `dormant` or `archived`. Declare one effect per
+identity in a stage. The resolver checks each independent track. The
+runtime then checks the actual combined roster and required roles before
+publication. Steps cannot split peers or transfer contributions.
+
+For a mode with a voice `a`, this entry in `statements` moves the
+threshold in signed increments.
+
+```json
+{
+  "memory.experience": {
+    "standing": "value",
+    "value": [
+      {
+        "field": { "kind": "threshold", "part": "a" },
+        "minimum": 100,
+        "initial": 300,
+        "maximum": 700,
+        "changes": [{ "finding": { "actor": "a", "code": "moved" }, "by": 200 }]
+      }
+    ]
+  }
+}
+```
+
+Signal values use integer thousandths from 0 to 1000. Kuru multiplies
+current activation by `strength`, caps it at `range` and drops signals
+below `threshold` after arrangement influences and before historical
+weight. A missing signal stays missing. `capacity` omits `part` and limits
+the shortlist in whole peers, from one through the active roster ceiling.
+It intersects the current participation and condition limits. Target,
+focus, eligibility, fallback and permission rules still apply.
+
+A declaration can have up to 255 steps and increment causes combined
+and up to 255 membership effects. When several increments apply, declaration
+order determines the result and each change stays inside its own bounds.
+A later declaration can leave recorded fields unused. Existing values
+outside a newly selected bound require correction before use.

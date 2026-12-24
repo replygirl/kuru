@@ -87,6 +87,27 @@ async fn bundled_read_only_role_compares_only_checked_main_and_still_open_candid
         }
     );
     assert!(!serde_json::to_string(&report)?.contains("private draft"));
+    let selected = HistoryOwner {
+        mode: Mode::Ifs,
+        identity: "one".into(),
+    };
+    let addressed = RecordKey::Note {
+        sequence: new.unwrap(),
+    };
+    let origin = reader
+        .record_origin(staged.clone(), selected.clone(), addressed.clone())
+        .await?;
+    assert_eq!(origin.introduced.revision, staged.hash());
+    assert_eq!(origin.introduced.producer, Producer::Unknown);
+    assert!(!serde_json::to_string(&origin)?.contains("private draft"));
+    let rejected = reader
+        .record_origin(original.clone(), selected, addressed)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        rejected.downcast_ref::<HistoryRefusal>(),
+        Some(&HistoryRefusal::MissingRecord)
+    );
     let main = reader
         .compare_revisions(original, RevisionTarget::main(&latest), None, 10)
         .await?;
@@ -155,11 +176,20 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
         (format!("{scope}/{mode}/dream-undo"), json!("secret bookkeeping")),
     ]).await?;
     memory.create_session_catalog("one", mode, "one").await?;
-    let (driver, _claim) = layout::claim(&memory, "one").await?;
+    let (mut driver, _claim) = layout::claim(&memory, "one").await?;
     let letters = "λ".repeat(400);
+    let mut writer = WriteProvenance::runtime(profile.version([0x55; 32]), Some("one".into()));
+    writer.turn_id = Some("producing-turn".into());
+    writer.writer = Writer::Part {
+        id: id.clone(),
+        instruction_sha256: "a".repeat(64),
+    };
+    driver.writes = Some(Arc::new(writer.clone()));
     driver
         .append_session_message(&before.notes, "one", &Message::text("note", &letters))
         .await?;
+    let introduced = main(&memory).await?;
+    driver.writes = None;
     memory
         .append(&profile.locations(scope, peer)?.notes, "note", "other note")
         .await?;
@@ -194,7 +224,7 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
     };
     driver
         .checkpoint_context_summary(&ContextSummaryCheckpoint {
-            record,
+            record: record.clone(),
             private_reasoning: Vec::new(),
         })
         .await?;
@@ -283,6 +313,27 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
             })
             .await?;
         let moved = main(&memory).await?;
+        let moved_location = layout.resolve(scope, mode, id)?;
+        let mut rekeyed = record.clone();
+        rekeyed.actor_namespace.clone_from(&moved_location.history);
+        rekeyed.source_namespace.clone_from(&moved_location.history);
+        rekeyed.summary_namespace = summary_namespace(&moved_location.history);
+        let summary = RecordKey::ContextSummary {
+            summary_id: context_summary_id(&rekeyed)?,
+        };
+        let trace = memory
+            .record_origin(moved.clone(), user.clone(), summary)
+            .await?;
+        assert_eq!(trace.introduced.revision, b.hash());
+        assert_eq!(
+            trace.introduced.producer,
+            Producer::Operation {
+                session_id: Some("one".into()),
+                operation_id: "manual".into()
+            }
+        );
+        assert_eq!(trace.introduced.invocation_id.as_deref(), Some("call"));
+        assert!(trace.latest.is_none());
         assert_eq!(
             memory
                 .compare_revisions(b.clone(), moved.clone(), None, 100)
@@ -300,7 +351,44 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
     }
     let after = moves[1].resolve(scope, mode, id)?;
     let seq = memory.notes(&after.notes, 2).await?[0].sequence;
-    memory
+    let unchanged = memory
+        .record_origin(
+            main(&memory).await?,
+            user.clone(),
+            RecordKey::Note { sequence: seq },
+        )
+        .await?;
+    assert_eq!(unchanged.introduced.revision, introduced.hash());
+    assert!(unchanged.latest.is_none());
+    let mut editor = memory.clone();
+    editor.writes = Some(Arc::new(WriteProvenance::runtime(
+        profile.version([0x44; 32]),
+        None,
+    )));
+    let literal = encode_typed_message(&Message::text("note", &letters))?;
+    editor
+        .revise_note(layout::RevisionRequest {
+            scope: scope.into(),
+            mode,
+            actor: id.clone(),
+            namespace: after.notes.clone(),
+            text: literal.clone(),
+            editor: layout::Editor::Person {
+                sequence: seq,
+                expected: None,
+            },
+        })
+        .await?;
+    assert_eq!(memory.notes(&after.notes, 2).await?[0].content, literal);
+    let changed = memory
+        .record_origin(
+            main(&memory).await?,
+            user.clone(),
+            RecordKey::Note { sequence: seq },
+        )
+        .await?;
+    assert_eq!(changed.latest.unwrap().revision, memory.revision().await?);
+    editor
         .revise_note(layout::RevisionRequest {
             scope: scope.to_owned(),
             mode,
@@ -313,9 +401,62 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
             },
         })
         .await?;
+    let edited = memory.revision().await?;
     memory.forget_note(&after.notes, sequence).await?;
     memory.put(&keys.state_report(id), &reports(0.75)).await?;
     let c = main(&memory).await?;
+    let note = RecordKey::Note { sequence: seq };
+    let trace = memory
+        .record_origin(c.clone(), user.clone(), note.clone())
+        .await?;
+    assert_eq!(trace.introduced.revision, introduced.hash());
+    assert_eq!(trace.introduced.writer, Some(writer.writer));
+    assert_eq!(
+        trace.introduced.producer,
+        Producer::Turn {
+            session_id: "one".into(),
+            turn_id: "producing-turn".into()
+        }
+    );
+    let earlier = memory
+        .record_origin(b.clone(), user.clone(), note.clone())
+        .await?;
+    assert_eq!(earlier.introduced, trace.introduced);
+    assert!(earlier.latest.is_none());
+    let latest = trace.latest.unwrap();
+    assert_eq!(latest.revision, edited);
+    assert_eq!(
+        latest.producer,
+        Producer::Operation {
+            session_id: None,
+            operation_id: memory
+                .revision_record(&edited, false)
+                .await?
+                .operation_id
+                .unwrap()
+        }
+    );
+    let other = HistoryOwner {
+        mode,
+        identity: peer.clone(),
+    };
+    assert!(memory.record_origin(c.clone(), other, note).await.is_err());
+    assert!(
+        memory
+            .record_origin(c.clone(), user.clone(), RecordKey::Note { sequence })
+            .await
+            .is_err()
+    );
+    assert!(
+        memory
+            .record_origin(
+                c.clone(),
+                user.clone(),
+                RecordKey::Conversation { sequence: seq }
+            )
+            .await
+            .is_err()
+    );
     let delta = memory
         .compare_revisions(b.clone(), c.clone(), None, 10)
         .await?;
@@ -335,13 +476,183 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
     );
     assert_eq!(
         memory
-            .compare_revisions(c.clone(), b, None, 10)
+            .compare_revisions(c.clone(), b.clone(), None, 10)
             .await?
             .total,
         3
     );
     assert_eq!(main(&memory).await?, c);
+    let mut writes = WriteProvenance::runtime(profile.version([0x44; 32]), None);
+    writes.project = Some(scope.into());
+    editor.writes = Some(Arc::new(writes));
+    Box::pin(check_revert(&editor, user, &after.notes, b, seq, sequence)).await?;
     memory.close().await
+}
+
+async fn check_revert(
+    memory: &MemoryStore,
+    owner: HistoryOwner,
+    notes: &str,
+    target: RevisionTarget,
+    edited: i64,
+    missing: i64,
+) -> Result<()> {
+    use RevertOutcome::*;
+    memory.append(notes, "note", "keep later").await?;
+    memory.append(notes, "note", "forget later").await?;
+    let now = memory.notes(notes, 2).await?;
+    let (keep, forget) = (now[0].sequence, now[1].sequence);
+    let before = main(memory).await?;
+    let plan = memory
+        .preview_revert(owner.clone(), target.hash().into())
+        .await?;
+    assert_eq!(plan.current, before.hash());
+    assert_eq!(plan.records.len(), 4);
+    assert_eq!(plan.records[0].current.as_ref().unwrap().text, "revised");
+    assert!(plan.records[0].earlier.as_ref().unwrap().truncated);
+    assert_eq!(
+        plan.records[1].earlier.as_ref().unwrap().text,
+        "initial dream"
+    );
+    assert!(plan.records[1].current.is_none());
+    let defaults = plan.confirm(&plan.confirmation, RevertChoices::default())?;
+    let outcomes = |r: &RevertRequest| r.decisions.iter().map(|d| d.outcome).collect::<Vec<_>>();
+    assert_eq!(
+        outcomes(&defaults),
+        [Replaced, StillForgotten, Retained, Retained]
+    );
+    assert!(plan.confirm("wrong", RevertChoices::default()).is_err());
+    for choice in [
+        RevertChoices {
+            keep: vec![edited],
+            ..Default::default()
+        },
+        RevertChoices {
+            keep: vec![keep],
+            ..Default::default()
+        },
+        RevertChoices {
+            restore: vec![forget],
+            ..Default::default()
+        },
+        RevertChoices {
+            forget: vec![keep, keep],
+            ..Default::default()
+        },
+        RevertChoices {
+            forget: vec![missing],
+            ..Default::default()
+        },
+        RevertChoices {
+            restore: vec![-9],
+            ..Default::default()
+        },
+    ] {
+        assert!(plan.confirm(&plan.confirmation, choice).is_err());
+    }
+    let selected = plan.confirm(
+        &plan.confirmation,
+        RevertChoices {
+            restore: vec![missing],
+            forget: vec![forget],
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(
+        outcomes(&selected),
+        [Replaced, Restored, Retained, Forgotten]
+    );
+    let mut forged = selected.clone();
+    forged.decisions[0].outcome = Forgotten;
+    assert!(memory.apply_revert(&forged).await.is_err());
+    forged.decisions.pop();
+    assert!(memory.apply_revert(&forged).await.is_err());
+    assert!(memory.revert_revision(&selected).await.is_err());
+    assert_eq!(main(memory).await?, before);
+    tokio::time::timeout(
+        QUERY_TIMEOUT,
+        sqlx::query("CALL DOLT_GC('--full')").fetch_all(memory.pool.as_ref()),
+    )
+    .await??;
+    let revisions = memory.revisions(100).await?.len();
+    memory.apply_revert(&selected).await?;
+    let after = main(memory).await?;
+    assert_eq!(memory.revisions(100).await?.len(), revisions + 1);
+    assert_eq!(memory.revert_revision(&selected).await?, after.hash());
+    assert!(memory.revert_revision(&defaults).await.is_err());
+    let notes_after = memory.notes(notes, 10).await?;
+    assert_eq!(
+        notes_after.iter().map(|r| r.sequence).collect::<Vec<_>>(),
+        [edited, missing, keep]
+    );
+    assert_eq!(notes_after[0].content, "λ".repeat(400));
+    assert_eq!(notes_after[1].content, "initial dream");
+    assert_eq!(notes_after[2].content, "keep later");
+    let changed = memory
+        .compare_revisions(before.clone(), after.clone(), None, 10)
+        .await?;
+    assert_eq!((changed.total, changed.groups.len()), (3, 1));
+    assert!(
+        changed.groups[0]
+            .changes
+            .iter()
+            .all(|x| matches!(x.record, RecordKey::Note { .. }))
+    );
+    assert_eq!(
+        changed.groups[0].changes[2].before.as_ref().unwrap().text,
+        "forget later"
+    );
+    let trace = memory
+        .record_origin(
+            after.clone(),
+            owner.clone(),
+            RecordKey::Note { sequence: edited },
+        )
+        .await?;
+    assert_eq!(trace.latest.unwrap().revision, after.hash());
+    assert!(matches!(trace.introduced.producer, Producer::Turn { .. }));
+    // Even a note forgotten by compensation stays gone when reverting that revert.
+    let second = memory
+        .preview_revert(owner.clone(), before.hash().into())
+        .await?;
+    let restore = second.confirm(&second.confirmation, RevertChoices::default())?;
+    assert_eq!(outcomes(&restore), [Replaced, Retained, StillForgotten]);
+    memory.apply_revert(&restore).await?;
+    assert!(
+        !memory
+            .notes(notes, 10)
+            .await?
+            .iter()
+            .any(|n| n.sequence == forget)
+    );
+    assert_eq!(memory.revert_revision(&selected).await?, after.hash());
+    assert!(memory.apply_revert(&selected).await.is_err());
+    let proof = memory
+        .preview_revert(owner.clone(), target.hash().into())
+        .await?;
+    let pending = proof.confirm(&proof.confirmation, RevertChoices::default())?;
+    let prepared = memory.prepare_revert(&pending).await?;
+    memory.append(notes, "note", "concurrent").await?;
+    let latest = main(memory).await?;
+    // Even an owner that had finished validating before the other write
+    // must recheck the head inside its serialized mutation.
+    let raced = memory
+        .mutate("stale preview race", Mutation::RevertNotes(prepared))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        raced.downcast_ref::<HistoryRefusal>(),
+        Some(&HistoryRefusal::StalePreview),
+        "{raced:#}"
+    );
+    let stale = memory.apply_revert(&pending).await.unwrap_err();
+    assert_eq!(
+        stale.downcast_ref::<HistoryRefusal>(),
+        Some(&HistoryRefusal::StalePreview),
+        "{stale:#}"
+    );
+    assert_eq!(main(memory).await?, latest);
+    Ok(())
 }
 
 #[tokio::test]

@@ -21,6 +21,8 @@ use std::sync::{
 
 #[path = "dreams.rs"]
 mod dreams;
+#[path = "versions.rs"]
+mod versions;
 
 fn open(sandbox: &Sandbox, _label: &str) -> Result<Terminal> {
     #[cfg(unix)]

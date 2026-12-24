@@ -16,6 +16,10 @@ kuru memory history [--limit N]
 kuru memory history --revision HASH
 kuru memory history --check-wording
 kuru memory diff FROM TO [--owner ID] [--limit N]
+kuru memory blame ID --note SEQUENCE [--at REVISION]
+kuru memory blame ID --summary SUMMARY_ID [--at REVISION]
+kuru memory revert ID --to HASH
+kuru memory revert ID --to HASH --apply TOKEN [--keep N] [--restore N] [--forget N]
 kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
@@ -164,6 +168,19 @@ and its data remain available.
 
 ### Compare memory revisions
 
+Open `/memory-history` while idle to browse the 100 newest main revisions.
+The private panel keeps your draft intact. Use ↑ and ↓ to choose a revision
+and Enter to compare it to the newest one shown. Tab switches to retained
+candidates, where Enter compares a candidate to its base and → opens the
+next page when available. To choose both endpoints, press Space on the
+first, move to the second and press Enter. Space on the first endpoint
+again clears it. The panel shows up to 1000 changes within the shared
+128 KiB budget and reports any omissions.
+
+In a comparison, press Enter on a note or compaction to trace its origin.
+For a removed record this opens the earlier side. Use ← to go back.
+For longer lists or to narrow the comparison by owner, use the CLI below.
+
 Copy two full hashes from `kuru memory history`. Run
 `kuru memory diff FROM TO` to see what changed going from the first
 revision to the second. Reversing the arguments reverses additions and
@@ -192,6 +209,66 @@ position. For example, `kuru memory diff BASE BRANCH@BASE@HEAD` compares
 the staged changes to their base. Candidate comparisons omit all excerpts.
 Kuru refuses a missing, moved or unresolved selection. Read the status
 again before retrying. Comparing revisions leaves both histories untouched.
+
+### Trace a note to its source
+
+Use the exact owner ID and signed sequence from the notes list or comparison.
+`kuru memory blame ID --note SEQUENCE` reports the revision that introduced
+the note and, for an edited or restored note, its latest write. A layout
+move alone keeps the same origin. Choose the revision where the note was
+present with `--at HASH` or `--at BRANCH@BASE@HEAD`. Omitting `--at`
+selects current main.
+
+The producer can be a recorded session and turn, an operation outside a
+turn, or `unknown` for older or imported material without writer evidence.
+Use `--summary SUMMARY_ID` in place of `--note SEQUENCE` to inspect a
+compaction's own operation or turn and invocation. This identifies who
+produced the summary. It cannot establish who first made a statement
+inside it. Origin reports omit stored text.
+
+### Revert notes for one part
+
+In `/memory-history`, compare an earlier main revision to the latest one.
+Select a note for a retained part in your current mode. When **r** is
+available, press it to preview **all** affected notes for that part. Use
+Space to change individual choices, then Enter to review the counts.
+F2 confirms those choices. Esc cancels confirmation and Esc again closes
+the panel. If the project has moved on, reopen the list and inspect the
+changes again. If the outcome is unclear, inspect history before retrying.
+
+Run `kuru memory revert ID --to HASH` with the part's exact ID in the
+selected mode and a full hash from main history. Inspect the resulting
+preview privately. It lists every affected sequence, the earlier and
+current excerpts where present, and a `confirmation` token. A shortened
+excerpt has `truncated` set. The preview leaves memory untouched.
+
+| Preview action | When you confirm | Optional choice for this sequence |
+| --- | --- | --- |
+| `replace` | Restore earlier wording | `--keep N` keeps today's wording |
+| `restore_forgotten` | Leave the absent note forgotten | `--restore N` brings it back |
+| `forget_later` | Keep the later note | `--forget N` removes it from current memory |
+
+Repeat the command with `--apply TOKEN`, replacing `TOKEN` with the
+displayed value. Add each choice separately. For example, to keep the
+new wording of note 4 and bring back only missing note 7, run
+`kuru memory revert ID --to HASH --apply TOKEN --keep 4 --restore 7`.
+**A selected forget removes a note from current memory. Its earlier
+revisions remain readable.** Even a note forgotten by an earlier revert
+stays absent until you explicitly restore it.
+
+Kuru adds one revision and reports the previous, requested and resulting
+hashes, each decision and individual forget receipts. Other parts and
+later unrelated work stay intact. Conversations, compactions, state,
+development, membership and relationships can still reflect the prior
+wording. Candidate revisions are available for inspection only.
+
+Both revisions must contain the same part. Kuru refuses stale or
+incomplete previews, mismatched choices and empty changes. A preview
+covers at most 1000 records, 128 KiB of serialized preview and 16 MiB
+of source and current note content combined. If the change exceeds a
+limit, inspect a closer revision. If another session writes, request and
+review a fresh preview. After a lost reply, inspect history before
+making any further change.
 
 ### Correct or forget a note
 
@@ -310,7 +387,10 @@ live reports remain readable with the details they actually recorded.
 
 Open `/dreams` to see published changes or `/dreams BRANCH` to inspect a
 selected candidate. The read-only review lists additions, retirements,
-developmental stage changes, screened refusal reasons and summary counts.
+developmental stage and parameter changes, screened refusal reasons and
+summary counts. For a declared development step it shows the cause,
+earlier and current standing and any role or active roster change.
+Parameter history includes the originating part, code and both values.
 It omits private
 instructions, summary text and raw provider errors. Reading a report leaves
 both revisions alone. Automatic dreams still publish as soon as they validate.
@@ -335,11 +415,23 @@ survive a live advance, but overlapping membership keeps both histories
 intact and reports a conflict. Rejection discards the entire candidate,
 including its summaries. Neither action runs inference.
 
-Reviewed undo applies to the latest live dream that changed membership or
-a developmental stage, even after a later summaries-only dream. It adds a
-compensating revision, archives added peers and preserves subsequent
+A mode may use declared observation codes to adjust strengths, thresholds,
+activation ranges or participation capacity. A code records no private prose.
+The latest finding for each part and code in that session counts once per
+observed version. Multiple reports of one code before the next dream give
+one increment. A later dream without a new observation keeps the value.
+Fresh codes are available only on turns whose permission and tool rules
+allow them. Values stay in project and mode memory, apart from the authored
+limits. The shipped modes leave these rules empty.
+
+Reviewed undo applies to the latest live dream that changed membership,
+a developmental stage or learned values, even after a later summaries-only
+dream. A compensating revision restores them together, including eligibility
+to reconsider a released finding. A newer observed version stays consumed.
+Added peers remain archived. Reaching the same stage again can reactivate
+an unchanged addition with its earlier identity. Later live edits,
 conversation, modeled reports, summaries, episodes, digests and private
-records. An older selection cannot undo a newer change.
+records survive. An older selection cannot undo a newer change.
 
 If a reply is lost, Kuru blocks further changes. Reopen `/dreams` and
 press F2 to check the original outcome without retrying. An absent branch

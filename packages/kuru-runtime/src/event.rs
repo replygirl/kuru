@@ -436,15 +436,35 @@ impl std::fmt::Display for UnitDegree {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConversationNotice {
-    ProfileChanged { name: String },
-    Exercise { progress: crate::ExerciseProgress },
+    ProfileChanged {
+        name: String,
+    },
+    Exercise {
+        progress: crate::ExerciseProgress,
+    },
+    Procedure {
+        progress: crate::ExerciseProgress,
+    },
+    Priority {
+        matter: String,
+        leading: Option<String>,
+        rule: kuru_core::attention::Priority,
+    },
 }
 
 impl ConversationNotice {
     fn valid(&self) -> bool {
         match self {
             Self::ProfileChanged { name } => kuru_core::conversation::valid_name(name),
-            Self::Exercise { progress } => progress.valid(),
+            Self::Exercise { progress } | Self::Procedure { progress } => progress.valid(),
+            Self::Priority {
+                matter, leading, ..
+            } => {
+                kuru_core::conversation::valid_name(matter)
+                    && leading
+                        .as_deref()
+                        .is_none_or(kuru_core::conversation::valid_name)
+            }
         }
     }
 
@@ -452,6 +472,20 @@ impl ConversationNotice {
         match self {
             Self::ProfileChanged { name } => format!("Profile · {name}"),
             Self::Exercise { progress } => progress.summary(),
+            Self::Procedure { progress } => progress.procedure_summary(),
+            Self::Priority {
+                matter,
+                leading,
+                rule,
+            } => {
+                let mut choice = format!("{} · {matter}", rule.label());
+                if let Some(other) = leading
+                    && other != matter
+                {
+                    choice.push_str(&format!(" ahead of {other}"));
+                }
+                choice
+            }
         }
     }
 }
@@ -1383,6 +1417,8 @@ mod tests {
         for detail in [
             selected.clone(),
             json!({"action":"exercise","progress":cursor}),
+            json!({"action":"procedure","progress":cursor}),
+            json!({"action":"priority","matter":"clarify","leading":"options","rule":"need"}),
         ] {
             let event = restore("pool", detail.clone());
             assert!(matches!(event, Event::Conversation { .. }));
@@ -1396,6 +1432,9 @@ mod tests {
             json!({"action":"profile_changed","name":"invalid private"}),
             json!({"action":"profile_changed","name":"brief","body":"private"}),
             json!({"action":"exercise","progress":cursor,"instruction":"private"}),
+            json!({"action":"procedure","progress":cursor,"instruction":"private"}),
+            json!({"action":"priority","matter":"clarify","leading":"private text","rule":"need"}),
+            json!({"action":"priority","matter":"private text","leading":null,"rule":"fixed"}),
             json!({"action":"exercise","progress":{"name":"sample","step":"first","completed":4,"max_turns":4,"repetition":1,"status":"advanced"}}),
         ] {
             let withheld = restore("pool", detail);

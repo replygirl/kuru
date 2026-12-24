@@ -1,5 +1,13 @@
 //! Replayable memory decisions. The runtime supplies checked observations
 //! from a single candidate, and retains authority over persistence and tools.
+mod effects;
+mod experience;
+
+pub(super) use effects::validate_effects;
+pub use effects::{Effect, apply_effects};
+pub(super) use experience::validate_experience;
+pub use experience::{Adjustment, Field, Parameter, Settings, Shift, Values};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
@@ -19,6 +27,9 @@ pub enum Subject {
     },
     Part {
         id: String,
+    },
+    Pair {
+        members: [String; 2],
     },
     Relationship {
         #[serde(rename = "relationship")]
@@ -40,6 +51,42 @@ pub enum Condition {
     CompletedTurns { minimum: u32 },
     ElapsedSinceDream { seconds: u32 },
     Finding { finding: Finding },
+    Misfit { finding: Finding },
+    Contradiction { finding: Finding },
+}
+
+impl Condition {
+    pub fn finding(&self) -> Option<&Finding> {
+        match self {
+            Self::Finding { finding }
+            | Self::Misfit { finding }
+            | Self::Contradiction { finding } => Some(finding),
+            Self::CompletedTurns { .. } | Self::ElapsedSinceDream { .. } => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    #[default]
+    InProgress,
+    Stalled,
+    Reopened,
+}
+
+impl Progress {
+    fn initial(&self) -> bool {
+        *self == Self::InProgress
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::InProgress => "in progress",
+            Self::Stalled => "stalled",
+            Self::Reopened => "reopened",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +94,10 @@ pub enum Condition {
 pub struct Step {
     pub when: Condition,
     pub plan: Option<ConsolidationPlan>,
+    #[serde(default, skip_serializing_if = "Progress::initial")]
+    pub standing: Progress,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<super::units::Change>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +114,8 @@ pub struct Stage {
     pub subject: Subject,
     /// Zero is represented by absence. Each completed step advances by one.
     pub index: u8,
+    #[serde(default, skip_serializing_if = "Progress::initial")]
+    pub standing: Progress,
 }
 
 pub type Stages = BTreeMap<String, Stage>;
@@ -85,14 +138,35 @@ impl Observations {
     }
 }
 
+impl Step {
+    fn standing_finding(&self) -> bool {
+        self.effects.is_empty() && matches!(self.when, Condition::Finding { .. })
+    }
+}
+
 pub fn findings(tracks: &[DevelopmentTrack]) -> impl Iterator<Item = &Finding> {
     tracks
         .iter()
         .flat_map(|track| &track.steps)
-        .filter_map(|step| match &step.when {
-            Condition::Finding { finding } => Some(finding),
-            _ => None,
-        })
+        .filter_map(|step| step.when.finding())
+}
+
+/// The original finding condition is cumulative. A roster effect
+/// requires a fresh turn observation just like a misfit or contradiction.
+pub fn fresh_findings(tracks: &[DevelopmentTrack]) -> impl Iterator<Item = &Finding> {
+    tracks
+        .iter()
+        .flat_map(|track| &track.steps)
+        .filter(|step| !step.standing_finding())
+        .filter_map(|step| step.when.finding())
+}
+
+pub fn standing_findings(tracks: &[DevelopmentTrack]) -> impl Iterator<Item = &Finding> {
+    tracks
+        .iter()
+        .flat_map(|track| &track.steps)
+        .filter(|step| step.standing_finding())
+        .filter_map(|step| step.when.finding())
 }
 
 pub(super) fn validate(tracks: &[DevelopmentTrack], seeds: &BTreeSet<String>) -> Result<()> {
@@ -112,6 +186,10 @@ pub(super) fn validate(tracks: &[DevelopmentTrack], seeds: &BTreeSet<String>) ->
             Subject::Mode {} => {}
             Subject::Theme { name } => ensure!(identifier(name), "invalid development theme"),
             Subject::Part { id } => ensure!(seeds.contains(id), "unknown development subject"),
+            Subject::Pair { members } => ensure!(
+                members[0] < members[1] && members.iter().all(|id| seeds.contains(id)),
+                "a development pair requires two different peers in ID order"
+            ),
             Subject::Relationship { kind, members } => {
                 let relation = Relationship::new(*kind, members.clone())?;
                 ensure!(
@@ -135,7 +213,9 @@ pub(super) fn validate(tracks: &[DevelopmentTrack], seeds: &BTreeSet<String>) ->
                 Condition::ElapsedSinceDream { seconds } => {
                     ensure!(*seconds != 0, "invalid elapsed threshold")
                 }
-                Condition::Finding { finding } => ensure!(
+                Condition::Finding { finding }
+                | Condition::Misfit { finding }
+                | Condition::Contradiction { finding } => ensure!(
                     seeds.contains(&finding.actor) && identifier(&finding.code),
                     "invalid finding author or code"
                 ),
@@ -145,6 +225,11 @@ pub(super) fn validate(tracks: &[DevelopmentTrack], seeds: &BTreeSet<String>) ->
             }
         }
     }
+    let standing = standing_findings(tracks).collect::<BTreeSet<_>>();
+    ensure!(
+        !fresh_findings(tracks).any(|finding| standing.contains(finding)),
+        "a standing finding cannot also be a fresh observation"
+    );
     Ok(())
 }
 
@@ -153,7 +238,11 @@ pub fn validate_stages(tracks: &[DevelopmentTrack], stages: &Stages) -> Result<(
         ensure!(
             tracks.iter().any(|track| track.name == *name
                 && track.subject == stage.subject
-                && (1..=track.steps.len()).contains(&usize::from(stage.index))),
+                && stage.index > 0
+                && track
+                    .steps
+                    .get(usize::from(stage.index) - 1)
+                    .is_some_and(|step| step.standing == stage.standing)),
             "development stage outside its declared subject or range"
         );
     }
@@ -204,7 +293,9 @@ pub fn evaluate(
                 Condition::ElapsedSinceDream { seconds } => observed
                     .elapsed_seconds
                     .is_some_and(|elapsed| elapsed >= u64::from(*seconds)),
-                Condition::Finding { finding } => observed.findings.contains(finding),
+                Condition::Finding { finding }
+                | Condition::Misfit { finding }
+                | Condition::Contradiction { finding } => observed.findings.contains(finding),
             };
             if advance {
                 index = index
@@ -214,6 +305,7 @@ pub fn evaluate(
                     track.name.clone(),
                     Stage {
                         subject: track.subject.clone(),
+                        standing: step.standing,
                         index,
                     },
                 );

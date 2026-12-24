@@ -261,8 +261,14 @@ allow acceptance if the two revisions can be reconciled. If a reply is
 lost, open `/dreams` and press F2 to check its original outcome. Changes stay
 blocked until that check succeeds. A missing branch alone proves no outcome.
 
-Undo restores membership and developmental stages from the latest changing
-dream. Added parts remain archived with their records. Later conversations,
+A mode can declare how a recorded observation changes the roster or a
+speaking threshold. The report shows the cause and the earlier and new
+values. A finding counts once until the part reports that code again.
+The shipped modes leave these changes off by default.
+
+Undo restores membership, stages and learned values from the latest changing
+dream. Added parts remain archived with their records. A later change to a
+part stays in effect. Later conversations,
 modeled reports, promoted summaries, episodes and digests stay in memory.
 See the [review controls](../reference/commands) before confirming.
 
@@ -288,6 +294,33 @@ editing again.
 someone changed it since you opened the view. It records a new revision and leaves
 conversations, other notes and earlier revisions intact.
 It provides no secure erasure.
+
+### Compare and revert notes
+
+Open `/memory-history` while idle. Choose a revision with ↑ or ↓ and press
+Enter to compare it with the newest one shown. To compare two specific
+revisions, press Space on the first and Enter on the second. Tab switches
+to read-only dream candidates. Enter on a changed note or summary traces
+its origin. An unknown writer means the store lacks that evidence.
+
+To undo a note change, compare an earlier main revision with the latest.
+Select a note for a part in the current mode and press **r** to preview
+all affected notes for that part. Space toggles each choice. By default
+Kuru restores earlier wording, keeps later notes and leaves forgotten
+notes absent. Press Enter to review the counts, then F2 to confirm or Esc
+to go back. Esc again closes the panel.
+
+A revert adds a revision. Earlier versions, other parts and later
+conversations stay intact. To undo a revert, use the previous revision from
+its receipt as the next target and review the choices again. **A forgotten
+note returns only if you select it.** If the view is stale, reopen history
+and compare again. If the outcome is unclear, inspect history before retrying.
+
+From the CLI, copy full hashes from `kuru memory history`. Run
+`kuru memory diff FROM TO`, then `kuru memory blame ID --note N` to
+identify a source. Preview with `kuru memory revert ID --to HASH`. Repeat
+with `--apply TOKEN` from that preview and your choices for individual
+sequences, using `--keep N`, `--forget N` or `--restore N`.
 
 ### Stable message IDs
 

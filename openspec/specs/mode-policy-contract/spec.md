@@ -406,3 +406,37 @@ A mode SHALL be able to name its own relationship kinds alongside or in place of
 
 - **WHEN** a declaration attempts to impersonate a contributor, change a recorded idea or let a participant command another
 - **THEN** the refusal identifies the offending statement and the applicable truth or equal-power rule.
+
+### Requirement: Checked internal priorities and procedures
+
+A mode SHALL be able to order named matters by a fixed list or measured need and declare a shared procedure over those matters. Its steps SHALL use the exercise bounds, repeats, conditions and returns. Only an exact matter reference SHALL be admitted as a step instruction. No statement SHALL start a personal exercise or grant standing authority.
+
+#### Scenario: Resolve an internal plan
+
+- **WHEN** an author declares eligible voices, their matters and a bounded return
+- **THEN** the declaration round-trips with the same order, conditions and shared scope.
+
+#### Scenario: Attempt to supply an exercise instruction
+
+- **WHEN** the mode supplies free text for a step or names an unavailable matter
+- **THEN** the runtime refuses the statement and names the violated rule before any actor request.
+
+### Requirement: Independent development standings, roster effects and experience
+
+Modes MAY declare typed misfit and contradiction findings, per-subject stage standings, ordered membership effects and bounded changes to strengths, thresholds, ranges and participation capacity. Kuru SHALL validate declared peers, roles, distinct observations, values and limits before execution. Each rule SHALL have a closed serializable representation and a safe default.
+
+#### Scenario: Independent subjects
+
+- **WHEN** a synthetic mode declares a theme, a pair and a relationship with different stages
+- **THEN** their standings round-trip independently including in progress, stalled and reopened
+- **AND** applying the same observations twice to the same prior state gives identical outcomes.
+
+#### Scenario: A step would remove the last required role
+
+- **WHEN** a declared stage would leave a required role uncovered
+- **THEN** resolution refuses the development statement and names the role coverage rule.
+
+#### Scenario: An unsafe rule
+
+- **WHEN** a declaration requests unbounded increments, a duplicate parameter, an unauthorized observation, private history transfer or a budget increase
+- **THEN** resolution rejects it with a named statement and rule.

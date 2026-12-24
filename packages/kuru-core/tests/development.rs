@@ -25,10 +25,14 @@ fn fixture() -> (ModeProfile, DeclaredMemory, Finding) {
         subject: Subject::Mode {},
         steps: vec![
             Step {
+                standing: Default::default(),
+                effects: vec![],
                 when: Condition::CompletedTurns { minimum: 2 },
                 plan: None,
             },
             Step {
+                standing: Default::default(),
+                effects: vec![],
                 when: Condition::ElapsedSinceDream { seconds: 90 },
                 plan: Some(ConsolidationPlan {
                     phase: "later".into(),
@@ -36,6 +40,8 @@ fn fixture() -> (ModeProfile, DeclaredMemory, Finding) {
                 }),
             },
             Step {
+                standing: Default::default(),
+                effects: vec![],
                 when: Condition::Finding {
                     finding: finding.clone(),
                 },
@@ -118,7 +124,11 @@ fn stages_plans_and_declarations_are_closed_and_scope_checked() {
         custom.development[0].subject = subject.clone();
         profile.memory = Arc::new(custom.clone());
         profile.validate(16).unwrap();
-        let stage = Stage { subject, index: 1 };
+        let stage = Stage {
+            subject,
+            index: 1,
+            standing: Default::default(),
+        };
         let stages = Stages::from([("track".into(), stage)]);
         validate_stages(&custom.development, &stages).unwrap();
         assert!(validate_stages(&policy.development, &stages).is_err());
@@ -175,6 +185,7 @@ fn stages_plans_and_declarations_are_closed_and_scope_checked() {
             "track".into(),
             Stage {
                 subject: Subject::Mode {},
+                standing: Default::default(),
                 index,
             },
         )]);

@@ -49,6 +49,7 @@ pub(crate) enum CommandId {
     Observe,
     Parts,
     Permissions,
+    Procedure,
     Profile,
     Quit,
     Relate,
@@ -244,7 +245,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::MemoryHistory,
         name: "/memory-history",
         usage: "/memory-history [HASH]",
-        summary: "List revisions or inspect one writer record",
+        summary: "Compare revisions, trace notes or inspect one writer",
     },
     CommandSpec {
         id: CommandId::MemoryStatus,
@@ -305,6 +306,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/permissions",
         usage: "/permissions",
         summary: "Inspect and revoke tool grants",
+    },
+    CommandSpec {
+        id: CommandId::Procedure,
+        name: "/procedure",
+        usage: "/procedure [stop]",
+        summary: "Show or stop this mode's shared internal procedure",
     },
     CommandSpec {
         id: CommandId::Profile,
@@ -400,7 +407,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::UndoDream,
         name: "/undo-dream",
         usage: "/undo-dream",
-        summary: "Review undo of the latest dream membership or stage change",
+        summary: "Review undo of the latest membership, stage or value change",
     },
     CommandSpec {
         id: CommandId::Units,
@@ -435,6 +442,8 @@ impl CommandRequest<'_> {
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Exercise if self.args == "exit" => BusyAction::Now,
+            Procedure if self.args == "stop" => BusyAction::Now,
+            Procedure => BusyAction::Refuse("Wait for this turn to finish or use /procedure stop"),
             Exercise | Profile => {
                 BusyAction::Refuse("Wait for this turn to finish or use /exercise exit")
             }
@@ -458,6 +467,9 @@ impl CommandRequest<'_> {
                 BusyAction::Refuse("Wait for this operation to finish before using /condition")
             }
             Units => BusyAction::Refuse("Wait for this operation to finish before using /units"),
+            MemoryHistory if self.args.is_empty() => {
+                BusyAction::Refuse("Wait for this operation to finish before browsing revisions")
+            }
             Dreams | Permissions | Relationships | Sessions | SessionBoundaries | UndoDream => {
                 BusyAction::Refuse("Wait for this operation to finish before opening a picker")
             }

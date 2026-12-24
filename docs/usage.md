@@ -26,7 +26,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Shift with movement | Select draft text across wrapped rows and lines |
 | Alt+Y / Ctrl+X with selected text | Copy / cut to the terminal clipboard |
 | Ctrl+Z / Ctrl+Y | Undo / redo grouped draft edits |
-| Ctrl+Q during an exercise | Leave, including during a turn or from a picker |
+| Ctrl+Q during an exercise or procedure | Leave the displayed activity, including during a turn or from a picker |
 | Ctrl+O while idle | Edit the whole draft in your external editor and return without submitting |
 | Up at the first row while idle | Browse submitted prompts, with this session first |
 | Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
@@ -66,6 +66,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/profile [NAME]` | List conversation profiles or choose one for the next turn |
 | `/exercise [NAME]` | List available exercises or opt into one in this session |
 | `/exercise exit` | Leave the exercise and cancel any running turn |
+| `/procedure [stop]` | Show or stop a mode's shared internal work |
 | `/mode ifs` | Change the current framework |
 | `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
@@ -79,13 +80,13 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate |
 | `/memory-status` | Inspect the project's managed memory status |
 | `/parents [stop\|allow\|approve N]` | List [parent stores](memory.md#parent-directories), limit inheritance or approve a displayed parent for this destination |
-| `/memory-history [HASH]` | List revisions or inspect a full hash for [writers, versions and instructions](memory.md) |
+| `/memory-history [HASH]` | [Browse changes, trace origins and preview note reverts](memory.md#compare-memory-revisions) while idle, or inspect a full hash for writers, versions and instructions |
 | `/cost` | Inspect session and part usage, estimated prices and provider time |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
 | `/dream` | Run consolidation and show the published counts |
 | `/dreams [BRANCH]` | Read published changes or inspect a retained dream candidate |
-| `/undo-dream` | Review and confirm undo of the latest membership or stage change |
+| `/undo-dream` | Review and confirm undo of the latest membership, stage or learned value change |
 | `/quit` | End the session |
 
 Ctrl+P preserves an idle draft. Tab switches between the parts and
@@ -332,6 +333,23 @@ The exercise ends when its steps finish, the turn limit is reached, you
 leave or you change modes. Another message cannot restart it. Kuru's
 frameworks are software interpretations. They provide no clinical treatment
 and make no claims of sentience.
+
+## Internal procedures
+
+A mode can prioritize a named matter ahead of the most active one.
+Activity shows which matter took priority and why. A shared procedure
+can ask peers to work through such matters in order across sessions.
+The built-in modes currently have no procedures.
+
+Use `/procedure` to refresh the status. A running procedure appears above
+the conversation. **Ctrl+Q** or `/procedure stop` cancels this terminal's
+active turn and records a stop across the project's sessions in this mode.
+A sibling already working can finish its turn. Its next turn honors the
+stop. No later message restarts that same plan.
+
+An exercise you choose pauses the procedure in your session and takes
+over the top row and **Ctrl+Q**. You can still use `/procedure stop`.
+Internal work never opts you into an exercise.
 
 ## Choose a model for one part
 
@@ -587,6 +605,9 @@ kuru --resume SESSION_ID --provider demo run "Continue from our last turn." --tu
 kuru memory notes ID --limit 100
 kuru memory parents
 kuru memory diff FROM TO --owner ID --limit 100
+kuru memory blame ID --note SEQUENCE --at HASH
+kuru memory revert ID --to HASH
+kuru memory revert ID --to HASH --apply TOKEN --keep SEQUENCE
 kuru memory edit ID --note SEQUENCE --text "Replacement wording"
 kuru memory edits ID --note SEQUENCE --limit 20
 kuru memory forget ID --note SEQUENCE
@@ -713,6 +734,12 @@ longer active; names and roles resolve only among active identities.
 [comparing memory revisions](memory.md#compare-memory-revisions) for exact
 candidate selectors, private excerpts and display bounds.
 
+`memory blame ID --note SEQUENCE` reports the [recorded origin](memory.md#trace-a-note-to-its-source).
+Use `memory revert ID --to HASH` to preview an earlier version of one
+part's notes. Review the [per-note choices](memory.md#revert-notes-for-one-part)
+before adding `--apply TOKEN`. Later notes stay current and absent notes
+stay forgotten unless selected individually.
+
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.
 `memory edits` lists the earlier wording, editor and revision for each change.
@@ -732,7 +759,7 @@ active, stale, or uncertain refs remain intact. These commands never promote,
 merge, replay, or automatically abandon a candidate.
 
 `kuru --resume SESSION_ID dream` runs explicit consolidation and
-`kuru --resume SESSION_ID undo-dream` directly restores membership and stages.
+`kuru --resume SESSION_ID undo-dream` directly restores membership, stages and learned values.
 Periodic dreaming follows `dream_every`; session-end dreaming follows
 `dream_on_exit`. `--no-dream` disables automatic dreaming for that invocation.
 

@@ -167,7 +167,7 @@ Each turn SHALL make a content-free record of withheld sources and flows availab
 
 ### Requirement: Declarative consolidation and development
 
-Modes MAY declare an ordered consolidation plan and deterministic development steps. Kuru SHALL validate static declarations before opening a candidate and the effective plan against that candidate's captured topology before mutation or provider work. Development MUST depend only on declared, bounded, scope-checked observations. Rules MAY select a plan and advance stages, never change membership, authority or budgets.
+Modes MAY declare an ordered consolidation plan and deterministic development steps. Kuru SHALL validate static declarations before opening a candidate and the effective plan against that candidate's captured topology before mutation or provider work. Development MUST depend only on declared, bounded, scope-checked observations. Rules MAY select a plan, advance stages and apply checked roster effects. Rules MUST NOT grant authority or raise budgets.
 
 #### Scenario: Replay and scope
 
@@ -188,7 +188,7 @@ Modes MAY declare an ordered consolidation plan and deterministic development st
 
 ### Requirement: Development remains candidate-owned
 
-A changed development record SHALL be published only with the checked dream candidate. Other policies MAY read committed stages and MUST independently validate their own decisions. Undo SHALL restore membership and prior stages together in one compensating revision whenever either changed. Earlier membership-only undo, summaries, notes and later conversations MUST remain usable.
+A changed development record SHALL be published only with the checked dream candidate. Other policies MAY read committed stages and MUST independently validate their own decisions. Undo SHALL restore affected membership, prior stages, learned values and consumed observations together in one compensating revision when development changes. Earlier membership-only undo, summaries, notes and later conversations MUST remain usable.
 
 #### Scenario: Promotion, cancellation and restore
 
@@ -200,6 +200,12 @@ A changed development record SHALL be published only with the checked dream cand
 
 - **WHEN** a reference mode consolidates
 - **THEN** its participants, order, prompt, phase, proposal limit, offered tools and namespace strings retain their approved behavior.
+
+#### Scenario: Stage and membership advance together
+
+- **WHEN** a stage forms a peer, changes a role or moves a peer into dormancy or archival
+- **THEN** all affected data becomes visible only on checked promotion and inactive peers cannot participate
+- **AND** undo preserves conversations, later live revisions and archived identities, including when a stage is reached again.
 
 ### Requirement: Mode-owned private locations
 
@@ -241,3 +247,23 @@ A mode MAY allow a named part to revise a visible current private note after its
 - **WHEN** an authorized actor uses a reference from its own current note
 - **THEN** its next request sees the revised wording and the earlier revision retains the prior wording.
 - **AND** stale references, another owner, a shared entry, private history, a summary, a withheld source and an unauthorized phase or policy cannot be revised.
+
+### Requirement: Experience adjusts the next admitted turn
+
+Each fresh scoped observation SHALL apply at most one declared increment per matching parameter in a dream. A subsequent turn SHALL apply the committed values to current activation and participation within the remaining mode and runtime limits. The runtime MUST NOT treat a learned value as independent evidence of activation, eligibility, permission or authority.
+
+#### Scenario: Repeated observations and a stable roster
+
+- **WHEN** distinct recorded findings increase an activation threshold to its limit
+- **THEN** the later speaking decision changes with identical reports and membership
+- **AND** another dream without a new finding leaves the threshold unchanged.
+
+#### Scenario: Other restrictions still hold
+
+- **WHEN** learned values interact with a condition, a priority, a dormant actor or an explicit target
+- **THEN** all existing admission rules, eligibility checks, precedence and ability limits continue to apply.
+
+#### Scenario: Replayed work
+
+- **WHEN** a person retries an already settled turn after development
+- **THEN** the returned events are unchanged and no provider request, movement or repeated observation occurs.

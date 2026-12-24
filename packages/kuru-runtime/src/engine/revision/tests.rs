@@ -114,3 +114,105 @@ async fn inspect_fixture(memory: &MemoryStore, scope: &str) -> Result<()> {
     ensure!(detail.writes.is_none() && detail.instructions.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn only_a_retained_voiced_part_in_this_project_can_revert() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_core::units::{Effect, Kind, Unit};
+        let project = tempfile::tempdir()?;
+        let foreign = tempfile::tempdir()?;
+        let scope = project_scope(project.path())?;
+        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let parts = profile.roles.seeds();
+        let id = &parts[0].id;
+        let data = kuru_memory::test_support::tempdir()?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(data.path().to_owned(), scope.clone())
+                .await?;
+        let memory = MemoryStore::open(options).await?;
+        let key = checked_state_keys(&scope, &profile)?.membership;
+        memory
+            .put(
+                &key,
+                &json!({
+                    "record_format": topology_state::MEMBERSHIP_FORMAT,
+                    "parts": parts, "relationships": []
+                }),
+            )
+            .await?;
+        let notes = profile.locations(&scope, id)?.notes;
+        let target = memory.revision().await?;
+        memory.append(&notes, "note", "retain this").await?;
+        let current = memory.revision().await?;
+        let plan = preview_revert(&memory, project.path(), &profile, id, &target).await?;
+        let sequence = plan.records[0].sequence;
+        let origin = record_origin(
+            &memory,
+            None,
+            profile.mode,
+            id,
+            RecordKey::Note { sequence },
+        )
+        .await?;
+        ensure!(origin.introduced.revision == current);
+        let choices = || RevertChoices {
+            forget: vec![sequence],
+            ..Default::default()
+        };
+        ensure!(
+            apply_revert(
+                &memory,
+                foreign.path(),
+                &profile,
+                &plan,
+                &plan.confirmation,
+                choices()
+            )
+            .await
+            .is_err()
+        );
+        let mut wrong = plan.clone();
+        wrong.owner.mode = Mode::Freudian;
+        ensure!(
+            apply_revert(
+                &memory,
+                project.path(),
+                &profile,
+                &wrong,
+                &wrong.confirmation,
+                choices()
+            )
+            .await
+            .is_err()
+        );
+        profile.units.kinds.insert(
+            id.clone(),
+            Unit {
+                kind: Kind::Drive,
+                degree: 0.2,
+                effect: Effect::Raise(parts[1].id.clone()),
+                voice: None,
+            },
+        );
+        ensure!(
+            preview_revert(&memory, project.path(), &profile, id, &target)
+                .await
+                .is_err()
+        );
+        ensure!(
+            apply_revert(
+                &memory,
+                project.path(),
+                &profile,
+                &plan,
+                &plan.confirmation,
+                choices()
+            )
+            .await
+            .is_err()
+        );
+        ensure!(memory.revision().await? == current);
+        memory.close().await
+    })
+    .await
+}

@@ -4,6 +4,14 @@ use super::*;
 use crate::service::rpc::encoded_bytes;
 use layout::PublishedLayout;
 
+mod origin;
+pub use origin::{OriginWrite, Producer, RecordOrigin};
+mod revert;
+pub(super) use revert::Prepared;
+pub use revert::{
+    RevertAction, RevertChoices, RevertDecision, RevertOutcome, RevertPreview, RevertRecord,
+    RevertRequest,
+};
 mod rows;
 mod state;
 
@@ -31,6 +39,12 @@ pub enum HistoryRefusal {
     CandidateChanged,
     Unsupported,
     Malformed,
+    MissingRecord,
+    Ineligible,
+    TooLarge,
+    StalePreview,
+    InvalidChoice,
+    NoChanges,
     Limit,
 }
 
@@ -42,6 +56,18 @@ impl std::fmt::Display for HistoryRefusal {
             Self::CandidateChanged => "candidate missing, changed or unresolved; inspect it again",
             Self::Unsupported => "selected revision has no supported memory schema",
             Self::Malformed => "invalid historical memory record",
+            Self::MissingRecord => {
+                "selected record is absent from this owner's memory at that revision"
+            }
+            Self::Ineligible => {
+                "revert requires one part's durable project notes at both revisions"
+            }
+            Self::TooLarge => "revert exceeds the complete preview limit, choose a closer revision",
+            Self::StalePreview => {
+                "memory changed or confirmation is stale, inspect a fresh preview"
+            }
+            Self::InvalidChoice => "invalid or repeated record choice for this preview",
+            Self::NoChanges => "no notes selected for change",
             Self::Limit => "memory comparison limit must be between 1 and 1000",
         })
     }
@@ -213,6 +239,7 @@ type Owner = (Option<Mode>, Option<String>);
 
 struct Projection {
     filter: Option<Owner>,
+    notes_only: bool,
     groups: BTreeMap<Owner, RevisionGroup>,
     total: usize,
     retained: usize,
@@ -231,6 +258,7 @@ impl Projection {
         }
         Ok(Self {
             filter: filter.map(|owner| (Some(owner.mode), Some(owner.identity))),
+            notes_only: false,
             groups: BTreeMap::new(),
             total: 0,
             retained: 0,
@@ -240,7 +268,9 @@ impl Projection {
     }
 
     fn push(&mut self, owner: Owner, row: RecordChange) -> Result<()> {
-        if self.filter.as_ref().is_some_and(|filter| filter != &owner) {
+        if self.filter.as_ref().is_some_and(|filter| filter != &owner)
+            || (self.notes_only && !matches!(row.record, RecordKey::Note { .. }))
+        {
             return Ok(());
         }
         self.total += 1;

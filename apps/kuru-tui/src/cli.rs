@@ -708,6 +708,60 @@ pub enum MemoryCommand {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// Trace one note or compaction summary to its stored producer.
+    Blame {
+        /// Exact stored owner ID in the selected mode.
+        identity: String,
+        /// Sequence number of the note to trace.
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            required_unless_present = "summary",
+            conflicts_with = "summary"
+        )]
+        note: Option<i64>,
+        /// ID of the compaction summary to trace.
+        #[arg(long, required_unless_present = "note")]
+        summary: Option<String>,
+        /// Main hash or BRANCH@BASE@HEAD. Defaults to current main.
+        #[arg(long)]
+        at: Option<String>,
+    },
+    /// Preview returning one part's notes to an earlier main revision.
+    Revert {
+        /// Exact stored part ID in the selected mode.
+        identity: String,
+        /// Earlier main revision to compare against current notes.
+        #[arg(long, value_name = "HASH")]
+        to: String,
+        /// Confirm the exact preview. Changed notes revert unless kept.
+        #[arg(long, value_name = "TOKEN")]
+        apply: Option<String>,
+        /// Keep the current wording of one changed note. Repeat per note.
+        #[arg(
+            long,
+            requires = "apply",
+            allow_negative_numbers = true,
+            value_name = "SEQUENCE"
+        )]
+        keep: Vec<i64>,
+        /// Bring one absent note back. Repeat per note.
+        #[arg(
+            long,
+            requires = "apply",
+            allow_negative_numbers = true,
+            value_name = "SEQUENCE"
+        )]
+        restore: Vec<i64>,
+        /// Remove one later note from current memory, retaining history. Repeat per note.
+        #[arg(
+            long,
+            requires = "apply",
+            allow_negative_numbers = true,
+            value_name = "SEQUENCE"
+        )]
+        forget: Vec<i64>,
+    },
     /// List bounded retained dream candidate refs.
     Candidates {
         /// Maximum number of candidates in one page.
@@ -1615,7 +1669,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let shared_writer = matches!(
         cli.command,
         Some(Command::Memory {
-            command: MemoryCommand::Backup { .. } | MemoryCommand::Edit { .. },
+            command: MemoryCommand::Backup { .. }
+                | MemoryCommand::Edit { .. }
+                | MemoryCommand::Revert { apply: Some(_), .. },
             ..
         })
     );
@@ -1657,6 +1713,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     ..
                 }
                 | MemoryCommand::Diff { .. }
+                | MemoryCommand::Blame { .. }
+                | MemoryCommand::Revert { .. }
                 | MemoryCommand::Notes { .. }
                 | MemoryCommand::Edit { .. }
                 | MemoryCommand::Edits { .. }
@@ -1891,6 +1949,28 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     MemoryCommand::Diff { from, to, owner, limit } => {
                         let diff = kuru_runtime::compare_revisions(memory, from, to, config.mode, owner.as_deref(), *limit).await?;
                         println!("{}", serde_json::to_string_pretty(&diff)?);
+                    }
+                    MemoryCommand::Blame { identity, note, summary, at } => {
+                        let record = match (note, summary) {
+                            (Some(sequence), None) => kuru_memory::RecordKey::Note {sequence: *sequence},
+                            (None, Some(id)) => kuru_memory::RecordKey::ContextSummary {summary_id:id.clone()},
+                            _ => bail!("select one note or summary"),
+                        };
+                        let origin = kuru_runtime::record_origin(memory, at.as_deref(), config.mode, identity, record).await?;
+                        println!("{}", serde_json::to_string_pretty(&origin)?);
+                    }
+                    MemoryCommand::Revert { identity, to, apply, keep, restore, forget } => {
+                        let profile = kuru_core::ModeProfile::builtin(config.mode);
+                        let plan = kuru_runtime::preview_revert(memory, &cwd, &profile, identity, to).await?;
+                        if let Some(token) = apply {
+                            let choices = kuru_memory::RevertChoices {
+                                keep:keep.clone(), restore:restore.clone(), forget:forget.clone(),
+                            };
+                            let receipt = Box::pin(kuru_runtime::apply_revert(memory, &cwd, &profile, &plan, token, choices)).await?;
+                            println!("{}", serde_json::to_string_pretty(&receipt)?);
+                        } else {
+                            println!("{}", serde_json::to_string_pretty(&plan)?);
+                        }
                     }
                     MemoryCommand::Candidates { limit, after } => {
                         ensure!(

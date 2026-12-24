@@ -1,5 +1,9 @@
 //! Checked input to the mode's development rules. Raw histories, notes and
 //! state report prose never cross this boundary.
+mod effects;
+mod experience;
+pub use effects::{StageDetails, StageEffect};
+pub(crate) use experience::Consumption;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -9,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use kuru_core::{
     ConsolidationPlan, Mode, ModeProfile, Relationship, ToolSpec,
-    development::{self, Condition, Finding, Observations, Stages, Subject},
+    development::{self, Adjustment, Condition, Finding, Observations, Stages, Subject, Values},
     validate_consolidation_plan,
 };
 use kuru_memory::MemoryStore;
@@ -22,12 +26,14 @@ pub(crate) fn key(scope: &str, mode: Mode) -> String {
     format!("{scope}/{mode}/development")
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
     scope: String,
     mode: Mode,
     pub stages: Stages,
+    #[serde(default, skip_serializing_if = "Values::is_empty")]
+    pub values: Values,
 }
 
 impl Record {
@@ -36,7 +42,40 @@ impl Record {
             self.scope == scope && self.mode == profile.mode,
             "development record belongs to another project or mode"
         );
+        for rule in profile.memory.experience() {
+            self.values.value(rule)?;
+        }
         development::validate_stages(profile.memory.development(), &self.stages)
+    }
+
+    pub(crate) fn advance(
+        &self,
+        profile: &ModeProfile,
+        mut observed: Observations,
+        consumption: Option<&Consumption>,
+        default: ConsolidationPlan,
+    ) -> Result<(Self, ConsolidationPlan, Vec<Adjustment>)> {
+        let tracks = profile.memory.development();
+        let fresh = consumption.map(Consumption::fresh).unwrap_or_default();
+        let triggers = development::fresh_findings(tracks).collect::<BTreeSet<_>>();
+        ensure!(
+            !observed
+                .findings
+                .iter()
+                .any(|finding| triggers.contains(finding)),
+            "fresh observation cannot be a standing finding"
+        );
+        observed.findings.extend(
+            fresh
+                .iter()
+                .filter(|finding| triggers.contains(*finding))
+                .cloned(),
+        );
+        let (stages, plan) = development::evaluate(tracks, &self.stages, &observed, default)?;
+        let mut next = self.clone();
+        next.stages = stages;
+        let changes = next.values.adjust(profile.memory.experience(), &fresh)?;
+        Ok((next, plan, changes))
     }
 }
 
@@ -47,12 +86,17 @@ pub(crate) struct Undo {
     pub dream_id: Option<uuid::Uuid>,
     pub membership: Option<MembershipRecord>,
     pub previous: Record,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumption: Option<Consumption>,
 }
 
 pub(crate) struct Advancement {
     pub before: Record,
     pub after: Record,
     pub evidence: Value,
+    pub adjustments: Vec<Adjustment>,
+    pub cursor: Option<(String, Value)>,
+    pub consumption: Option<Consumption>,
 }
 
 #[derive(Deserialize)]
@@ -66,20 +110,31 @@ impl Harness {
         if self.profile.memory.development().is_empty() {
             return Ok(Stages::default());
         }
+        Ok(self.development_record(memory).await?.stages)
+    }
+
+    pub(crate) async fn development_record(&self, memory: &MemoryStore) -> Result<Record> {
         let Some(value) = memory.get(&key(&self.scope, self.profile.mode)).await? else {
-            return Ok(Stages::default());
+            return Ok(Record {
+                scope: self.scope.clone(),
+                mode: self.profile.mode,
+                stages: Stages::default(),
+                values: Values::default(),
+            });
         };
         let record: Record = serde_json::from_value(value).context("invalid development record")?;
         record.check(&self.scope, &self.profile)?;
-        Ok(record.stages)
+        Ok(record)
     }
 
     pub(crate) fn finding_tools<'a>(
         &self,
         actor: &str,
         base: &'a [ToolSpec],
+        dream: bool,
     ) -> Cow<'a, [ToolSpec]> {
-        let codes = development::findings(self.profile.memory.development())
+        let codes = self
+            .offered_findings(dream)
             .filter(|finding| finding.actor == actor)
             .map(|finding| &finding.code)
             .collect::<BTreeSet<_>>();
@@ -100,22 +155,23 @@ impl Harness {
         tools
     }
 
-    fn finding_record(&self, finding: &Finding) -> (String, Value) {
-        let key = format!(
-            "{}/{}/finding/{}/{}/{}",
-            self.scope, self.profile.mode, self.session.id, finding.actor, finding.code
-        );
-        let value = json!({"scope":self.scope, "mode":self.profile.mode,"session":self.session.id,"finding":finding});
-        (key, value)
+    pub(crate) fn checked_finding(&self, actor: &str, arguments: Value) -> Result<(String, Value)> {
+        self.finding_for(actor, arguments, false)
     }
 
-    pub(crate) fn checked_finding(&self, actor: &str, arguments: Value) -> Result<(String, Value)> {
+    pub(crate) fn finding_for(
+        &self,
+        actor: &str,
+        arguments: Value,
+        dream: bool,
+    ) -> Result<(String, Value)> {
         let Report { code } = serde_json::from_value(arguments)
             .map_err(|_| anyhow::anyhow!("a finding accepts only a code"))?;
-        let finding = development::findings(self.profile.memory.development())
+        let finding = self
+            .offered_findings(dream)
             .find(|finding| finding.actor == actor && finding.code == code)
             .context("finding is not declared for this actor")?;
-        Ok(self.finding_record(finding))
+        Ok(self.finding_row(&self.session.id, finding))
     }
 
     /// Capture before any dream actor can write. Reports produced by those
@@ -124,7 +180,7 @@ impl Harness {
         &self,
         memory: &MemoryStore,
         topology: &Topology,
-    ) -> Result<(ConsolidationPlan, Option<Advancement>)> {
+    ) -> Result<(ConsolidationPlan, Option<Box<Advancement>>)> {
         let active = topology
             .parts
             .iter()
@@ -133,7 +189,7 @@ impl Harness {
             .collect::<Vec<_>>();
         let default = self.profile.memory.consolidation_plan(&active);
         let tracks = self.profile.memory.development();
-        let (plan, change) = if tracks.is_empty() {
+        let (plan, change) = if tracks.is_empty() && self.profile.memory.experience().is_empty() {
             (default, None)
         } else {
             for track in tracks {
@@ -149,10 +205,16 @@ impl Harness {
                         topology.parts.iter().any(|part| part.id == *id),
                         "development part is not in the captured topology"
                     ),
+                    Subject::Pair { members } => ensure!(
+                        members
+                            .iter()
+                            .all(|id| topology.parts.iter().any(|p| p.id == *id)),
+                        "development pair missing from captured topology"
+                    ),
                     Subject::Mode {} | Subject::Theme { .. } => {}
                 }
             }
-            let prior = self.stages(memory).await?;
+            let prior = self.development_record(memory).await?;
             let conditions = tracks.iter().flat_map(|track| &track.steps);
             let turns = if conditions
                 .clone()
@@ -183,12 +245,12 @@ impl Harness {
             }
             let mut observations = Observations::at(now.unwrap_or(0), previous, turns);
             let mut expected = BTreeMap::new();
-            for finding in development::findings(tracks) {
+            for finding in self.offered_findings(true) {
                 ensure!(
                     topology.parts.iter().any(|part| part.id == finding.actor),
                     "finding author missing from captured topology"
                 );
-                let (key, value) = self.finding_record(finding);
+                let (key, value) = self.finding_row(&self.session.id, finding);
                 expected.insert(key, (value, finding));
             }
             if !expected.is_empty() {
@@ -204,20 +266,31 @@ impl Harness {
                 }
                 ensure!(expected.is_empty(), "incomplete development observations");
             }
-            let (next, plan) = development::evaluate(tracks, &prior, &observations, default)?;
-            let record = |stages| Record {
-                scope: self.scope.clone(),
-                mode: self.profile.mode,
-                stages,
-            };
+            let (consumption, cursor) = self
+                .capture_fresh(memory, topology, &self.session.id, None)
+                .await?
+                .unzip();
+            let (next, plan, adjustments) = prior.advance(
+                &self.profile,
+                observations.clone(),
+                consumption.as_ref(),
+                default,
+            )?;
+            let mut evidence = json!({"format":2,"scope":self.scope,"mode":self.profile.mode,"observed_at":now,
+                "session":self.session.id,"observations":observations});
+            if let Some(used) = &consumption {
+                evidence["consumption"] = serde_json::to_value(used)?;
+            }
             (
                 plan,
-                Some(Advancement {
-                    before: record(prior),
-                    after: record(next),
-                    evidence: json!({"scope":self.scope,"mode":self.profile.mode,"observed_at":now,
-                        "session":self.session.id,"observations":observations}),
-                }),
+                Some(Box::new(Advancement {
+                    before: prior,
+                    after: next,
+                    evidence,
+                    adjustments,
+                    consumption,
+                    cursor,
+                })),
             )
         };
         validate_consolidation_plan(&plan, &active.into_iter().collect())?;

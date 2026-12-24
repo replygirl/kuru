@@ -381,6 +381,12 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         assert!(dispatch(&mut h, &models, "/exercise absent").await.is_err());
         assert!(dispatch(&mut h, &models, "/exercise exit").await.is_err());
         assert!(
+            command_text(dispatch(&mut h, &models, "/procedure").await.unwrap())
+                .contains("no internal procedure")
+        );
+        assert!(dispatch(&mut h, &models, "/procedure start").await.is_err());
+        assert!(dispatch(&mut h, &models, "/procedure stop").await.is_err());
+        assert!(
             command_text(dispatch(&mut h, &models, "/parts").await.unwrap()).contains("manager")
         );
         let tools: serde_json::Value = serde_json::from_str(&command_text(
@@ -520,16 +526,13 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         ))
         .unwrap();
         assert_eq!(status["engine"], "dolt");
-        let revisions: serde_json::Value = serde_json::from_str(&command_text(
-            dispatch(&mut h, &models, "/memory-history").await.unwrap(),
-        ))
-        .unwrap();
-        assert!(
-            revisions
-                .as_array()
-                .is_some_and(|revisions| !revisions.is_empty())
-        );
-        let hash = revisions[0]["hash"].as_str().unwrap();
+        let DispatchOutcome::Review(history) =
+            dispatch(&mut h, &models, "/memory-history").await.unwrap()
+        else {
+            panic!("history must open the private review panel")
+        };
+        let hash = h.memory().revision().await.unwrap();
+        assert!(history.rows[0].detail.contains(&hash));
         let detail: serde_json::Value = serde_json::from_str(&command_text(
             dispatch(&mut h, &models, &format!("/memory-history {hash}"))
                 .await

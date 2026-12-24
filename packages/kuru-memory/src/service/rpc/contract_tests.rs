@@ -261,6 +261,19 @@ fn message_reads() -> [MessageRead; 2] {
 /// One sample per `ViewOperation` variant, every optional field populated so
 /// the wire pin sees each field name.
 pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
+    let request = Box::new(crate::RevertRequest {
+        owner: crate::HistoryOwner {
+            mode: Mode::Ifs,
+            identity: "peer".into(),
+        },
+        target: "a".repeat(32),
+        current: "b".repeat(32),
+        confirmation: "c".repeat(64),
+        decisions: vec![crate::RevertDecision {
+            sequence: 1,
+            outcome: crate::RevertOutcome::Replaced,
+        }],
+    });
     Ok(vec![
         ViewOperation::Append {
             namespace: "actor".into(),
@@ -506,6 +519,19 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             }),
             limit: 20,
         },
+        ViewOperation::RecordOrigin {
+            at: crate::RevisionTarget::main(&request.target),
+            owner: request.owner.clone(),
+            record: crate::RecordKey::Note { sequence: 1 },
+        },
+        ViewOperation::PreviewRevert {
+            owner: request.owner.clone(),
+            target: request.target.clone(),
+        },
+        ViewOperation::ApplyRevert {
+            request: request.clone(),
+        },
+        ViewOperation::RevertRevision { request },
         ViewOperation::Status,
     ])
 }
@@ -885,6 +911,10 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.revisions", false, None),
     ("view.revision_record", false, None),
     ("view.compare_revisions", false, None),
+    ("view.record_origin", false, None),
+    ("view.preview_revert", false, None),
+    ("view.apply_revert", true, Some("view.revert_notes")),
+    ("view.revert_revision", false, None),
     ("view.status", false, None),
     ("ledger.mark_new_session", true, None),
     ("ledger.admit", true, None),
@@ -1137,6 +1167,18 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
         (
             "record_action",
             serde_variants::<crate::RecordAction>("RecordAction", unknown_unit())?,
+        ),
+        (
+            "record_producer",
+            serde_variants::<crate::Producer>("Producer", unknown_tag("source"))?,
+        ),
+        (
+            "revert_action",
+            serde_variants::<crate::RevertAction>("RevertAction", unknown_unit())?,
+        ),
+        (
+            "revert_outcome",
+            serde_variants::<crate::RevertOutcome>("RevertOutcome", unknown_unit())?,
         ),
         (
             "note_revision_editor",
@@ -1811,6 +1853,62 @@ fn wire_surface() -> Result<String> {
         "reply revision_comparison {}",
         shape(&serde_json::to_value(ServiceValue::RevisionComparison(
             Box::new(reply)
+        ))?)
+    ));
+    let origin = crate::RecordOrigin {
+        at: crate::RevisionTarget::main("b".repeat(32)),
+        owner: crate::HistoryOwner {
+            mode: Mode::Ifs,
+            identity: "peer".into(),
+        },
+        record: crate::RecordKey::Note { sequence: 1 },
+        introduced: crate::OriginWrite {
+            revision: "a".repeat(32),
+            producer: crate::Producer::Turn {
+                session_id: "one".into(),
+                turn_id: "turn".into(),
+            },
+            writer: Some(crate::Writer::Runtime),
+            invocation_id: Some("call".into()),
+        },
+        latest: Some(crate::OriginWrite {
+            revision: "b".repeat(32),
+            producer: crate::Producer::Operation {
+                session_id: Some("one".into()),
+                operation_id: "op".into(),
+            },
+            writer: Some(crate::Writer::Runtime),
+            invocation_id: Some("call".into()),
+        }),
+    };
+    let excerpt = crate::NoteExcerpt {
+        text: "note".into(),
+        truncated: true,
+    };
+    let preview = crate::RevertPreview {
+        owner: origin.owner.clone(),
+        target: "a".repeat(32),
+        current: "b".repeat(32),
+        records: vec![crate::RevertRecord {
+            sequence: 1,
+            role: "note".into(),
+            action: crate::RevertAction::Replace,
+            earlier: Some(excerpt.clone()),
+            current: Some(excerpt),
+        }],
+        warning: "review".into(),
+        confirmation: "c".repeat(64),
+    };
+    lines.push(format!(
+        "reply record_origin {}",
+        shape(&serde_json::to_value(ServiceValue::RecordOrigin(
+            Box::new(origin)
+        ))?)
+    ));
+    lines.push(format!(
+        "reply revert_preview {}",
+        shape(&serde_json::to_value(ServiceValue::RevertPreview(
+            Box::new(preview)
         ))?)
     ));
     let mut request = ServiceRequest::with_id(GENERATION, HANDLE, ServiceCall::Revision);
