@@ -96,7 +96,9 @@ of common Rust adapters on one line, such as `.filter_map(decode)` or
 `.and_then(kuru_core::decode)`. Other function values can escape detection.
 An edit to a field, variant or initializer counts even if the declaration
 header is unchanged. A top-level function and an indented method can share
-a name. When an edit identifies a unique declaration in its group, the
+a name. The selector attributes the body of a nested function to its
+enclosing function. A helper declared inside a test cannot be called
+from another test. When an edit identifies a unique declaration in its group, the
 selector follows its callers. A top-level-only edit ignores receiver
 calls like `items.contains(x)`. When the only edit is to an identifiable
 method with an explicit `self` parameter, a bare call to a same-named
@@ -168,8 +170,15 @@ dispatch, overloaded method, generated test or call through a subprocess.
 Libtest substring matching may include related names. Review the filters
 printed in the job log when changing a shared API.
 
-Delivery, deleted files, build scripts, non-Rust inputs and fixture executables
-use the full package. The filter list is split into batches of at most
+Delivery, deleted files, build scripts and fixture executables use the full
+package. Non-Rust inputs also select the full package with one exception.
+A single modified `src/**/*.txt` snapshot can accompany a filtered Rust
+change when only one test module in that package names the file. The module
+must use the manifest directory and join the exact path. The selector adds
+every test in that module. New snapshots, unknown or multiple readers and
+edits without any ordinary Rust matches still run the full package.
+
+The filter list is split into batches of at most
 6,144 ASCII bytes, including spaces, to leave room for the launcher and Cargo
 on Windows. Each filtered task receives empty standard input so commands that
 read piped data cannot consume the remaining test names.

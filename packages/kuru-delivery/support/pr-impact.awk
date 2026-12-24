@@ -24,7 +24,7 @@ function mark(symbol) {
 function mark_edit() {
     # A top-level function cannot be a receiver method. An indented
     # declaration might be one, including when its signature wraps.
-    if (indent) possible_method[name] = 1
+    if (depth ? parent_indent[1] : indent) possible_method[name] = 1
     else free_edit[name] = 1
     if (arm) mark(arm)
     mark(name)
@@ -185,9 +185,13 @@ function scan(line, edited,    id, token, rest, before, form) {
         id = line
         sub(/^.*fn +/, "", id)
         sub(/[^A-Za-z0-9_].*/, "", id)
-        name = owner SUBSEP id
+        # A local function is visible only within its enclosing block.
+        # Treat its dependencies as reads by the parent. Otherwise a
+        # test's inner query() can reach every SQL query in the package.
+        name = depth ? parent_name[depth] : owner SUBSEP id
+        if (depth) encloses[name] = 1
         data = 0
-        if (!diff) {
+        if (!diff && !depth) {
             declarations[name]++
             if (indent == 0) standalone[name]++
             else if (line ~ /[(] *$/) wrapped = name
@@ -323,7 +327,9 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
         }
         # A free function and a method can share a name. Keep a uniquely
         # identified edit in either group without following every new/open.
-        if (declarations[symbol] > 1 &&
+        # When the enclosing function itself has a common name, keep
+        # its potential callers. The inner helper has no separate edges.
+        if (declarations[symbol] > 1 && !(symbol in encloses) &&
             !(free_edit[symbol] && standalone[symbol] == 1) &&
             !(possible_method[symbol] && declarations[symbol] - standalone[symbol] == 1)) continue
         count = split(callers[symbol], refs, " ")
@@ -343,6 +349,13 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
     }
 }
 END {
+    if (inventory) {
+        for (symbol in tests) {
+            split(symbol, pair, SUBSEP)
+            print pair[2]
+        }
+        exit
+    }
     if (!workspace) for (old in previous) if (!(old in tests)) exit
     walk(1)
     # An empty local result requests the whole package. Only widen a filter

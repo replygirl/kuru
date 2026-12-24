@@ -2184,6 +2184,54 @@ fn also_changed() { check(2); }
         [format!("{full} -- -- also_changed through_handler")]
     );
 
+    // An inner function has no external callers, including qualified
+    // calls with the same spelling. Its parent can still have callers,
+    // even with a second helper() in src/helper.rs above.
+    let private = r#"pub fn unpack() { check(1); }
+fn helper() {
+    fn query() {
+        fn decode() { unpack(); }
+        decode();
+    }
+    query();
+}
+#[test]
+fn through_helper() { helper(); }
+#[test]
+fn unrelated() { sqlx::query("select 1"); }
+#[test]
+fn direct() { check(2); }
+"#;
+    let client = r#"#[test]
+fn client_case() {
+    fn query() { kuru_core::unpack(); }
+    query();
+}
+#[test]
+fn client_sql() { sqlx::query("select 1"); }
+"#;
+    repo.write(source, private);
+    repo.write(consumer, client);
+    let before = tree().await;
+    let changed = private.replace("check(2)", "check(3)");
+    repo.write(source, &changed.replace("check(1)", "check(4)"));
+    let dependency = tree().await;
+    let expected = format!("{full} -- -- direct through_helper");
+    assert_eq!(
+        select(&before, &dependency, "ok", 0).await,
+        [expected.as_str()]
+    );
+    assert_eq!(
+        select_for(&before, &dependency, task, "ok", 0).await,
+        [format!("run {task} -- -- client_case")]
+    );
+    repo.write(
+        source,
+        &changed.replace("decode() { unpack();", "decode() { check(5);"),
+    );
+    let nested = tree().await;
+    assert_eq!(select(&before, &nested, "ok", 0).await, [expected]);
+
     // A bare function name and a method share a spelling. A changed
     // test must not hide other callers of either declaration.
     let collisions = r#"pub fn unpack() { check(1); }
@@ -2591,4 +2639,38 @@ fn dormant() { check(2); }
         select(&unknown, &tree().await, "ok", 0).await,
         [format!("{full} -- -- reader")]
     );
+
+    // A snapshot augments real Rust matches with its complete reader.
+    // A second reader, a missing reader or a new file keeps the full run.
+    let snapshot = "packages/kuru-core/src/protocol/shape.txt";
+    let module = "packages/kuru-core/src/protocol/contract_tests.rs";
+    let reader = r#"fn fixture() {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/protocol/shape.txt");
+}
+#[test]
+fn matches_fixture() { fixture(); }
+#[tokio::test]
+async fn sibling() {}
+"#;
+    repo.write(source, old);
+    repo.write(module, reader);
+    let missing = tree().await;
+    repo.write(snapshot, "original");
+    let before = tree().await;
+    repo.write(snapshot, "revised");
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+    repo.write(source, &old.replace("false", "true"));
+    let after = tree().await;
+    assert_eq!(
+        select(&before, &after, "ok", 0).await,
+        [format!("{full} -- -- changed matches_fixture sibling")]
+    );
+    assert_eq!(select(&missing, &after, "ok", 0).await, [full]);
+    repo.write(module, &reader.replace("shape.txt", "elsewhere.txt"));
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+    repo.write(module, reader);
+    repo.write("packages/kuru-core/src/other_tests.rs", reader);
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+    repo.write("packages/kuru-core/src/protocol/other\nname.txt", "extra");
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
 }
