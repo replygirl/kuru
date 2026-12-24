@@ -9,9 +9,14 @@ historical Dolt views and preventing duplicate effects after a lost reply.
 
 ### Requirement: Stable request-bound durable mutation receipt
 
-For each accepted current-schema managed receipt-bearing unit storage mutation, Kuru SHALL bind one stable logical mutation ID to the operation kind, exact pinned view and compact fingerprint of its canonical encoded arguments. Its durable idempotency key is the store instance, pinned view and logical ID together. It SHALL retain queryable outcome evidence in the existing indexed, branch-local operation receipt mechanism in the same committed mutation; later writes MUST NOT erase that evidence. An exact repeated unit-mutation key with a different method or argument fingerprint MUST fail without an effect. A receipt on another view MUST NOT be treated as the queried view's outcome; branch-local rows do not claim global UUID uniqueness. Legacy receipts without a request fingerprint MUST remain historical and MUST NOT be presented as a matching managed request. Candidate transitions and usage-ledger operations use the distinct typed result evidence below; this indexed-row exact-retry rule does not authorize replay of a candidate creation request.
+For each accepted current-schema managed receipt-bearing unit storage mutation, Kuru SHALL bind one stable logical mutation ID to the operation kind, exact pinned view and compact fingerprint of its canonical encoded arguments.
 
-The physical indexed receipt ID MUST distinguish a candidate's pinned view from inherited main rows with the same caller logical UUID, using the persisted store instance identity rather than a service generation or mutable path label. Checked promotion MUST preserve the original view identity of a candidate receipt when its row becomes reachable from main.
+#### Scenario: Identify a durable mutation
+- **WHEN** a client presents a request that can modify stored data
+- **THEN** Its durable idempotency key is the store instance, pinned view and logical ID together. It SHALL retain queryable outcome evidence in the existing indexed, branch-local operation receipt mechanism in the same committed mutation; later writes MUST NOT erase that evidence.
+- **AND** An exact repeated unit-mutation key with a different method or argument fingerprint MUST fail without an effect. A receipt on another view MUST NOT be treated as the queried view's outcome; branch-local rows do not claim global UUID uniqueness. Legacy receipts without a request fingerprint MUST remain historical and MUST NOT be presented as a matching managed request.
+- **AND** Candidate transitions and usage-ledger operations use the distinct typed result evidence below; this indexed-row exact-retry rule does not authorize replay of a candidate creation request.
+- **AND** The physical indexed receipt ID MUST distinguish a candidate's pinned view from inherited main rows with the same caller logical UUID, using the persisted store instance identity rather than a service generation or mutable path label. Checked promotion MUST preserve the original view identity of a candidate receipt when its row becomes reachable from main.
 
 #### Scenario: Lost reply followed by sibling write
 - **WHEN** one client loses the reply to an accepted append and another client commits a later append
@@ -81,9 +86,15 @@ For the exact mutation ID, original view and request fingerprint the service SHA
 
 ### Requirement: Branch- and domain-specific result proof
 
-Outcome reconciliation SHALL query the receipt on the branch that accepted the mutation and SHALL preserve its identity through checked promotion. Unit storage writes MAY resolve from their compact operation receipt. Usage-ledger operations MUST use their existing invocation-keyed durable records to confirm the exact admitted, observed or settled value. Candidate creation MUST bind its exact owned ref to a caller-retained logical UUID before dispatch. Begin is a single attempt: after an incomplete reply the supported client MUST NOT send Begin again, and a repeated read-only outcome/reattach query MUST inspect only that exact ref without creating a branch. A missing or resolved ref MUST NOT be silently recreated by recovery. Candidate creation, promotion and abandonment MUST reconcile exact owned refs and base/target revisions, preserving a conflict or uncertain candidate without silently promoting, deleting or manufacturing a usable handle from a retired service generation. Attachment loss MUST NOT abandon a candidate.
+Outcome reconciliation SHALL query the receipt on the branch that accepted the mutation and SHALL preserve its identity through checked promotion.
 
-When an accepted candidate unit write loses its reply, the client MUST keep its mutation fence after proving the indexed unit receipt until a read-only query reattaches the same still-open candidate ref by its original creation identity. The typed recovery result MUST supply a fresh authenticated candidate handle for subsequent reads, writes and transition; generic Boolean reconciliation MUST NOT present the old attachment-local handle as usable. Recovery MUST NOT replay the write or recreate a missing or resolved candidate ref.
+#### Scenario: Match evidence to an operation
+- **WHEN** the runtime checks whether a durable result proves the requested mutation
+- **THEN** Unit storage writes MAY resolve from their compact operation receipt. Usage-ledger operations MUST use their existing invocation-keyed durable records to confirm the exact admitted, observed or settled value. Candidate creation MUST bind its exact owned ref to a caller-retained logical UUID before dispatch.
+- **AND** Begin is a single attempt: after an incomplete reply the supported client MUST NOT send Begin again, and a repeated read-only outcome/reattach query MUST inspect only that exact ref without creating a branch. A missing or resolved ref MUST NOT be silently recreated by recovery.
+- **AND** Candidate creation, promotion and abandonment MUST reconcile exact owned refs and base/target revisions, preserving a conflict or uncertain candidate without silently promoting, deleting or manufacturing a usable handle from a retired service generation. Attachment loss MUST NOT abandon a candidate.
+- **AND** When an accepted candidate unit write loses its reply, the client MUST keep its mutation fence after proving the indexed unit receipt until a read-only query reattaches the same still-open candidate ref by its original creation identity.
+- **AND** The typed recovery result MUST supply a fresh authenticated candidate handle for subsequent reads, writes and transition; generic Boolean reconciliation MUST NOT present the old attachment-local handle as usable. Recovery MUST NOT replay the write or recreate a missing or resolved candidate ref.
 
 #### Scenario: Candidate unit reply is lost
 - **WHEN** an accepted candidate write commits but its attachment loses the reply
@@ -107,7 +118,12 @@ When an accepted candidate unit write loses its reply, the client MUST keep its 
 
 ### Requirement: Versioned writable-branch receipt compatibility
 
-The current writable main and permanent usage branch SHALL expose and validate the retained receipt format before managed writes. Main migration SHALL use the registered exact-base, staged publication protocol; the permanent usage branch SHALL upgrade at a checked clean base before its next write. Pre-upgrade candidate branches MUST retain their names, heads, rows and historical schemas unchanged, remain inspectable, and be stale/nonpromotable against upgraded main. New writable candidates SHALL inherit the current receipt format. An older binary or an unmigrated writable branch MUST reject incompatible writes without deleting retained receipts.
+The current writable main and permanent usage branch SHALL expose and validate the retained receipt format before managed writes.
+
+#### Scenario: Open a branch for writes
+- **WHEN** the memory layer checks branch compatibility for mutation receipts
+- **THEN** Main migration SHALL use the registered exact-base, staged publication protocol; the permanent usage branch SHALL upgrade at a checked clean base before its next write. Pre-upgrade candidate branches MUST retain their names, heads, rows and historical schemas unchanged, remain inspectable, and be stale/nonpromotable against upgraded main.
+- **AND** New writable candidates SHALL inherit the current receipt format. An older binary or an unmigrated writable branch MUST reject incompatible writes without deleting retained receipts.
 
 #### Scenario: Upgrade with old usage and candidate branches
 - **WHEN** current main upgrades while the permanent usage branch and a pre-upgrade candidate exist

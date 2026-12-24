@@ -7,7 +7,12 @@ Define how Kuru captures, orders, bounds, and reviews project instruction files 
 
 ### Requirement: Ordered checked instruction composition
 
-Kuru SHALL capture applicable ancestor and project-root `AGENTS.md` and `CLAUDE.md` sources in outermost-to-most-local directory order, with `AGENTS.md` before `CLAUDE.md` in the same directory. It SHALL expand a standalone relative `@path` Markdown import at its directive position from the importing file's directory, confined to the original top-level source directory. It MUST read only checked regular files through checked directory identities, reject links and path escapes, detect import cycles, and render each physical source at most once. Imported bytes SHALL retain repository-origin prompt authority and SHALL NOT gain caller-local authority from a filename or import spelling.
+Kuru SHALL capture applicable ancestor and project-root `AGENTS.md` and `CLAUDE.md` sources in outermost-to-most-local directory order, with `AGENTS.md` before `CLAUDE.md` in the same directory.
+
+#### Scenario: Assemble an actor's instructions
+- **WHEN** the runtime combines instructions from authorized sources
+- **THEN** It SHALL expand a standalone relative `@path` Markdown import at its directive position from the importing file's directory, confined to the original top-level source directory. It MUST read only checked regular files through checked directory identities, reject links and path escapes, detect import cycles, and render each physical source at most once.
+- **AND** Imported bytes SHALL retain repository-origin prompt authority and SHALL NOT gain caller-local authority from a filename or import spelling.
 
 #### Scenario: Claude wrapper imports the sibling Agents file
 - **WHEN** an applicable `AGENTS.md` exists and its sibling `CLAUDE.md` contains `@AGENTS.md`
@@ -23,7 +28,12 @@ Kuru SHALL capture applicable ancestor and project-root `AGENTS.md` and `CLAUDE.
 
 ### Requirement: Graceful bounded instruction capture
 
-Kuru SHALL bound each instruction source to 256 KiB, all active captured instruction content to 1 MiB, the distinct source graph to 128 files, and import depth to eight edges. When a source or branch exceeds one of those caps, Kuru SHALL omit it wholly, continue with other usable sources, and report a bounded truthful omission notice both to the user before inference and in the effective prompt. It MUST NOT silently truncate omitted bytes or describe them as active instructions. Duplicate imports SHALL be skipped without consuming the active content budget a second time.
+Kuru SHALL bound each instruction source to 256 KiB, all active captured instruction content to 1 MiB, the distinct source graph to 128 files, and import depth to eight edges.
+
+#### Scenario: Read instruction sources within budget
+- **WHEN** the loader captures project instructions or their imports
+- **THEN** When a source or branch exceeds one of those caps, Kuru SHALL omit it wholly, continue with other usable sources, and report a bounded truthful omission notice both to the user before inference and in the effective prompt. It MUST NOT silently truncate omitted bytes or describe them as active instructions.
+- **AND** Duplicate imports SHALL be skipped without consuming the active content budget a second time.
 
 #### Scenario: One oversized source among usable instructions
 - **WHEN** one imported source exceeds the per-file cap and another applicable source fits
@@ -35,7 +45,12 @@ Kuru SHALL bound each instruction source to 256 KiB, all active captured instruc
 
 ### Requirement: Path-qualified nested instruction activation
 
-After a checked native file or search target is admitted for a prompt-bearing actor turn, Kuru SHALL discover `AGENTS.md` and `CLAUDE.md` in directories strictly below the invocation root and at or above that target's containing directory. It SHALL compose those sources in outermost-to-most-local directory order with the already captured ancestor and root sources, applying the existing import confinement, checked identity, deduplication, cycle, file, aggregate, graph, depth, and notice rules across the complete active set. A source in a sibling or unrelated subtree MUST NOT become active merely because another path was used. Kuru SHALL retain the captured bytes and source identities for the turn and SHALL use the reviewed projection for the next actor inference; it MUST NOT reread prior captured sources to reinterpret an approval.
+After a checked native file or search target is admitted for a prompt-bearing actor turn, Kuru SHALL discover `AGENTS.md` and `CLAUDE.md` in directories strictly below the invocation root and at or above that target's containing directory.
+
+#### Scenario: Reach a path with nested instructions
+- **WHEN** a tool request identifies a file in an instructed subtree
+- **THEN** It SHALL compose those sources in outermost-to-most-local directory order with the already captured ancestor and root sources, applying the existing import confinement, checked identity, deduplication, cycle, file, aggregate, graph, depth, and notice rules across the complete active set.
+- **AND** A source in a sibling or unrelated subtree MUST NOT become active merely because another path was used. Kuru SHALL retain the captured bytes and source identities for the turn and SHALL use the reviewed projection for the next actor inference; it MUST NOT reread prior captured sources to reinterpret an approval.
 
 #### Scenario: File use enters one nested subtree
 - **WHEN** an authorized actor file call targets `src/lib.rs` and `src/AGENTS.md` exists

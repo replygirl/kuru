@@ -8,7 +8,12 @@ operations, and deterministic committed-revision inspection for memory clients.
 
 ### Requirement: Explicit shared-store shutdown
 
-`MemoryStore::close` SHALL consume its calling view and await release of that view's client attachment. Dropping a view SHALL release only that view; after an explicit close, retained clones of that attachment SHALL reject reads and writes with the same clear closed-store error. Closing or dropping one attachment SHALL NOT stop a shared service or invalidate another client's attachment. The service owner SHALL await shutdown of its pools and owned supervisor as soon as the last client and accepted operation have drained, or after an authenticated maintenance request finds no other attached client. A read-only attachment SHALL not gain authority over an external owner through close or drop.
+`MemoryStore::close` SHALL consume its calling view and await release of that view's client attachment.
+
+#### Scenario: Release a shared project store
+- **WHEN** the runtime is asked to shut down a shared memory service
+- **THEN** Dropping a view SHALL release only that view; after an explicit close, retained clones of that attachment SHALL reject reads and writes with the same clear closed-store error. Closing or dropping one attachment SHALL NOT stop a shared service or invalidate another client's attachment.
+- **AND** The service owner SHALL await shutdown of its pools and owned supervisor as soon as the last client and accepted operation have drained, or after an authenticated maintenance request finds no other attached client. A read-only attachment SHALL not gain authority over an external owner through close or drop.
 
 #### Scenario: A clone is dropped
 - **WHEN** a caller drops one writable clone while retaining another
@@ -45,7 +50,11 @@ SHALL NOT use wall-clock timestamps as the ordering authority.
 
 ### Requirement: Checked stale endpoint recovery
 
-When a published memory endpoint accepts the bounded raw TCP availability probe but its authenticated SQL connection returns a typed connection-reset I/O error before the identity-verification callback begins, a writable open SHALL treat that endpoint as unavailable and continue through the existing lifecycle lease and owned server startup path. Authentication rejection, project or instance mismatch, data-directory mismatch, SQL protocol or database errors, connection I/O after the verification callback begins, and every other endpoint result MUST remain terminal under their existing diagnostics and ownership rules.
+When a published memory endpoint accepts the bounded raw TCP availability probe but its authenticated SQL connection returns a typed connection-reset I/O error before the identity-verification callback begins, a writable open SHALL treat that endpoint as unavailable and continue through the existing lifecycle lease and owned server startup path.
+
+#### Scenario: Check a previous endpoint before reuse
+- **WHEN** a process encounters a service endpoint that may be stale
+- **THEN** Authentication rejection, project or instance mismatch, data-directory mismatch, SQL protocol or database errors, connection I/O after the verification callback begins, and every other endpoint result MUST remain terminal under their existing diagnostics and ownership rules.
 
 #### Scenario: Reaped endpoint resets before authentication callback
 - **WHEN** an owned fixture accepts the raw published-endpoint probe and resets the following SQL authentication connection before the identity callback begins
@@ -57,7 +66,15 @@ When a published memory endpoint accepts the bounded raw TCP availability probe 
 
 ### Requirement: Permanent operational usage branch lifecycle
 
-A writable memory open SHALL establish and validate one project-owned permanent usage branch under the existing lifecycle and writer leases before allowing provider dispatch. Validation of ledger-owned state SHALL be bound to the exact content of the branch's state table and to the identity of the validator that checked it. A writable open MAY rely on a durable validation record only when the record is on the branch head, names this binary's validator exactly and matches the live state content; otherwise it SHALL validate every ledger-owned row before allowing provider dispatch, and SHALL record the result only after that validation succeeds. Every ledger write SHALL validate each ledger-owned row it writes with the same row validator before commit, SHALL record the resulting state content in the same commit, and SHALL refuse to write if the branch's state no longer matches the content validated for this open. A missing, foreign or mismatched record MUST NOT be treated as evidence of validity. Its ledger-owned schema and operation receipts SHALL migrate independently of unrelated main-branch message migrations; it MUST NOT be rebased, fast-forwarded, promoted, or selected by candidate cleanup. Ledger writes SHALL use short serialized transactions, durable commit and the existing uncertain-write reconciliation protocol. Close, purge and reopen MUST account for this branch. Existing `memory export` SHALL remain a live memory snapshot and explicitly disclose that the operational usage ledger is excluded.
+A writable memory open SHALL establish and validate one project-owned permanent usage branch under the existing lifecycle and writer leases before allowing provider dispatch.
+
+#### Scenario: Maintain the usage history
+- **WHEN** Kuru opens or updates the operational usage branch
+- **THEN** Validation of ledger-owned state SHALL be bound to the exact content of the branch's state table and to the identity of the validator that checked it.
+- **AND** A writable open MAY rely on a durable validation record only when the record is on the branch head, names this binary's validator exactly and matches the live state content; otherwise it SHALL validate every ledger-owned row before allowing provider dispatch, and SHALL record the result only after that validation succeeds.
+- **AND** Every ledger write SHALL validate each ledger-owned row it writes with the same row validator before commit, SHALL record the resulting state content in the same commit, and SHALL refuse to write if the branch's state no longer matches the content validated for this open. A missing, foreign or mismatched record MUST NOT be treated as evidence of validity.
+- **AND** Its ledger-owned schema and operation receipts SHALL migrate independently of unrelated main-branch message migrations; it MUST NOT be rebased, fast-forwarded, promoted, or selected by candidate cleanup. Ledger writes SHALL use short serialized transactions, durable commit and the existing uncertain-write reconciliation protocol.
+- **AND** Close, purge and reopen MUST account for this branch. Existing `memory export` SHALL remain a live memory snapshot and explicitly disclose that the operational usage ledger is excluded.
 
 #### Scenario: Main migration and ledger reopen
 - **WHEN** main's message schema advances while a project already has a usage branch
@@ -101,7 +118,13 @@ Validating ledger-owned usage state at writable open SHALL read each ledger-owne
 
 ### Requirement: Usage validation record convention
 
-The usage branch's validation record SHALL be one trailer line in a commit message on the branch head, `Kuru-Usage-State: <validator id> <state hash>`, where the validator id is ASCII of at most 128 bytes naming the release that validated, and the state hash is exactly 32 characters of `[0-9a-v]` naming the content hash of the branch's state table. Every ledger write commit SHALL carry the record for the content that commit produced. When a validated, non-empty ledger's head lacks the record for its own content, an open SHALL add one empty commit carrying it, and SHALL add none for a ledger holding no ledger-owned row. A reader SHALL accept a record only from a message of at most 512 bytes holding exactly one such line, on the commit that is the branch head; any other message, including a malformed, duplicated, oversize or non-head record, SHALL read as a missing record. A missing, foreign or mismatched record SHALL cause a full validation and a new record, and MUST NOT by itself refuse an open. The record SHALL add no schema, table or schema version, so a binary that does not know it is unaffected.
+The usage branch's validation record SHALL be one trailer line in a commit message on the branch head, `Kuru-Usage-State: <validator id> <state hash>`, where the validator id is ASCII of at most 128 bytes naming the release that validated, and the state hash is exactly 32 characters of `[0-9a-v]` naming the content hash of the branch's state table.
+
+#### Scenario: Record evidence for a usage check
+- **WHEN** a maintainer documents validation of accounting behavior
+- **THEN** Every ledger write commit SHALL carry the record for the content that commit produced. When a validated, non-empty ledger's head lacks the record for its own content, an open SHALL add one empty commit carrying it, and SHALL add none for a ledger holding no ledger-owned row.
+- **AND** A reader SHALL accept a record only from a message of at most 512 bytes holding exactly one such line, on the commit that is the branch head; any other message, including a malformed, duplicated, oversize or non-head record, SHALL read as a missing record.
+- **AND** A missing, foreign or mismatched record SHALL cause a full validation and a new record, and MUST NOT by itself refuse an open. The record SHALL add no schema, table or schema version, so a binary that does not know it is unaffected.
 
 #### Scenario: Older binary's write leaves no record
 - **WHEN** a binary that does not write the record commits to a recorded ledger and a newer binary then opens it
@@ -125,7 +148,12 @@ The usage branch's validation record SHALL be one trailer line in a commit messa
 
 ### Requirement: Canceled pooled-operation retirement
 
-An abnormally dropped pooled memory session SHALL close its owned connection through a bounded disposal path without waiting for the canceled operation's pending SQL response. The connection SHALL retain its client pool permit until disposal completes or its existing close bound expires. Successful explicit release SHALL continue to return the connection inline for reuse. Candidate retirement SHALL retain its admission fence, existing caller deadline and exact server-session absence proof before renaming or deleting a branch; local pool counts alone MUST NOT authorize that transition. Uncertain writes SHALL retain their existing exact-session reconciliation fence.
+An abnormally dropped pooled memory session SHALL close its owned connection through a bounded disposal path without waiting for the canceled operation's pending SQL response.
+
+#### Scenario: Retire a cancelled database operation
+- **WHEN** a caller stops waiting for an operation on a pooled connection
+- **THEN** The connection SHALL retain its client pool permit until disposal completes or its existing close bound expires. Successful explicit release SHALL continue to return the connection inline for reuse.
+- **AND** Candidate retirement SHALL retain its admission fence, existing caller deadline and exact server-session absence proof before renaming or deleting a branch; local pool counts alone MUST NOT authorize that transition. Uncertain writes SHALL retain their existing exact-session reconciliation fence.
 
 #### Scenario: Return task already started after query cancellation
 
