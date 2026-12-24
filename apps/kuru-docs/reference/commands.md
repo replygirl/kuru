@@ -191,7 +191,7 @@ Queue controls pause during an instruction or permission review.
 - `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
 - While busy, Kuru refuses session commands and pickers, including `/login`,
-  `/logout`, `/dreams` and `/undo-dream`. The draft stays editable.
+  `/logout`, `/parents`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
 - Other commands and custom prompts wait alongside messages. A queued
   `/model`, `/mode` or `/effort` with a value affects only the entries after it.
@@ -285,6 +285,7 @@ the session and select the saved text.
 | `/permissions`                               | Inspect session and saved tool grants                                                                            |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                         |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                          |
+| `/parents [stop\|allow]`                     | Inspect parent stores or set this directory's [private limit](../concepts/memory#parent-directories)             |
 | `/memory-history`                            | List committed memory revisions                                                                                  |
 | `/dream`                                     | Run consolidation and report the published counts                                                                |
 | `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                            |
@@ -372,6 +373,7 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 | `kuru memory import [--source-scope SCOPE]`                    | Explicitly import the exact project scope, or a selected inventoried scope for a moved project                              |
 | `kuru memory import --all-projects`                            | [Import all eligible legacy projects](../concepts/memory.md#migration-and-backups) under their original identities          |
 | `kuru memory status`                                           | Inspect the project store, branch and revision                                                                              |
+| `kuru memory parents [stop\|allow]`                            | Inspect parent stores or stop or allow discovery above the current project                                                  |
 | `kuru memory history`                                          | List committed memory updates; use `--limit` to select 1–1000 entries                                                       |
 | `kuru memory candidates`                                       | List retained dream candidate refs; use `--limit` and the opaque `--after` cursor                                           |
 | `kuru memory candidate-status BRANCH`                          | Recheck one exact retained candidate ref                                                                                    |

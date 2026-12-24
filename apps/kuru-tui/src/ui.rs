@@ -4173,6 +4173,7 @@ where
                     let boundary_cut = view.boundary_cut.take();
                     let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
                     let inspection = view.review.take().and_then(|panel| panel.request);
+                    let private_data = terminal_signals.private_data.clone();
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -4198,6 +4199,7 @@ where
                                     boundary_cut,
                                     note_update,
                                     inspection,
+                                    private_data,
                                     permission: Some(approval),
                                     instructions: Some(InstructionReviewSender::new(instruction_tx)),
                                 },
@@ -4273,6 +4275,7 @@ struct DispatchReviews {
     note_update: Option<Box<notes::Panel>>,
     inbox: Option<kuru_runtime::TurnInbox>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
+    private_data: Option<std::sync::Arc<kuru_platform::fs::Directory>>,
     permission: Option<ApprovalSender>,
     instructions: Option<InstructionReviewSender>,
 }
@@ -4314,6 +4317,7 @@ async fn dispatch_controlled_inner(
         note_update,
         inbox,
         boundary_cut,
+        private_data,
         permission: approval,
         instructions: instruction_approval,
     } = reviews;
@@ -4339,7 +4343,8 @@ async fn dispatch_controlled_inner(
     let independent_recovery = registered.is_some_and(|request| {
         matches!(
             request.id,
-            CommandId::MemoryCandidateAbandon
+            CommandId::Parents
+                | CommandId::MemoryCandidateAbandon
                 | CommandId::MemoryCandidateStatus
                 | CommandId::MemoryCandidates
                 | CommandId::FileCheckpoints
@@ -4407,6 +4412,14 @@ async fn dispatch_controlled_inner(
             format!("Activated {} · {}", relation.kind, relation.id)
         }
         Some(CommandId::Memory) => serde_json::to_string_pretty(&harness.memory_for(args).await?)?,
+        Some(CommandId::Parents) => {
+            crate::parents::terminal(
+                harness.workspace_project().clone(),
+                private_data.context("parent inspection needs the private data directory")?,
+                args,
+            )
+            .await?
+        }
         Some(CommandId::MemoryCandidates) => serde_json::to_string_pretty(
             &harness
                 .candidate_inventory(

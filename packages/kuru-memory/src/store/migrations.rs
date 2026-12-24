@@ -1407,8 +1407,11 @@ async fn validate_current_with(registry: Registry, pool: &MemoryPool) -> Result<
     let found = validate_supported_with(registry, pool).await?;
     ensure!(
         found == registry.current,
-        "memory schema version {found} requires writable upgrade to {}",
-        registry.current
+        super::InspectionFailure::NeedsUpgrade {
+            schema: MemorySchema::Project,
+            found,
+            current: registry.current,
+        }
     );
     inventory_with(registry, pool).await?;
     Ok(())
@@ -1766,8 +1769,11 @@ pub(super) async fn validate_usage(usage: &MemoryPool) -> Result<()> {
     let found = validate_supported_with(USAGE_REGISTRY, usage).await?;
     ensure!(
         found == USAGE_REGISTRY.current,
-        "usage branch schema version {found} requires writable upgrade to {}",
-        USAGE_REGISTRY.current
+        super::InspectionFailure::NeedsUpgrade {
+            schema: MemorySchema::Usage,
+            found,
+            current: USAGE_REGISTRY.current,
+        }
     );
     clean(usage).await?;
     inventory_in(USAGE_REGISTRY, usage, USAGE_RESERVED_PREFIX).await?;

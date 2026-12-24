@@ -41,6 +41,7 @@ pub(crate) enum CommandId {
     Model,
     New,
     Notes,
+    Parents,
     Parts,
     Permissions,
     Quit,
@@ -251,6 +252,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Inspect, edit or forget a note · Ctrl+N",
     },
     CommandSpec {
+        id: CommandId::Parents,
+        name: "/parents",
+        usage: "/parents [stop|allow]",
+        summary: "Inspect parent stores or limit discovery above this directory",
+    },
+    CommandSpec {
         id: CommandId::Parts,
         name: "/parts",
         usage: "/parts",
@@ -385,6 +392,9 @@ impl CommandRequest<'_> {
             Login | Logout => {
                 BusyAction::Refuse("Wait for current work to finish before changing sign-in")
             }
+            Parents => {
+                BusyAction::Refuse("Wait for current work to finish before inspecting parents")
+            }
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
@@ -470,6 +480,7 @@ impl Suggestion {
                 Copy | Quit
                     | Login
                     | Logout
+                    | Parents
                     | UndoDream
                     | FileUndo
                     | FilePrune

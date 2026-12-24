@@ -12,6 +12,7 @@ pub mod memory_activity;
 mod memory_export;
 mod memory_notice;
 mod metrics;
+mod parents;
 mod permission_store;
 mod public_transcript;
 mod session_export;

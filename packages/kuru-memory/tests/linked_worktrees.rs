@@ -250,6 +250,30 @@ async fn managed_worktrees(root: &Path, outside: &Project) -> Result<()> {
                 .await?;
         }
         ensure!(second.live_session_drivers().await?.len() == 2);
+        let data = std::sync::Arc::new(kuru_platform::fs::Directory::ensure_private(
+            &options.data_dir,
+        )?);
+        let parents = |workspace: &Project| {
+            kuru_memory::project::ParentDirectories::for_test(workspace.clone(), data.clone())
+        };
+        let parent_options = test_support::warmed_open_options(
+            options.data_dir.clone(),
+            Project::resolve(root)?.scope(),
+        )
+        .await?;
+        MemoryStore::open(parent_options).await?.close().await?;
+        for workspace in [&main, &inside, outside] {
+            let list = parents(workspace).discover().await?;
+            ensure!(list.entries.len() == 1);
+            ensure!(list.entries[0].directory() == root);
+        }
+        parents(&inside).set_stop(true).await?;
+        for workspace in [&main, outside] {
+            let list = parents(workspace).discover().await?;
+            ensure!(list.entries.is_empty());
+            ensure!(list.stop.unwrap().directory == main.memory_path());
+        }
+        parents(&main).set_stop(false).await?;
         let retained = b.proof()?;
         let error = b
             .select(SessionDriverTarget::Absent("outside".into()))

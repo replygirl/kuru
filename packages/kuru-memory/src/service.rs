@@ -1333,6 +1333,9 @@ pub(crate) async fn attach_existing_observed(
                 progress.report(MemoryOpenStage::WaitingForProjectOwnership);
             }
         }
+        if options.skip_busy {
+            return Err(crate::InspectionFailure::Busy.into());
+        }
         ensure!(
             tokio::time::Instant::now() < deadline,
             "active memory service did not publish a readable endpoint"

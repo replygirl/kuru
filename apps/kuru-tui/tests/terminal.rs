@@ -2506,6 +2506,32 @@ fn real_pty_metrics_show_settled_totals_and_keep_the_composer_available() -> Res
 }
 
 #[test]
+fn parent_controls_show_a_live_parent_and_change_the_private_limit() -> Result<()> {
+    let mut sandbox = Sandbox::new()?;
+    let mut parent = Terminal::spawn(sandbox.command("demo"), 30, 120)?;
+    parent.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    sandbox.project.push("child");
+    std::fs::create_dir(&sandbox.project)?;
+    let mut child = Terminal::spawn(sandbox.command("demo"), 30, 120)?;
+    child.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    child.send(b"/parents\r")?;
+    child.wait_composer_frame(&["readable", "↵ send"], READY_TIMEOUT)?;
+    child.send(b"/parents stop\r")?;
+    child.wait_composer_frame(&["No parent stores", "Stopped at", "↵ send"], READY_TIMEOUT)?;
+    child.send(b"/parents allow\r")?;
+    child.wait_composer_frame(
+        &["Parent discovery allowed", "readable", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    for terminal in [&mut child, &mut parent] {
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn separate_worktree_store_notice_reaches_the_first_terminal_frame_once() -> Result<()> {
     let mut sandbox = Sandbox::new()?;
     let main = sandbox.project.canonicalize()?;

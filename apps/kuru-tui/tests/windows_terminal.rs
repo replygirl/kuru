@@ -282,6 +282,33 @@ impl Sandbox {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_parent_controls_show_live_parent_and_change_the_private_limit() -> Result<()>
+{
+    let _serial = SERIAL.lock().await;
+    let mut sandbox = Sandbox::warmed().await?;
+    let outcome = (|| {
+        let mut parent = sandbox.start("parents-root", "app", &[], true, "demo", &[])?;
+        parent.frame_text(&["↵ send"], sandbox.startup)?;
+        sandbox.project.push("child");
+        std::fs::create_dir(&sandbox.project)?;
+        let mut child = sandbox.start("parents-child", "app", &[], true, "demo", &[])?;
+        child.frame_text(&["↵ send"], sandbox.startup)?;
+        child.send(b"/parents\r")?;
+        child.frame_text(&["readable", "↵ send"], READY)?;
+        child.send(b"/parents stop\r")?;
+        child.frame_text(&["No parent stores", "Stopped at", "↵ send"], READY)?;
+        child.send(b"/parents allow\r")?;
+        child.frame_text(&["Parent discovery allowed", "readable", "↵ send"], READY)?;
+        for terminal in [&mut child, &mut parent] {
+            terminal.send(b"/quit\r")?;
+            ensure!(terminal.finish(EXIT)?["status"] == 0);
+        }
+        Ok(())
+    })();
+    sandbox.release(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_worktrees_list_live_sessions_and_use_distinct_shell_roots() -> Result<()> {
     use crossterm::event::{KeyCode, KeyModifiers};
     let _serial = SERIAL.lock().await;

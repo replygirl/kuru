@@ -73,6 +73,24 @@ memory across all its worktrees.
 
 Changing frameworks selects a different topology. It does not give the new pool unrestricted access to other identities' private histories. Jungian Collective memory is also project-scoped.
 
+### Parent directories
+
+Run `kuru memory parents` or type `/parents` while idle. Kuru checks existing
+stores in the same data directory, nearest first, and tells you which
+directories it could read. Linked worktrees use the parents of the matching
+project directory in the main checkout.
+
+Use `kuru memory parents stop` or `/parents stop` to stop looking above the
+current directory. The limit also applies to projects below it. For example,
+a stop at `work` lets `work/app` see memory in `work` and excludes everything
+above `work`. This works even when `work` has no memory. Use `allow` in the
+same directory to lift its limit.
+
+Only your private settings control these limits. An unreadable setting
+stops discovery and shows a warning. Checking a parent leaves its data
+unchanged. To upgrade or change that memory, open the parent itself.
+Forgetting, purging, exporting and backing up a project leave out its parents.
+
 ### Earlier worktree stores
 
 Kuru tells you once if a linked checkout already has its own memory.

@@ -168,7 +168,7 @@ pub(crate) fn write_dolt_config(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn write_in(parent: &Directory, name: &OsStr, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_in(parent: &Directory, name: &OsStr, bytes: &[u8]) -> Result<()> {
     let stage = ensure_private_directory(&parent.path().join("staging"))?;
     let temporary = format!("record-{}.tmp", uuid::Uuid::new_v4());
     let mut file = stage.create_new(OsStr::new(&temporary))?;

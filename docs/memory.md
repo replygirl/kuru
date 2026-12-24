@@ -555,6 +555,30 @@ Fresh `--help`, `--version`, `config` and `update` do not provision a memory eng
 Reading saved project preferences requires an existing store. See
 [configuration](configuration.md) for data-directory and startup options.
 
+## Parent directories
+
+Run `kuru memory parents` or use `/parents` while idle to inspect the
+existing stores above this project in the same Kuru data directory. The
+list starts at the nearest parent, skips missing stores and names the
+reason for a failed check. A linked worktree uses the parents of its
+corresponding path in the main checkout.
+
+`kuru memory parents stop` or `/parents stop` sets a private limit here.
+Projects in this directory and below it stop looking above this point.
+A child can still see this directory's own store. The limit works even if
+this directory has no memory. Run the same command with `allow` here to
+remove the limit. Each higher directory keeps its own setting.
+
+These choices live in private user state, outside the database and workspace
+configuration. A stop survives a project purge. If a setting is unreadable,
+discovery stops there with a warning. The CLI can inspect and change the
+limit even when repository configuration is invalid.
+
+Each inspection closes its read-only view. Open the named project directly
+to upgrade its database or change its own memory. Forget, purge, export and
+backup in a child cover only that child's project. Inspection does not send
+any parent content to a provider.
+
 ## Earlier worktree stores
 
 If a verified linked checkout already has memory at its own directory,
