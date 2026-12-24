@@ -93,6 +93,7 @@ impl MemoryStore {
         )
         .await?;
         lock_directory.verify(name, &startup_lock)?;
+        let _publication = crate::joint::Gate::open(&options).await?;
         if let Some(OwnerRoot::Project(workspace)) = &selected {
             workspace
                 .check_separate_scope(&options.project_scope)

@@ -34,8 +34,8 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-// Includes projected agent evidence on an existing checked main state cut.
-pub const PROTOCOL_MINOR: u16 = 17;
+// Includes checked agent evidence and coordinated personal dream decisions.
+pub const PROTOCOL_MINOR: u16 = 18;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake
@@ -2225,7 +2225,9 @@ impl ServiceOwner {
         let end_pause = hooks.close_pause.clone();
         // On failure the store open retires its own record before returning,
         // while this owner lock is still held.
-        let (store, activity) = activity::open_owner_store(options.clone(), hooks)
+        let mut owner_options = options.clone();
+        owner_options.serving = true;
+        let (store, activity) = activity::open_owner_store(owner_options, hooks)
             .await
             .inspect_err(|_| open_timeline::end_stream())?;
         // Kept out of the failing mark of a publication that fails.

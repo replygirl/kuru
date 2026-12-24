@@ -1,0 +1,319 @@
+use super::*;
+use crate as kuru_memory;
+use crate::{
+    WriteProvenance, Writer,
+    project::{ParentDirectories, PersonalChoice, Project},
+    test_support,
+};
+use kuru_core::{
+    ActorPhase, DeclaredMemory, Mode, ModeProfile, PersonalMemory, visibility::Request,
+};
+
+async fn open(project: &Project, options: &OpenOptions) -> Result<MemoryStore> {
+    MemoryStore::open_managed_observed(
+        options.clone(),
+        project.workspace().to_owned(),
+        options
+            .supervisor
+            .clone()
+            .context("missing fixture executable")?,
+    )
+    .1
+    .await
+}
+
+fn actor(view: &MemoryStore, scope: &str, phase: ActorPhase) -> Result<ActorMemory> {
+    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let id = profile.roles.seeds()[0].id.clone();
+    profile.memory = Arc::new(DeclaredMemory {
+        personal: Some(PersonalMemory {
+            parts: [id.clone()].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let mut writes = WriteProvenance::runtime(profile.version([0; 32]), Some("session".into()));
+    writes.project = Some(scope.into());
+    let grant = profile.grant(Request {
+        scope,
+        session: "session",
+        view: view.selected_view_name(),
+        actor: &id,
+        phase,
+        completed_turns: 1,
+    })?;
+    view.with_provenance(writes)
+        .for_actor(Arc::new(grant))?
+        .authored(&Writer::Part {
+            id,
+            instruction_sha256: "c".repeat(64),
+        })
+}
+
+async fn stage(
+    store: &MemoryStore,
+    access: &PersonalAccess,
+    scope: &str,
+    value: &str,
+) -> Result<(Candidate, PersonalCandidate, String)> {
+    let candidate = store.begin_candidate("dream").await?;
+    let view = candidate.view();
+    view.put("dream-evidence", &serde_json::json!(value))
+        .await?;
+    let mut companion = access.begin_dream(&candidate).await?;
+    actor(&view, scope, ActorPhase::Dream)?
+        .consolidate_personal(access, &mut companion, value)
+        .await?;
+    let head = view.revision().await?;
+    Ok((candidate, companion, head))
+}
+
+async fn lose_reply(
+    project: &Project,
+    options: &OpenOptions,
+    store: &MemoryStore,
+    access: &PersonalAccess,
+    after_both: bool,
+) -> Result<(String, String)> {
+    let title = if after_both { "both" } else { "recovered" };
+    let (candidate, mut companion, head) = stage(store, access, &project.scope(), title).await?;
+    let dream = companion.seal(access, &candidate).await?;
+    let personal = access.checked_for(store)?;
+    let Backend::Remote(main) = &store.backend else {
+        bail!(MANAGED)
+    };
+    let Backend::Remote(private) = &personal.store.backend else {
+        bail!(MANAGED)
+    };
+    let selection = Selection {
+        id: Uuid::new_v4(),
+        workspace: project.origin(),
+        project: candidate.publication_side(&head)?,
+        personal: dream.side.clone(),
+    };
+    let mut owners = Owners {
+        project: main.session.factory.connect().await?,
+        personal: Some(private.session.factory.connect().await?),
+    };
+    let data = &options.data_dir;
+    let mut direct = options.clone();
+    direct.read_only = true;
+    let observer = MemoryStore::open(direct.clone()).await?;
+    assert!(Coordinator::acquire(data, selection.clone()).await.is_err());
+    observer.close().await?;
+    let control = Coordinator::acquire(data, selection.clone()).await?;
+    assert!(Coordinator::acquire(data, selection.clone()).await.is_err());
+    control.prepare().await?;
+    assert!(MemoryStore::open(direct.clone()).await.is_err());
+    assert!(open(project, options).await.is_err());
+    owners.advance(&selection, Phase::Preparing).await?;
+    assert!(store.revision().await.is_err());
+    assert!(personal.revision().await.is_err());
+    assert!(owners.advance(&selection, Phase::Commit).await.is_err());
+    main.session.retain_publication(Some(selection.clone()))?;
+    main.session.register_transition(&selection)?;
+    control.change(Phase::Preparing, Phase::Commit).await?;
+    let barrier = test_support::ReplyBarrier::default();
+    let attachment = if after_both {
+        owners.personal.as_mut().context(MANAGED)?
+    } else {
+        &mut owners.project
+    };
+    attachment.pause_after_next_send(barrier.inner.clone());
+    tokio::select! {
+        () = barrier.wait_replied() => {},
+        early = owners.advance(&selection, Phase::Commit) => bail!("publication escaped reply barrier: {early:?}"),
+    }
+    assert!(store.revision().await.is_err());
+    assert!(personal.revision().await.is_err());
+    drop((owners, control));
+    // The decision outlives the coordinator and both owners.
+    assert!(MemoryStore::open(direct).await.is_err());
+    ensure!(
+        Decision::current(data, personal.scope())
+            .await?
+            .context(CHANGED)?
+            .phase
+            == Phase::Commit
+    );
+    Ok((head, dream.side.head))
+}
+
+async fn interrupted_summary(
+    store: &MemoryStore,
+    access: &PersonalAccess,
+    scope: &str,
+) -> Result<()> {
+    let (candidate, mut companion, head) = stage(store, access, scope, "draft").await?;
+    let writer = actor(&candidate.view(), scope, ActorPhase::Dream)?;
+    let barrier = test_support::ReplyBarrier::default();
+    companion
+        .candidate
+        .view()
+        .fixture_pause_next_service_reply(&barrier)
+        .await?;
+    tokio::select! {
+        () = barrier.wait_replied() => {},
+        early = writer.consolidate_personal(access, &mut companion, "lost reply") =>
+            bail!("summary escaped reply barrier: {early:?}"),
+    }
+    // The next cleanup must reattach the exact branch by the original
+    // append receipt. A blind retry could abandon a different head.
+    companion.abandon().await?;
+    candidate.abandon_exact(&head).await?;
+    Ok(())
+}
+
+async fn mixed(
+    project: &Project,
+    tree: &ParentDirectories,
+    options: &OpenOptions,
+    personal: &OpenOptions,
+) -> Result<()> {
+    let selected = tree.prepare_personal(None).await?;
+    tree.set_personal(None, PersonalChoice::On(selected.clone()))
+        .await?;
+    let access = tree.open_personal(&selected).await?;
+    let store = open(project, options).await?;
+    let private = access.checked_for(&store)?;
+    let scope = project.scope();
+    let actor = actor(&store, &scope, ActorPhase::Speak)?;
+    let original = (store.revision().await?, private.revision().await?);
+    interrupted_summary(&store, &access, &scope).await?;
+    assert_eq!(
+        (store.revision().await?, private.revision().await?),
+        original
+    );
+    let (candidate, mut companion, head) = stage(&store, &access, &scope, "cancelled").await?;
+    let proof = companion.seal(&access, &candidate).await?;
+    let mut forged = proof.clone();
+    forged.project_branch.push('0');
+    assert!(forged.reject(&access, &candidate).await.is_err());
+    let mut forged = proof.clone();
+    forged.side.instance = Uuid::new_v4().to_string();
+    assert!(forged.reject(&access, &candidate).await.is_err());
+    assert!(
+        proof
+            .publish(&access, &candidate, &head, async { bail!("cancelled") })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        (store.revision().await?, private.revision().await?),
+        original
+    );
+    let ready = tokio::sync::Notify::new();
+    tokio::select! {
+        () = ready.notified() => {},
+        early = proof.publish(&access, &candidate, &head, async {
+            ready.notify_one();
+            std::future::pending().await
+        }) => bail!("failed before joint decision: {early:?}"),
+    }
+    assert!(store.revision().await.is_err());
+    assert!(private.revision().await.is_err());
+    store.reconcile().await?;
+    assert_eq!(
+        (store.revision().await?, private.revision().await?),
+        original
+    );
+    proof.reject(&access, &candidate).await?;
+    candidate.abandon_exact(&head).await?;
+    drop((candidate, companion));
+    let (candidate, mut companion, head) = stage(&store, &access, &scope, "accepted").await?;
+    actor.remember_personal(&access, None, "concurrent").await?;
+    let proof = companion.seal(&access, &candidate).await?;
+    assert_eq!(proof.side.base, private.revision().await?);
+    assert_eq!(
+        proof
+            .publish(&access, &candidate, &head, async { Ok(()) })
+            .await?,
+        head
+    );
+    assert_eq!(store.revision().await?, head);
+    assert_eq!(private.revision().await?, proof.side.head);
+    let notes = actor.personal_window(&access, None, 10).await?;
+    assert_eq!(notes.total_rows, 2);
+    drop((candidate, companion, actor));
+    let (project_revision, personal_revision) =
+        lose_reply(project, options, &store, &access, true).await?;
+    let proof = store
+        .recover_candidate_transition()
+        .await?
+        .context("missing transition")?;
+    assert!(
+        matches!(proof.resolution, CandidateTransitionResolution::Promoted(revision) if revision == project_revision)
+    );
+    assert_eq!(private.revision().await?, personal_revision);
+    assert!(store.recover_candidate_transition().await?.is_none());
+    let (public_head, personal_head) = lose_reply(project, options, &store, &access, false).await?;
+    store.close().await?;
+    access.close().await?;
+    drop(access);
+    test_support::await_managed_quiescence(options).await?;
+    test_support::await_managed_quiescence(personal).await?;
+    let store = open(project, options).await?;
+    let access = tree.open_personal(&selected).await?;
+    assert_eq!(store.revision().await?, public_head);
+    assert_eq!(access.checked_for(&store)?.revision().await?, personal_head);
+    assert!(
+        Decision::current(&options.data_dir, &scope)
+            .await?
+            .is_none()
+    );
+    assert!(
+        Decision::current(&options.data_dir, selected.scope())
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        store.get("dream-evidence").await?,
+        Some(serde_json::json!("recovered"))
+    );
+    let notes = self::actor(&store, &scope, ActorPhase::Speak)?
+        .personal_window(&access, None, 10)
+        .await?;
+    assert_eq!(notes.total_rows, 4);
+    assert_eq!(
+        notes
+            .messages
+            .iter()
+            .filter(|message| message.plain_text() == Some("recovered"))
+            .count(),
+        1
+    );
+    access.close().await?;
+    store.close().await
+}
+
+#[tokio::test]
+async fn mixed_dream_discloses_only_proved_revisions_after_both_owners_restart() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let state = test_support::tempdir()?.with_depth_budget(12);
+        let root = tempfile::tempdir()?;
+        let project = Project::resolve(&root.path().canonicalize()?)?;
+        let data = Arc::new(crate::files::directory(state.path())?);
+        let tree = ParentDirectories::for_test(project.clone(), data.clone());
+        let identity = PersonalIdentity::initialize(data.clone()).await?;
+        let personal =
+            test_support::warmed_open_options(data.path().to_owned(), identity.scope().into())
+                .await?;
+        let options =
+            test_support::warmed_open_options(data.path().to_owned(), project.scope()).await?;
+        let _gate = crate::spawn_gate::spawning().await;
+        let deadline = test_support::FixtureDeadline::start(
+            test_support::fixture_deadline(4, 6),
+            "mixed publication across two interrupted owners",
+        );
+        let body = deadline
+            .run(Box::pin(mixed(&project, &tree, &options, &personal)))
+            .await;
+        let body =
+            test_support::settle(body, test_support::await_managed_quiescence(&options)).await;
+        let body =
+            test_support::settle(body, test_support::await_managed_quiescence(&personal)).await;
+        drop((data, tree, identity));
+        state.release(body)
+    })
+    .await
+}

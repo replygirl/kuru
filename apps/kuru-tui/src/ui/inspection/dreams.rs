@@ -116,6 +116,9 @@ fn report_lines(harness: &Harness, report: &DreamReview) -> String {
         ),
         format!("Summaries · {}", report.summaries),
     ];
+    if report.includes_personal {
+        lines.push("Includes personal summaries · undo affects project changes only".into());
+    }
     for item in &report.changes {
         lines.push(match item {
             DreamChange::Add { name, role } => format!("Add · {name} ({role})"),

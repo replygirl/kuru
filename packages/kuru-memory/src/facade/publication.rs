@@ -1,0 +1,457 @@
+//! Managed companion candidates. No caller receives a general personal
+//! view or a means to publish that candidate on its own.
+use super::*;
+#[cfg(test)]
+mod tests;
+use crate::{
+    CandidateReconciliationResult, PersonalIdentity,
+    joint::{Coordinator, Decision, Phase, Selection, Side},
+    project::PersonalAccess,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalDream {
+    project_branch: String,
+    side: Side,
+    generation: Option<String>,
+}
+
+pub struct PersonalCandidate {
+    candidate: Candidate,
+    project_branch: String,
+}
+
+const CHANGED: &str = "the selected personal dream changed";
+const MANAGED: &str = "publishing a mixed dream requires both checked storage owners";
+
+impl Candidate {
+    fn publication_side(&self, head: &str) -> Result<Side> {
+        let CandidateBackend::Remote(candidate) = &self.backend else {
+            bail!(MANAGED)
+        };
+        let view = &candidate.view;
+        let side = Side {
+            scope: view.session.options.project_scope.clone(),
+            instance: view.session.factory.store_instance().into(),
+            creation: view.candidate_creation_id.context(CHANGED)?,
+            base: candidate.base.clone(),
+            head: head.into(),
+        };
+        ensure!(side.branch() == self.branch(), CHANGED);
+        Ok(side)
+    }
+}
+
+impl PersonalAccess {
+    pub async fn begin_dream(&self, project: &Candidate) -> Result<PersonalCandidate> {
+        ensure!(
+            matches!(project.backend, CandidateBackend::Remote(_)),
+            MANAGED
+        );
+        let personal = self.checked_view(&project.view())?;
+        self.check().await?;
+        let candidate = match personal.store.begin_candidate("dream").await {
+            Ok(candidate) => candidate,
+            Err(error) => personal
+                .store
+                .recover_candidate_begin()
+                .await?
+                .ok_or(error)?,
+        };
+        Ok(PersonalCandidate {
+            candidate,
+            project_branch: project.branch().to_owned(),
+        })
+    }
+}
+
+impl PersonalCandidate {
+    pub(super) async fn append(
+        &mut self,
+        personal: &PersonalStore,
+        project_branch: &str,
+        namespace: &str,
+        session: &str,
+        writes: &crate::WriteProvenance,
+        text: &str,
+    ) -> Result<()> {
+        ensure!(self.project_branch == project_branch, CHANGED);
+        ensure!(
+            !text.trim().is_empty() && text.len() <= 8192,
+            "invalid personal summary"
+        );
+        crate::personal::check_append(personal.scope(), namespace, session, Some(writes))?;
+        let view = self.candidate.view().with_provenance(writes.clone());
+        ensure!(
+            view.store_instance(personal.scope())? == personal.instance()?,
+            CHANGED
+        );
+        if let Err(error) = view
+            .append_session_message(namespace, session, &kuru_core::Message::text("dream", text))
+            .await
+        {
+            let recovery = personal
+                .store
+                .recover_candidate_unit()
+                .await?
+                .context(error)?;
+            self.candidate = recovery.candidate;
+            ensure!(recovery.committed, "personal summary was not recorded");
+        }
+        Ok(())
+    }
+
+    pub async fn seal(
+        &mut self,
+        access: &PersonalAccess,
+        project: &Candidate,
+    ) -> Result<PersonalDream> {
+        ensure!(self.project_branch == project.branch(), CHANGED);
+        let personal = access.checked_view(&project.view())?;
+        access.check().await?;
+        for _ in 0..crate::MAX_CANDIDATE_RECONCILIATIONS {
+            let head = self.candidate.view().revision().await?;
+            let live = personal.revision().await?;
+            if live == self.candidate.base() {
+                return Ok(PersonalDream {
+                    project_branch: self.project_branch.clone(),
+                    side: self.candidate.publication_side(&head)?,
+                    generation: self.candidate.owner_generation().map(str::to_owned),
+                });
+            }
+            let outcome = self.candidate.reconcile_with_live(&head, &live).await?;
+            match outcome.result {
+                CandidateReconciliationResult::Reconciled { .. }
+                | CandidateReconciliationResult::Unchanged { .. } => {
+                    self.candidate = outcome.candidate.context(CHANGED)?;
+                }
+                CandidateReconciliationResult::LiveMoved { .. } => {}
+                CandidateReconciliationResult::Conflict { .. } => bail!(crate::CandidateConflict),
+            }
+        }
+        bail!(crate::CandidateConflict)
+    }
+
+    pub async fn abandon(&mut self) -> Result<()> {
+        // A dropped summary or rebase future may have left the candidate
+        // handle stale. Query its original receipt before attempting cleanup.
+        let view = self.candidate.view();
+        let Backend::Remote(remote) = &view.backend else {
+            bail!(MANAGED)
+        };
+        if remote.session.uncertain_write.load(Ordering::Acquire) {
+            if let Some(proved) = view.recover_candidate_transition().await? {
+                ensure!(
+                    matches!(proved.resolution, CandidateTransitionResolution::Abandoned),
+                    CHANGED
+                );
+                return Ok(());
+            }
+            if let Some(proved) = view.recover_candidate_unit().await? {
+                ensure!(
+                    proved.candidate.branch() == self.candidate.branch(),
+                    CHANGED
+                );
+                self.candidate = proved.candidate;
+            }
+            let pending = remote
+                .session
+                .pending_reconciliation
+                .lock()
+                .map_err(|_| anyhow::anyhow!(CHANGED))?
+                .clone();
+            if let Some(pending) = pending {
+                let proof = self
+                    .candidate
+                    .recover_reconciliation(&pending.from, &pending.live)
+                    .await?
+                    .context(CHANGED)?;
+                self.candidate = proof.candidate;
+            }
+        }
+        let head = self.candidate.view().revision().await?;
+        self.candidate.abandon_exact(&head).await
+    }
+}
+
+impl PersonalDream {
+    async fn checked<'a>(
+        &self,
+        access: &'a PersonalAccess,
+        project: &Candidate,
+    ) -> Result<(&'a PersonalStore, crate::CandidateRefStatus)> {
+        ensure!(self.project_branch == project.branch(), CHANGED);
+        let personal = access.checked_view(&project.view())?;
+        access.check().await?;
+        ensure!(
+            self.side.scope == personal.scope() && self.side.instance == personal.instance()?,
+            CHANGED
+        );
+        let status = personal
+            .store
+            .candidate_ref_status(&self.side.branch())
+            .await?;
+        ensure!(
+            status.base.as_ref() == Some(&self.side.base)
+                && status.head.as_ref() == Some(&self.side.head),
+            CHANGED
+        );
+        Ok((personal, status))
+    }
+
+    pub async fn reject(&self, access: &PersonalAccess, project: &Candidate) -> Result<()> {
+        let (personal, status) = self.checked(access, project).await?;
+        let candidate = personal
+            .store
+            .reattach_dream(self.side.creation, self.generation.as_deref(), &status)
+            .await?;
+        if let Err(error) = candidate.abandon_exact(&self.side.head).await {
+            let outcome = personal
+                .store
+                .recover_candidate_transition()
+                .await?
+                .context(error)?;
+            ensure!(
+                matches!(outcome.resolution, CandidateTransitionResolution::Abandoned),
+                CHANGED
+            );
+        }
+        Ok(())
+    }
+
+    /// The final check runs after both admissions and before the only
+    /// decision that allows either owner to advance its main revision.
+    pub async fn publish(
+        &self,
+        access: &PersonalAccess,
+        project: &Candidate,
+        target: &str,
+        before_commit: impl std::future::Future<Output = Result<()>> + Send,
+    ) -> Result<String> {
+        let (personal, _) = self.checked(access, project).await?;
+        let CandidateBackend::Remote(project_branch) = &project.backend else {
+            bail!(MANAGED)
+        };
+        let Backend::Remote(personal_main) = &personal.store.backend else {
+            bail!(MANAGED)
+        };
+        let session = &project_branch.view.session;
+        let data = &session.options.data_dir;
+        let service::OwnerRoot::Project(root) =
+            service::ensure_store_scope(data, &session.project, &session.options.project_scope)
+                .await?
+        else {
+            bail!(CHANGED)
+        };
+        let selection = Selection {
+            id: Uuid::new_v4(),
+            workspace: root.origin(),
+            project: project.publication_side(target)?,
+            personal: self.side.clone(),
+        };
+        let _mutation = session.mutations.lock().await;
+        project_branch.view.ensure_writable()?;
+        personal_main.ensure_writable()?;
+        let mut owners = Owners {
+            project: session.factory.connect().await?,
+            personal: Some(personal_main.session.factory.connect().await?),
+        };
+        let control = Coordinator::acquire(data, selection.clone()).await?;
+        session.retain_publication(Some(selection.clone()))?;
+        control.prepare().await?;
+        let prepared = async {
+            owners.advance(&selection, Phase::Preparing).await?;
+            root.revalidate_async().await?;
+            access.check().await?;
+            before_commit.await
+        }
+        .await;
+        if let Err(error) = prepared {
+            // Failure before a decision never authorizes either transition.
+            // Clear both admissions now when possible, retaining the exact
+            // selection for settlement on cancellation or lost acknowledgement.
+            if owners.finish(&control, Phase::Preparing).await.is_ok() {
+                session.retain_publication(None)?;
+            }
+            return Err(error);
+        }
+        session.register_transition(&selection)?;
+        control.change(Phase::Preparing, Phase::Commit).await?;
+        owners.finish(&control, Phase::Commit).await?;
+        session.retain_publication(None)?;
+        *session
+            .pending_transition
+            .lock()
+            .map_err(|_| anyhow::anyhow!(CHANGED))? = None;
+        session.uncertain_write.store(false, Ordering::Release);
+        Ok(target.into())
+    }
+}
+
+struct Owners {
+    project: ServiceAttachment,
+    personal: Option<ServiceAttachment>,
+}
+
+impl Owners {
+    async fn advance(&mut self, selection: &Selection, step: Phase) -> Result<()> {
+        let send = |side: &Side| ServiceCall::AdvanceDream {
+            decision: selection.id,
+            branch: side.branch(),
+            step,
+        };
+        unit(
+            self.project
+                .call_with_id(selection.id, send(&selection.project))
+                .await
+                .context("could not verify the project side of the mixed dream")?,
+        )?;
+        if let Some(personal) = &mut self.personal {
+            unit(
+                personal
+                    .call_with_id(selection.id, send(&selection.personal))
+                    .await
+                    .context("could not verify the personal side of the mixed dream")?,
+            )?;
+        } else {
+            ensure!(matches!(step, Phase::Published | Phase::Cancelled), CHANGED);
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self, control: &Arc<Coordinator>, phase: Phase) -> Result<()> {
+        let end = match phase {
+            Phase::Preparing => {
+                control.change(Phase::Preparing, Phase::Cancelled).await?;
+                Phase::Cancelled
+            }
+            Phase::Commit => {
+                self.advance(&control.selection, Phase::Commit).await?;
+                control.change(Phase::Commit, Phase::Published).await?;
+                Phase::Published
+            }
+            settled => settled,
+        };
+        self.advance(&control.selection, end).await?;
+        control.finish().await
+    }
+}
+
+impl RemoteSession {
+    // The original transition key also resolves a lost final response
+    // once the recorded joint decision has been settled.
+    fn register_transition(&self, selection: &Selection) -> Result<()> {
+        let receipt = PendingTransition {
+            id: selection.id,
+            generation: self.factory.generation().into(),
+            kind: CandidateTransitionKind::Promote,
+            branch: selection.project.branch(),
+            base: selection.project.base.clone(),
+            target: selection.project.head.clone(),
+            creation_id: selection.project.creation,
+        };
+        *self
+            .pending_transition
+            .lock()
+            .map_err(|_| anyhow::anyhow!(CHANGED))? = Some(receipt);
+        self.uncertain_write.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn retain_publication(&self, selection: Option<Selection>) -> Result<()> {
+        let mut held = self
+            .pending_publication
+            .lock()
+            .map_err(|_| anyhow::anyhow!(CHANGED))?;
+        ensure!(selection.is_none() || held.is_none(), CHANGED);
+        *held = selection;
+        Ok(())
+    }
+
+    pub(super) async fn settle_publication(&self) -> Result<()> {
+        let pending = self
+            .pending_publication
+            .lock()
+            .map_err(|_| anyhow::anyhow!(CHANGED))?
+            .clone();
+        if let Some(selection) = pending {
+            let _mutation = self.mutations.lock().await;
+            Box::pin(recover(&self.options, &self.executable, Some(selection))).await?;
+            self.retain_publication(None)?;
+        }
+        Ok(())
+    }
+}
+
+async fn attach(
+    from: &OpenOptions,
+    executable: &Path,
+    side: &Side,
+    path: &Path,
+) -> Result<ServiceAttachment> {
+    let mut options = OpenOptions::new(from.data_dir.clone(), side.scope.clone());
+    options.supervisor = from.supervisor.clone();
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        options.fixture = from.fixture;
+    }
+    service::attach_or_start_existing(&options, path, executable, &side.instance).await
+}
+
+/// Open only original checked stores. Do not load a project's configuration
+/// or provision a replacement when the other half cannot be identified.
+pub(super) async fn recover(
+    options: &OpenOptions,
+    executable: &Path,
+    held: Option<Selection>,
+) -> Result<()> {
+    let data = &options.data_dir;
+    let selection = match held {
+        Some(selection) => selection,
+        None => {
+            let Some(record) = Decision::current(data, &options.project_scope).await? else {
+                return Ok(());
+            };
+            record.selection
+        }
+    };
+    let control = Coordinator::acquire(data, selection.clone()).await?;
+    let Some(record) = Decision::current(data, &selection.project.scope).await? else {
+        // An earlier recovery may have finished between lookup and lock.
+        ensure!(
+            Decision::current(data, &selection.personal.scope)
+                .await?
+                .is_none(),
+            CHANGED
+        );
+        return Ok(());
+    };
+    ensure!(record.selection == selection, CHANGED);
+    let workspace = selection.workspace.started_in()?;
+    let root = service::ensure_project_scope(&workspace, &selection.project.scope).await?;
+    ensure!(selection.workspace.matches(&root), CHANGED);
+    let project = attach(options, executable, &selection.project, &workspace).await?;
+    let personal = match Decision::current(data, &selection.personal.scope).await? {
+        Some(index) => {
+            ensure!(index == record, CHANGED);
+            let identity = PersonalIdentity::checked(data, &selection.personal.scope).await?;
+            Some(
+                attach(
+                    options,
+                    executable,
+                    &selection.personal,
+                    identity.directory(),
+                )
+                .await?,
+            )
+        }
+        None => {
+            ensure!(record.phase != Phase::Commit, CHANGED);
+            None
+        }
+    };
+    Owners { project, personal }
+        .finish(&control, record.phase)
+        .await
+}

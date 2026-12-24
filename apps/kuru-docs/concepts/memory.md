@@ -111,11 +111,22 @@ The mode decides which durable notes and named stores follow you. The
 four built-in modes currently keep their notes and stores in each project.
 Enabling personal memory leaves existing records where they are. A part
 can read up to 16 recent personal records per location it has permission
-to use. Each personal write must explicitly select personal memory.
+to use. A part must select personal memory explicitly when it asks to
+remember something.
+
+A part with personal notes keeps its dream summaries there too. When
+personal memory is off, Kuru skips those summaries. A dream that changes
+both stores takes effect together. Review marks these dreams. You can
+reject one after signing out if personal memory is still enabled here. Undo
+reverses the project's membership or stage changes and keeps personal
+summaries. After an interruption, reopen the original project with the
+same data directory so Kuru can verify both stores.
 
 Kuru checks your choices again before sending more personal context,
 including retries. Turning personal memory off leaves earlier replies
-in the conversation.
+in the conversation. Kuru keeps personal dream summaries out of project
+conversation history. When a part reads or compresses earlier `remember`
+or `revise_note` calls, Kuru withholds the arguments and accompanying text.
 
 `kuru memory --personal` works even when signed out. It selects the personal
 store for your data directory and leaves all projects alone.

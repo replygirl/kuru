@@ -162,6 +162,9 @@ impl std::error::Error for ReasoningSummaryConflict {}
 #[derive(Clone, Debug)]
 pub struct OpenOptions {
     pub data_dir: PathBuf,
+    /// Only the authenticated service can admit requests under a pending
+    /// decision. Local and attached inspection opens retain a native reader.
+    pub(crate) serving: bool,
     pub project_scope: String,
     pub config: MemoryConfig,
     pub read_only: bool,
@@ -279,6 +282,7 @@ impl OpenOptions {
     pub fn new(data_dir: PathBuf, project_scope: String) -> Self {
         Self {
             data_dir,
+            serving: false,
             project_scope,
             config: MemoryConfig::default(),
             read_only: false,
@@ -359,6 +363,7 @@ impl OpenOptions {
 #[derive(Debug)]
 struct Shared {
     server: Server,
+    publication: crate::joint::Gate,
     directory: PathBuf,
     project_scope: String,
     history_scope: Option<String>,
@@ -2354,6 +2359,7 @@ impl MemoryStore {
             .await?
         });
         lock_directory.verify(name, lock.as_ref().expect("startup lock"))?;
+        let publication = crate::joint::Gate::open(&options).await?;
         if let Some(personal) = &personal {
             personal.revalidate_async().await?;
         }
@@ -2622,6 +2628,7 @@ impl MemoryStore {
         progress.milestone(open_timeline::Event::ValidateActive);
         let shared = Arc::new(Shared {
             server,
+            publication,
             directory,
             project_scope: options.project_scope,
             history_scope,
@@ -4650,6 +4657,14 @@ impl MemoryStore {
 
     pub(crate) fn candidate_branch_for_id(&self, id: Uuid) -> String {
         Self::creation_branch(self.service_instance(), id)
+    }
+
+    pub(crate) fn publication_gate(&self) -> &crate::joint::Gate {
+        &self.shared.publication
+    }
+
+    pub(crate) fn physical_scope(&self) -> &str {
+        &self.shared.project_scope
     }
 
     pub(crate) fn creation_branch(instance: &str, id: Uuid) -> String {
@@ -13013,6 +13028,7 @@ mod tests {
         let history = MemoryStore {
             shared: Arc::new(Shared {
                 server,
+                publication: crate::joint::Gate::default(),
                 directory,
                 history_scope: None,
                 project_scope: scope,

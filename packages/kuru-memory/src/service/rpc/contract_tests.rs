@@ -766,6 +766,11 @@ pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
         ServiceCall::Backup {
             target: "private-backup".into(),
         },
+        ServiceCall::AdvanceDream {
+            decision: HANDLE,
+            branch: "candidate".into(),
+            step: crate::joint::Phase::Preparing,
+        },
     ])
 }
 
@@ -855,6 +860,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("state_read_cut_transcript", false, None),
     ("close_state_read_cut", false, None),
     ("backup", true, None),
+    ("advance_dream", true, None),
     ("view.append", true, Some("view.append")),
     ("view.append_message", true, Some("view.append_message")),
     (
@@ -957,6 +963,7 @@ const TYPED_PROOFS: &[(&str, Receipt)] = &[
     ("reattach_session_driver", Receipt::None),
     ("retire_if_idle", Receipt::None),
     ("backup", Receipt::None),
+    ("advance_dream", Receipt::JointDream),
     ("begin_candidate", Receipt::CandidateCreation),
     ("promote_candidate", Receipt::CandidateTransition),
     ("abandon_candidate", Receipt::CandidateTransition),
@@ -1132,6 +1139,10 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
         (
             "candidate_transition_kind",
             serde_variants::<CandidateTransitionKind>("CandidateTransitionKind", unknown_unit())?,
+        ),
+        (
+            "mixed_dream_phase",
+            serde_variants::<crate::joint::Phase>("MixedDreamPhase", unknown_unit())?,
         ),
         (
             "content_block",

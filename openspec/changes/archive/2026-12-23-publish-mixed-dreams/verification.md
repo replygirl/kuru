@@ -1,0 +1,15 @@
+# Verification
+
+## 1. Storage authority and atomicity [critical]
+
+- [x] 1.1 @integration (agent) Exercise real candidate writes, checked owners, concurrent activity, mismatches and direct inspection while a joint outcome is unsettled. -> On macOS the managed Dolt fixture in facade::publication::tests refused a mismatched store and project branch. A held inspection prevented admission. During preparation and between transitions both owner reads failed, direct inspection failed and another opener could not replace the coordinator. A concurrent personal note survived reconciliation.
+- [x] 1.2 @integration (agent) Interrupt before and between transitions, lose a response and reopen both checked stores. Verify all or none with no duplicate effect. -> On macOS the same fixture cancelled before a decision and dropped a future with both owners prepared. Reconciliation proved unchanged revisions. Losing the second reply resolved to the original promotion once. Losing the first reply and restarting both owners recovered both exact heads with one occurrence of the summary. All 14 selected memory tests passed including the regenerated contract without its recording variable.
+
+## 2. Actor consolidation and review [critical]
+
+- [x] 2.1 @eval (agent) Observe project and personal dream records in independent projects with a declared actor, and check withheld and project-only cases. -> The macOS managed two-project fixture recorded provider requests for an opted-in actor. Its summary entered the next enabled project's own prompt while another project's summary, a peer's notes and withheld or third-party permissions stayed out of the selected private context. The project note stream did not acquire a personal summary.
+- [x] 2.2 @runtime (agent) Prove rejection or cancellation, retained review and a project-only undo that preserves the personal revision. -> Seventeen runtime tests passed on macOS. The managed fixture dropped two staged futures, rejected the first after withdrawing provider permission and accepted the second by its reviewed binding. Rejection left the personal revision unchanged. A compensating project undo restored membership while preserving the exact personal revision and messages.
+
+## 3. Compatibility and guidance
+
+- [x] 3.1 @regression (agent) Verify the private contract, existing project dream behavior, scoped host and Windows-target checks, managed drift, formatting, repository and docs checks. -> On macOS package-owned preparation succeeded. A test inspection that had used the test binary to start the supervisor now retains a prepared observer through inspection. All 3 dream inspector tests and 3 native terminal review tests passed. After adding interruption before sealing, both the owner recovery fixture and an unblessed private protocol check passed again. Scoped Clippy on the host and the Windows target, package type checks, repository validation, formatting, managed drift and docs checks passed. Native Windows and Linux tests and aggregate coverage remain in CI. No live provider or deployment was used.

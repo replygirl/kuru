@@ -4,6 +4,7 @@ mod catalog;
 mod engine;
 mod facade;
 mod files;
+mod joint;
 mod migration;
 mod open_timeline;
 mod personal;
@@ -25,9 +26,9 @@ pub use facade::{
     CandidateReconciliationRecovery, CandidateReconciliationResolution,
     CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
     DriverPresence, ExportCursor, ExportPage, LegacyImportOutcome, LegacyInventoryScope,
-    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, PersonalStore,
-    SelectedAbandonResolution, SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger,
-    addition_rewrite_key, pre_turn_rewrite_key,
+    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, PersonalCandidate,
+    PersonalDream, PersonalStore, SelectedAbandonResolution, SelectedAbandonUncertain,
+    SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key, pre_turn_rewrite_key,
 };
 pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal};
 pub use personal::{PersonalIdentity, PersonalRefusal};

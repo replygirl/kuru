@@ -84,6 +84,7 @@ pub(super) enum Reporting {
 pub(super) fn reporting(call: &ServiceCall) -> Reporting {
     match call {
         ServiceCall::SelectSessionDriver { .. }
+        | ServiceCall::AdvanceDream { .. }
         | ServiceCall::AppendMessage { .. }
         | ServiceCall::HistoryWindow { .. }
         | ServiceCall::Notes { .. }
