@@ -67,6 +67,7 @@ impl Harness {
     ) -> bool {
         if !self.profile.units.reachable(sender, recipient)
             || !self.profile.peering.allows_direct(sender, recipient, live)
+            || !self.arrangement_allows(sender, recipient)
         {
             return false;
         }

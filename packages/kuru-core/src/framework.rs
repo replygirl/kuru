@@ -90,6 +90,24 @@ pub fn canonical_peer_instruction(instruction: &str) -> Result<String> {
     Ok(wrap_tendency(tendency))
 }
 
+impl Part {
+    /// Retain the stored identity and tendency. Adapt only Kuru's canonical
+    /// inventory hint when a mode supplies a different set of interactions.
+    pub fn offered_instruction(&self, reference_kinds: bool) -> std::borrow::Cow<'_, str> {
+        if !reference_kinds && self.instruction.starts_with(PEER_INSTRUCTION) {
+            self.instruction
+                .replacen(
+                    "propose protection, polarization, or alliance",
+                    "propose only offered interactions",
+                    1,
+                )
+                .into()
+        } else {
+            self.instruction.as_str().into()
+        }
+    }
+}
+
 fn wrap_tendency(tendency: &str) -> String {
     format!("{PEER_INSTRUCTION}{PEER_TENDENCY_PREFIX}{tendency}")
 }
@@ -246,11 +264,60 @@ pub(crate) fn builtin_seed_parts(mode: Mode) -> Vec<Part> {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "lowercase")]
+#[serde(try_from = "String", into = "String")]
 pub enum RelationshipKind {
     Protection,
     Polarization,
     Alliance,
+    Named(InteractionName),
+}
+
+/// Fixed-size so kinds remain cheap to pass in the existing routing API. Only
+/// canonical names can become identity material for relationship memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InteractionName([u8; 32]);
+
+impl TryFrom<String> for RelationshipKind {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        match value.as_str() {
+            "protection" => Ok(Self::Protection),
+            "polarization" => Ok(Self::Polarization),
+            "alliance" => Ok(Self::Alliance),
+            _ => {
+                let mut bytes = [0; 32];
+                ensure!(
+                    value.len() <= bytes.len()
+                        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                        && value.bytes().all(|b| b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'-' | b'_')),
+                    "invalid interaction name"
+                );
+                // This label can identify the speaker in a transcript.
+                screen_part_name(&value, &[], None)?;
+                bytes[..value.len()].copy_from_slice(value.as_bytes());
+                Ok(Self::Named(InteractionName(bytes)))
+            }
+        }
+    }
+}
+
+impl From<RelationshipKind> for String {
+    fn from(value: RelationshipKind) -> Self {
+        value.to_string()
+    }
+}
+
+impl RelationshipKind {
+    pub fn member_limit(self) -> usize {
+        if matches!(self, Self::Named(_)) {
+            128
+        } else {
+            4
+        }
+    }
 }
 
 impl fmt::Display for RelationshipKind {
@@ -259,6 +326,9 @@ impl fmt::Display for RelationshipKind {
             Self::Protection => "protection",
             Self::Polarization => "polarization",
             Self::Alliance => "alliance",
+            Self::Named(name) => std::str::from_utf8(&name.0)
+                .map_err(|_| fmt::Error)?
+                .trim_end_matches('\0'),
         })
     }
 }
@@ -284,12 +354,13 @@ pub struct Relationship {
 }
 
 impl Relationship {
-    /// Canonical membership is unordered. Directed protection is conveyed in messages.
+    /// Canonical membership is unordered. Direction belongs to the activation.
     /// The runtime is responsible for checking that these members exist and are active.
     pub fn new(kind: RelationshipKind, mut members: Vec<String>) -> Result<Self> {
         ensure!(
-            (2..=4).contains(&members.len()),
-            "relationships require 2–4 members"
+            (2..=kind.member_limit()).contains(&members.len()),
+            "relationships require 2–{} members",
+            kind.member_limit()
         );
         ensure!(
             members

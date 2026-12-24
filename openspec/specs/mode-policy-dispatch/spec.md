@@ -179,3 +179,67 @@ The runtime SHALL apply one admitted state to participation, framing and tool av
 #### Scenario: A paced unit is held
 - **WHEN** a unit reaches a declared hold and the session resumes
 - **THEN** the level remains held until its declared release event and replay requires no new measurement or wait.
+
+### Requirement: Recorded influences on the public voice
+The runtime SHALL keep wordless contributions distinct from attributed text. Each configured public response SHALL retain the actual voice, effective drivers, declared way of speaking, applicable face and the separate expression and reported state when available. Neither reply inspection nor replay SHALL expose private drafts.
+
+#### Scenario: Silent influence and a distinct public voice
+- **WHEN** a wordless unit affects a speaker's activation
+- **THEN** the event names the influence, kind and strength, without synthesizing a message in that unit's voice.
+
+#### Scenario: Public exchange
+- **WHEN** a checked pair speaks publicly
+- **THEN** the listener sees separately attributed public responses and neither private draft is used as a public response.
+
+### Requirement: Isolated observation
+The observer SHALL receive only the process or public content permitted by the declaration. An observation SHALL NOT route work, publish a message to an actor, influence selection or execute a tool.
+
+#### Scenario: Process-only request
+- **WHEN** observation of a settled turn is requested in a process-only mode
+- **THEN** the observer sees only process facts, the request offers no tools and an invented tool call has no effect.
+
+### Requirement: Bounded opportunity in ranked groups
+
+An authored order SHALL narrow automatic participation to the first available tier, permit fallback after failure and re-admit peers according to the declared return. The runtime SHALL report the rule at each move. Explicit targets, active focus, eligibility, work limits and grant checks SHALL retain their force.
+
+#### Scenario: A lower tier comes forward
+
+- **WHEN** the first tier fails to draft and a budgeted second attempt is available
+- **THEN** the second tier can speak, the third remains in reserve and the next eligible turn returns as declared.
+
+### Requirement: Directed reach with recorded strength
+
+A mode SHALL be able to constrain peer delivery between particular units or regions through directed distance and strength, in addition to existing access checks. A declared strength change from a completed turn SHALL be recorded with the session and applied once. No distance or strength SHALL widen a denied route.
+
+#### Scenario: Differing pair strengths
+
+- **WHEN** two runs differ only in strength across one directed boundary
+- **THEN** the same attempted delivery can pass or be withheld, independent of the reverse direction.
+
+#### Scenario: Resume after a change
+
+- **WHEN** a recorded event changes strength and the session is reopened
+- **THEN** the resulting link applies to later work and a retry of the recorded turn cannot change it twice.
+
+### Requirement: Consent before acting on a peer
+
+A mode SHALL be able to require the recipient's agreement for contact, work or membership. A request for agreement SHALL carry no proposed task or message. A declined, missing or withdrawn agreement MUST prevent the effect, report the declared consequence and leave the caller within its existing budget. Consent SHALL grant no otherwise withheld route, source or tool.
+
+#### Scenario: A unit declines or withdraws
+
+- **WHEN** the invited unit refuses or withdraws consent before an effect
+- **THEN** the caller learns the result, the public record names the action and consequence, and the unit receives no withheld content or task.
+
+#### Scenario: No response or blocked route
+
+- **WHEN** the request cannot be answered or a mode withholds a required ability
+- **THEN** the requested effect remains blocked without another implicit request.
+
+### Requirement: Honest public provenance of a private impression
+
+A declared mistaken attribution SHALL affect only the relevant actor's permitted view. The runtime MUST keep the true author and original text, label the impression and its real source for the person and leave the other party's memory untouched.
+
+#### Scenario: A part mistakes its own contribution for a peer's
+
+- **WHEN** a fixture applies the declared impression during a speaking request
+- **THEN** the actor sees that impression, the event and completed record name the actual contributor, and the peer receives no extra work or history.

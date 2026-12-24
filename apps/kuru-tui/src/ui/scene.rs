@@ -172,6 +172,7 @@ fn relationship_color(theme: &Theme, kind: RelationshipKind) -> Color {
             RelationshipKind::Protection => BLUE,
             RelationshipKind::Polarization => AMBER,
             RelationshipKind::Alliance => LILAC,
+            RelationshipKind::Named(_) => MINT,
         },
     )
 }

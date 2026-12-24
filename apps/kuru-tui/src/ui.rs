@@ -55,6 +55,7 @@ use crate::{
 
 mod accounts;
 mod ansi16;
+mod arrangement;
 mod background;
 mod composer;
 mod conversation;
@@ -62,6 +63,7 @@ mod edit;
 mod external_editor;
 mod history;
 mod inspection;
+mod interaction;
 mod mentions;
 mod models;
 mod notes;
@@ -865,6 +867,13 @@ impl View {
 
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
+            Event::Interaction { actor, notice } => {
+                let (title, detail) = self.interaction_label(&notice);
+                (title, actor, detail)
+            }
+            Event::Arrangement { actor, notice } => {
+                (arrangement::summary(notice), actor, String::new())
+            }
             Event::UnitChanged {
                 actor,
                 cause,
@@ -875,6 +884,10 @@ impl View {
                 format!("{cause} · {}", standing.label()),
             ),
 
+            Event::Expression { actor, notice } => {
+                let label = notice.summary(&actor);
+                ("expression".into(), actor, label)
+            }
             Event::Condition { actor, notice } => ("condition".into(), actor, notice.summary()),
             Event::Conversation { actor, notice } => {
                 ("conversation".into(), actor, notice.summary())
@@ -912,9 +925,12 @@ impl View {
                     }
                     ParticipationNotice::Joined(cause) => {
                         let cause = match cause {
+                            JoinCause::Consent => "consent",
+                            JoinCause::Fallback => "tier fallback",
                             JoinCause::Mail => "mail",
                             JoinCause::Relationship => "relationship",
                             JoinCause::Work => "peer work",
+                            JoinCause::Exchange => "public exchange",
                         };
                         self.part_activity.remove(&actor);
                         (format!("joined by {cause}"), actor, String::new())
@@ -1245,6 +1261,17 @@ impl View {
             // transcript body, search text or model-facing representation.
             let mut withheld = BTreeMap::new();
             for event in &output.events {
+                if let Event::Interaction {
+                    actor,
+                    notice: notice @ kuru_runtime::InteractionNotice::Impression { .. },
+                } = event
+                {
+                    let (source, detail) = self.interaction_label(notice);
+                    metadata.push_str(&format!(
+                        "\n{source} · {} · {detail}",
+                        self.actor_name(actor)
+                    ));
+                }
                 if let Event::Visibility {
                     actor,
                     source,
@@ -4494,6 +4521,30 @@ async fn dispatch_controlled(
     .await
 }
 
+async fn face_command(harness: &mut Harness, args: &str) -> Result<String> {
+    use kuru_core::expression::Wearing;
+    let usage = "usage: /face [ID wear|drop|identify]";
+    match args.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [] => {}
+        [id, value] => {
+            let wearing = match *value {
+                "wear" => Wearing::Worn,
+                "drop" => Wearing::Off,
+                "identify" => Wearing::Identified,
+                _ => anyhow::bail!(usage),
+            };
+            harness.set_face(id, wearing).await?;
+        }
+        _ => anyhow::bail!(usage),
+    }
+    let lines = harness.faces();
+    Ok(if lines.is_empty() {
+        "This mode declares no faces".into()
+    } else {
+        lines.join("\n")
+    })
+}
+
 async fn condition_command(harness: &mut Harness, args: &str) -> Result<String> {
     use kuru_core::condition::Sample;
     use kuru_runtime::{ConditionInput, ConditionNotice};
@@ -4783,6 +4834,21 @@ async fn dispatch_command(
         | CommandId::Dreams
         | CommandId::UndoDream
         | CommandId::Retry => anyhow::bail!("request requires a separate dispatch path"),
+        CommandId::Drivers => {
+            let number = (!args.is_empty())
+                .then(|| args.parse::<usize>())
+                .transpose()
+                .context("usage: /drivers [NUMBER]")?;
+            Box::pin(harness.reply_drivers(number)).await?.join("\n")
+        }
+        CommandId::Face => Box::pin(face_command(harness, args)).await?,
+        CommandId::Observe => {
+            anyhow::ensure!(args.is_empty(), "usage: /observe");
+            format!(
+                "Observation · for you only\n{}",
+                Box::pin(harness.observe_reply(cancellation)).await?
+            )
+        }
         CommandId::Condition => Box::pin(condition_command(harness, args)).await?,
         CommandId::Units => Box::pin(unit_command(harness, args)).await?,
         CommandId::Profile => return conversation::profile(harness, args).await,
@@ -4830,7 +4896,7 @@ async fn dispatch_command(
                 .context("usage: /relate alliance ID,ID")?;
             let relation = harness
                 .relate(
-                    kind.parse()?,
+                    harness.relationship_kind(kind)?,
                     members.split(',').map(|m| m.trim().to_owned()).collect(),
                 )
                 .await?;
@@ -8123,6 +8189,207 @@ mod tests {
     }
 
     #[test]
+    fn arrangement_activity_explains_the_decision_without_changing_the_transcript() {
+        use kuru_core::arrangement::{Effect, Exchange, Observation, Party, Reason};
+        let mut view = fixture();
+        view.busy = true;
+        view.show_scene = false;
+        for (notice, label) in [
+            (
+                Observation::Tier {
+                    tier: 0,
+                    reason: Reason::First,
+                },
+                "Tier 1 · first opportunity",
+            ),
+            (
+                Observation::Tier {
+                    tier: 1,
+                    reason: Reason::Recovering,
+                },
+                "Tier 2 · earlier peers rest",
+            ),
+            (
+                Observation::Tier {
+                    tier: 0,
+                    reason: Reason::Return,
+                },
+                "Tier 1 · returned",
+            ),
+            (
+                Observation::Tier {
+                    tier: 2,
+                    reason: Reason::Unavailable,
+                },
+                "Tier 3 · no earlier peer",
+            ),
+            (Observation::Blocked { link: 3 }, "Link 4 · out of reach"),
+            (
+                Observation::Strength {
+                    link: 0,
+                    strength: 0.25,
+                },
+                "Link 1 · strength 0.25",
+            ),
+            (
+                Observation::Contact {
+                    contact: 1,
+                    party: Party::Group,
+                    exchange: Exchange::Input,
+                },
+                "Group · input",
+            ),
+            (
+                Observation::Contact {
+                    contact: 2,
+                    party: Party::Surroundings,
+                    exchange: Exchange::Reply,
+                },
+                "Surroundings · reply",
+            ),
+            (
+                Observation::Contact {
+                    contact: 0,
+                    party: Party::Person,
+                    exchange: Exchange::FollowUp,
+                },
+                "Person · follow-up",
+            ),
+            (
+                Observation::Coupled {
+                    link: 0,
+                    effect: Effect::Charge,
+                    affected: 2,
+                },
+                "Link 1 · 2 charged",
+            ),
+            (
+                Observation::Tier {
+                    tier: 1,
+                    reason: Reason::Failed,
+                },
+                "Tier 2 · draft failed",
+            ),
+        ] {
+            view.event(Event::Arrangement {
+                actor: "pool".into(),
+                notice,
+            });
+            assert!(view.activity.last().unwrap().starts_with(label));
+        }
+        for (cols, rows) in [(80, 24), (120, 35)] {
+            let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
+            terminal.draw(|f| draw(f, &view)).unwrap();
+            let frame = terminal
+                .backend()
+                .buffer()
+                .content
+                .chunks(usize::from(cols))
+                .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n");
+            // The status line is always visible. Wide screens repeat the
+            // complete reason in the narrower Activity column.
+            assert_eq!(
+                frame.matches("Tier 2 · draft failed").count(),
+                if cols == 120 { 2 } else { 1 },
+                "{frame}"
+            );
+        }
+        assert!(view.transcript.is_empty());
+    }
+
+    #[test]
+    fn interaction_activity_and_the_completed_reply_identify_the_real_source() {
+        use kuru_core::{
+            edges::Direction,
+            interaction::{Ending, Refusal, Step},
+        };
+        use kuru_runtime::{Consent, InteractionNotice};
+        let mut view = fixture();
+        let source = view.parts[0].0.clone();
+        let other = view.parts[1].0.clone();
+        let name = view.actor_name(&source);
+        let alias = view.actor_name(&other);
+        let event = Event::Interaction {
+            actor: source.clone(),
+            notice: InteractionNotice::Impression {
+                apparent: other.clone(),
+            },
+        };
+        view.event(event.clone());
+        let summary = format!("true source · {name} · mistaken for {alias}");
+        assert_eq!(view.activity.last(), Some(&summary));
+        let mut answer = reply_output(&view, &source, "answer");
+        answer.events.push(event);
+        view.complete_turn(answer);
+        assert!(
+            view.completion_metadata
+                .values()
+                .any(|detail| detail.contains(&summary))
+        );
+        assert_eq!(view.transcript.len(), 1);
+        for (notice, expected) in [
+            (
+                InteractionNotice::Member {
+                    kind: RelationshipKind::try_from("chorus".to_owned()).unwrap(),
+                    member: other.clone(),
+                    side: Some("lead".into()),
+                    direction: Direction::FirstToOthers,
+                    blend: Some("round".into()),
+                    degree: Some(0.25),
+                },
+                format!("{alias} · 0.25 · {name} · chorus · round · lead · first to others"),
+            ),
+            (
+                InteractionNotice::Conflict {
+                    relationship: "group".into(),
+                    matter: "pace".into(),
+                    proposed: None,
+                    ended: None,
+                },
+                format!("conflict · pace · {name} · open"),
+            ),
+            (
+                InteractionNotice::Consent {
+                    holder: other.clone(),
+                    step: Step::Contact,
+                    decision: Consent::Withdrawn,
+                    consequence: Some(Refusal::Hold),
+                },
+                format!("contact · withdrawn · {name} · {alias} · on hold this turn"),
+            ),
+        ] {
+            view.event(Event::Interaction {
+                actor: source.clone(),
+                notice,
+            });
+            assert_eq!(view.activity.last(), Some(&expected));
+        }
+        for (ending, label) in [
+            (Ending::Agreement, "agreement"),
+            (Ending::Confrontation, "confrontation"),
+            (Ending::Limit, "limit"),
+            (Ending::ThirdPosition, "third position"),
+        ] {
+            let conflict = |ended| InteractionNotice::Conflict {
+                relationship: "group".into(),
+                matter: "pace".into(),
+                proposed: Some(ending),
+                ended,
+            };
+            assert_eq!(
+                view.interaction_label(&conflict(None)).1,
+                format!("{label} proposed · open")
+            );
+            assert_eq!(
+                view.interaction_label(&conflict(Some(ending))).1,
+                format!("ended by {label}")
+            );
+        }
+    }
+
+    #[test]
     fn participation_activity_marks_skips_and_joins_outside_the_transcript() {
         use kuru_core::participation::{Joins, Reason, ReturnRule, Scope, Shape};
         use kuru_runtime::{JoinCause, ParticipationNotice};
@@ -8184,9 +8451,11 @@ mod tests {
             "{frame}"
         );
         for (cause, label) in [
+            (JoinCause::Fallback, "tier fallback"),
             (JoinCause::Mail, "mail"),
             (JoinCause::Relationship, "relationship"),
             (JoinCause::Work, "peer work"),
+            (JoinCause::Exchange, "public exchange"),
         ] {
             view.event(Event::Participation {
                 actor: second.clone(),

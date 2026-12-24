@@ -56,6 +56,9 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/mcp logout ALIAS` | Delete the local credential and report remote revocation separately |
 | `/parts` or Ctrl+P | Inspect roles, activity and last modeled reports, including archived parts |
 | `/relationships [ID]` | Inspect relationship members, activations, history and notes |
+| `/drivers [NUMBER]` | Inspect what shaped a reply |
+| `/face [ID wear\|drop\|identify]` | Inspect or change a declared face |
+| `/observe` | Ask the configured observer about the last reply |
 | `/condition` | Inspect the modeled condition, frame and pace |
 | `/condition signal NAME VALUE CONFIDENCE` | Supply a declared signal while idle |
 | `/condition frame NAME` | Choose an available frame while idle |
@@ -68,7 +71,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
 | `/focus NAME_OR_ID` | Temporarily select the speaking identity |
 | `/focus auto` | Return to contextual speaker selection |
-| `/relate alliance ID,ID` | Activate a relationship of 2–4 parts |
+| `/relate KIND ID,ID` | Activate an admitted relationship, for example `/relate alliance ID,ID` |
 | `/memory NAME_OR_ID` | Inspect an identity's stored memory |
 | `/notes NAME_OR_ID` or Ctrl+N | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm. Esc backs out |
 | `/memory-candidates [CURSOR]` | List one bounded page of retained dream candidate refs |
@@ -101,16 +104,57 @@ whole dream and **r** asks to discard it with its summaries. F2 confirms
 undo or rejection and Esc cancels. On an unresolved outcome F2 checks the
 original decision. See [candidate recovery](memory.md#pending-dream-candidates).
 
-Supported relationship kinds are `protection`, `polarization` and `alliance`.
-The four reference profiles let a relationship speak for three completed
+The four reference profiles support `protection`, `polarization` and
+`alliance` among two to four distinct active parts. Other modes can
+name their own kinds and set their own group sizes.
+By default a relationship speaks for three completed
 turns. Use `/focus auto` to release it early. Activating the same kind with
 the same members in another order reuses the relationship and its history.
 A framework may assign sides in the order you give, restrict messages while
 the relationship is active or change focus on a cue or a current state report.
 A refused message returns an explanation to its sender.
+
+A mode may require a peer's agreement before contact, a task or a proposal
+to join a group. Kuru asks about the step without sending its content.
+A refusal or withdrawal blocks delivery. Activity shows the effect and any
+members' degrees behind a shared voice. Open matters can outlast speaking
+focus. If a mode lets a part mistake its own idea for a peer's, the
+completed reply identifies the true source and the apparent one.
+
 Use `/parts` to find unambiguous identities; roles containing multiple members
 need a unique name or ID. The human user can inspect private memories; parts
 receive only the memory available to their own identity.
+
+## What shaped a reply
+
+A mode can label a reply with the selected speaker and how they speak.
+For example, `[South · for West]` means South answered on West’s behalf.
+A speaker can also speak as the whole, as themselves when addressed
+directly or through `/focus`, or for a named group. In a public exchange,
+both speakers’ words appear separately under their own names.
+
+Use `/drivers` when idle to inspect the latest recorded reply or
+`/drivers 3` to inspect the third one in this session. Look here for
+contributions, modeled conditions, frames and wordless influences. An
+image, mood, pressure, disturbance or inhibition can change another
+unit’s activation without sending it a message. The record shows the
+source, strength and effect, without private drafts or notes. A reply
+that predates recording has no reconstructed history.
+
+Use `/face` to see any declared faces and their settings. For a unit
+with a face, `/face ID wear` adopts it, `/face ID identify` treats it as
+the whole position and `/face ID drop` sets it aside. These choices are
+local to this session. The record keeps the outward intensity, degree of
+concealment and any reported inner activation separate. If they differ,
+it says so. Changing a face leaves earlier replies intact.
+
+If the mode declares an observer, `/observe` makes one additional
+request to the configured provider about the last completed reply.
+The process view sends counts of deliveries and speaker choices. The
+public view sends the final answer, up to 32 KiB. The observer receives
+no tools, instructions from the project, conversation history or private
+notes. Its response appears only for you. It cannot enter another turn.
+Normal usage charges and cancellation apply.
 
 ## Modeled conditions
 
@@ -222,6 +266,12 @@ reference modes start with all. A skipped part receives no draft request.
 It keeps its identity, private memory and messages. When the mode allows,
 a message, a new relationship or a peer task can bring it in later.
 The activity entry names the cause and leaves the private text out.
+
+When a mode ranks opportunities, Activity reports the tier and the reason
+it came forward. It also shows directed links that blocked a delivery,
+changed strength or affected activation, and declared contacts with a
+person, group or the surroundings. Tiers and links are numbered from 1 in
+the terminal. These entries describe decisions and stay outside the chat.
 
 When a mode declares a state, process or drive, the activity view shows its
 modeled degree from 0 to 1. An external centre appears under the name of its
@@ -544,6 +594,12 @@ kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
 ```
+
+For a declared public voice or face, the final answer includes the label.
+The completed stream record also carries it in `detail.presentation`.
+It is absent for ordinary replies. The separate `expression` events in
+`--json` include the recorded influences and face settings. Those details
+stay out of streaming status and terminal metadata.
 
 JSON output includes `session`, `speaker`, `text`, `relationship`, token counts,
 `limited`, `limit_reasons`, `response_outcome` and an event trace. New results

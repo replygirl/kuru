@@ -384,7 +384,8 @@ through the public topology view. A coherent batch or immutable revision read
 cut loads these records without imposing a new graph-size limit.
 
 Protection, polarization and alliance relationships contain two to four
-unique active members. Canonical relationship IDs are independent of member
+unique active members. A mode can add or substitute a named kind with its
+own member range. Canonical relationship IDs are independent of member
 ordering. A relationship can become the speaking identity and retain its own
 history after it stops speaking. Nonmembers have no implicit access to that
 history. A relationship receives verified contributions from its members.
@@ -398,6 +399,26 @@ either direction. Address rules can narrow member traffic, traffic to or from
 outside parts, exchanges between outside parts and contact with the relationship
 actor. A consultation needs both request and reply routes. A refused sender
 receives a tool result. Neither side acquires authority over another part.
+
+An exact combination can supply a distinct expression and a degree per
+member to a single speaking identity. The events report those degrees.
+A source impression can change only a permitted speaker's view of its
+own idea. The original draft and contribution route keep the true source,
+which is also recorded alongside the apparent source in the turn journal.
+
+If consent is required, an explicit tool call uses one metered consultation
+with no message body, task or tools. Its named requester, recipient and step
+define a turn-local grant. The receiver can withdraw the grant. Both queuing
+and starting a task check consent. An unanswered request blocks the action
+without initiating a retry.
+
+A conflict opens in the same checked transaction as relationship admission.
+The project store keeps its matter, original sides and actions across focus
+changes. The mode chooses session-local or shared standing. A recorded action
+compares the roster and conflict versions before publication. Agreement needs
+all members, confrontation needs both sides, a limit needs one participant,
+and the relationship voice alone may offer an independent third position.
+Only declared endings can close the matter. Exact retries read the journal.
 
 A new proposal or explicit focus takes effect at its usual checkpoint.
 A framework can also engage or end an existing edge on a literal cue in the

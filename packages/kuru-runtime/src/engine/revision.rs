@@ -78,9 +78,9 @@ fn project(record: RevisionRecord) -> Result<RevisionDetail> {
             .map_err(|_| anyhow::anyhow!("invalid historical membership"))?;
         for part in membership.parts {
             parts
-                .entry(part.id)
-                .and_modify(|text| *text = None)
-                .or_insert(Some(part.instruction));
+                .entry(part.id.clone())
+                .and_modify(|value| *value = None)
+                .or_insert(Some(part));
         }
     }
     let mut seen = BTreeSet::new();
@@ -100,16 +100,26 @@ fn project(record: RevisionRecord) -> Result<RevisionDetail> {
         if !seen.insert((part, id, digest)) {
             continue;
         }
-        let wording = match parts.get(id) {
-            Some(Some(text)) if part && writers::digest(text) == *digest => {
-                InstructionWording::Retained {
-                    instruction: text.clone(),
-                }
-            }
-            _ => InstructionWording::Unavailable {
-                reason: "wording was not kept at this revision",
-            },
-        };
+        // A mode can vary the canonical inventory hint. Only reproduce
+        // text that matches the digest of the instruction actually offered.
+        let wording = parts
+            .get(id)
+            .and_then(Option::as_ref)
+            .filter(|_| part)
+            .and_then(|peer| {
+                [true, false]
+                    .into_iter()
+                    .map(|reference| peer.offered_instruction(reference))
+                    .find(|text| writers::digest(text) == *digest)
+            })
+            .map_or(
+                InstructionWording::Unavailable {
+                    reason: "wording was not kept at this revision",
+                },
+                |text| InstructionWording::Retained {
+                    instruction: text.into_owned(),
+                },
+            );
         instructions.push(InstructionEvidence {
             writer: writer.clone(),
             wording,

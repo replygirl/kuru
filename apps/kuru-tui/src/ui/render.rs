@@ -223,6 +223,7 @@ fn relationship_color(kind: RelationshipKind) -> Role {
         RelationshipKind::Protection => BLUE,
         RelationshipKind::Polarization => AMBER,
         RelationshipKind::Alliance => LILAC,
+        RelationshipKind::Named(_) => MINT,
     }
 }
 

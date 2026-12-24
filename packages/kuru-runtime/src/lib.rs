@@ -24,21 +24,21 @@ pub use dream::review::{
 pub use dream::{DreamProposal, DreamReport, undo_dream};
 pub use engine::{
     ActivityPage, CancellationToken, ConditionInput, ConditionNotice, ControlledTurnOutput,
-    EditNoteResult, ExerciseProgress, ExerciseStatus, ForgetNoteResult,
+    EditNoteResult, ExerciseProgress, ExerciseStatus, ExpressionNotice, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
     INTERRUPTION_TEXT, InputOutcome, InputTicket, InstructionEvidence, InstructionWording,
     NoteEditHistory, NotesView, OlderActivity, PartModel, PartReview, PoolReview,
     RelationshipActivity, RelationshipContent, RelationshipPage, RelationshipProposer,
     RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevisionDetail,
-    Session, SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
-    UnitChange, UserShellEvidence, WordingComparison, WorkspaceStatus, compare_revisions,
-    compare_wording, edit_note, forget_note, inspect_revision, project_scope, read_note_edits,
-    read_notes, turn_was_cancelled,
+    Session, SessionSummary, SessionWorkspace, Showing, Topology, TurnInbox, TurnInputMismatch,
+    TurnOutput, UnitChange, UserShellEvidence, WordingComparison, WorkspaceStatus,
+    compare_revisions, compare_wording, edit_note, forget_note, inspect_revision, project_scope,
+    read_note_edits, read_notes, turn_was_cancelled,
 };
 pub use event::{
-    ActorAction, ActorLoss, ActorNotice, CompactionNotice, ConversationNotice, Event,
-    HookObservation, JoinCause, ParticipationNotice, StateReport, ToolObservation, ToolOutcome,
-    TurnLimitReason, UnitDegree, WorkMovement, WorkRoute,
+    ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,
+    HookObservation, InteractionNotice, JoinCause, ParticipationNotice, StateReport,
+    ToolObservation, ToolOutcome, TurnLimitReason, UnitDegree, WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
 pub use parents::{ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState};

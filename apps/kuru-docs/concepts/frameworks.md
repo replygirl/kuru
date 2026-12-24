@@ -45,6 +45,37 @@ Use `/units undo ID` with one affected ID to reverse the full event.
 Kuru keeps the new identities archived. A later change to any participant
 can prevent reversal. Unrelated changes and conversations remain intact.
 
+## What shaped a reply
+
+A mode can label a reply with the selected speaker and how they speak.
+For example, `[South · for West]` means South answered on West’s behalf.
+A speaker can also speak as the whole, as themselves when addressed
+directly or through `/focus`, or for a named group. In a public exchange,
+both speakers’ words appear separately under their own names.
+
+Use `/drivers` when idle to inspect the latest recorded reply or
+`/drivers 3` to inspect the third one in this session. Look here for
+contributions, modeled conditions, frames and wordless influences. An
+image, mood, pressure, disturbance or inhibition can change another
+unit’s activation without sending it a message. The record shows the
+source, strength and effect, without private drafts or notes. A reply
+that predates recording has no reconstructed history.
+
+Use `/face` to see any declared faces and their settings. For a unit
+with a face, `/face ID wear` adopts it, `/face ID identify` treats it as
+the whole position and `/face ID drop` sets it aside. These choices are
+local to this session. The record keeps the outward intensity, degree of
+concealment and any reported inner activation separate. If they differ,
+it says so. Changing a face leaves earlier replies intact.
+
+If the mode declares an observer, `/observe` makes one additional
+request to the configured provider about the last completed reply.
+The process view sends counts of deliveries and speaker choices. The
+public view sends the final answer, up to 32 KiB. The observer receives
+no tools, instructions from the project, conversation history or private
+notes. Its response appears only for you. It cannot enter another turn.
+Normal usage charges and cancellation apply.
+
 ## Modeled conditions
 
 Use `/condition` while idle to see whether the current mode defines a
@@ -115,6 +146,15 @@ go back to the requester. Transfers and calls draw from one turn allowance.
 Each part keeps its private history. The speaker receives its own draft, or
 the members' contributions when a relationship speaks.
 
+A mode can require consent before a part sends a message, assigns work or
+proposes a group. Kuru asks the recipient about the step alone. A refusal,
+no answer or a withdrawal blocks delivery. The mode can let the sender ask
+again or require it to wait until the next turn.
+
+A mode can also let a part perceive its own idea as coming from another.
+Activity and the completed reply identify the true author and the apparent
+source. The other part receives no message or additional history.
+
 Use `/relate alliance ID,ID` with two IDs from `/parts` to hear their shared
 perspective. The reference profiles keep that focus for three completed turns.
 You can release it with `/focus auto`. Reversing the IDs preserves the
@@ -160,6 +200,27 @@ control of other parts, access to their private histories or extra tools.
 The activity view identifies the dynamic, the rule and any fallback for
 each speaking dispatch. A stopped dispatch appears only as a live hook
 observation. A completed turn keeps the original choices on replay.
+
+## How a mode can arrange peers
+
+A mode can offer the first draft to one unit or a group. If everyone in
+that group is unavailable or fails to draft, the next group can try
+within the same budget. The mode says when to return to the earlier
+group. Direct requests and active focus keep their priority. Each peer
+still decides what to contribute.
+
+A mode can also limit reach in one direction. A current report may
+change the strength of that link for future turns. A strong link still
+needs permission to deliver the message.
+
+One unit's current signal can lower or raise another's activation without
+sending a message. The runtime reads both signals before applying either
+change. A mode can also respond to an input or to a follow-up after a
+particular unit answered. Naming the other side as a person, group or
+surroundings records only that exchange. Kuru infers no personal state.
+
+These are optional rules for mode authors. The four reference modes
+keep their existing selection and delivery rules.
 
 ## IFS {#ifs}
 

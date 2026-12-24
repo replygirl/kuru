@@ -5,7 +5,12 @@ use kuru_core::{Contribution, FacingDecision, PriorActivation, SilentChoice, Spe
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
+    pub(super) grants: interaction::Grants,
+    pub(super) conflicts: BTreeMap<String, kuru_core::interaction::Conflict>,
     pub(super) condition: Option<Box<conditions::Snapshot>>,
+    pub(super) public_voice: Option<Box<ExpressionNotice>>,
+    pub(super) received_input: bool,
+    pub(super) opportunity: Option<Box<arrangement::Opportunity>>,
     pub(super) edge: edges::Change,
     pub(super) direct: bool,
     pub(super) reports: BTreeMap<String, f64>,
@@ -16,6 +21,7 @@ pub(super) struct TurnActivation {
 
 pub(super) struct Choice {
     pub(super) decision: FacingDecision,
+    addressed: bool,
     evidence: kuru_core::SelectionEvidence,
     activation: Option<f64>,
 }
@@ -37,6 +43,22 @@ impl Harness {
             .activation(id, current, &self.topology.parts)
     }
 
+    fn activation_levels(
+        &self,
+        candidates: &BTreeSet<String>,
+        record: bool,
+    ) -> BTreeMap<String, f64> {
+        let mut levels = candidates
+            .iter()
+            .filter_map(|id| {
+                self.current_activation(id, !self.activation.direct)
+                    .map(|level| (id.clone(), level))
+            })
+            .collect();
+        self.influence(candidates, &mut levels, record);
+        levels
+    }
+
     pub(super) fn choose_speaker(
         &self,
         target: Option<&str>,
@@ -53,17 +75,20 @@ impl Harness {
         let mut candidates = candidates
             .intersection(&live)
             .filter(|id| allowed(id))
+            .filter(|id| {
+                self.activation
+                    .opportunity
+                    .as_ref()
+                    .is_none_or(|turn| self.profile.arrangement.tier(id) == turn.tier)
+            })
             .cloned()
             .collect::<BTreeSet<_>>();
         let drafted = !self.activation.direct;
-        let mut activation = candidates
-            .iter()
-            .filter_map(|id| {
-                let current = self.current_activation(id, drafted)?;
-                let prior = self.session.activation_history.get(id).copied();
-                Some((id.clone(), policy.score(current, prior, self.session.turns)))
-            })
-            .collect::<BTreeMap<_, _>>();
+        let mut activation = self.activation_levels(&candidates, true);
+        for (id, current) in &mut activation {
+            let prior = self.session.activation_history.get(id).copied();
+            *current = policy.score(*current, prior, self.session.turns);
+        }
         if let edges::Change::Engage {
             focus,
             level: Some(level),
@@ -162,6 +187,8 @@ impl Harness {
         };
         ensure!(evidence.valid(), "invalid public facing evidence");
         Ok(Choice {
+            // An effective /focus is also an explicit address. Inferred activation never is.
+            addressed: direction == Some(decision.speaker.as_str()),
             evidence,
             activation: activation.get(&decision.speaker).copied(),
             decision,
@@ -208,17 +235,14 @@ impl Harness {
                     },
                 );
             }
-            let drafted = !self.activation.direct;
-            for id in candidates {
-                if let Some(value) = self.current_activation(id, drafted) {
-                    session.activation_history.insert(
-                        id.clone(),
-                        PriorActivation {
-                            value,
-                            completed_turn: session.turns,
-                        },
-                    );
-                }
+            for (id, value) in self.activation_levels(candidates, false) {
+                session.activation_history.insert(
+                    id,
+                    PriorActivation {
+                        value,
+                        completed_turn: session.turns,
+                    },
+                );
             }
         }
     }
@@ -233,6 +257,7 @@ impl Harness {
         cancellation: &CancellationToken,
     ) -> Result<(String, Option<Relationship>, String)> {
         let Choice {
+            addressed,
             decision,
             evidence,
             activation,
@@ -284,7 +309,11 @@ impl Harness {
                         .flow
                         .shared_contributions(&speaker, relation.as_ref(), drafts);
                 validate_contributions(&speaker, relation.as_ref(), drafts, &selected)?;
-                selected.into_iter().map(|item| item.sender).collect()
+                selected
+                    .into_iter()
+                    .map(|item| item.sender)
+                    .filter(|id| self.arrangement_allows(id, &speaker))
+                    .collect()
             }
             SpeakerInputs::AllContributions => {
                 let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
@@ -336,13 +365,23 @@ impl Harness {
                 .map(|r| r.kind.to_string())
                 .unwrap_or_else(|| "part".into()),
         });
+        if let Some((edge, rule)) = presentation {
+            self.speaking_members(edge, rule);
+        }
         let mut shared = String::from("[");
         for sender in senders {
             let Some(named) = self.admit_flow(&speaker, &sender, Flow::Contribution) else {
                 continue;
             };
             let mut item = json!({"text":""});
-            if named {
+            let impression = if named && speaker == sender {
+                self.impression(&speaker)
+            } else {
+                None
+            };
+            if let Some(apparent) = impression {
+                item["perceived_sender"] = json!(apparent);
+            } else if named {
                 item["sender"] = json!(sender);
                 if let Some((edge, rule)) = presentation
                     && rule.presentation == kuru_core::edges::Presentation::ByMember
@@ -358,10 +397,22 @@ impl Harness {
             }
             if append_contribution(&mut shared, item, &drafts[&sender])? {
                 self.record_delivery(&sender, &speaker, WorkMovement::Contribution);
+                if let Some(apparent) = impression {
+                    self.interaction(
+                        &speaker,
+                        crate::InteractionNotice::Impression {
+                            apparent: apparent.into(),
+                        },
+                    );
+                }
             }
         }
         shared.push(']');
-        let prompt = prompts::speaking_request(effective_prompt, &shared);
+        let mut prompt = prompts::speaking_request(effective_prompt, &shared);
+        if let Some(cue) = self.expression_cue(&speaker, addressed)? {
+            prompt.push('\n');
+            prompt.push_str(&cue);
+        }
         Ok((speaker, relation, prompt))
     }
 }

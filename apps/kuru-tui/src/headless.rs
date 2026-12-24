@@ -289,6 +289,41 @@ fn public_actor(actor: &str) -> uuid::Uuid {
     })
 }
 
+/// Keep user-authored labels, matters and character instructions local.
+fn public_interaction(actor: &str, notice: &kuru_runtime::InteractionNotice) -> Value {
+    use kuru_runtime::InteractionNotice;
+    let actor = public_actor(actor);
+    match notice {
+        InteractionNotice::Member {
+            member,
+            direction,
+            degree,
+            ..
+        } => {
+            json!({"phase":"interaction","actor":actor,"member":public_actor(member),"direction":direction,"degree":degree})
+        }
+        InteractionNotice::Conflict {
+            relationship,
+            proposed,
+            ended,
+            ..
+        } => {
+            json!({"phase":"conflict","actor":actor,"relationship":public_actor(relationship),"proposed":proposed,"ended":ended})
+        }
+        InteractionNotice::Consent {
+            holder,
+            step,
+            decision,
+            consequence,
+        } => {
+            json!({"phase":"consent","actor":actor,"holder":public_actor(holder),"step":step,"decision":decision,"consequence":consequence})
+        }
+        InteractionNotice::Impression { apparent } => {
+            json!({"phase":"impression","source":actor,"apparent":public_actor(apparent)})
+        }
+    }
+}
+
 /// A completed retry can have no live statuses. Both projections read
 /// the same event and never consult the current mode or private reason.
 fn public_selection(event: &Event) -> Option<Value> {
@@ -403,6 +438,10 @@ impl Encoder {
                     ConditionNotice::Pace { .. } => "pace",
                 };
                 json!({"phase":"condition","actor":public_actor(&actor),"change":change})
+            }
+            Event::Interaction { actor, notice } => public_interaction(&actor, &notice),
+            Event::Arrangement { notice, .. } => {
+                json!({"phase":"arrangement","notice":notice})
             }
             Event::UnitChanged {
                 actor,
@@ -754,12 +793,29 @@ impl Delivery {
         let detail = match &self.result {
             Ok(result) => {
                 let (answer, truncated) = public_text(&result.output.text, TEXT_LIMIT);
-                json!({"status":"completed","settlement":"completed", "session":public_text(&result.output.session,256).0,
+                let mut detail = json!({"status":"completed","settlement":"completed", "session":public_text(&result.output.session,256).0,
                     "answer":answer,"truncated":truncated,"input_tokens":result.output.input_tokens,
                     "output_tokens":result.output.output_tokens,"limited":result.output.limited,
                     "limit_reasons":result.output.limit_reasons,"response_outcome":result.output.response_outcome,
                     "selection":result.output.events.iter().rev().find(|event| matches!(event, Event::SpeakerSelection { .. })).and_then(public_selection),
-                    "reused":result.reused})
+                    "reused":result.reused});
+                if let Some(label) = result.output.speaking_label() {
+                    detail["presentation"] = json!(public_text(&label, 2048).0);
+                }
+                if let Some(Event::Interaction { actor, notice }) =
+                    result.output.events.iter().rev().find(|event| {
+                        matches!(
+                            event,
+                            Event::Interaction {
+                                notice: kuru_runtime::InteractionNotice::Impression { .. },
+                                ..
+                            }
+                        )
+                    })
+                {
+                    detail["impression"] = public_interaction(actor, notice);
+                }
+                detail
             }
             Err(error) => {
                 let (status, settlement, _) = classify(error);
@@ -857,6 +913,105 @@ impl Delivery {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn headless_final_answer_keeps_public_forms_and_withholds_driver_data_from_the_stream()
+    -> Result<()> {
+        kuru_memory::test_support::closing(async { check_headless_forms().await }).await
+    }
+
+    async fn check_headless_forms() -> Result<()> {
+        use kuru_core::expression::Voice;
+        let forms = [
+            None,
+            Some(Voice::Whole {}),
+            Some(Voice::WhenAddressed {}),
+            Some(Voice::OnBehalf { of: "south".into() }),
+            Some(Voice::Group {
+                members: vec!["north".into(), "west".into()],
+            }),
+            Some(Voice::Exchange {
+                with: "east".into(),
+            }),
+        ];
+        for voice in forms {
+            let speaker = "north";
+            let label = voice.as_ref().map(|form| form.label(speaker));
+            let answer = label
+                .as_ref()
+                .map_or_else(|| "plain".into(), |s| format!("[{s}]\npublic"));
+            let mut events = vec![];
+            if voice.is_some() {
+                events.push(Event::Expression {
+                    actor: speaker.into(),
+                    notice: Box::new(kuru_runtime::ExpressionNotice::Voice {
+                        names: Default::default(),
+                        voice,
+                        showing: None,
+                        reported: Some(0.8125),
+                    }),
+                });
+            }
+            let result = ControlledTurnOutput {
+                reused: true,
+                output: kuru_runtime::TurnOutput {
+                    session: "test".into(),
+                    speaker: speaker.into(),
+                    text: answer.clone(),
+                    relationship: None,
+                    input_tokens: 2,
+                    output_tokens: 1,
+                    limited: false,
+                    limit_reasons: None,
+                    response_outcome: None,
+                    events,
+                },
+            };
+            for (stream, json) in [(true, false), (false, true), (false, false)] {
+                let file = tempfile::NamedTempFile::new()?;
+                let mut encoder = stream.then(|| Encoder::new("turn"));
+                if let Some(e) = &mut encoder {
+                    for event in &result.output.events {
+                        e.event(event.clone());
+                    }
+                }
+                Delivery {
+                    result: Ok(result.clone()),
+                    writer: OutputWriter::with_output(file.as_file().try_clone()?)?,
+                    encoder,
+                    json,
+                    output_error: None,
+                    signalled: false,
+                    cancellation: CancellationToken::new(),
+                    signal: None,
+                }
+                .finish(Ok(()))
+                .await?;
+                let bytes = std::fs::read_to_string(file.path())?;
+                if stream {
+                    let record: Value = serde_json::from_str(&bytes)?;
+                    assert_eq!(record["kind"], "terminal");
+                    assert_eq!(record["detail"]["answer"], answer);
+                    assert_eq!(
+                        record["detail"].get("presentation").and_then(Value::as_str),
+                        label.as_deref()
+                    );
+                    assert_eq!(
+                        record["detail"].get("presentation").is_some(),
+                        label.is_some()
+                    );
+                    assert!(!bytes.contains("reported") && !bytes.contains("0.8125"));
+                } else if json {
+                    let decoded: kuru_runtime::TurnOutput = serde_json::from_str(&bytes)?;
+                    assert_eq!(decoded.text, answer);
+                    assert_eq!(decoded.speaking_label(), label);
+                } else {
+                    assert_eq!(bytes, format!("{answer}\n"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn headless_input_precedence_and_utf8_bounds_are_exact() {
         struct TerminalReader;
@@ -936,6 +1091,78 @@ mod tests {
         }
         assert_eq!(encoder.next().unwrap().detail["observed_coalesced"], 1);
         assert_eq!(encoder.next().unwrap().detail["action"], "exhausted");
+    }
+
+    #[test]
+    fn interaction_projection_labels_the_real_source_without_private_keys_or_matter() {
+        use kuru_core::{
+            edges::Direction,
+            interaction::{Refusal, Step},
+        };
+        use kuru_runtime::{Consent, InteractionNotice};
+        let mut encoder = Encoder::new("turn");
+        for notice in [
+            InteractionNotice::Member {
+                kind: kuru_core::RelationshipKind::try_from("private_kind".to_owned()).unwrap(),
+                member: "private_peer".into(),
+                side: Some("private_side".into()),
+                direction: Direction::Both,
+                blend: Some("private_word".into()),
+                degree: Some(0.3),
+            },
+            InteractionNotice::Consent {
+                holder: "private_peer".into(),
+                step: Step::Work,
+                decision: Consent::Declined,
+                consequence: Some(Refusal::Decline),
+            },
+            InteractionNotice::Conflict {
+                relationship: "private_group".into(),
+                matter: "private_matter".into(),
+                proposed: None,
+                ended: None,
+            },
+            InteractionNotice::Impression {
+                apparent: "private_peer".into(),
+            },
+        ] {
+            encoder.event(Event::Interaction {
+                actor: "private_real".into(),
+                notice,
+            });
+            let output = encoder.next().unwrap().detail;
+            assert!(!output.to_string().contains("private"));
+            match output["phase"].as_str().unwrap() {
+                "interaction" => assert_eq!(output["degree"], 0.3),
+                "consent" => assert_eq!(output["decision"], "declined"),
+                "conflict" => assert_eq!(output["ended"], Value::Null),
+                "impression" => {
+                    assert_eq!(output["source"], json!(public_actor("private_real")));
+                    assert_eq!(output["apparent"], json!(public_actor("private_peer")));
+                }
+                _ => panic!("unexpected interaction status"),
+            }
+        }
+    }
+
+    #[test]
+    fn arrangement_status_exposes_only_the_declared_effect_and_count() {
+        use kuru_core::arrangement::{Effect, Observation};
+        let mut encoder = Encoder::new("exact");
+        encoder.event(Event::Arrangement {
+            actor: "pool".into(),
+            notice: Observation::Coupled {
+                link: 1,
+                effect: Effect::Release,
+                affected: 2,
+            },
+        });
+        assert_eq!(
+            encoder.next().unwrap().detail,
+            json!({
+                "phase":"arrangement","notice":{"rule":"coupled","link":1,"effect":"release","affected":2}
+            })
+        );
     }
 
     #[test]

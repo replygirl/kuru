@@ -8,10 +8,13 @@ use std::{
     sync::Arc,
 };
 
+pub mod arrangement;
 pub mod condition;
 pub mod declaration;
 pub mod edges;
+pub mod expression;
 pub mod facing;
+pub mod interaction;
 pub mod participation;
 pub mod units;
 mod version;
@@ -237,6 +240,9 @@ pub struct ModeProfile {
     pub roles: Arc<dyn RolesPolicy>,
     pub units: units::Units,
     pub conditions: Arc<condition::Conditions>,
+    pub expression: Arc<expression::Expression>,
+    pub arrangement: Arc<arrangement::Arrangement>,
+    pub interactions: Arc<interaction::Rules>,
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
@@ -277,7 +283,18 @@ impl ModeProfile {
             frames.validate()?;
         }
         self.conditions.check_pace(&peers)?;
+        self.expression.check_influences(&self.units)?;
+        self.expression.check_voices(&peers)?;
+        self.expression.check_faces(&peers)?;
+        self.peering.edges().validate_voices(&peers)?;
+        self.interactions.validate(&peers)?;
         self.eligible.validate(&peers)?;
+        for (_, _, check) in
+            self.arrangement
+                .checks(&peers, &self.eligible, self.facing.designation().is_some())
+        {
+            check?;
+        }
         facing::validate_policy(self.facing.as_ref(), &peers, &self.eligible)?;
         if let Some(fault) = declaration::role_faults(
             &seeds,
@@ -536,13 +553,7 @@ impl PeeringPolicy for ReferencePeering {
                 sender_members
                     .iter()
                     .all(|member| active_parts.contains(member))
-                    && [
-                        RelationshipKind::Protection,
-                        RelationshipKind::Polarization,
-                        RelationshipKind::Alliance,
-                    ]
-                    .into_iter()
-                    .any(|sender_kind| {
+                    && self.edges.0.keys().copied().any(|sender_kind| {
                         Relationship::new(sender_kind, sender_members.clone()).is_ok_and(
                             |sender_relationship| {
                                 sender_relationship.id == *sender

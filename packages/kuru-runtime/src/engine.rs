@@ -3,9 +3,14 @@ pub use conversation::{ExerciseProgress, ExerciseStatus};
 mod conditions;
 pub(crate) use conditions::tool_abilities;
 pub use conditions::{ConditionInput, ConditionNotice};
+mod expression;
+pub use expression::{ExpressionNotice, Showing};
+mod arrangement;
+mod conflict;
 mod dispatch;
 mod edges;
 mod inspection;
+mod interaction;
 pub use inspection::{
     ActivityPage, OlderActivity, PartReview, PoolReview, RelationshipActivity, RelationshipContent,
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
@@ -48,7 +53,7 @@ use kuru_core::{
     ActorPhase, Completion, Config, ContextBudget, FacingInput, HookEvent, InvocationStart,
     Message, Mode, ModeProfile, ModelInfo, ModelMetadata, ModelPreference, ModelRoute, Part,
     ProjectPreferences, Relationship, RelationshipKind, RelationshipOrigin, SessionUsage,
-    StateKeys, ToolCall, ToolSpec, UsagePhase, enrich_model, load_instructions,
+    StateKeys, ToolCall, ToolSpec, UsagePhase, enrich_model, interaction::Step, load_instructions,
     validate_contributions, validate_facing, validate_peer_edge, validate_recipients,
     validate_relationship_members, visibility::Flow,
 };
@@ -180,6 +185,10 @@ pub struct Session {
     pub missed_deliberations: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub paced: BTreeMap<String, kuru_core::condition::Level>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    faces: BTreeMap<String, kuru_core::expression::Wearing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arrangement: Option<Box<arrangement::Checkpoint>>,
     #[serde(default)]
     pub lifecycle_generation: u64,
     #[serde(default)]
@@ -1180,6 +1189,8 @@ impl Harness {
                 activation_history: BTreeMap::new(),
                 missed_deliberations: BTreeMap::new(),
                 paced: BTreeMap::new(),
+                faces: BTreeMap::new(),
+                arrangement: None,
                 lifecycle_generation: 0,
                 focus: None,
             },
@@ -2187,6 +2198,7 @@ impl Harness {
             // A resumable historical entry becomes v2 before it can write a
             // newly completed output. Completed v1 journals return above.
             journal.format = 2;
+            self.check_arrangement()?;
             self.refresh_topology_for_turn().await?;
             let resolved_target = target.map(|value| self.resolve(value)).transpose()?;
             cancellation.check()?;
@@ -2242,6 +2254,7 @@ impl Harness {
         }
         kuru_memory::validate_public_turn_id(id)?;
         self.check_conversation()?;
+        self.check_arrangement()?;
         self.refresh_topology_for_turn().await?;
         let resolved_target = target.map(|value| self.resolve(value)).transpose()?;
         cancellation.check()?;
@@ -2365,6 +2378,7 @@ impl Harness {
                     .filter(|event| event.kind() == "response")
                     .context("completed turn journal lacks its response event")?
                     .clone();
+                self.publish_arrangement(&output.events);
                 let _ = self.events.send(response.clone());
                 self.trace().push(response);
             }
@@ -3932,7 +3946,10 @@ impl Harness {
             !self.review_pending(),
             "check the pending dream decision before changing memory"
         );
-        self.reconcile_storage(refresh).await
+        // The recovery state includes candidate promotion and session
+        // selection. Keep it off the stack shared by nested tool dispatch,
+        // including calls that do not need either recovery path.
+        Box::pin(self.reconcile_storage(refresh)).await
     }
 
     pub(crate) async fn reconcile_storage(&mut self, refresh: bool) -> Result<Option<bool>> {
@@ -4441,6 +4458,8 @@ impl Harness {
             session.missed_deliberations.clear();
             session.end_exercise(ExerciseStatus::ModeChanged);
             session.paced.clear();
+            session.faces.clear();
+            session.arrangement = None;
         }
         session.mode = mode;
         session.focus = None;
@@ -4611,9 +4630,13 @@ impl Harness {
             ensure!(
                 members
                     .iter()
-                    .all(|id| self.profile.units.reachable(sender, id)),
+                    .all(|id| self.profile.units.reachable(sender, id)
+                        && self.arrangement_allows(sender, id)),
                 "mode denied relationship across an inner boundary"
             );
+            for holder in members.iter().filter(|member| *member != sender) {
+                self.require_consent(sender, holder, Step::Join)?;
+            }
             let participates = if sender_members.is_empty() {
                 active_parts.contains(sender) && members.contains(sender)
             } else {
@@ -4651,14 +4674,30 @@ impl Harness {
             RelationshipOrigin::User => RelationshipProposer::User,
             RelationshipOrigin::Peer { sender, .. } => RelationshipProposer::Peer(sender),
         };
-        let updates = vec![self.engagement(&relation.id, changed, proposer)?];
-        if changed {
-            self.persist_membership(
+        let mut updates = vec![self.engagement(&relation.id, changed, proposer)?];
+        let mut conditions = Vec::new();
+        let mut standing = None;
+        if let Some(rule) = &rule.conflict {
+            let key = self.conflict_key(&relation.id, rule);
+            standing = Some(match self.memory.get_versioned(&key).await? {
+                Some(row) => conflict::checked(row.value, &relation, rule)?,
+                None => {
+                    let first = edges::first_member(&relation, topology.focus.as_ref());
+                    let state = kuru_core::interaction::Conflict::open(rule, &relation, first)?;
+                    updates.push((key.clone(), serde_json::to_value(&state)?));
+                    conditions.push((key, StateExpectation::Absent));
+                    state
+                }
+            });
+        }
+        if changed || !conditions.is_empty() {
+            self.persist_checked_membership(
                 topology,
                 snapshot.expectation,
                 updates,
                 true,
                 Some(relation.clone()),
+                conditions,
             )
             .await?;
         } else {
@@ -4672,6 +4711,9 @@ impl Harness {
             .await?;
         }
         self.activation.edge = edges::Change::Unchanged;
+        if let Some(state) = standing {
+            self.record_conflict(state, &relation.id, None);
+        }
         Ok(relation)
     }
 
@@ -4693,11 +4735,13 @@ impl Harness {
         };
         let (identity, writer) = if let Some(part) = topology.parts.iter().find(|p| p.id == id) {
             let part = wording::admitted(&self.profile, part);
+            let instruction =
+                part.offered_instruction(self.profile.peering.edges().reference_kinds());
             (
-                prompts::part(&part.name, &part.role, &part.id, &part.instruction),
+                prompts::part(&part.name, &part.role, &part.id, &instruction),
                 kuru_memory::Writer::Part {
                     id: part.id.clone(),
-                    instruction_sha256: writers::digest(&part.instruction),
+                    instruction_sha256: writers::digest(&instruction),
                 },
             )
         } else {
@@ -4738,6 +4782,10 @@ impl Harness {
         let limited = candidate.is_none()
             && self.active_turn.load(Ordering::Acquire)
             && self.zone().is_some_and(|z| !z.withhold.is_empty());
+        let mut conflicts = String::new();
+        if candidate.is_none() && self.active_turn.load(Ordering::Acquire) {
+            self.conflict_context(id, &mut conflicts)?;
+        }
         let (instructions, shared) = prompts::instructions(
             &self.instructions,
             &identity,
@@ -4746,6 +4794,8 @@ impl Harness {
             prompts::Register {
                 voice: register,
                 limited,
+                reference_kinds: self.profile.peering.edges().reference_kinds(),
+                conflicts: &conflicts,
                 step: self.exercise_instruction(kind)?,
             },
         );
@@ -5706,6 +5756,16 @@ impl Harness {
         if self.profile.conditions.has_inputs() {
             Box::pin(self.admit_condition(cancellation)).await?;
         }
+        if self
+            .profile
+            .peering
+            .edges()
+            .0
+            .values()
+            .any(|rule| rule.conflict.is_some())
+        {
+            Box::pin(self.admit_conflicts(cancellation)).await?;
+        }
         self.reset_context_snapshot();
         self.operation_id = journal.id.clone();
         let progress_turn = ProgressTurn::new(self.progress.clone(), journal.id.clone());
@@ -5845,7 +5905,7 @@ impl Harness {
             } else {
                 prompts::DELIBERATE
             };
-        let mut tools = cognition_tools();
+        let mut tools = self.interaction_tools();
         if self.profile.work.handoffs == kuru_core::Handoffs::Parts {
             tools.push(spec(
                 "peer_work",
@@ -5906,6 +5966,11 @@ impl Harness {
         for round in 0..self.config.max_rounds {
             let selected = if round == 0 {
                 pending.keys().cloned().collect::<Vec<_>>()
+            } else if drafts.is_empty()
+                && pending.is_empty()
+                && self.activation.opportunity.is_some()
+            {
+                self.fallback_group(&mut actions.participation)?
             } else {
                 actions.participation.later(self, &pending)?
             };
@@ -5915,9 +5980,8 @@ impl Harness {
             let mut batch = selected
                 .into_iter()
                 .map(|id| {
-                    // Only members of a newly active relationship may
-                    // join without waiting mail. Give them current input
-                    // with the same rewrite provenance as the first wave.
+                    // A new relationship invitation or fallback tier may
+                    // join without mail. Keep the initial rewrite provenance.
                     let inputs = pending
                         .remove(&id)
                         .unwrap_or_else(|| current_request(&effective_prompt));
@@ -6146,13 +6210,18 @@ impl Harness {
                 inputs = mailbox.remove(&speaker).unwrap_or_default();
             }
         }
-        let (text, writer, response_outcome) = match response {
+        let (mut text, writer, response_outcome) = match response {
             Some((text, writer)) => (text, Some(writer), ResponseOutcome::Text),
             None => (
                 "The turn ended without a text response. Review the activity trace and available tool budget.".into(),
                 None,
                 ResponseOutcome::Empty,
             ),
+        };
+        cancellation.check()?;
+        let presentation = self.profile.expression.configured();
+        if presentation && response_outcome == ResponseOutcome::Text {
+            Box::pin(self.present_reply(&speaker, &candidates, &mut actions, &mut text)).await?;
         };
         cancellation.check()?;
         let mut session = self.session.clone();
@@ -6165,7 +6234,7 @@ impl Harness {
         self.record_activation_history(&mut session, &candidates);
         self.settle_pace(&mut session, &eligible, &actions.participation, &speaker);
         if self.profile.flow.participation().is_some() {
-            actions.participation.record(&mut session, &eligible);
+            actions.participation.record(&mut session, &eligible, self);
         }
         let mut topology = self.topology.clone();
         topology.focus = self.effective_focus().cloned();
@@ -6184,6 +6253,10 @@ impl Harness {
         if let Some(notice) = self.session.conversation_change(&session) {
             events.push(notice.projected());
         }
+        events.extend(self.settle_arrangement(
+            &mut session,
+            (response_outcome == ResponseOutcome::Text).then_some(speaker.as_str()),
+        )?);
         events.push(response.clone());
         let output = TurnOutput {
             session: session.id.clone(),
@@ -6204,6 +6277,9 @@ impl Harness {
             .state_updates(&self.profile, &topology, &session, vec![])
             .await?;
         updates.push((journal_key.into(), serde_json::to_value(&*journal)?));
+        if presentation || self.profile.conditions.has_inputs() {
+            updates.push(self.index_reply(&session, turn_id)?);
+        }
         if let edges::Change::Engage { focus, .. } = &self.activation.edge {
             updates.push(self.engagement(&focus.id, false, RelationshipProposer::Mode)?);
         }
@@ -6260,6 +6336,7 @@ impl Harness {
         self.active_turn.store(false, Ordering::Release);
         self.deferred_topology_refresh
             .store(true, Ordering::Release);
+        self.publish_arrangement(&output.events);
         let _ = self.events.send(response.clone());
         self.trace().push(response);
         progress_turn.finish();
@@ -6406,6 +6483,7 @@ impl Harness {
                         "mode denied or redirected speaking consultation"
                     );
                 }
+                self.require_consent(sender, &recipient, Step::Contact)?;
                 let envelope = PeerMessage::new(
                     sender,
                     &recipient,
@@ -6426,8 +6504,9 @@ impl Harness {
                 )));
                 Ok(format!("delivered {}", envelope.message_id))
             }
+            "end_conflict" => Box::pin(self.end_conflict(sender, call.arguments.clone())).await,
             "relate" => {
-                let kind = string_arg(&call.arguments, "kind")?.parse()?;
+                let kind = self.relationship_kind(string_arg(&call.arguments, "kind")?)?;
                 let members: Vec<String> = serde_json::from_value(
                     call.arguments
                         .get("members")
@@ -6835,6 +6914,8 @@ async fn session_from_cut(
         activation_history: BTreeMap::new(),
         missed_deliberations: BTreeMap::new(),
         paced: BTreeMap::new(),
+        faces: BTreeMap::new(),
+        arrangement: None,
         lifecycle_generation: catalog.lifecycle_generation,
         focus: None,
     })
@@ -6984,7 +7065,7 @@ pub(crate) fn spec(
         parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
     }
 }
-fn cognition_tools() -> Vec<ToolSpec> {
+fn cognition_tools(edges: &kuru_core::edges::Edges) -> Vec<ToolSpec> {
     vec![
         spec(
             tool_results::READ,
@@ -7001,7 +7082,14 @@ fn cognition_tools() -> Vec<ToolSpec> {
         spec(
             "relate",
             "Contextually activate a speaking relationship including yourself.",
-            json!({"kind":{"type":"string","enum":["protection","polarization","alliance"]},"members":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":4}}),
+            json!({
+                "kind":{"type":"string","enum":edges.0.keys().collect::<Vec<_>>()},
+                "members":{
+                    "type":"array","items":{"type":"string"},
+                    "minItems":edges.0.values().map(|rule|rule.min_members).min(),
+                    "maxItems":edges.0.values().map(|rule|rule.max_members).max()
+                }
+            }),
             &["kind", "members"],
         ),
         spec(
@@ -7070,6 +7158,9 @@ fn is_cognitive(name: &str) -> bool {
         name,
         "peer_send"
             | "peer_work"
+            | "ask_consent"
+            | "withdraw_consent"
+            | "end_conflict"
             | "record_finding"
             | "relate"
             | "state_report"

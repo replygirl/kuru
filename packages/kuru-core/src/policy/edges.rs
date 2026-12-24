@@ -1,9 +1,13 @@
 //! Temporary relationships share identity across invocations. Their current
 //! direction and remaining lifetime belong to the active session.
+use super::{
+    interaction::{Blend, ConflictRule, Ending},
+    visibility::identifier,
+};
 use crate::{Part, Relationship, RelationshipKind};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const REFERENCE: &str = "Express their interaction as one conversational perspective.";
 
@@ -27,6 +31,37 @@ impl Default for Edges {
 }
 
 impl Edges {
+    /// Resolve only names actually offered by this mode. The stored spelling
+    /// remains canonical even when a person uses capitals in the command.
+    pub fn kind(&self, name: &str) -> Result<RelationshipKind> {
+        let kind = RelationshipKind::try_from(name.trim().to_ascii_lowercase())?;
+        self.rule(kind)?;
+        Ok(kind)
+    }
+
+    pub fn reference_kinds(&self) -> bool {
+        self.0.len() == 3
+            && !self
+                .0
+                .keys()
+                .any(|kind| matches!(kind, RelationshipKind::Named(_)))
+    }
+
+    pub(crate) fn validate_voices(&self, peers: &[Part]) -> Result<()> {
+        for rule in self.0.values() {
+            for blend in &rule.blends {
+                ensure!(
+                    blend
+                        .members
+                        .keys()
+                        .all(|id| peers.iter().any(|part| part.active && &part.id == id)),
+                    "combination references an unknown voice"
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn rule(&self, kind: RelationshipKind) -> Result<&EdgeRule> {
         self.0
             .get(&kind)
@@ -35,7 +70,7 @@ impl Edges {
 
     pub fn validate(&self) -> Result<()> {
         for (kind, rule) in &self.0 {
-            rule.validate()
+            rule.validate(*kind)
                 .with_context(|| format!("invalid {kind} relationship"))?;
         }
         Ok(())
@@ -64,6 +99,10 @@ pub struct EdgeRule {
     /// A matched activation can put the edge into the current contest.
     /// Focus precedence is still decided by the mode's activation policy.
     pub activation: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blends: Vec<Blend>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<ConflictRule>,
 }
 
 impl Default for EdgeRule {
@@ -80,6 +119,8 @@ impl Default for EdgeRule {
             activate: vec![],
             end: vec![],
             activation: None,
+            blends: Vec::new(),
+            conflict: None,
         }
     }
 }
@@ -136,7 +177,11 @@ pub enum Signal {
 }
 
 impl EdgeRule {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, kind: RelationshipKind) -> Result<()> {
+        ensure!(
+            !matches!(kind, RelationshipKind::Named(_)) || self.instruction != REFERENCE,
+            "a named interaction needs its own instruction"
+        );
         ensure!(
             !self.instruction.trim().is_empty()
                 && self.instruction.len() <= 2048
@@ -144,10 +189,32 @@ impl EdgeRule {
             "relationship instruction must fit one nonempty line of 2048 bytes"
         );
         ensure!(
-            (2..=4).contains(&self.min_members)
-                && (self.min_members..=4).contains(&self.max_members),
-            "relationship membership must be within 2–4"
+            (2..=kind.member_limit()).contains(&self.min_members)
+                && (self.min_members..=kind.member_limit()).contains(&self.max_members),
+            "relationship membership must be within 2–{}",
+            kind.member_limit()
         );
+        if let Some(rule) = &self.conflict {
+            ensure!(
+                identifier(&rule.matter),
+                "a conflict needs a public matter identifier"
+            );
+            ensure!(
+                !rule.endings.contains(&Ending::Confrontation) || self.sides.is_some(),
+                "confrontation needs two sides"
+            );
+        }
+        let mut names = BTreeSet::new();
+        let mut groups = BTreeSet::new();
+        for blend in &self.blends {
+            blend.validate()?;
+            ensure!(
+                names.insert(&blend.name)
+                    && groups.insert(blend.members.keys().collect::<Vec<_>>())
+                    && (self.min_members..=self.max_members).contains(&blend.members.len()),
+                "combination needs a distinct name and eligible membership"
+            );
+        }
         ensure!(
             self.focus_turns > 0,
             "relationship focus needs at least one turn"
@@ -219,6 +286,12 @@ impl EdgeRule {
         Ok(())
     }
 
+    pub fn blend(&self, relation: &Relationship) -> Option<&Blend> {
+        self.blends
+            .iter()
+            .find(|blend| blend.members.keys().eq(relation.members.iter()))
+    }
+
     pub fn side(&self, member: &str, first: &str) -> Option<&str> {
         self.sides.as_ref().map(|s| {
             if member == first {
@@ -284,12 +357,24 @@ impl EdgeRule {
                     .all(|part| relation.members.contains(&part.id)),
             "relationship presentation references a nonmember"
         );
+        let named = matches!(relation.kind, RelationshipKind::Named(_));
+        let members = if named {
+            serde_json::to_string(
+                &visible
+                    .iter()
+                    .map(|part| {
+                        serde_json::json!({
+                            "id":part.id, "name":part.name, "role":part.role
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )?
+        } else {
+            serde_json::to_string(visible)?
+        };
         let mut text = format!(
             "You embody this temporary {} relationship, ID {}. Its members are {}. {} You have only relationship memory and explicitly shared contributions, not members' private memory.",
-            relation.kind,
-            relation.id,
-            serde_json::to_string(visible)?,
-            self.instruction
+            relation.kind, relation.id, members, self.instruction
         );
         if self.sides.is_some() {
             let roles: BTreeMap<_, _> = visible
@@ -299,6 +384,23 @@ impl EdgeRule {
             text.push_str(&format!(
                 " Member sides: {}.",
                 serde_json::to_string(&roles)?
+            ));
+        }
+        if named {
+            text.push_str(&format!(
+                " Direction: {}.",
+                serde_json::to_string(&self.direction)?
+            ));
+        }
+        if let Some(blend) = self.blend(relation)
+            && blend
+                .members
+                .keys()
+                .all(|id| visible.iter().any(|part| &part.id == id))
+        {
+            text.push_str(&format!(
+                " Speak as one voice with this combination: {}.",
+                serde_json::to_string(blend)?
             ));
         }
         Ok(text)

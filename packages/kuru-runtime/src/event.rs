@@ -1,3 +1,6 @@
+mod interaction;
+pub use interaction::{Consent, InteractionNotice};
+
 use std::time::Duration;
 
 use kuru_connectors::{project_json, project_text};
@@ -336,6 +339,9 @@ pub enum ParticipationNotice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinCause {
+    Exchange,
+    Consent,
+    Fallback,
     Mail,
     Relationship,
     Work,
@@ -454,9 +460,21 @@ impl ConversationNotice {
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    Expression {
+        actor: String,
+        notice: Box<crate::ExpressionNotice>,
+    },
+    Interaction {
+        actor: String,
+        notice: InteractionNotice,
+    },
     Condition {
         actor: String,
         notice: crate::ConditionNotice,
+    },
+    Arrangement {
+        actor: String,
+        notice: kuru_core::arrangement::Observation,
     },
     UnitChanged {
         actor: String,
@@ -586,7 +604,10 @@ impl Event {
 
     pub fn kind(&self) -> &str {
         match self {
+            Self::Expression { .. } => "expression",
             Self::Condition { .. } => "condition",
+            Self::Interaction { .. } => "interaction",
+            Self::Arrangement { .. } => "arrangement",
             Self::UnitChanged { .. } => "unit-changed",
             Self::Conversation { .. } => "conversation",
             Self::Participation { .. } => "participation",
@@ -618,9 +639,12 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
-            Self::Condition { actor, .. }
+            Self::Expression { actor, .. }
+            | Self::Condition { actor, .. }
             | Self::UnitChanged { actor, .. }
             | Self::Conversation { actor, .. }
+            | Self::Interaction { actor, .. }
+            | Self::Arrangement { actor, .. }
             | Self::Participation { actor, .. }
             | Self::InputAdded { actor, .. }
             | Self::UnitDegree { actor, .. }
@@ -655,7 +679,10 @@ impl Event {
                 cause, standing, ..
             } => wire_json(&(cause, standing)),
             Self::Conversation { notice, .. } => wire_json(notice),
+            Self::Expression { notice, .. } => wire_json(notice),
             Self::Condition { notice, .. } => wire_json(notice),
+            Self::Interaction { notice, .. } => wire_json(notice),
+            Self::Arrangement { notice, .. } => wire_json(notice),
             Self::Participation { notice, .. } => wire_json(notice),
             Self::UnitDegree { degree, .. } => wire_json(degree),
             Self::ModePolicy { notice, .. } => wire_json(notice),
@@ -709,11 +736,32 @@ impl Event {
                 kind: "conversation".into(),
                 actor,
             },
+            Self::Expression { notice, .. } if notice.valid(&actor) => {
+                Self::Expression { actor, notice }
+            }
+            Self::Expression { .. } => Self::Withheld {
+                kind: "expression".into(),
+                actor,
+            },
             Self::Condition { notice, .. } if notice.valid(&actor) => {
                 Self::Condition { actor, notice }
             }
             Self::Condition { .. } => Self::Withheld {
                 kind: "condition".into(),
+                actor,
+            },
+            Self::Interaction { notice, .. } if notice.valid(&actor) => {
+                Self::Interaction { actor, notice }
+            }
+            Self::Interaction { .. } => Self::Withheld {
+                kind: "interaction".into(),
+                actor,
+            },
+            Self::Arrangement { notice, .. } if actor == "pool" && notice.valid() => {
+                Self::Arrangement { actor, notice }
+            }
+            Self::Arrangement { .. } => Self::Withheld {
+                kind: "arrangement".into(),
                 actor,
             },
             Self::Participation { notice, .. } if notice.valid(&actor) => {
@@ -972,7 +1020,8 @@ impl Event {
                     standing,
                 })
                 .unwrap_or_else(|_| Self::Withheld { kind, actor }),
-            "condition" | "conversation" | "participation"
+            "expression" | "interaction" | "arrangement" | "condition" | "conversation"
+            | "participation"
                 if detail.len() > MAX_EVENT_PAYLOAD_BYTES =>
             {
                 Self::Withheld { kind, actor }
@@ -983,8 +1032,26 @@ impl Event {
                     notice,
                 })
                 .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "expression" => serde_json::from_str(&detail)
+                .map(|notice| Self::Expression {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "condition" => serde_json::from_str(&detail)
                 .map(|notice| Self::Condition {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "interaction" => serde_json::from_str(&detail)
+                .map(|notice| Self::Interaction {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "arrangement" => serde_json::from_str(&detail)
+                .map(|notice| Self::Arrangement {
                     actor: actor.clone(),
                     notice,
                 })
@@ -1176,7 +1243,10 @@ fn project_value(value: Value, bound: usize) -> Value {
 fn projected_arguments(name: &str, arguments: Value) -> Value {
     // Activity is public even when a tool call was rejected. Never copy
     // notes or selected handoffs into broadcasts or durable replay.
-    if matches!(name, "peer_work" | "remember") {
+    if matches!(
+        name,
+        "peer_work" | "remember" | "ask_consent" | "withdraw_consent" | "end_conflict"
+    ) {
         Value::Null
     } else {
         project_value(arguments, MAX_TOOL_ARGUMENT_BYTES)

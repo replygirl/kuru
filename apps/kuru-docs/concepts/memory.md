@@ -32,7 +32,9 @@ history or **n** for notes. Use → to continue to older records, ← to
 return to the list and Esc to close. Each history or notes page continues
 from the same revision. Reopen to see later writes.
 
-Two to four unique active parts can form a **protection**, **polarization**, or **alliance** relationship. Parts may propose these relationships during a turn. You can also activate one explicitly:
+In the reference frameworks two to four unique active parts can form
+a **protection**, **polarization**, or **alliance** relationship.
+Other modes can define kinds and group sizes of their own. Parts may propose these relationships during a turn. You can also activate one explicitly:
 
 ```text
 /parts
@@ -42,6 +44,11 @@ Two to four unique active parts can form a **protection**, **polarization**, or 
 Use IDs from `/parts`. A relationship has an identity derived from its kind and membership, independent of member ordering. Its history survives after it stops speaking.
 
 A relationship can become the voice you are talking to. Use `/focus NAME_OR_ID` to select a speaking identity and `/focus auto` to return to contextual selection. Names must be unambiguous; an ID is useful when several parts share a role.
+
+When a mode gives a group its own character, Activity shows the degree
+each member contributes to one outward voice. A recorded conflict can stay
+open after the group stops speaking. Its mode decides whether progress
+carries into another session and which endings are available.
 
 New relationship activity records who proposed each formation or
 activation, the session and the turn when one exists. An explicit

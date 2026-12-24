@@ -13,20 +13,56 @@ use kuru_memory::{MemoryStore, test_support};
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
-struct Pending;
+struct Scripted {
+    presentation: bool,
+}
 
 #[async_trait::async_trait]
-impl Provider for Pending {
+impl Provider for Scripted {
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![])
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        if self.presentation {
+            let text = if request.actor == "observer" {
+                ensure!(request.tools.is_empty());
+                "A process observation"
+            } else if request.instructions.contains("Phase: public exchange") {
+                "Second reply"
+            } else if request.instructions.contains("Phase: speak and act") {
+                "Public words"
+            } else {
+                "DRAFT-MARKER"
+            };
+            return sink
+                .emit(ProviderEvent::Completed(Completion::from_legacy(
+                    text,
+                    vec![],
+                    2,
+                    1,
+                )))
+                .await;
+        }
         ensure!(request.instructions.contains("BRIEF-REGISTER"));
         ensure!(request.instructions.contains("PRIVATE-STEP"));
         ensure!(request.instructions.contains("FRAME-CUE"));
         ensure!(!request.instructions.contains("hidden-alternative"));
+        ensure!(!request.instructions.contains("polarization"));
+        ensure!(request.tools.iter().any(|tool| tool.name == "relate"
+            && tool.parameters["properties"]["kind"]["enum"] == json!(["chorus"])));
         if request.instructions.contains("Phase: speak and act") {
+            for label in [
+                "temporary chorus",
+                "starting",
+                "replying",
+                "first_to_others",
+            ] {
+                ensure!(
+                    request.instructions.contains(label),
+                    "missing interaction label {label}"
+                );
+            }
             sink.emit(ProviderEvent::TextDelta {
                 item_id: "controlled".into(),
                 output_index: 0,
@@ -45,6 +81,73 @@ impl Provider for Pending {
         )))
         .await
     }
+}
+
+fn test_declaration(mode: Mode, presentation: bool) -> ModeDeclaration {
+    if presentation {
+        let mut declaration = ModeDeclaration::empty(mode);
+        let parts = ["north", "east", "south", "west", "centre"].map(|id| kuru_core::Part {
+            id: id.into(),
+            name: id.into(),
+            role: id.into(),
+            instruction: kuru_core::canonical_peer_instruction(&format!("Work as {id}.")).unwrap(),
+            active: true,
+        });
+        for (key, value) in [
+            ("roles.seeds", json!(parts)),
+            (
+                "expression.voices",
+                json!({
+                    "north":{"as":"whole"},
+                    "east":{"as":"when_addressed"},
+                    "south":{"as":"on_behalf","of":"west"},
+                    "west":{"as":"group","members":["west","east"]},
+                    "centre":{"as":"exchange","with":"north"}
+                }),
+            ),
+            (
+                "expression.faces",
+                json!({"north":{"name":"calm","outward":0.25,"concealment":0.5,"initial":"off"}}),
+            ),
+            ("expression.observer", json!("process")),
+        ] {
+            declaration
+                .statements
+                .insert(key.into(), Statement::Value(value));
+        }
+        return declaration;
+    }
+    let mut declaration = ModeDeclaration::builtin(mode);
+    declaration.statements.insert(
+        "peering.relationships".into(),
+        Statement::Value(json!({"chorus":{
+            "instruction":"Answer as one trio.",
+            "sides":{"first":"starting","others":"replying"},
+            "direction":"first_to_others","min_members":3,"max_members":3
+        }})),
+    );
+    declaration.statements.insert(
+        "conversation.exercises".into(),
+        Statement::Value(json!([{
+            "name":"sample","scope":"session","max_turns":3,
+            "steps":[{"name":"start","instruction":"PRIVATE-STEP","repeat":2}]
+        }])),
+    );
+    declaration.statements.insert(
+        "condition.level".into(),
+        Statement::Value(json!({
+            "name":"capacity","minimum":0.0,"maximum":1.0,"initial":0.0,
+            "signals":{"ambient":{"source":"surroundings","at_zero":0.0,"at_one":1.0,
+                "ambient":{"value":0.0,"confidence":1.0}}},
+            "zones":[{"name":"open","from":0.0},{"name":"narrow","from":0.5,"limit":1}]
+        })),
+    );
+    declaration.statements.insert(
+        "condition.frames".into(),
+        Statement::Value(json!({"initial":"plain","disclosed":false,"revisable":true,
+                    "choices":{"plain":"Be concise.","hidden-alternative":"FRAME-CUE"}})),
+    );
+    declaration
 }
 
 #[test]
@@ -67,28 +170,8 @@ fn exercise_terminal_child() -> Result<()> {
             )
             .await?;
             let mode = Mode::Freudian;
-            let mut declaration = ModeDeclaration::builtin(mode);
-            declaration.statements.insert(
-                "conversation.exercises".into(),
-                Statement::Value(json!([{
-                    "name":"sample","scope":"session","max_turns":3,
-                    "steps":[{"name":"start","instruction":"PRIVATE-STEP","repeat":2}]
-                }])),
-            );
-            declaration.statements.insert(
-                "condition.level".into(),
-                Statement::Value(json!({
-                    "name":"capacity","minimum":0.0,"maximum":1.0,"initial":0.0,
-                    "signals":{"ambient":{"source":"surroundings","at_zero":0.0,"at_one":1.0,
-                        "ambient":{"value":0.0,"confidence":1.0}}},
-                    "zones":[{"name":"open","from":0.0},{"name":"narrow","from":0.5,"limit":1}]
-                })),
-            );
-            declaration.statements.insert(
-                "condition.frames".into(),
-                Statement::Value(json!({"initial":"plain","disclosed":false,"revisable":true,
-                    "choices":{"plain":"Be concise.","hidden-alternative":"FRAME-CUE"}})),
-            );
+            let presentation = std::env::var("KURU_TEST_PUBLIC_FORMS").is_ok_and(|v| v == "1");
+            let declaration = test_declaration(mode, presentation);
             let profile = declaration.resolve(32)?;
             let snapshot = ConfigSnapshot::parse_with_sources(
                 None,
@@ -112,7 +195,7 @@ fn exercise_terminal_child() -> Result<()> {
                 config,
                 &project,
                 memory.clone(),
-                Arc::new(Pending),
+                Arc::new(Scripted { presentation }),
                 None,
                 profile,
             )
@@ -123,7 +206,8 @@ fn exercise_terminal_child() -> Result<()> {
         }))
 }
 
-fn start(sandbox: &Sandbox, cache: &std::path::Path) -> Result<Terminal> {
+fn launch(sandbox: &Sandbox, cache: &std::path::Path, presentation: bool) -> Result<Terminal> {
+    let public = if presentation { "1" } else { "0" };
     let args = [
         "--exact",
         "queue::conversation::exercise_terminal_child",
@@ -133,11 +217,12 @@ fn start(sandbox: &Sandbox, cache: &std::path::Path) -> Result<Terminal> {
     ];
     let binary = std::env::current_exe()?;
     #[cfg(unix)]
-    let mut terminal = {
+    let terminal = {
         let mut command = std::process::Command::new(binary);
         command
             .args(args)
             .env("KURU_DOLT_CACHE", cache)
+            .env("KURU_TEST_PUBLIC_FORMS", public)
             .env("KURU_TEST_EXERCISE_PROJECT", &sandbox.project)
             .env("KURU_TEST_EXERCISE_DATA", &sandbox.data)
             .env("KURU_REDUCED_MOTION", "1")
@@ -148,8 +233,9 @@ fn start(sandbox: &Sandbox, cache: &std::path::Path) -> Result<Terminal> {
         terminal
     };
     #[cfg(windows)]
-    let mut terminal = {
+    let terminal = {
         let mut environment = sandbox.environment.clone();
+        environment.insert("KURU_TEST_PUBLIC_FORMS".into(), public.into());
         environment.insert(
             "KURU_DOLT_CACHE".into(),
             cache.to_string_lossy().into_owned(),
@@ -177,6 +263,11 @@ fn start(sandbox: &Sandbox, cache: &std::path::Path) -> Result<Terminal> {
         terminal.frame_text(&["Profile default", "↵ send"], sandbox.startup)?;
         terminal
     };
+    Ok(terminal)
+}
+
+fn start(sandbox: &Sandbox, cache: &std::path::Path) -> Result<Terminal> {
+    let mut terminal = launch(sandbox, cache, false)?;
     terminal.send(b"/profile brief\r")?;
     frame(&mut terminal, &["Profile brief", "↵ send"])?;
     terminal.send(b"/condition\r")?;
@@ -236,6 +327,8 @@ async fn native_profile_and_exercise_show_the_exit_and_stop_busy_dispatch() -> R
             "---\nname: brief\ndescription: Test register\n---\nBRIEF-REGISTER",
         )?;
         let mut terminal = start(&sandbox, &cache)?;
+        terminal.send(b"/relate chorus Desire,Reality,Standards\r")?;
+        frame(&mut terminal, &["Activated chorus", "↵ send"])?;
         terminal.send(b"/exercise sample\r")?;
         running(&mut terminal, 80)?;
         terminal.send(b"/exercise exit\r")?;
@@ -262,6 +355,65 @@ async fn native_profile_and_exercise_show_the_exit_and_stop_busy_dispatch() -> R
             !settled.contains("EXERCISE_WAITING") && !settled.contains("Ctrl+Q or /exercise exit"),
             "{settled}"
         );
+        terminal.send(b"/quit\r")?;
+        finish(&mut terminal)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_public_forms_name_every_speaker_and_keep_the_persons_view_separate() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let cache = test_support::warmed_cache_dir().await?;
+        let sandbox = Sandbox::with_cache(&cache)?;
+        let mut terminal = launch(&sandbox, &cache, true)?;
+        for (id, form) in [
+            ("north", "north · as the whole"),
+            ("east", "east · as self"),
+            ("south", "south · for west"),
+            ("west", "west · group west, east"),
+            ("centre", "centre ↔ north"),
+        ] {
+            terminal.send(format!("/focus {id}\r").as_bytes())?;
+            frame(&mut terminal, &[&format!("Speaking focus: {id}"), "↵ send"])?;
+            terminal.send(b"Reply in public\r")?;
+            frame(&mut terminal, &[form, "Public words", "↵ send"])?;
+            let screen = terminal.screen();
+            ensure!(!screen.contains("DRAFT-MARKER"), "{screen}");
+            if id == "centre" {
+                ensure!(screen.contains("Second reply"), "{screen}");
+            }
+            if let Some(target) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&target)?;
+                std::fs::write(
+                    PathBuf::from(target).join(format!("public-{id}.txt")),
+                    screen,
+                )?;
+            }
+        }
+        terminal.send(b"/drivers 3\r")?;
+        frame(
+            &mut terminal,
+            &["Public speaker · south", "south · for west", "↵ send"],
+        )?;
+        terminal.send(b"/face north identify\r")?;
+        frame(
+            &mut terminal,
+            &["north · calm", "taken as the whole", "↵ send"],
+        )?;
+        terminal.send(b"/face north drop\r")?;
+        frame(&mut terminal, &["north · calm · off", "↵ send"])?;
+        terminal.send(b"/observe\r")?;
+        frame(
+            &mut terminal,
+            &[
+                "Observation · for you only",
+                "A process observation",
+                "↵ send",
+            ],
+        )?;
         terminal.send(b"/quit\r")?;
         finish(&mut terminal)
     })

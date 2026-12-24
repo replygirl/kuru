@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::{
     ContextDestination, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence,
     ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion_for,
-    largest_fitting_context_prefix, measure_provider_context_for,
+    largest_fitting_context_prefix, measure_provider_context, measure_provider_context_for,
 };
 use kuru_core::{
     ActorPhase, Completion, CompletionRequest, ContentBlock, ContextBudget,
@@ -1746,6 +1746,101 @@ fn provider_visible(messages: &[Message]) -> Vec<Message> {
         .collect()
 }
 
+impl AccountingObserver {
+    // Compaction and observation have no effects or tool loop. Both still
+    // account for every provider attempt, including cancellation after a reply.
+    async fn passive_completion(
+        &mut self,
+        provider: &dyn Provider,
+        request: CompletionRequest,
+        cancellation: &CancellationToken,
+        call: &str,
+        model_failure: impl FnOnce(&InvocationStart, anyhow::Error) -> anyhow::Error,
+    ) -> Result<Completion> {
+        cancellation.check()?;
+        self.ledger
+            .admit(self.invocation.clone())
+            .await
+            .map_err(AccountingFailure)?;
+        let measurement = self.metrics.start(Operation::ProviderRequest);
+        let mut attempts = Vec::new();
+        let completion_result = cancellation
+            .wait(bounded_completion(
+                provider,
+                request,
+                self,
+                call,
+                &mut attempts,
+            ))
+            .await;
+        let cancellation_after_completion = completion_result
+            .as_ref()
+            .ok()
+            .and_then(|_| cancellation.check().err());
+        let outcome = match (&completion_result, &cancellation_after_completion) {
+            (_, Some(_)) => InvocationOutcome::Cancelled,
+            (Ok(_), None) => InvocationOutcome::Succeeded,
+            (Err(error), None) if turn_was_cancelled(error) => InvocationOutcome::Cancelled,
+            (Err(_), None) => InvocationOutcome::Failed,
+        };
+        measurement.finish(outcome.into());
+        self.ledger
+            .settle_with_timing(&self.invocation_id, outcome, Some(attempts))
+            .await
+            .map_err(AccountingFailure)?;
+        if let Some(error) = cancellation_after_completion {
+            return Err(error);
+        }
+        completion_result.map_err(|error| model_failure(&self.invocation, error))
+    }
+}
+
+/// Deliberately accepts no Work, actor memory, user context, or tool host.
+pub(crate) async fn observe(
+    provider: &dyn Provider,
+    request: CompletionRequest,
+    invocation: InvocationStart,
+    ledger: UsageLedger,
+    metrics: OperationMetrics,
+    cancellation: &CancellationToken,
+) -> Result<String> {
+    invocation.validate()?;
+    cancellation
+        .wait(measure_provider_context(provider, &request))
+        .await?
+        .ensure_fits()?;
+    let mut observer = AccountingObserver {
+        ledger,
+        metrics,
+        invocation_id: invocation.invocation_id.clone(),
+        invocation,
+        sequence: 0,
+        progress: None,
+        context: watch::channel(ContextSnapshot::default()).0,
+        context_epoch: Arc::default(),
+        context_generation: 0,
+        omitted_public_rows: 0,
+        omitted_summary_rows: 0,
+        omitted_private_rows: 0,
+        omitted_note_rows: 0,
+        runtime_sources: Vec::new(),
+        settled_reasoning_summaries: vec![],
+        reasoning_summaries_seen: false,
+        refusal_seen: false,
+    };
+    let completion = observer
+        .passive_completion(provider, request, cancellation, MODEL_CALL, |_, error| {
+            error
+        })
+        .await?;
+    let observation = completion.text_projection();
+    ensure!(
+        !observer.refusal_seen && completion.calls().is_empty() && !observation.trim().is_empty(),
+        "observer must return only text for the person"
+    );
+    Ok(observation)
+}
+
 async fn run_context_compaction(
     provider: &dyn Provider,
     work: &Work,
@@ -1823,7 +1918,7 @@ async fn run_context_compaction(
         ledger: work.ledger.clone(),
         metrics: work.metrics.clone(),
         invocation_id: invocation_id.clone(),
-        invocation: invocation.clone(),
+        invocation,
         sequence: 0,
         progress: None,
         context: work.context.clone(),
@@ -1838,42 +1933,15 @@ async fn run_context_compaction(
         reasoning_summaries_seen: false,
         refusal_seen: false,
     };
-    work.ledger
-        .admit(invocation)
-        .await
-        .map_err(AccountingFailure)?;
-    let measurement = work.metrics.start(Operation::ProviderRequest);
-    let mut attempts = Vec::new();
-    let completion_result = work
-        .cancellation
-        .wait(bounded_completion(
+    let completion = observer
+        .passive_completion(
             provider,
             request,
-            &mut observer,
+            &work.cancellation,
             COMPACTION_CALL,
-            &mut attempts,
-        ))
-        .await;
-    let cancellation_after_completion = completion_result
-        .as_ref()
-        .ok()
-        .and_then(|_| work.cancellation.check().err());
-    let outcome = match (&completion_result, &cancellation_after_completion) {
-        (_, Some(_)) => InvocationOutcome::Cancelled,
-        (Ok(_), None) => InvocationOutcome::Succeeded,
-        (Err(error), None) if turn_was_cancelled(error) => InvocationOutcome::Cancelled,
-        (Err(_), None) => InvocationOutcome::Failed,
-    };
-    measurement.finish(outcome.into());
-    work.ledger
-        .settle_with_timing(&invocation_id, outcome, Some(attempts))
-        .await
-        .map_err(AccountingFailure)?;
-    if let Some(error) = cancellation_after_completion {
-        return Err(error);
-    }
-    let completion =
-        completion_result.map_err(|error| work.model_failure(&observer.invocation, error))?;
+            |invocation, error| work.model_failure(invocation, error),
+        )
+        .await?;
     let summary = completion.text_projection();
     if observer.refusal_seen || !completion.calls().is_empty() || summary.trim().is_empty() {
         return Ok(None);
