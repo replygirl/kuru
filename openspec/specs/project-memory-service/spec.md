@@ -8,7 +8,12 @@ Define the per-project private memory service that owns writable Dolt lifetime, 
 
 ### Requirement: One on-demand project storage owner
 
-For a canonical project, Kuru SHALL start or attach to at most one private memory service which owns the writable store and Dolt supervisor independently of any conversation process. Separate clients SHALL be able to attach to that service, and ending or crashing one client SHALL NOT close another client's storage attachment. The service SHALL retain its owned process and lifecycle authority through child reap. Ordinary drivers MAY concurrently drive distinct sessions only through validated session claims; one session SHALL have at most one live driver. A storage or inspection attachment alone SHALL NOT grant driving authority.
+For a canonical project, Kuru SHALL start or attach to at most one private memory service which owns the writable store and Dolt supervisor independently of any conversation process.
+
+#### Scenario: Open the project from another process
+- **WHEN** a caller requests access to the project's live storage
+- **THEN** Separate clients SHALL be able to attach to that service, and ending or crashing one client SHALL NOT close another client's storage attachment. The service SHALL retain its owned process and lifecycle authority through child reap.
+- **AND** Ordinary drivers MAY concurrently drive distinct sessions only through validated session claims; one session SHALL have at most one live driver. A storage or inspection attachment alone SHALL NOT grant driving authority.
 
 #### Scenario: Simultaneous cold starts
 - **WHEN** two ordinary processes start from a cold project at the same time
@@ -20,7 +25,13 @@ For a canonical project, Kuru SHALL start or attach to at most one private memor
 
 ### Requirement: Authenticated compatible local attachment
 
-The service SHALL expose only private local IPC and SHALL require a bounded, versioned handshake before admitting a client. It MUST verify canonical project identity, store instance, live service generation, compatible protocol and schema, and owner-private endpoint authority. Writable clients MUST carry one authenticated client identity consistently across their driver-presence and ordinary exchange attachments. The compatible protocol floor MUST prevent older writable clients from bypassing driver checks and MUST return actionable incompatibility refusal. The service MUST reject mismatches without disclosing storage credentials or killing/replacing an active service. Endpoint metadata, PIDs, ports or a caller-chosen session string alone SHALL NOT authorize attachment, driving or takeover.
+The service SHALL expose only private local IPC and SHALL require a bounded, versioned handshake before admitting a client.
+
+#### Scenario: Establish a local service connection
+- **WHEN** a client attempts to attach to an existing memory owner
+- **THEN** It MUST verify canonical project identity, store instance, live service generation, compatible protocol and schema, and owner-private endpoint authority. Writable clients MUST carry one authenticated client identity consistently across their driver-presence and ordinary exchange attachments.
+- **AND** The compatible protocol floor MUST prevent older writable clients from bypassing driver checks and MUST return actionable incompatibility refusal. The service MUST reject mismatches without disclosing storage credentials or killing/replacing an active service.
+- **AND** Endpoint metadata, PIDs, ports or a caller-chosen session string alone SHALL NOT authorize attachment, driving or takeover.
 
 #### Scenario: Wrong project or generation
 - **WHEN** a client supplies another project's identity, a stale generation or an invalid runtime connection secret
@@ -76,7 +87,14 @@ After startup handoff, starter departure or starter silence, the service SHALL b
 
 ### Requirement: Reachable exact-ref candidate resolution
 
-The managed owner SHALL expose a bounded read-only inventory and status for validated exact Kuru candidate refs through the existing project memory command boundary, including after the initiating client exits. Status MUST distinguish a proven open ref with unchanged live base, a proven open ref whose live base moved, an unsettled or otherwise uncertain transition, and a resolved or missing ref without inferring that an earlier accepted write never committed. CLI and TUI command discovery and dispatch MUST expose the same checked inspection and explicit abandonment route through their existing command systems. Explicit abandonment SHALL bind a new logical request identity to the selected exact ref, inspected base and head, exclude new attachments during its owner-authorized recheck and transition, settle accepted candidate writes and use typed transition proof before any checked ref transition. Changed, active, historical-stale, ambiguous or unverified refs MUST remain intact with an actionable refusal. Inspection MUST NOT dispatch a mutation. This route SHALL NOT automatically retry candidate creation or promotion, abandon on attachment loss, or offer a public stale-base merge or forced promotion.
+The managed owner SHALL expose a bounded read-only inventory and status for validated exact Kuru candidate refs through the existing project memory command boundary, including after the initiating client exits.
+
+#### Scenario: Resolve an inspected candidate
+- **WHEN** a person requests an action on a retained candidate branch
+- **THEN** Status MUST distinguish a proven open ref with unchanged live base, a proven open ref whose live base moved, an unsettled or otherwise uncertain transition, and a resolved or missing ref without inferring that an earlier accepted write never committed.
+- **AND** CLI and TUI command discovery and dispatch MUST expose the same checked inspection and explicit abandonment route through their existing command systems.
+- **AND** Explicit abandonment SHALL bind a new logical request identity to the selected exact ref, inspected base and head, exclude new attachments during its owner-authorized recheck and transition, settle accepted candidate writes and use typed transition proof before any checked ref transition.
+- **AND** Changed, active, historical-stale, ambiguous or unverified refs MUST remain intact with an actionable refusal. Inspection MUST NOT dispatch a mutation. This route SHALL NOT automatically retry candidate creation or promotion, abandon on attachment loss, or offer a public stale-base merge or forced promotion.
 
 #### Scenario: Candidate remains inspectable after the client exits
 - **WHEN** an initiating dream client exits with a retained open or conflicted candidate
@@ -126,11 +144,15 @@ The managed owner SHALL expose a bounded read-only inventory and status for vali
 
 The private storage service SHALL expose scalar versioned, value-only batch and coherent versioned batch reads and
 conditional state publication through the existing generation-bound facade.
-Conditional writes MUST be classified explicitly as logical receipt-bearing
-mutations. A stale response SHALL retain bounded key/expected/actual metadata as
-a definite refusal distinct from uncertain transport or storage failure. The
-protocol minor and exact pin SHALL change together; no session driver admission
-or arbitrary SQL authority SHALL follow from these operations.
+
+#### Scenario: Submit a conditional state change
+- **WHEN** a client asks the service to update state against a prior observation
+- **THEN** Conditional writes MUST be classified explicitly as logical receipt-bearing
+  mutations. A stale response SHALL retain bounded key/expected/actual metadata as
+  a definite refusal distinct from uncertain transport or storage failure.
+- **AND** The
+  protocol minor and exact pin SHALL change together; no session driver admission
+  or arbitrary SQL authority SHALL follow from these operations.
 
 #### Scenario: Stale managed write
 - **WHEN** an attached client publishes with a stale expectation
@@ -145,13 +167,18 @@ or arbitrary SQL authority SHALL follow from these operations.
 ### Requirement: Attachment-owned immutable state cut handles
 
 The private service SHALL bind each state cut to its attachment, owner generation
-and captured live/candidate identity. Its read and close operations MUST use that
-exact handle and attachment, carry no mutation receipt and reject foreign,
-closed or restarted handles and crossed cursors. Disconnect SHALL release owned
-cuts, and retained cuts SHALL prevent idle retirement. Protocol minor and exact
-golden pin MUST advance together. Conditional publication SHALL keep its existing
-typed stale refusal and exact receipt/recovery classification while validating
-the full encoded request against the unchanged service envelope.
+and captured live/candidate identity.
+
+#### Scenario: Read an immutable state snapshot
+- **WHEN** an attached client captures or uses a state cut
+- **THEN** Its read and close operations MUST use that
+  exact handle and attachment, carry no mutation receipt and reject foreign,
+  closed or restarted handles and crossed cursors. Disconnect SHALL release owned
+  cuts, and retained cuts SHALL prevent idle retirement. Protocol minor and exact
+  golden pin MUST advance together.
+- **AND** Conditional publication SHALL keep its existing
+  typed stale refusal and exact receipt/recovery classification while validating
+  the full encoded request against the unchanged service envelope.
 
 #### Scenario: Foreign or stale cut
 - **WHEN** another attachment presents a handle, a cursor crosses cuts, or the owner restarts
@@ -167,7 +194,12 @@ the full encoded request against the unchanged service envelope.
 
 ### Requirement: Exact context summary confirmation omits private bodies
 
-The existing memory boundary SHALL provide a validated read-only exact context-summary identity confirmation on the caller's selected live or candidate view. It SHALL inspect retained accepted summary records independently of the current cursor-selected window and return only bounded identity/provenance metadata or absence. It MUST NOT return summary text or reasoning/source bodies, activate a writable open for inspection, change revisions/receipts/cursors, or transfer candidate mutation authority. Existing uncertain-write fences and candidate recovery/inspection ownership SHALL remain authoritative before this confirmation is used for a runtime notice.
+The existing memory boundary SHALL provide a validated read-only exact context-summary identity confirmation on the caller's selected live or candidate view.
+
+#### Scenario: Verify the result of a summary write
+- **WHEN** the service checks a context summary against its expected identity
+- **THEN** It SHALL inspect retained accepted summary records independently of the current cursor-selected window and return only bounded identity/provenance metadata or absence. It MUST NOT return summary text or reasoning/source bodies, activate a writable open for inspection, change revisions/receipts/cursors, or transfer candidate mutation authority.
+- **AND** Existing uncertain-write fences and candidate recovery/inspection ownership SHALL remain authoritative before this confirmation is used for a runtime notice.
 
 #### Scenario: Superseded accepted summary remains confirmable
 - **WHEN** an exact accepted summary identity is requested after its cursor advanced to a later summary
@@ -179,7 +211,14 @@ The existing memory boundary SHALL provide a validated read-only exact context-s
 
 ### Requirement: Owner-internal exact candidate reconciliation
 
-The managed owner SHALL offer typed candidate reconciliation only through an authenticated held candidate capability, binding a new request identity to the exact branch, expected candidate head and caller-captured live head. It SHALL settle earlier uncertain work and serialize the short operation under existing owner mutation ownership. It MUST require a clean open current-schema candidate and exact current live equality to the supplied head before effects; live movement SHALL return a definite no-effect result. An accepted operation SHALL return unchanged, committed reconciliation or explicit conflict. Every accepted mutating path MUST retain exact request-bound outcome evidence; a lost reply MUST be queried without resending reconciliation. Same-generation unknown or differently bound request identities MUST remain unproved, and restart recovery MUST first prove original owner reap. Recovery SHALL validate the exact committed candidate head, parents and effective live base, issue a fresh checked handle for an open ref and preserve ambiguity. A proven noncommit MUST NOT fabricate the lost original conflict/no-op result. Existing candidate creation, promotion, abandonment and selected-ref outcomes MUST retain their exact identities. This is an internal step of checked dream publication, not a public stale-base merge command or forced promotion.
+The managed owner SHALL offer typed candidate reconciliation only through an authenticated held candidate capability, binding a new request identity to the exact branch, expected candidate head and caller-captured live head.
+
+#### Scenario: Reconcile a candidate operation
+- **WHEN** a memory owner needs evidence from a specific candidate
+- **THEN** It SHALL settle earlier uncertain work and serialize the short operation under existing owner mutation ownership. It MUST require a clean open current-schema candidate and exact current live equality to the supplied head before effects; live movement SHALL return a definite no-effect result.
+- **AND** An accepted operation SHALL return unchanged, committed reconciliation or explicit conflict. Every accepted mutating path MUST retain exact request-bound outcome evidence; a lost reply MUST be queried without resending reconciliation.
+- **AND** Same-generation unknown or differently bound request identities MUST remain unproved, and restart recovery MUST first prove original owner reap. Recovery SHALL validate the exact committed candidate head, parents and effective live base, issue a fresh checked handle for an open ref and preserve ambiguity.
+- **AND** A proven noncommit MUST NOT fabricate the lost original conflict/no-op result. Existing candidate creation, promotion, abandonment and selected-ref outcomes MUST retain their exact identities. This is an internal step of checked dream publication, not a public stale-base merge command or forced promotion.
 
 #### Scenario: Checked capability reconciles unrelated progress
 - **WHEN** an authenticated candidate holder reconciles an exact clean head while ordinary live rows advanced
@@ -199,7 +238,12 @@ The managed owner SHALL offer typed candidate reconciliation only through an aut
 
 ### Requirement: Connection-bound session driver claims
 
-The memory owner SHALL retain volatile session claims under its existing mutation guard, with exact client, session, claim and owner-generation identity. A dedicated retained presence connection SHALL own each claim independently of ordinary SQL exchange, candidate, dream and read-cut connections. Actual presence EOF MUST release only that connection's exact claim, and the existing final-attachment/accepted-work drain MUST trigger immediate service retirement without an idle timer. Native checked session leases MUST retain local driver exclusion across owner restart until admitted locally owned work has drained; no PID, elapsed time or lockfile deletion may reclaim them.
+The memory owner SHALL retain volatile session claims under its existing mutation guard, with exact client, session, claim and owner-generation identity.
+
+#### Scenario: Drive a session through an attachment
+- **WHEN** a client requests or uses a session driver claim
+- **THEN** A dedicated retained presence connection SHALL own each claim independently of ordinary SQL exchange, candidate, dream and read-cut connections. Actual presence EOF MUST release only that connection's exact claim, and the existing final-attachment/accepted-work drain MUST trigger immediate service retirement without an idle timer.
+- **AND** Native checked session leases MUST retain local driver exclusion across owner restart until admitted locally owned work has drained; no PID, elapsed time or lockfile deletion may reclaim them.
 
 #### Scenario: Query replacement preserves presence
 - **WHEN** an ordinary SQL exchange is cancelled or its primary stream is replaced while driver presence remains live
@@ -223,7 +267,13 @@ The memory owner SHALL retain volatile session claims under its existing mutatio
 
 ### Requirement: Exact volatile driver transition outcomes
 
-Initial claim and session switch SHALL bind the exact authenticated client, expected old claim, target catalog expectation and request identity. The owner MUST check these inputs and target availability under the same write guard before replacing the old claim; refusal MUST leave it unchanged. Cancellation or lost reply MUST retain the full tuple and fence driver work/local publication until existing handler-completion evidence and exact selected claim establish the outcome. Unknown, mismatched, evicted, disconnected or successor-generation state MUST remain uncertain rather than infer a prior accepted or refused switch. Checked reattachment MAY transfer only a proven still-owned claim after the original handler completes, atomically changing its connection ownership so late old-connection teardown cannot remove it. Volatile transition state MUST NOT become a durable registration schema or a generic receipt framework.
+Initial claim and session switch SHALL bind the exact authenticated client, expected old claim, target catalog expectation and request identity.
+
+#### Scenario: Confirm a driver transition
+- **WHEN** a client needs the result of an in-memory driver change
+- **THEN** The owner MUST check these inputs and target availability under the same write guard before replacing the old claim; refusal MUST leave it unchanged. Cancellation or lost reply MUST retain the full tuple and fence driver work/local publication until existing handler-completion evidence and exact selected claim establish the outcome.
+- **AND** Unknown, mismatched, evicted, disconnected or successor-generation state MUST remain uncertain rather than infer a prior accepted or refused switch. Checked reattachment MAY transfer only a proven still-owned claim after the original handler completes, atomically changing its connection ownership so late old-connection teardown cannot remove it.
+- **AND** Volatile transition state MUST NOT become a durable registration schema or a generic receipt framework.
 
 #### Scenario: Refused target preserves old claim
 - **WHEN** a switch selects a driven, removed or changed target or supplies a stale old claim

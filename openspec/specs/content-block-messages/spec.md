@@ -13,13 +13,16 @@ records with ordinary text.
 
 Messages and completions SHALL have a single canonical ordered content-block
 representation for text, tool use, tool result, reasoning summaries, images and
-cache boundaries. Tool IDs, JSON arguments/results and content order MUST survive
-serialization. Roles and stop-reason strings MUST preserve unfamiliar values.
-Completion usage MUST distinguish absent observations from observed zero and
-represent input/output totals plus cached-input and reasoning-output components.
-Text and tool-call convenience accessors MUST derive from those canonical blocks
-rather than maintain independent mutable copies. Unsupported block tags MUST
-fail explicitly instead of disappearing or falling back to text.
+cache boundaries.
+
+#### Scenario: Carry message blocks across boundaries
+- **WHEN** the harness stores, reads or forwards ordered message content
+- **THEN** Tool IDs, JSON arguments/results and content order MUST survive
+  serialization. Roles and stop-reason strings MUST preserve unfamiliar values. Completion usage MUST distinguish absent observations from observed zero and
+  represent input/output totals plus cached-input and reasoning-output components.
+- **AND** Text and tool-call convenience accessors MUST derive from those canonical blocks
+  rather than maintain independent mutable copies. Unsupported block tags MUST
+  fail explicitly instead of disappearing or falling back to text.
 
 #### Scenario: Mixed content round trip
 
@@ -35,15 +38,20 @@ fail explicitly instead of disappearing or falling back to text.
 
 Text answer, CLI and TUI projections SHALL derive only from intended text blocks,
 preserve current text joining and final-answer authority, and retain the existing
-final TurnOutput JSON fields. Typed representations MUST NOT cause raw or
-encrypted reasoning to enter persistent history, public transcript, events or
-export. Provider-supplied visible reasoning summaries MAY appear transiently for
-the selected speaking request, but MUST NOT be newly captured in durable history
-or replayed as a persisted-reasoning product. Image and cache types remain
-foundations without automatic media fetching or new media input. Unsupported
-request content MUST fail before provider dispatch rather than be silently
-omitted. Inspection/export SHALL identify structured blocks explicitly rather
-than present their encoding as ordinary prose.
+final TurnOutput JSON fields.
+
+#### Scenario: Project content for a consumer
+- **WHEN** an existing interface needs a representation of a message
+- **THEN** Typed representations MUST NOT cause raw or
+  encrypted reasoning to enter persistent history, public transcript, events or
+  export. Provider-supplied visible reasoning summaries MAY appear transiently for
+  the selected speaking request, but MUST NOT be newly captured in durable history
+  or replayed as a persisted-reasoning product.
+- **AND** Image and cache types remain
+  foundations without automatic media fetching or new media input. Unsupported
+  request content MUST fail before provider dispatch rather than be silently
+  omitted. Inspection/export SHALL identify structured blocks explicitly rather
+  than present their encoding as ordinary prose.
 
 #### Scenario: Unsupported request media
 

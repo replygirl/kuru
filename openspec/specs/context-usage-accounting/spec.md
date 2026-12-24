@@ -7,7 +7,12 @@ Account for every provider invocation durably and check the complete serialized 
 
 ### Requirement: Durable per-invocation accounting
 
-Kuru MUST durably admit one bounded, stable-identity record before each provider dispatch, including deliberation, speaking, consultation, continuation and dream calls. Ordered usage observations and the terminal report MUST update that same record, and settlement MUST record success, failure or cancellation without manufacturing missing usage. Duplicate delivery of identical records or observation sequences SHALL be idempotent; a conflicting duplicate MUST fail. Completed exact retry MUST add no invocation. An admitted invocation with no final report SHALL remain visibly incomplete after restart.
+Kuru MUST durably admit one bounded, stable-identity record before each provider dispatch, including deliberation, speaking, consultation, continuation and dream calls.
+
+#### Scenario: Account for an inference call
+- **WHEN** an actor begins a provider invocation
+- **THEN** Ordered usage observations and the terminal report MUST update that same record, and settlement MUST record success, failure or cancellation without manufacturing missing usage. Duplicate delivery of identical records or observation sequences SHALL be idempotent; a conflicting duplicate MUST fail. Completed exact retry MUST add no invocation.
+- **AND** An admitted invocation with no final report SHALL remain visibly incomplete after restart.
 
 #### Scenario: Failed request reports partial usage
 - **WHEN** a provider reports usage and later fails or is cancelled
@@ -31,7 +36,14 @@ Usage SHALL live on a per-project permanent operational Dolt branch outside live
 
 ### Requirement: Honest session totals and frozen estimates
 
-Session totals SHALL fold per-invocation records, summing reported input and output tokens only; cached input and reasoning output are subsets and MUST NOT be added again. Each component SHALL distinguish missing from explicit zero, and a terminal component SHALL override earlier progress while retaining earlier evidence for terminal-missing components with an incomplete label. Price schedule, basis and source SHALL be frozen at invocation time; later catalog updates MUST NOT reprice history. Subscription pricing SHALL be labelled API-equivalent estimate, never an invoice, quota or known zero. A resumed session lacking its new-session ledger marker SHALL permanently disclose incomplete pre-ledger history. An incomplete money estimate SHALL name each priced term it did not apply, including a long-context tier and a cache-write rate, and a term the fold cannot decide SHALL stay unapplied rather than be applied in part. Each record SHALL retain its raw per-kind token components and its frozen price basis so a later reading can apply a term this version does not price. A reported history or evidence gap SHALL remain its own disclosure and MUST NOT be reported as an unapplied priced term.
+Session totals SHALL fold per-invocation records, summing reported input and output tokens only; cached input and reasoning output are subsets and MUST NOT be added again.
+
+#### Scenario: Summarize usage for one session
+- **WHEN** the runtime reports token counts and estimated cost
+- **THEN** Each component SHALL distinguish missing from explicit zero, and a terminal component SHALL override earlier progress while retaining earlier evidence for terminal-missing components with an incomplete label. Price schedule, basis and source SHALL be frozen at invocation time; later catalog updates MUST NOT reprice history.
+- **AND** Subscription pricing SHALL be labelled API-equivalent estimate, never an invoice, quota or known zero. A resumed session lacking its new-session ledger marker SHALL permanently disclose incomplete pre-ledger history.
+- **AND** An incomplete money estimate SHALL name each priced term it did not apply, including a long-context tier and a cache-write rate, and a term the fold cannot decide SHALL stay unapplied rather than be applied in part. Each record SHALL retain its raw per-kind token components and its frozen price basis so a later reading can apply a term this version does not price.
+- **AND** A reported history or evidence gap SHALL remain its own disclosure and MUST NOT be reported as an unapplied priced term.
 
 #### Scenario: Incomplete resumed session
 - **WHEN** `/cost` inspects a session created before ledger markers existed
@@ -47,7 +59,15 @@ Session totals SHALL fold per-invocation records, summing reported input and out
 
 ### Requirement: Effective-request context fit
 
-Before each inference dispatch, Kuru SHALL estimate the selected effective connector request after native pending continuation and current receipts are assembled. For a route/model with a sourced supported tokenizer and fully represented text, Kuru SHALL derive a labelled local tokenizer estimate from the final serialized request with a documented allowance for provider structure. When that route has saved native output, Kuru SHALL estimate every retained native output-item range across successive pending hops with the labelled byte heuristic while tokenizing the remaining final serialized body, without changing the transmitted request. Unknown/custom routes and unsupported mappings SHALL retain a visibly labelled historical byte heuristic plus the structural allowance. Kuru MUST NOT describe any estimate as an exact provider token count or a guaranteed upper bound. Instructions, tool schemas, current user input, required receipt/call chain and native pending bytes SHALL be mandatory. It MAY omit only older optional history rows as whole units, without mutating durable history, and SHALL report actual omitted row counts and source labels. If mandatory material plus output reserve exceeds the selected model window, it MUST refuse before network dispatch. Unknown model windows SHALL use a documented, visibly labelled conservative assumption rather than block inference solely for missing metadata. Byte transport limits remain independently enforced. Normal inference SHALL NOT call a remote token-count endpoint to decide fit.
+Before each inference dispatch, Kuru SHALL estimate the selected effective connector request after native pending continuation and current receipts are assembled.
+
+#### Scenario: Check context at dispatch
+- **WHEN** a provider request is prepared for transmission
+- **THEN** For a route/model with a sourced supported tokenizer and fully represented text, Kuru SHALL derive a labelled local tokenizer estimate from the final serialized request with a documented allowance for provider structure.
+- **AND** When that route has saved native output, Kuru SHALL estimate every retained native output-item range across successive pending hops with the labelled byte heuristic while tokenizing the remaining final serialized body, without changing the transmitted request.
+- **AND** Unknown/custom routes and unsupported mappings SHALL retain a visibly labelled historical byte heuristic plus the structural allowance. Kuru MUST NOT describe any estimate as an exact provider token count or a guaranteed upper bound. Instructions, tool schemas, current user input, required receipt/call chain and native pending bytes SHALL be mandatory.
+- **AND** It MAY omit only older optional history rows as whole units, without mutating durable history, and SHALL report actual omitted row counts and source labels. If mandatory material plus output reserve exceeds the selected model window, it MUST refuse before network dispatch.
+- **AND** Unknown model windows SHALL use a documented, visibly labelled conservative assumption rather than block inference solely for missing metadata. Byte transport limits remain independently enforced. Normal inference SHALL NOT call a remote token-count endpoint to decide fit.
 
 #### Scenario: Oversized native continuation
 - **WHEN** encrypted pending continuation and matching tool results exceed a small configured window even though visible messages alone appear to fit
@@ -67,7 +87,13 @@ Before each inference dispatch, Kuru SHALL estimate the selected effective conne
 
 ### Requirement: Compaction invocation fit and accounting
 
-Every automatic or manual compaction provider request SHALL use a distinct typed compaction phase and the ordinary durable invocation ledger before dispatch. Its stable identity MUST bind the real operation together with the exact actor, session, view, revision and source range, so an exact operation retry cannot duplicate dispatch while a later operation can retry an unchanged source after a terminal failure or cancellation. Its input estimate MUST cover the exact instruction, prior cursor-selected summary, selected whole source rows and structural allowance; its output reserve MUST be the configured compaction reserve rather than the later ordinary request reserve. Reported usage, cancellation, failure, incomplete evidence, frozen price and accepted lost-reply recovery SHALL follow the same accounting contract as other provider invocations. The estimate itself MUST be pure and MUST NOT make an extra provider request.
+Every automatic or manual compaction provider request SHALL use a distinct typed compaction phase and the ordinary durable invocation ledger before dispatch.
+
+#### Scenario: Prepare the summarization request
+- **WHEN** Kuru evaluates a compaction model invocation
+- **THEN** Its stable identity MUST bind the real operation together with the exact actor, session, view, revision and source range, so an exact operation retry cannot duplicate dispatch while a later operation can retry an unchanged source after a terminal failure or cancellation.
+- **AND** Its input estimate MUST cover the exact instruction, prior cursor-selected summary, selected whole source rows and structural allowance; its output reserve MUST be the configured compaction reserve rather than the later ordinary request reserve.
+- **AND** Reported usage, cancellation, failure, incomplete evidence, frozen price and accepted lost-reply recovery SHALL follow the same accounting contract as other provider invocations. The estimate itself MUST be pure and MUST NOT make an extra provider request.
 
 #### Scenario: Summary request reports usage then fails
 - **WHEN** a compaction request reports partial usage and then fails or is cancelled
