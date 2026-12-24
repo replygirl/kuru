@@ -61,6 +61,8 @@ mod mcp_oauth_https;
 mod memory;
 #[path = "support/mouse.rs"]
 mod mouse;
+#[path = "support/notes.rs"]
+mod notes;
 #[path = "support/notice_https.rs"]
 mod notice_https;
 #[path = "support/queue.rs"]

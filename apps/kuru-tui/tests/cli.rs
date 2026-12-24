@@ -2016,6 +2016,8 @@ fn memory_long_help_lists_the_retention_controls() {
     for control in [
         "Memory and chat do not expire automatically.",
         "kuru memory notes ID",
+        "kuru memory edit ID --note SEQUENCE --text TEXT",
+        "kuru memory edits ID --note SEQUENCE",
         "kuru memory export --format json --output PATH",
         "kuru memory forget ID --note SEQUENCE",
         "kuru memory purge --help",
@@ -5005,6 +5007,55 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         assert_eq!(saved["notes"][1]["role"], "dream");
         let dream_sequence = saved["notes"][1]["sequence"].as_i64().unwrap();
 
+        let sequence = saved["notes"][0]["sequence"].as_i64().unwrap();
+        let without_provider = |args: &[&str]| {
+            let output = env
+                .command_for("responses")
+                .env_remove("OPENAI_API_KEY")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let id = sequence.to_string();
+        let edited = without_provider(&[
+            "memory",
+            "edit",
+            &freudian_id,
+            "--note",
+            &id,
+            "--text",
+            "new wording",
+        ]);
+        assert_eq!(edited["mode"], "freudian");
+        assert_eq!(edited["identity"], freudian_id);
+        assert_eq!(edited["sequence"], sequence);
+        assert_eq!(edited["history_retained"], true);
+        let receipt = edited["receipt"].as_str().unwrap();
+        for message in [
+            "Original wording retained in history",
+            "Summaries, other dream notes and conversations are unchanged",
+            "may still reflect it",
+        ] {
+            assert!(receipt.contains(message), "{receipt}");
+        }
+        let edits = without_provider(&["memory", "edits", &freudian_id, "--note", &id]);
+        assert_eq!(edits["entries"][0]["previous"], "FREUDIAN-NOTE");
+        assert_eq!(edits["entries"][0]["editor"], "person");
+        assert!(edits["entries"][0]["revision"].is_string());
+        assert!(
+            !env.run(&[
+                "--mode", "ifs", "memory", "edit", &ifs_id, "--note", &id, "--text", "foreign"
+            ])
+            .status
+            .success()
+        );
+
         let mut forget_command = env.command_for("responses");
         forget_command.env_remove("OPENAI_API_KEY").args([
             "memory",
@@ -5037,7 +5088,9 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         );
         let after: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(after["notes"].as_array().map(Vec::len), Some(1));
-        assert_eq!(after["notes"][0]["content"], "FREUDIAN-NOTE");
+        assert_eq!(after["notes"][0]["content"], "new wording");
+        assert_eq!(after["notes"][0]["sequence"], sequence);
+        assert!(forgotten.get("receipt").is_none());
 
         let mut explicit_command = env.command_for("responses");
         explicit_command
@@ -5087,6 +5140,11 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert!(!legacy.data.join("memory").exists());
         let output = legacy.run(&["memory", "forget", "missing", "--note", "1"]);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("no memory yet"));
+        let output = legacy.run(&[
+            "memory", "edit", "missing", "--note", "1", "--text", "unknown",
+        ]);
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("no memory yet"));
         assert_eq!(std::fs::read(&path).unwrap(), original);

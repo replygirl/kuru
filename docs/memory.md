@@ -17,6 +17,8 @@ kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
 kuru memory notes ID --limit 100
+kuru memory edit ID --note SEQUENCE --text "Correct wording"
+kuru memory edits ID --note SEQUENCE --limit 20
 kuru memory forget ID --note SEQUENCE
 kuru memory purge --yes
 kuru memory export --format json --output committed-memory.json
@@ -89,18 +91,42 @@ and `truncated` in the result. `kuru memory notes ID --limit N` accepts N from
 1 through 1000 and defaults to 100. It reads an existing current Dolt store and
 does not import legacy SQLite data or create memory for a fresh project.
 
-Note inspection and forget follow the last published layout for that mode.
+Note inspection, edits and forget follow the last published layout for that mode.
 A layout change moves private history, notes and context summaries in one
 revision before the mode next runs. Their owners and session limits stay the
 same. Close competing sessions or resolve a pending dream before retrying a
 blocked move. If Kuru names an owner with no destination, the previous layout
 and its data remain available.
 
-Each returned note includes its stable `sequence` and stored `role`, including
-notes written by dreaming. `kuru memory forget ID --note SEQUENCE` removes that
-one row from the selected identity's active notes namespace and records a new
-Dolt revision. It does not remove conversations, other notes, or older revisions;
-it is not secure erasure and does not provide a history-recovery command.
+### Correct or forget a note
+
+Choose the signed `sequence` from the notes view for the selected identity.
+`kuru memory edit ID --note SEQUENCE --text TEXT` changes one current note.
+The receipt names the mode, identity and sequence. One Dolt revision preserves
+the note's position and role. **The original wording stays in history.**
+Summaries, other dream notes and conversations remain unchanged and may still
+reflect the old wording. The owning part normally sees only the new wording
+when it reads the note. A mode can also request a private correction notice.
+
+Use `/notes ID` or press Ctrl+N while idle to keep private text out of shell
+history and command arguments. Select with ↑ and ↓, press `e` to edit, then
+F2 to save. Ctrl+U clears the replacement, Enter inserts a newline and Esc
+cancels. The replacement must contain text and fit within 8192 UTF-8 bytes.
+If the wording changed while you edited it, reopen the view before trying
+again. The command line edits the current text at the requested sequence.
+
+`kuru memory edits ID --note SEQUENCE` reads recent changes, newest first.
+Each entry records the editor (`person` or the owning `part`), revision and
+previous wording. The default is 20 entries. Use `--limit` from 1 through
+100 and check `truncated` for older changes or the 32 MiB result bound.
+
+Press `f` then F2 to forget, or use `kuru memory forget ID --note SEQUENCE`.
+Forgetting removes the selected sequence from active notes in its own revision,
+even if someone changed its wording after you opened the view.
+It retains conversations, other notes and older revisions. It provides no
+secure erasure.
+
+### Pending dream candidates
 
 Dream candidate writes remain private until promotion. `kuru memory candidates`
 and `/memory-candidates` list bounded pages of retained exact refs; the returned
@@ -392,6 +418,8 @@ points to `kuru memory --help`. The TUI instead shows the status-line indicator
 `Memory ready · kept until removed · /status · "DIRECTORY"` until the first key
 or paste; it is never a conversation entry, and `/status` always repeats the
 directory. `kuru memory --help` lists `kuru memory notes ID`,
+`kuru memory edit ID --note SEQUENCE --text TEXT`,
+`kuru memory edits ID --note SEQUENCE`,
 `kuru memory export --format json --output PATH`,
 `kuru memory forget ID --note SEQUENCE`, and `kuru memory purge --help`. The
 notice records only that this project/version was displayed, after stderr is

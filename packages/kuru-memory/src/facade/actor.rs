@@ -3,15 +3,18 @@
 
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use kuru_core::{
     MemoryLayout, Message, Mode,
     visibility::{NamespaceGrant, summary_namespace},
 };
 use serde_json::Value;
 
-use super::{Backend, MemoryStore, ViewOperation, store, unit};
-use crate::store::layout::{LayoutChange, PublishedLayout, RevisionRequest, note_reference};
+use super::{Backend, MemoryStore, ServiceValue, ViewOperation, store, unit};
+use crate::store::layout::{
+    Editor, LayoutChange, PublishedLayout, RevisionRequest, corrected, correction_key,
+    note_reference, private_owner,
+};
 use crate::{
     ContextSummaryCheckpoint, ContextSummaryCursor, ContextSummaryWindow, HistoryWindow,
     PublicTranscriptPage, PublicTurnRecord, ReasoningSummaryRecord, SessionHistoryWindowAfter,
@@ -79,6 +82,62 @@ impl MemoryStore {
                         .await?,
                 )
             }
+        }
+    }
+
+    /// Replace a live, retained user's selection. The interactive caller
+    /// provides the wording displayed before editing for a checked update.
+    pub async fn edit_note(
+        &self,
+        namespace: &str,
+        sequence: i64,
+        previous: Option<&str>,
+        text: &str,
+    ) -> Result<()> {
+        let (scope, mode, actor) = private_owner(namespace).context("invalid note location")?;
+        let request = RevisionRequest {
+            scope: scope.into(),
+            mode,
+            actor: actor.into(),
+            namespace: namespace.into(),
+            editor: Editor::Person {
+                sequence,
+                expected: previous.map(|old| note_reference(namespace, sequence, old)),
+            },
+            text: text.into(),
+        };
+        self.revise_note(request).await
+    }
+
+    async fn revise_note(&self, request: RevisionRequest) -> Result<()> {
+        match &self.backend {
+            Backend::Local(store) => store.revise_note(request).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(remote.call(ViewOperation::ReviseNote { request }).await?)
+            }
+        }
+    }
+
+    pub async fn note_edits(
+        &self,
+        namespace: &str,
+        sequence: i64,
+        limit: usize,
+    ) -> Result<crate::NoteEdits> {
+        match &self.backend {
+            Backend::Local(store) => store.note_edits(namespace, sequence, limit).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::NoteEdits {
+                    namespace: namespace.into(),
+                    sequence,
+                    limit,
+                })
+                .await?
+            {
+                ServiceValue::NoteEdits(edits) => Ok(edits),
+                _ => bail!("memory service returned the wrong note history response"),
+            },
         }
     }
 
@@ -184,7 +243,7 @@ impl ActorMemory {
 
     pub async fn notes(&self, limit: usize) -> Result<HistoryWindow> {
         ensure!(self.grant.notes(), "actor notes withheld");
-        if self.grant.can_revise_notes() {
+        if self.grant.can_revise_notes() || self.grant.notify_on_correction() {
             let namespace = self.grant.notes_namespace();
             let notes = self.store.notes(namespace, limit).await?;
             let total_rows = if notes.len() == limit {
@@ -192,17 +251,35 @@ impl ActorMemory {
             } else {
                 notes.len() as u64
             };
-            let messages = notes
-                .into_iter()
-                .map(|note| {
-                    if note.role == "note" {
-                        let reference = note_reference(namespace, note.sequence, &note.content);
-                        Message::text(&note.role, format!("[note {reference}] {}", note.content))
-                    } else {
-                        Message::text(&note.role, note.content)
-                    }
-                })
-                .collect();
+            let mut markers = Vec::new();
+            if self.grant.notify_on_correction() {
+                let actor = self.grant.request();
+                let keys = notes
+                    .iter()
+                    .map(|note| {
+                        correction_key(actor.scope, self.grant.mode(), actor.actor, note.sequence)
+                    })
+                    .collect::<Vec<_>>();
+                for batch in keys.chunks(crate::MAX_STATE_BATCH_KEYS) {
+                    markers.extend(self.store.get_many(batch).await?);
+                }
+            }
+            let mut messages = Vec::with_capacity(notes.len());
+            let mut markers = markers.into_iter();
+            for note in notes {
+                let mut text = String::new();
+                if let Some((key, value)) = markers.next()
+                    && corrected(&key, value, &note)?
+                {
+                    text.push_str("[Corrected by the user] ");
+                }
+                if self.grant.can_revise_notes() && note.role == "note" {
+                    let reference = note_reference(namespace, note.sequence, &note.content);
+                    text.push_str(&format!("[note {reference}] "));
+                }
+                text.push_str(&note.content);
+                messages.push(Message::text(note.role, text));
+            }
             return Ok(HistoryWindow {
                 messages,
                 total_rows,
@@ -222,19 +299,15 @@ impl ActorMemory {
         let request = RevisionRequest {
             scope: actor.scope.into(),
             mode: self.grant.mode(),
-            session: actor.session.into(),
             actor: actor.actor.into(),
             namespace: self.grant.notes_namespace().into(),
-            reference: reference.into(),
+            editor: Editor::Part {
+                session: actor.session.into(),
+                reference: reference.into(),
+            },
             text: text.into(),
         };
-        match &self.store.backend {
-            Backend::Local(store) => store.revise_note(request).await,
-            Backend::Remote(remote) => {
-                remote.ensure_writable()?;
-                unit(remote.call(ViewOperation::ReviseNote { request }).await?)
-            }
-        }
+        self.store.revise_note(request).await
     }
 
     pub async fn after(

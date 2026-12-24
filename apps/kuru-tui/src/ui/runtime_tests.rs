@@ -161,6 +161,7 @@ impl Provider for CapturingProvider {
 fn command_text(outcome: DispatchOutcome) -> String {
     match outcome {
         DispatchOutcome::Command(text) => text,
+        DispatchOutcome::Notes(panel) => serde_json::to_string(&panel.data).unwrap(),
         DispatchOutcome::Account(_)
         | DispatchOutcome::Shell(_)
         | DispatchOutcome::Session { .. }
@@ -256,6 +257,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             DispatchOutcome::Turn(result) => result,
             DispatchOutcome::Account(_)
             | DispatchOutcome::Command(_)
+            | DispatchOutcome::Notes(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
@@ -286,6 +288,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             DispatchOutcome::Turn(result) => result,
             DispatchOutcome::Account(_)
             | DispatchOutcome::Command(_)
+            | DispatchOutcome::Notes(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)

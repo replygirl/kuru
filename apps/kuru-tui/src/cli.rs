@@ -50,7 +50,8 @@ use kuru_memory::{
 };
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{
-    Event, HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, forget_note, read_notes,
+    Event, HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, edit_note, forget_note,
+    read_note_edits, read_notes,
 };
 use tokio::sync::Mutex;
 
@@ -628,7 +629,9 @@ Memory and chat do not expire automatically.
 
   kuru memory notes ID                             Read one peer or relationship's notes
   kuru memory export --format json --output PATH   Export every record from one snapshot
-  kuru memory forget ID --note SEQUENCE            Change one active note; prior revisions remain
+  kuru memory edit ID --note SEQUENCE --text TEXT  Correct one note and retain the original
+  kuru memory edits ID --note SEQUENCE             Inspect prior wording and authors
+  kuru memory forget ID --note SEQUENCE            Remove one active note and retain history
   kuru memory purge --help                         Review whole-project removal";
 
 #[derive(Debug, Subcommand)]
@@ -710,6 +713,28 @@ pub enum MemoryCommand {
         identity: String,
         /// Maximum number of notes to show, from 1 to 1000.
         #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
+    /// Correct a note in place. Earlier wording remains in project history.
+    Edit {
+        /// Peer or relationship ID used with `kuru memory notes`.
+        identity: String,
+        /// Sequence number of the note to correct.
+        #[arg(long, allow_negative_numbers = true)]
+        note: i64,
+        /// Replacement text. For private text, prefer the interactive /notes editor.
+        #[arg(long, allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Inspect edits of one note, newest first, including previous wording.
+    Edits {
+        /// Peer or relationship ID used with `kuru memory notes`.
+        identity: String,
+        /// Sequence number of the note to inspect.
+        #[arg(long, allow_negative_numbers = true)]
+        note: i64,
+        /// Maximum number of prior versions to return.
+        #[arg(long, default_value_t = 20)]
         limit: usize,
     },
     /// Remove one selected current note while retaining prior Dolt revisions.
@@ -1539,12 +1564,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             ..
         })
     );
-    // Native backup needs the existing owner's writable SQL capability, but
-    // does not take a conversation claim or project maintenance exclusion.
-    let backup = matches!(
+    // Native backup and checked note edits use the existing owner's writer
+    // without a conversation claim or project maintenance exclusion.
+    let shared_writer = matches!(
         cli.command,
         Some(Command::Memory {
-            command: MemoryCommand::Backup { .. },
+            command: MemoryCommand::Backup { .. } | MemoryCommand::Edit { .. },
             ..
         })
     );
@@ -1577,6 +1602,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         Some(Command::Memory {
             command: MemoryCommand::Backup { .. }
                 | MemoryCommand::Notes { .. }
+                | MemoryCommand::Edit { .. }
+                | MemoryCommand::Edits { .. }
                 | MemoryCommand::Forget { .. }
                 | MemoryCommand::Export { .. }
                 | MemoryCommand::Candidates { .. }
@@ -1650,7 +1677,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         project.revalidate_async().await?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config.clone();
-        options.read_only = !writer && !migrate && !backup;
+        options.read_only = !writer && !migrate && !shared_writer;
         Ok(Some(open_memory(options, &cwd, interactive).await?))
     }
     .await
@@ -1859,6 +1886,14 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                                 &read_notes(memory, &cwd, config.mode, identity, *limit).await?
                             )?
                         );
+                    }
+                    MemoryCommand::Edit { identity, note, text } => {
+                        let receipt = edit_note(memory, &cwd, config.mode, identity, *note, text).await?;
+                        println!("{}", serde_json::to_string_pretty(&receipt)?);
+                    }
+                    MemoryCommand::Edits { identity, note, limit } => {
+                        let history = read_note_edits(memory, &cwd, config.mode, identity, *note, *limit).await?;
+                        println!("{}", serde_json::to_string_pretty(&history)?);
                     }
                     MemoryCommand::Forget { identity, note } => {
                         println!(

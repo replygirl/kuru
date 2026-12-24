@@ -125,6 +125,12 @@ after a remapped restore. Recorded provider requests cover compaction,
 visibility and the first request after a revision. The same tests run on the
 native test platforms.
 
+The notes fixtures interrupt a managed edit after dispatch, reconcile its
+single committed receipt and follow the original text across a dream merge
+and layout change. Provider captures establish owner-only notice behavior.
+The credential-free CLI and shared PTY and ConPTY tests exercise distinct edit
+and forget receipts and draft preservation.
+
 Observed local results are recorded in the archived change ledgers. Hosted CI
 and release results are recorded separately; the dated release evidence below
 retains its stated version and platform scope.

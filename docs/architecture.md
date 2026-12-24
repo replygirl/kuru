@@ -213,6 +213,13 @@ It excludes report notes. Older plain reasons and measured choices replay
 with the dynamic unrecorded. Completed turns retain these events, and the
 session remembers only the final completed speaker for future selection.
 
+Human edits reuse this transaction with a separate author, for any retained
+part or relationship. An edit marker binds the logical owner, signed sequence,
+active wording digest, author and prior revision. Only an opted-in owner with
+notes access reads these markers in a bounded batch. The explicit edit history
+joins the main log with the marker and message changes at the same parent.
+This preserves earlier wording across moves and excludes merge copies.
+
 `DeclaredMemory` can specify the participant order, prompt, descriptive phase
 and proposal ceiling. Static validation comes before candidate creation. The
 runtime then checks the effective plan against the active parts on that

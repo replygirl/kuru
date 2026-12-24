@@ -265,6 +265,9 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     if area.width == 0 || area.height == 0 {
         return;
     }
+    if let Some(notes) = &view.notes {
+        return draw_notes(frame, view, notes, area, targets);
+    }
     if area.height < 7 || area.width < 14 {
         let mut editor = area;
         if view.mouse_released && area.height > 1 {
@@ -2089,6 +2092,153 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     }
 }
 
+fn draw_notes(
+    frame: &mut Frame<'_>,
+    view: &View,
+    notes: &super::notes::Panel,
+    area: Rect,
+    targets: &mut Targets,
+) {
+    use super::notes::Action;
+    let theme = &view.theme;
+    let (title, color, help) = match notes.action {
+        Action::Read => (
+            "Notes",
+            MINT,
+            "↑↓ select · e edit · f forget · PgUp/PgDn read · Esc close",
+        ),
+        Action::Edit { .. } => (
+            "Edit note",
+            BLUE,
+            "F2 save · Ctrl+U clear · Enter newline · Esc cancel",
+        ),
+        Action::Forget => ("Forget note", ROSE, "F2 forget · Esc cancel"),
+    };
+    let width = area.width.min(92);
+    let area = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y,
+        width,
+        area.height,
+    );
+    let block = panel(
+        theme,
+        format!(
+            " {title} · {} {} ",
+            notes.data.mode,
+            safe_preview_line(&notes.data.identity)
+        ),
+        color,
+    );
+    let inner = inset(block.inner(area), 1, 0);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    let width = usize::from(inner.width);
+    let height =
+        |text: &str| (text.width().div_ceil(width) + 1).min(usize::from(inner.height) / 2) as u16;
+    let help = if notes.data.notes.is_empty() {
+        "Esc close"
+    } else {
+        help
+    };
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(if notes.status.is_empty() {
+            0
+        } else {
+            height(&notes.status)
+        }),
+        Constraint::Length(height(help)),
+    ])
+    .split(inner);
+    let selected = notes.data.notes.get(notes.index);
+    let label = selected.map_or_else(
+        || "No notes to show".to_string(),
+        |note| {
+            format!(
+                "Note #{} · {} · {} of {}{}",
+                note.sequence,
+                safe_preview_line(&note.role),
+                notes.index + 1,
+                notes.data.notes.len(),
+                if notes.data.truncated {
+                    " · older notes omitted"
+                } else {
+                    ""
+                }
+            )
+        },
+    );
+    frame.render_widget(Paragraph::new(label).style(style(theme, MUTED)), rows[0]);
+    frame.render_widget(
+        Paragraph::new(safe_preview_line(&notes.status))
+            .wrap(Wrap { trim: false })
+            .style(style(theme, color)),
+        rows[2],
+    );
+    frame.render_widget(
+        Paragraph::new(help)
+            .wrap(Wrap { trim: false })
+            .style(style(theme, MUTED)),
+        rows[3],
+    );
+    let Some(note) = selected else { return };
+    let mut body = rows[1];
+    if body.is_empty() {
+        return;
+    }
+    // Keep neighboring choices in view without laying out every note body.
+    let count = notes.data.notes.len();
+    if matches!(notes.action, Action::Read) && count > 1 && body.height >= 9 {
+        let visible = count.min(5);
+        let first = notes.index.saturating_sub(visible / 2).min(count - visible);
+        let lines = notes.data.notes[first..first + visible]
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let selected = i + first == notes.index;
+                let lead = if selected { "›" } else { " " };
+                let preview = row.content.chars().take(width + 1).collect::<String>();
+                Line::styled(
+                    clipped(
+                        &format!("{lead} #{}  {}", row.sequence, safe_preview_line(&preview)),
+                        width,
+                    ),
+                    style(theme, if selected { MINT } else { MUTED }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let list = Rect::new(body.x, body.y, body.width, visible as u16);
+        frame.render_widget(Paragraph::new(lines), list);
+        body.y += list.height + 1;
+        body.height -= list.height + 1;
+    }
+    let height = usize::from(body.height);
+    let (text, cursor) = match &notes.action {
+        Action::Edit { text, cursor } => (text, *cursor),
+        _ => {
+            let cursor = super::editor_cells(&note.content, width)
+                .find(|cell| cell.y + 1 >= notes.offset.saturating_add(height))
+                .map_or(note.content.len(), |cell| cell.index);
+            (&note.content, cursor)
+        }
+    };
+    let (lines, x, y, scroll) = super::editor_rows(text, cursor, width, height, None, false);
+    if matches!(notes.action, Action::Read) {
+        targets.scroll = scroll;
+    }
+    frame.render_widget(Paragraph::new(lines).style(style(theme, TEXT)), body);
+    if matches!(notes.action, Action::Edit { .. }) {
+        frame.set_cursor_position((
+            body.x + x.min(width - 1) as u16,
+            body.y + y.saturating_sub(scroll).min(height - 1) as u16,
+        ));
+    }
+}
+
 fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
     let options = view.options();
@@ -2120,6 +2270,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Some(Picker::Efforts) => ("Efforts", AMBER),
         Some(Picker::Modes) => ("Modes", LILAC),
         Some(Picker::Themes) => ("Themes · live preview", MINT),
+        Some(Picker::NoteOwners) => ("Notes · choose an identity", MINT),
         Some(Picker::SessionBoundaries) => (
             if view.session_boundaries_next.is_some() {
                 "Settled boundaries · ↵ name fork · PageDown older"
@@ -2175,7 +2326,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 Some(Picker::Efforts) => label == &view.effort,
                 Some(Picker::Modes) => label == &view.mode,
                 Some(Picker::Themes) => label == view.presentation.theme.as_str(),
-                Some(Picker::SessionBoundaries) => false,
+                Some(Picker::NoteOwners | Picker::SessionBoundaries) => false,
                 Some(Picker::Sessions) => label.starts_with(&view.session),
                 None => false,
             };
@@ -2283,7 +2434,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         } else {
             " Del remove · ^R restore\n ^L rename · Esc back"
         }
-    } else if rows[2].width >= 54 {
+    } else if rows[2].width >= 54 && view.picker != Some(Picker::NoteOwners) {
         " ↑↓ move · ↵ selects · Esc back · saved for project"
     } else {
         " ↵ selects · Esc back"

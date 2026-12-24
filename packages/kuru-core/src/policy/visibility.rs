@@ -208,6 +208,7 @@ pub struct NamespaceGrant {
     mode: Mode,
     notes_namespace: String,
     revision: bool,
+    notify_on_correction: bool,
     scope: String,
     session: String,
     view: String,
@@ -353,6 +354,7 @@ impl ModeProfile {
         Ok(NamespaceGrant {
             mode: self.mode,
             notes_namespace: locations.notes,
+            notify_on_correction: self.memory.notify_on_correction(),
             revision: matches!(phase, ActorPhase::Deliberate | ActorPhase::Speak)
                 && view == "main"
                 && self.memory.note_revision().is_some_and(|policy| {
@@ -405,6 +407,9 @@ impl NamespaceGrant {
     }
     pub fn can_revise_notes(&self) -> bool {
         self.revision && self.notes()
+    }
+    pub fn notify_on_correction(&self) -> bool {
+        self.notify_on_correction && self.notes()
     }
     pub fn can_compact(&self) -> bool {
         self.can_compact
