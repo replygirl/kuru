@@ -70,7 +70,9 @@ jobs:
     needs: dolt-windows-arm64
     if: ${{ !cancelled() && needs.dolt-windows-arm64.result == (inputs.os == 'windows-11-arm' && 'success' || 'skipped') }}
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
+    # A cold hosted Windows build has taken 26 minutes before any tests.
+    # Keep the full test and diagnostic windows when dependencies change.
+    timeout-minutes: 55
     env:
       # Must name this OS's mode in PARTITIONS; any other mode fails closed.
       KURU_NATIVE_MODE: ${{ inputs.os == 'windows-11-arm' && 'uninstrumented' || 'instrumented' }}
@@ -209,7 +211,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/kuru-coverage-seed
-          key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.lock', 'mise.toml', 'mise.lock') }}
+          key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}
           restore-keys: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-
       - name: Select the dependency seed export
         if: github.ref == 'refs/heads/main' && matrix.partition == 1 && steps.seed.outputs.cache-hit != 'true'
@@ -270,7 +272,7 @@ jobs:
           KURU_COVERAGE_SEED_CACHE: ${{ steps.seed.outputs.cache-hit }}
           KURU_COVERAGE_SEED_MATCHED_KEY: ${{ steps.seed.outputs.cache-matched-key }}
           # Must equal this job's timeout-minutes.
-          KURU_COVERAGE_JOB_MINUTES: "45"
+          KURU_COVERAGE_JOB_MINUTES: "55"
           # Coverage maps remain available without Linux test-profile debug
           # info, keeping the genuine packaged Kuru input below its production
           # archive bound. It is part of the profile identity and artifact
@@ -299,7 +301,7 @@ jobs:
           KURU_COVERAGE_SEED_CACHE: ${{ steps.seed.outputs.cache-hit }}
           KURU_COVERAGE_SEED_MATCHED_KEY: ${{ steps.seed.outputs.cache-matched-key }}
           # Must equal this job's timeout-minutes.
-          KURU_COVERAGE_JOB_MINUTES: "45"
+          KURU_COVERAGE_JOB_MINUTES: "55"
         run: mise run //packages/kuru-delivery:test:partition
       - name: Run one checked coverage partition with the OS secret store
         if: runner.os == 'Linux'
@@ -319,7 +321,7 @@ jobs:
           KURU_COVERAGE_SEED_CACHE: ${{ steps.seed.outputs.cache-hit }}
           KURU_COVERAGE_SEED_MATCHED_KEY: ${{ steps.seed.outputs.cache-matched-key }}
           # Must equal this job's timeout-minutes.
-          KURU_COVERAGE_JOB_MINUTES: "45"
+          KURU_COVERAGE_JOB_MINUTES: "55"
           # Coverage maps remain available without Linux test-profile debug
           # info, keeping the genuine packaged Kuru input below its production
           # archive bound. It is part of the profile identity and artifact

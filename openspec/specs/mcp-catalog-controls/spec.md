@@ -23,7 +23,11 @@ Kuru SHALL treat each configured MCP server's enabled state and original-tool-na
 
 ### Requirement: Cached MCP catalogs remain metadata only
 
-Kuru SHALL persist only bounded, versioned, owner-private MCP discovery metadata bound to the exact configured alias, canonical workspace authority context, endpoint, filters, and static-header authentication context. Valid cached metadata MAY be projected as explicitly stale after live discovery fails, but it MUST NOT create a live route, satisfy an availability check, or grant execution. Incompatible, over-limit, malformed, or context-mismatched cache state MUST fail closed for stale projection while a normal authorized live discovery remains able to replace it.
+Kuru SHALL persist only bounded, versioned, owner-private MCP discovery metadata bound to the exact configured alias, canonical workspace authority context, endpoint, filters, and static-header authentication context.
+
+#### Scenario: Read discovery data between connections
+- **WHEN** Kuru encounters an MCP catalog retained from a prior connection
+- **THEN** Valid cached metadata MAY be projected as explicitly stale after live discovery fails, but it MUST NOT create a live route, satisfy an availability check, or grant execution. Incompatible, over-limit, malformed, or context-mismatched cache state MUST fail closed for stale projection while a normal authorized live discovery remains able to replace it.
 
 #### Scenario: Restart while a server is offline
 - **WHEN** a previously discovered enabled server is unavailable after restart and its cache entry is valid for the current authority context
@@ -59,7 +63,11 @@ Kuru SHALL project each configured alias as exactly one of disabled, live, stale
 
 ### Requirement: MCP authorization state remains alias local and non-authoritative
 
-The existing MCP catalog projection SHALL add a bounded authorization state for each OAuth-enabled HTTP alias that distinguishes login required, authorized, refresh/relogin required, native-store unavailable and authorization failure without exposing tokens, client secrets, callback codes or raw remote bodies. Authorization state MUST NOT make cached metadata live, grant tool permission, start a provider turn, authorize another alias, or hide the existing disabled/live/stale/degraded availability state. Static-header aliases SHALL keep their existing header/session behavior and MUST NOT inherit OAuth credentials.
+The existing MCP catalog projection SHALL add a bounded authorization state for each OAuth-enabled HTTP alias that distinguishes login required, authorized, refresh/relogin required, native-store unavailable and authorization failure without exposing tokens, client secrets, callback codes or raw remote bodies.
+
+#### Scenario: Resolve the login for a single alias
+- **WHEN** Kuru looks up an MCP authorization record
+- **THEN** Authorization state MUST NOT make cached metadata live, grant tool permission, start a provider turn, authorize another alias, or hide the existing disabled/live/stale/degraded availability state. Static-header aliases SHALL keep their existing header/session behavior and MUST NOT inherit OAuth credentials.
 
 #### Scenario: Mixed static and OAuth aliases are inspected
 - **WHEN** one HTTP alias is live through static headers, another requires OAuth login, a third has stale metadata and an expired credential, and a fourth is disabled
