@@ -11,6 +11,8 @@ pub(crate) use edits::{Editor, RevisionRequest, corrected, correction_key, note_
 pub use edits::{NoteEdit, NoteEditor, NoteEdits};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::claim;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

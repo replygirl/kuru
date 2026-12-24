@@ -536,6 +536,7 @@ kuru --resume SESSION_ID --provider demo run "Continue from our last turn."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn." --turn-id TURN_ID
 kuru memory notes ID --limit 100
 kuru memory parents
+kuru memory diff FROM TO --owner ID --limit 100
 kuru memory edit ID --note SEQUENCE --text "Replacement wording"
 kuru memory edits ID --note SEQUENCE --limit 20
 kuru memory forget ID --note SEQUENCE
@@ -650,6 +651,11 @@ notes view as `/notes`: `mode`, canonical `identity`, chronological `notes`,
 `requested_limit`, and `truncated`. Limits are 1 through 1000 and default to
 100. An exact retained part or relationship ID remains readable after it is no
 longer active; names and roles resolve only among active identities.
+
+`memory diff FROM TO` compares two named revisions in the project. Supply
+`--owner ID` for one identity in the selected mode. See
+[comparing memory revisions](memory.md#compare-memory-revisions) for exact
+candidate selectors, private excerpts and display bounds.
 
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.

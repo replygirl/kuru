@@ -695,6 +695,19 @@ pub enum MemoryCommand {
         #[arg(long)]
         check_wording: bool,
     },
+    /// Compare two main hashes or checked candidate selectors (BRANCH@BASE@HEAD).
+    Diff {
+        /// Earlier revision hash or candidate selector.
+        from: String,
+        /// Later revision hash or candidate selector.
+        to: String,
+        /// Select an exact part or relationship ID in the selected mode.
+        #[arg(long, value_name = "ID")]
+        owner: Option<String>,
+        /// Maximum number of changed records to show.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+    },
     /// List bounded retained dream candidate refs.
     Candidates {
         /// Maximum number of candidates in one page.
@@ -1643,6 +1656,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     check_wording: true,
                     ..
                 }
+                | MemoryCommand::Diff { .. }
                 | MemoryCommand::Notes { .. }
                 | MemoryCommand::Edit { .. }
                 | MemoryCommand::Edits { .. }
@@ -1873,6 +1887,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     }
                     MemoryCommand::History { limit, revision, .. } => {
                         print_history(memory, *limit, revision.as_deref()).await?;
+                    }
+                    MemoryCommand::Diff { from, to, owner, limit } => {
+                        let diff = kuru_runtime::compare_revisions(memory, from, to, config.mode, owner.as_deref(), *limit).await?;
+                        println!("{}", serde_json::to_string_pretty(&diff)?);
                     }
                     MemoryCommand::Candidates { limit, after } => {
                         ensure!(

@@ -9,7 +9,10 @@ use serde_json::json;
 const SCOPE: &str = "project/layout";
 const MEMBERS: &str = "project/layout/ifs/membership";
 
-async fn claim(store: &MemoryStore, session: &str) -> Result<(MemoryStore, SessionClaimHandle)> {
+pub(in crate::store) async fn claim(
+    store: &MemoryStore,
+    session: &str,
+) -> Result<(MemoryStore, SessionClaimHandle)> {
     let client = Uuid::new_v4();
     let target = store
         .session_catalog_record(session)

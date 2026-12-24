@@ -4465,6 +4465,7 @@ fn fresh_inspection_never_provisions_memory_and_history_is_read_only() {
     for args in [
         vec!["memory", "history", "--revision", "missing"],
         vec!["memory", "history", "--check-wording"],
+        vec!["memory", "diff", "missing", "missing"],
     ] {
         let output = env.run(&args);
         assert!(!output.status.success());
@@ -4585,6 +4586,102 @@ async fn history_compares_old_wording_without_launching_or_signing_in() -> anyho
         ensure!(status["revision"] == head);
         ensure!(
             serde_json::from_str::<Value>(&env.success(&["sessions"]))? == serde_json::json!([])
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn compare_named_memory_changes_without_a_provider_or_candidate_authority()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use anyhow::ensure;
+        use kuru_core::{Mode, ModeProfile};
+        use kuru_memory::MemoryStore;
+
+        let env = Sandbox::warmed().await;
+        let scope = kuru_runtime::project_scope(&env.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), scope.clone()).await?;
+        let memory = MemoryStore::open(options).await?;
+        let originals = ModeProfile::builtin(Mode::Freudian).roles.seeds();
+        let id = &originals[0].id;
+        let notes = format!("{scope}/freudian/identity/{id}/notes");
+        let initial = memory.revision().await?;
+        memory.append(&notes, "note", "one live note").await?;
+        memory
+            .append(
+                &format!("{scope}/freudian/identity/{id}"),
+                "assistant",
+                "private thought",
+            )
+            .await?;
+        memory
+            .append(
+                &format!("{scope}/ifs/identity/{id}/notes"),
+                "note",
+                "different mode",
+            )
+            .await?;
+        let latest = memory.revision().await?;
+        let candidate = memory.begin_candidate("retained selection").await?;
+        candidate
+            .view()
+            .append(&notes, "dream", "private proposal")
+            .await?;
+        let head = candidate.view().revision().await?;
+        let branch = candidate.branch().to_owned();
+        let retained = format!("{branch}@{latest}@{head}");
+        drop(candidate);
+        memory.close().await?;
+
+        let compare = |args: &[&str]| -> anyhow::Result<Value> {
+            let output = env
+                .command_for("responses")
+                .env("OPENAI_API_KEY", "")
+                .args(["--mode", "freudian", "memory", "diff"])
+                .args(args)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let diff: Value = serde_json::from_slice(&output.stdout)?;
+            ensure!(!diff.to_string().contains("private"));
+            Ok(diff)
+        };
+        let full = compare(&[&initial, &latest])?;
+        ensure!(full["total"] == 3 && full["groups"].as_array().unwrap().len() == 2);
+        let selected = compare(&[&initial, &latest, "--owner", id, "--limit", "1"])?;
+        ensure!(selected["total"] == 2 && selected["omitted"] == 1);
+        let group = &selected["groups"][0];
+        ensure!(group["owner"].as_str() == Some(id.as_str()) && group["mode"] == "freudian");
+        ensure!(group["changes"][0]["after"]["text"] == "one live note");
+        let staged = compare(&[&latest, &retained])?;
+        ensure!(staged["total"] == 1 && staged["groups"][0]["changes"][0]["kind"] == "note");
+        ensure!(staged["groups"][0]["changes"][0].get("after").is_none());
+        for invalid in [
+            "missing".to_owned(),
+            "a".repeat(32),
+            head.clone(),
+            format!("{branch}@{initial}@{head}"),
+            format!("{branch}@{head}"),
+        ] {
+            ensure!(
+                !env.run(&["memory", "diff", &initial, &invalid])
+                    .status
+                    .success()
+            );
+        }
+        let status: Value = serde_json::from_str(&env.success(&["memory", "status"]))?;
+        ensure!(status["revision"] == latest);
+        let retained_status: Value =
+            serde_json::from_str(&env.success(&["memory", "candidate-status", &branch]))?;
+        ensure!(
+            retained_status["candidate"]["head"] == head
+                && retained_status["candidate"]["base"] == latest
         );
         Ok(())
     })

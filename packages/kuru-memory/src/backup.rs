@@ -1477,6 +1477,7 @@ mod tests {
                 let (writer, driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("writer").await?.context("writer catalog missing")?))).await?;
                 let (note_owner, locations) = prepare_alternate_memory(&writer, &scope).await?;
+                let from = crate::RevisionTarget::main(writer.revision().await?);
                 memory.create_session("sibling", Mode::Ifs, "independent backup writer").await?;
                 let (sibling, sibling_driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 sibling_driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("sibling").await?.context("sibling catalog missing")?))).await?;
@@ -1557,6 +1558,15 @@ mod tests {
                     start: MessageStart::From{id:None,revision:Some(head.clone())},
                 }).await?;
                 ensure!(direct == original, "direct and service message pages differ");
+                let to = crate::RevisionTarget::main(&head);
+                let filter = Some(crate::HistoryOwner { mode: Mode::Ifs, identity: note_owner.clone() });
+                let comparison = writer.compare_revisions(from.clone(), to.clone(), filter.clone(), 10).await?;
+                ensure!(comparison.total == 2 && comparison.groups[0].changes.iter()
+                    .all(|change| matches!(change.record, crate::RecordKey::Conversation { .. })),
+                    "selected cut lost the two concurrent pre-backup rows");
+                ensure!(inspection.compare_revisions(from.clone(), to.clone(), filter.clone(), 10).await? == comparison);
+                let invalid = writer.compare_revisions(crate::RevisionTarget::main("main"), to.clone(), None, 10).await.unwrap_err();
+                ensure!(invalid.downcast_ref::<crate::HistoryRefusal>() == Some(&crate::HistoryRefusal::Invalid));
                 let checked = CheckedBackup::read(&target)?;
                 ensure!(checked.manifest.source_project_path == service::project_path_bytes(&project));
                 let receipt = writer.revision_record(&head, false).await?;
@@ -1584,6 +1594,8 @@ mod tests {
                 restored = Some(offline.clone());
                 ensure!(offline.revision_record(&head, false).await? == receipt,
                     "remapped restore changed who wrote the original revision");
+                ensure!(offline.compare_revisions(from, to, filter, 10).await? == comparison,
+                    "remapped restore changed the checked historical comparison");
                 let layout_key = crate::store::layout::PublishedLayout::key(&scope, Mode::Ifs);
                 let published = crate::store::layout::PublishedLayout::decode(offline.get(&layout_key).await?)?;
                 let checked_location = published.layout.resolve(offline.history_scope(), Mode::Ifs, &note_owner)?;

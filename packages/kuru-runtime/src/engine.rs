@@ -73,7 +73,9 @@ use uuid::Uuid;
 
 mod notes;
 mod revision;
-pub use revision::{InstructionEvidence, InstructionWording, RevisionDetail, inspect_revision};
+pub use revision::{
+    InstructionEvidence, InstructionWording, RevisionDetail, compare_revisions, inspect_revision,
+};
 mod wording;
 pub use wording::{WordingComparison, compare_wording};
 pub(crate) mod writers;

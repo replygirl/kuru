@@ -3755,6 +3755,32 @@ impl MemoryStore {
         }
     }
 
+    /// Operator inspection of immutable revisions. The memory owner checks
+    /// both main ancestry and exact retained candidate selections.
+    pub async fn compare_revisions(
+        &self,
+        from: crate::RevisionTarget,
+        to: crate::RevisionTarget,
+        filter: Option<crate::HistoryOwner>,
+        limit: usize,
+    ) -> Result<crate::RevisionComparison> {
+        match &self.backend {
+            Backend::Local(store) => store.compare_revisions(from, to, filter, limit).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::CompareRevisions {
+                    from,
+                    to,
+                    filter,
+                    limit,
+                })
+                .await?
+            {
+                ServiceValue::RevisionComparison(diff) => Ok(*diff),
+                _ => bail!("memory service returned the wrong revision comparison"),
+            },
+        }
+    }
+
     pub async fn revision_record(
         &self,
         hash: &str,

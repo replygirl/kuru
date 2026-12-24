@@ -15,6 +15,7 @@ kuru memory status
 kuru memory history [--limit N]
 kuru memory history --revision HASH
 kuru memory history --check-wording
+kuru memory diff FROM TO [--owner ID] [--limit N]
 kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
@@ -160,6 +161,37 @@ revision before the mode next runs. Their owners and session limits stay the
 same. Close competing sessions or resolve a pending dream before retrying a
 blocked move. If Kuru names an owner with no destination, the previous layout
 and its data remain available.
+
+### Compare memory revisions
+
+Copy two full hashes from `kuru memory history`. Run
+`kuru memory diff FROM TO` to see what changed going from the first
+revision to the second. Reversing the arguments reverses additions and
+removals. You can inspect the existing store without a provider or session.
+
+The JSON result groups changes by mode and owner across the project.
+Use `kuru --mode jungian memory diff FROM TO --owner ID` for one part or
+relationship. Use the exact stored ID. Names and roles can change between
+revisions. The result counts matching changes in `total` and reports the
+exact number outside the displayed window in `omitted`. The default limit
+is 100 records. Set `--limit` to a value from 1 to 1000. Groups and excerpts
+share a 128 KiB serialized budget.
+
+Durable notes can hold beliefs. Conversation rows, context summaries, state
+reports, membership and relationships have separate kinds. A main-history
+comparison can include private note excerpts up to 240 characters long.
+`truncated` flags shortened excerpts. An absent excerpt can mean a missing
+side, an unsupported text format or insufficient display space. Use the
+record's `action` to distinguish `added`, `removed` and `changed`.
+Other kinds show metadata only. A physical memory move or a receipt alone
+does not count as a change to a record.
+
+For a retained dream, copy the exact branch, base and head from
+`kuru memory candidate-status BRANCH`. Use `BRANCH@BASE@HEAD` in either
+position. For example, `kuru memory diff BASE BRANCH@BASE@HEAD` compares
+the staged changes to their base. Candidate comparisons omit all excerpts.
+Kuru refuses a missing, moved or unresolved selection. Read the status
+again before retrying. Comparing revisions leaves both histories untouched.
 
 ### Correct or forget a note
 

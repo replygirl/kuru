@@ -163,7 +163,7 @@ pub struct RevisionRecord {
     pub membership: Option<Value>,
 }
 
-fn sha(text: &str) -> String {
+pub(super) fn sha(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))

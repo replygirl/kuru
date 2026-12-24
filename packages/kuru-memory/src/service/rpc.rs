@@ -594,6 +594,12 @@ pub enum ViewOperation {
         hash: String,
         include_membership: bool,
     },
+    CompareRevisions {
+        from: crate::RevisionTarget,
+        to: crate::RevisionTarget,
+        filter: Option<crate::HistoryOwner>,
+        limit: usize,
+    },
     Status,
 }
 
@@ -647,6 +653,7 @@ impl ViewOperation {
             Self::Revision => C::READ,
             Self::Revisions { .. } => C::READ,
             Self::RevisionRecord { .. } => C::READ,
+            Self::CompareRevisions { .. } => C::READ,
             Self::Status => C::READ,
         }
     }
@@ -788,6 +795,7 @@ pub enum ServiceValue {
     Revision(String),
     Revisions(Vec<Revision>),
     RevisionRecord(Box<crate::RevisionRecord>),
+    RevisionComparison(Box<crate::RevisionComparison>),
     Status(ServiceStatus),
     CandidateStarted {
         handle: Uuid,
@@ -882,6 +890,7 @@ pub enum CandidateTransitionResult {
 #[serde(rename_all = "snake_case")]
 pub enum ServiceFault {
     MessageRejected(crate::MessageRefusal),
+    HistoryRejected(crate::HistoryRefusal),
     LayoutRejected(crate::store::layout::LayoutRefusal),
     SessionDriverRejected(crate::SessionDriverRefusal),
     GenerationChanged,
@@ -1819,6 +1828,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                     ServiceFault::LayoutRejected(reason.clone())
                 } else if let Some(reason) = error.downcast_ref::<crate::MessageRefusal>() {
                     ServiceFault::MessageRejected(*reason)
+                } else if let Some(reason) = error.downcast_ref::<crate::HistoryRefusal>() {
+                    ServiceFault::HistoryRejected(*reason)
                 } else if error
                     .downcast_ref::<crate::store::CandidateConflict>()
                     .is_some()
@@ -1867,6 +1878,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                         ServiceFault::StorageFailed => "storage_failed",
                         ServiceFault::LayoutRejected(_) => "layout_rejected",
                         ServiceFault::MessageRejected(_) => "message_rejected",
+                        ServiceFault::HistoryRejected(_) => "history_rejected",
                         ServiceFault::GenerationChanged => "generation_changed",
                     };
                     eprintln!("{record} fault={kind}");
@@ -2901,6 +2913,7 @@ pub(super) fn resolve_response(response: ServiceResponse) -> Result<ServiceValue
         }
         ServiceResponse::Rejected(ServiceFault::LayoutRejected(reason)) => Err(reason.into()),
         ServiceResponse::Rejected(ServiceFault::MessageRejected(reason)) => Err(reason.into()),
+        ServiceResponse::Rejected(ServiceFault::HistoryRejected(reason)) => Err(reason.into()),
         ServiceResponse::Success(value) => Ok(*value),
         ServiceResponse::Rejected(ServiceFault::GenerationChanged) => {
             bail!("memory service generation changed during the operation")
@@ -3594,6 +3607,14 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             include_membership,
         } => ServiceValue::RevisionRecord(Box::new(
             store.revision_record(&hash, include_membership).await?,
+        )),
+        ViewOperation::CompareRevisions {
+            from,
+            to,
+            filter,
+            limit,
+        } => ServiceValue::RevisionComparison(Box::new(
+            Box::pin(store.compare_revisions(from, to, filter, limit)).await?,
         )),
         ViewOperation::Status => {
             let status = store.status().await?;
