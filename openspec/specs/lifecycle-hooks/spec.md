@@ -48,36 +48,40 @@ Kuru SHALL support ordered configured `pre_turn`, `post_turn`, `pre_tool`, `post
 
 `pre_turn` hooks SHALL allow, deny, or rewrite only the pending actor input.
 
-`pre_tool` hooks SHALL allow, deny, or rewrite only the proposed tool arguments:
-- A `pre_tool` rewrite MUST repeat the unchanged proposed tool name.
-- A rewrite that changes the tool name MUST fail closed before any later hook, permission evaluation or dispatch.
+#### Scenario: Validate the final proposed action
+- **WHEN** a pre-event hook returns a rewrite or decision
+- **THEN** `pre_tool` hooks SHALL allow, deny, or rewrite only the proposed tool arguments:
+  - A `pre_tool` rewrite MUST repeat the unchanged proposed tool name.
+  - A rewrite that changes the tool name MUST fail closed before any later hook, permission evaluation or dispatch.
+- **AND** Hooks for one event MUST run sequentially in effective configuration order, with each valid rewrite becoming the next hook's input.
 
-Hooks for one event MUST run sequentially in effective configuration order, with each valid rewrite becoming the next hook's input.
+#### Scenario: Admit a rewritten operation
+- **WHEN** Kuru evaluates a final operation after processing hook responses
+- **THEN** Before dispatch, Kuru MUST admit a call the runtime dispatches itself only when its exact final name is among the tools offered to that actor for that exact request and phase. This covers every cognitive call, every deliberation call and every dream call, whether hook-rewritten or model-proposed. Every other call MUST pass the ToolHost admission and permission evaluation of its exact final name and arguments. Kuru MUST then apply every ordinary check that applies to the exact final value:
+  - input shape
+  - budget
+  - schema
+  - tool-root
+  - permission
+  - workspace-authority
+  - mode-policy
+- **AND** A prior grant or evaluation MUST NOT authorize a changed operation.
 
-Before dispatch, Kuru MUST admit a call the runtime dispatches itself only when its exact final name is among the tools offered to that actor for that exact request and phase. This covers every cognitive call, every deliberation call and every dream call, whether hook-rewritten or model-proposed. Every other call MUST pass the ToolHost admission and permission evaluation of its exact final name and arguments. Kuru MUST then apply every ordinary check that applies to the exact final value:
-- input shape
-- budget
-- schema
-- tool-root
-- permission
-- workspace-authority
-- mode-policy
+#### Scenario: Preserve the original and rewritten inputs
+- **WHEN** a pre-turn hook changes a user message
+- **THEN** Original durable user and raw input MUST NOT be rewritten. The user-facing public transcript, session history and session export MUST keep the original input of a rewritten turn. A full memory export MAY carry the private provenance records and the rewritten input, but never the original.
+- **AND** A pre-turn rewrite MUST replace the original in every provider projection of that turn's input:
+  - the rewritten turn's own requests
+  - every later turn's projection of the public transcript, for every actor, including an actor that did not take part in the rewritten turn
+  - resumed sessions and forks that inherit the turn
+  - context compaction
+- **AND** The provider-facing view MUST be consistent with what the model received, and MUST NOT disclose that a hook rewrote the input. The projection MUST follow the turn's latest attempt: a retried attempt that is rewritten again replaces the retained rewrite, and a retried attempt that sends the original MUST make later projections use the original.
 
-A prior grant or evaluation MUST NOT authorize a changed operation.
-
-Original durable user and raw input MUST NOT be rewritten. The user-facing public transcript, session history and session export MUST keep the original input of a rewritten turn. A full memory export MAY carry the private provenance records and the rewritten input, but never the original.
-
-A pre-turn rewrite MUST replace the original in every provider projection of that turn's input:
-- the rewritten turn's own requests
-- every later turn's projection of the public transcript, for every actor, including an actor that did not take part in the rewritten turn
-- resumed sessions and forks that inherit the turn
-- context compaction
-
-The provider-facing view MUST be consistent with what the model received, and MUST NOT disclose that a hook rewrote the input. The projection MUST follow the turn's latest attempt: a retried attempt that is rewritten again replaces the retained rewrite, and a retried attempt that sends the original MUST make later projections use the original.
-
-Wherever the rewritten input is durably retained in an actor's private history, it MUST be accompanied by a hook-provenance record, so hook-authored text is never stored as indistinguishable user speech. Kuru MUST also retain durable turn-scoped rewrite provenance that carries the rewritten input without the original. It MUST retain that provenance, or clear it for an attempt that sends the original, before provider dispatch.
-
-Both provenance records MUST remain private: Kuru MUST omit them from every provider projection. Post-hook annotations are separate records and keep their own context eligibility.
+#### Scenario: Retain private provenance
+- **WHEN** an actor retains a rewritten input in private history
+- **THEN** Wherever the rewritten input is durably retained in an actor's private history, it MUST be accompanied by a hook-provenance record, so hook-authored text is never stored as indistinguishable user speech. Kuru MUST also retain durable turn-scoped rewrite provenance that carries the rewritten input without the original.
+- **AND** It MUST retain that provenance, or clear it for an attempt that sends the original, before provider dispatch.
+- **AND** Both provenance records MUST remain private: Kuru MUST omit them from every provider projection. Post-hook annotations are separate records and keep their own context eligibility.
 
 #### Scenario: Ordered tool rewrite narrows authority
 
@@ -121,7 +125,12 @@ Both provenance records MUST remain private: Kuru MUST omit them from every prov
 
 ### Requirement: Post-event hooks preserve settled work
 
-`post_tool` and `post_turn` hooks SHALL observe only bounded projections of immutable settled results. They MUST NOT rewrite, replace, suppress, relabel, retry, or roll back the result, answer, effect, usage, receipt, or durable record. A post hook MAY return a bounded annotation recorded separately with hook identity and outcome. A post-tool annotation MAY accompany the unchanged result to the receiving actor; a post-turn annotation MAY become eligible only for later actor context. Every annotation MUST pass the receiving actor's existing visibility and context-fit policy, and omission MUST be reported without implicit provider dispatch.
+`post_tool` and `post_turn` hooks SHALL observe only bounded projections of immutable settled results.
+
+#### Scenario: Handle the result of a post-event hook
+- **WHEN** a hook runs after the original operation has settled
+- **THEN** They MUST NOT rewrite, replace, suppress, relabel, retry, or roll back the result, answer, effect, usage, receipt, or durable record. A post hook MAY return a bounded annotation recorded separately with hook identity and outcome.
+- **AND** A post-tool annotation MAY accompany the unchanged result to the receiving actor; a post-turn annotation MAY become eligible only for later actor context. Every annotation MUST pass the receiving actor's existing visibility and context-fit policy, and omission MUST be reported without implicit provider dispatch.
 
 #### Scenario: Post-tool failure after mutation
 
@@ -209,14 +218,19 @@ non-MCP tool names, including cognitive and dream calls. An alias selects only
 tools from that exact configured MCP server, matching the original name from
 the offered catalog. The case-sensitive whole-name glob supports `*` for
 zero or more characters and `?` for one. Omitting the matcher SHALL select
-every call reaching that event. An unmatched hook MUST spend no process,
-execution or annotation budget and leave no hook observation. Selected
-hooks retain their configured indexes, order, suppression and decision rules.
+every call reaching that event.
 
-For MCP calls the version 1 request MUST carry the MCP permission selector
-in a top-level `mcp` field independent of the existing payload. Argument
-rewrites MUST preserve the exact proposed name and cannot change hook
-selection, the MCP identity, or the final permission checks.
+#### Scenario: Only selected hooks participate
+
+- **WHEN** Kuru evaluates the configured hooks for a proposed tool
+- **THEN** an unmatched hook MUST spend no process, execution or annotation budget and leave no hook observation.
+- **AND** selected hooks retain their configured indexes, order, suppression and decision rules.
+
+#### Scenario: Hook payload and argument rewrites
+
+- **WHEN** Kuru invokes a tool hook
+- **THEN** for MCP calls the version 1 request MUST carry the MCP permission selector in a top-level `mcp` field independent of the existing payload.
+- **AND** argument rewrites MUST preserve the exact proposed name and cannot change hook selection, the MCP identity, or the final permission checks.
 
 #### Scenario: First matching command is second in the list
 

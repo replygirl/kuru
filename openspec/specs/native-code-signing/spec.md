@@ -28,12 +28,16 @@ revalidate the resulting private regular file before packaging.
 
 Every new macOS release executable SHALL carry a Developer ID Application
 signature for the configured Apple team, hardened runtime and a secure timestamp,
-and its notarization submission SHALL receive Accepted status. Every new Windows
-release executable SHALL carry valid Authenticode for the configured publisher
-and a timestamp from Azure Artifact Signing. Missing credentials or verification
-failure MUST prevent final packaging and release promotion. Linux archives SHALL
-retain their existing verified checksum contract without a mandatory OS signing
-service.
+and its notarization submission SHALL receive Accepted status.
+
+#### Scenario: Verify publisher identity
+- **WHEN** a native package arrives with publisher credentials to check
+- **THEN** Every new Windows
+  release executable SHALL carry valid Authenticode for the configured publisher
+  and a timestamp from Azure Artifact Signing. Missing credentials or verification
+  failure MUST prevent final packaging and release promotion. Linux archives SHALL
+  retain their existing verified checksum contract without a mandatory OS signing
+  service.
 
 #### Scenario: Ad hoc macOS signature
 - **WHEN** a binary has a structurally valid ad hoc signature

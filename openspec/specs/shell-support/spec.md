@@ -7,7 +7,12 @@ Define executable-derived shell completions and manual output, their exact nativ
 
 ### Requirement: CLI-derived shell and manual output
 
-Kuru SHALL generate Bash, Zsh, Fish and PowerShell completion content and a man page from its authoritative current Clap command definition. Generation MUST remain deterministic for a given executable version and MUST run without project configuration, workspace trust approval, memory ownership, provider activity, tool startup or network access. The generated man page SHALL describe the current nested commands and options rather than a separate hand-maintained list. Generated completion scripts SHALL use Kuru's pure embedded answer endpoint by default and MAY explicitly use a separately installed completion-answering executable instead. The default mode MUST NOT require installing that separate executable.
+Kuru SHALL generate Bash, Zsh, Fish and PowerShell completion content and a man page from its authoritative current Clap command definition.
+
+#### Scenario: Generate command reference files
+- **WHEN** the delivery task builds completions or the manual from the CLI
+- **THEN** Generation MUST remain deterministic for a given executable version and MUST run without project configuration, workspace trust approval, memory ownership, provider activity, tool startup or network access. The generated man page SHALL describe the current nested commands and options rather than a separate hand-maintained list.
+- **AND** Generated completion scripts SHALL use Kuru's pure embedded answer endpoint by default and MAY explicitly use a separately installed completion-answering executable instead. The default mode MUST NOT require installing that separate executable.
 
 #### Scenario: Pure output without a project
 - **WHEN** a release executable generates each supported shell completion or its man page from a directory with no Kuru project or private state
@@ -23,7 +28,11 @@ Kuru SHALL generate Bash, Zsh, Fish and PowerShell completion content and a man 
 
 ### Requirement: Exact shell-support archive content
 
-Each native release target SHALL pair its executable archive with one bounded target-specific Unix tar.gz or Windows ZIP shell-support envelope containing exactly five regular files: `completions/kuru.bash`, `completions/_kuru`, `completions/kuru.fish`, `completions/kuru.ps1` and `man/kuru.1`. Each envelope MUST reject missing, extra, duplicated, linked, traversing, oversized or corrupt members. Its uncompressed files SHALL match generation from its own selected target executable; different targets need not produce equal bytes.
+Each native release target SHALL pair its executable archive with one bounded target-specific Unix tar.gz or Windows ZIP shell-support envelope containing exactly five regular files: `completions/kuru.bash`, `completions/_kuru`, `completions/kuru.fish`, `completions/kuru.ps1` and `man/kuru.1`.
+
+#### Scenario: Check the shell support payload
+- **WHEN** the distribution tooling builds or reads an archive of shell integrations
+- **THEN** Each envelope MUST reject missing, extra, duplicated, linked, traversing, oversized or corrupt members. Its uncompressed files SHALL match generation from its own selected target executable; different targets need not produce equal bytes.
 
 #### Scenario: Target-paired output agreement
 - **WHEN** the release candidate collects generated support files from its supported native builds

@@ -11,14 +11,17 @@ Provide documented source installation and verified, atomic release updates.
 
 The repository SHALL use apps/ and packages/, pinned Rust/mise tooling, hk hooks,
 cospec change gates, Cargo.lock, and CI checks for format, lint, tests and at
-least 95% workspace line coverage from meaningful behavioral tests. Native
-Windows x64/MSVC verification SHALL be required by the aggregate CI gate.
-Windows-only behavior MUST be executed and measured on Windows, not inferred
-from Unix checks or compiled-out tests.
-The existing standalone archive and native platform coverage checks SHALL
-also enforce at least 95% by their cargo-llvm-cov line metric. Test additions
-SHALL exercise observable contracts and failure modes; application exclusions,
-metric substitutions and threshold reductions MUST NOT satisfy the minimum.
+least 95% workspace line coverage from meaningful behavioral tests.
+
+#### Scenario: Check a workspace revision
+- **WHEN** a contributor or CI runner invokes the repository quality gates
+- **THEN** Native
+  Windows x64/MSVC verification SHALL be required by the aggregate CI gate. Windows-only behavior MUST be executed and measured on Windows, not inferred
+  from Unix checks or compiled-out tests. The existing standalone archive and native platform coverage checks SHALL
+  also enforce at least 95% by their cargo-llvm-cov line metric.
+- **AND** Test additions
+  SHALL exercise observable contracts and failure modes; application exclusions,
+  metric substitutions and threshold reductions MUST NOT satisfy the minimum.
 
 #### Scenario: Coverage regression
 - **WHEN** measured workspace line coverage is below 95 percent
@@ -61,24 +64,28 @@ exact version selection.
 ### Requirement: Verified release installation and update
 
 Release packaging SHALL produce platform archives and SHA-256 checksums.
-Release installation and updates MUST verify checksums and expected archive
-paths before replacement. Ordinary executable replacement SHALL be atomic and
-durable on the supported native filesystem. Platform shell bootstraps SHALL
-resolve latest once to an explicit archive version or accept an explicit
-version, bound downloads and decompression, and extract only the single regular
-executable into private staging. Failures and handled interruptions before
-replacement MUST preserve an existing executable and remove temporary staging.
-The native Rust updater SHALL retain its full archive validation and
-explicit-version behavior.
 
-Windows running-executable updates SHALL preserve verified old bytes and record
-any multi-step replacement transition for recovery. Handled publication failure
-MUST restore the old executable path. Success MUST mean the installed path
-contains the validated replacement, even when cleanup of a displaced loaded
-image finishes after process exit. Multi-step replacement MUST NOT be described
-as a single atomic swap. Validation and cleanup MUST NOT execute a downloaded
-candidate. No reboot or elevated permission SHALL be required for installation
-in a writable user directory.
+#### Scenario: Install verified release content
+- **WHEN** a bootstrap or updater prepares to install an application release
+- **THEN** Release installation and updates MUST verify checksums and expected archive
+  paths before replacement. Ordinary executable replacement SHALL be atomic and
+  durable on the supported native filesystem.
+- **AND** Platform shell bootstraps SHALL
+  resolve latest once to an explicit archive version or accept an explicit
+  version, bound downloads and decompression, and extract only the single regular
+  executable into private staging. Failures and handled interruptions before
+  replacement MUST preserve an existing executable and remove temporary staging.
+- **AND** The native Rust updater SHALL retain its full archive validation and
+  explicit-version behavior.
+- **AND** Windows running-executable updates SHALL preserve verified old bytes and record
+  any multi-step replacement transition for recovery. Handled publication failure
+  MUST restore the old executable path. Success MUST mean the installed path
+  contains the validated replacement, even when cleanup of a displaced loaded
+  image finishes after process exit.
+- **AND** Multi-step replacement MUST NOT be described
+  as a single atomic swap. Validation and cleanup MUST NOT execute a downloaded
+  candidate. No reboot or elevated permission SHALL be required for installation
+  in a writable user directory.
 
 #### Scenario: Corrupted download
 - **WHEN** a candidate update does not match the checksum manifest
@@ -103,13 +110,18 @@ in a writable user directory.
 ### Requirement: Accurate operational documentation
 
 Documentation SHALL describe cognition scope, commands, storage, permissions,
-protocols, authentication, install/update and development workflow. User
-installation instructions SHALL directly describe available commands without
-repository-visibility or future-readiness commentary. Native Windows defaults,
-PowerShell commands, supported filesystem guarantees and running-executable
-update behavior SHALL match the implementation. Verification records SHALL
-distinguish measured local behavior from observed external publication and
-installation results.
+protocols, authentication, install/update and development workflow.
+
+#### Scenario: Follow a maintained operating procedure
+- **WHEN** the repository documents a supported installation or release operation
+- **THEN** User
+  installation instructions SHALL directly describe available commands without
+  repository-visibility or future-readiness commentary. Native Windows defaults,
+  PowerShell commands, supported filesystem guarantees and running-executable
+  update behavior SHALL match the implementation.
+- **AND** Verification records SHALL
+  distinguish measured local behavior from observed external publication and
+  installation results.
 
 #### Scenario: Unpublished release
 - **WHEN** a requested release version has not been published
@@ -135,15 +147,21 @@ the existing workspace coverage threshold and release archive contract SHALL rem
 The release workflow SHALL build every Windows target in the release catalog,
 currently `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc`, from the same
 prepared version commit as the other native targets in the release catalog and
-include each ZIP and checksum in the complete staged candidate. Each ZIP SHALL contain exactly the
-flat regular members `kuru.exe`, `LICENSE` and `README.md`; the executable SHALL
-include its verified full Dolt bundle for that target. Target selection, expected
-executable names and formats SHALL have one authoritative catalog, and adding a
-Windows target to that catalog SHALL be the same change that adds its release
-build, staged acceptance and published verification jobs. The release SHALL
-retain strategy-only dispatch, conventional-commit version selection, automatic
-exact-commit recovery, immutable publication, and documentation deployment from
-the selected commit before the sole final public-release job.
+include each ZIP and checksum in the complete staged candidate.
+
+#### Scenario: Package Kuru for Windows
+- **WHEN** the release workflow prepares a Windows target
+- **THEN** Each ZIP SHALL contain exactly the
+  flat regular members `kuru.exe`, `LICENSE` and `README.md`; the executable SHALL
+  include its verified full Dolt bundle for that target.
+- **AND** Target selection, expected
+  executable names and formats SHALL have one authoritative catalog, and adding a
+  Windows target to that catalog SHALL be the same change that adds its release
+  build, staged acceptance and published verification jobs.
+- **AND** The release SHALL
+  retain strategy-only dispatch, conventional-commit version selection, automatic
+  exact-commit recovery, immutable publication, and documentation deployment from
+  the selected commit before the sole final public-release job.
 
 #### Scenario: Windows artifact is missing or invalid
 - **WHEN** any required Windows package or native packaged-runtime check fails for any catalog Windows target
@@ -157,14 +175,19 @@ the selected commit before the sole final public-release job.
 
 The delivery package SHALL provide one native Windows verifier and mise task for
 an exact published Kuru version and expected commit, parametrized by the Windows
-target it runs on. The verifier MUST use the ordinary
-`github:replygirl/kuru@VERSION` backend in isolated mise and user roots, with no
-inherited release token, provider credential, proxy, OAuth store, lock, or
-endpoint replacement. It MUST independently verify the published tag and commit,
-complete release asset inventory, checksum manifest, the selected target's
-Windows archive, selected installed executable, embedded Dolt executable, and
-bundled licenses, and MUST require that the installed executable's PE machine
-matches the target it verifies.
+target it runs on.
+
+#### Scenario: Verify an already published Windows asset
+- **WHEN** the delivery package evaluates a public Windows download
+- **THEN** The verifier MUST use the ordinary
+  `github:replygirl/kuru@VERSION` backend in isolated mise and user roots, with no
+  inherited release token, provider credential, proxy, OAuth store, lock, or
+  endpoint replacement.
+- **AND** It MUST independently verify the published tag and commit,
+  complete release asset inventory, checksum manifest, the selected target's
+  Windows archive, selected installed executable, embedded Dolt executable, and
+  bundled licenses, and MUST require that the installed executable's PE machine
+  matches the target it verifies.
 
 #### Scenario: Ordinary published installation
 - **WHEN** the verifier runs with an exact published version, expected commit, checked-out asset manifest, native mise executable and a target matching the runner's native machine
@@ -193,7 +216,15 @@ machine results from stdout without requiring stderr to be empty.
 
 ### Requirement: Verified shell-support installation with legacy core compatibility
 
-Current direct installers and the native updater SHALL verify and stage the selected release's target-paired shell-support envelope within the explicit installation root before changing the installed executable. They SHALL publish only its exact versioned support directory before the binary, then update a stable owned Unix man file by checked regular-file publication only after confirmed executable replacement. They SHALL preserve the existing executable replacement receipt and report failed, uncertain or partial support publication without claiming a complete new installation. They MUST NOT modify shell profiles or unselected filesystem roots. The existing three-member platform executable archive and its strict validation SHALL remain unchanged, so previously published clients can still upgrade the executable. New clients SHALL parse one bounded shell-support-format marker in the core README only after verifying the core archive; a verified unmarked historical README retains the legacy executable-only path, while a marked release requires its selected target's paired sidecar and malformed, duplicate or unsupported markers are rejected. Current release packaging and verification MUST require the supported marker in every new core archive.
+Current direct installers and the native updater SHALL verify and stage the selected release's target-paired shell-support envelope within the explicit installation root before changing the installed executable.
+
+#### Scenario: Install shell integration files
+- **WHEN** an install or update handles the shell support inventory
+- **THEN** They SHALL publish only its exact versioned support directory before the binary, then update a stable owned Unix man file by checked regular-file publication only after confirmed executable replacement.
+- **AND** They SHALL preserve the existing executable replacement receipt and report failed, uncertain or partial support publication without claiming a complete new installation. They MUST NOT modify shell profiles or unselected filesystem roots.
+- **AND** The existing three-member platform executable archive and its strict validation SHALL remain unchanged, so previously published clients can still upgrade the executable.
+- **AND** New clients SHALL parse one bounded shell-support-format marker in the core README only after verifying the core archive; a verified unmarked historical README retains the legacy executable-only path, while a marked release requires its selected target's paired sidecar and malformed, duplicate or unsupported markers are rejected.
+- **AND** Current release packaging and verification MUST require the supported marker in every new core archive.
 
 #### Scenario: Support validation fails before binary publication
 - **WHEN** the selected support envelope is absent where required, corrupt, oversized, or contains an unsafe member
@@ -227,19 +258,24 @@ Current direct installers and the native updater SHALL verify and stage the sele
 
 The release catalog SHALL contain `aarch64-apple-darwin`,
 `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` and
-`x86_64-pc-windows-msvc`, and SHALL NOT contain `x86_64-apple-darwin`. The
-shell bootstrap MUST refuse an Intel Mac, whether detected from a `Darwin`
-`x86_64` host that is not Rosetta-translated or selected with
-`--target x86_64-apple-darwin`, before any
-network request, with a non-zero exit and the message
-`kuru: Intel Macs (x86_64-apple-darwin) are no longer supported; v0.9.0 was the last release supporting them`.
-The refusal MUST leave an existing destination executable unchanged. Published
-releases up to v0.9.0 SHALL keep their `x86_64-apple-darwin` assets, and the
-installation documentation SHALL direct Intel Mac users to the v0.9.0 tag's own
-bootstrap with an explicit `--version 0.9.0`. A `Darwin` `x86_64` host whose
-`sysctl -n sysctl.proc_translated` reports `1` is an Apple Silicon Mac running a
-Rosetta-translated shell, and the bootstrap MUST select
-`aarch64-apple-darwin` for it.
+`x86_64-pc-windows-msvc`, and SHALL NOT contain `x86_64-apple-darwin`.
+
+#### Scenario: Start installation on an Intel Mac
+- **WHEN** the installer evaluates the architecture of a macOS host
+- **THEN** The
+  shell bootstrap MUST refuse an Intel Mac, whether detected from a `Darwin`
+  `x86_64` host that is not Rosetta-translated or selected with
+  `--target x86_64-apple-darwin`, before any
+  network request, with a non-zero exit and the message
+  `kuru: Intel Macs (x86_64-apple-darwin) are no longer supported; v0.9.0 was the last release supporting them`.
+- **AND** The refusal MUST leave an existing destination executable unchanged. Published
+  releases up to v0.9.0 SHALL keep their `x86_64-apple-darwin` assets, and the
+  installation documentation SHALL direct Intel Mac users to the v0.9.0 tag's own
+  bootstrap with an explicit `--version 0.9.0`.
+- **AND** A `Darwin` `x86_64` host whose
+  `sysctl -n sysctl.proc_translated` reports `1` is an Apple Silicon Mac running a
+  Rosetta-translated shell, and the bootstrap MUST select
+  `aarch64-apple-darwin` for it.
 
 #### Scenario: Intel Mac host runs the current bootstrap
 - **WHEN** the shell bootstrap runs on a host whose `uname` reports `Darwin` and `x86_64` and whose `sysctl.proc_translated` is absent or `0`
@@ -260,13 +296,17 @@ Rosetta-translated shell, and the bootstrap MUST select
 ### Requirement: Exactly-once partitioned native test evidence
 
 Native CI test suites that run in partitions SHALL run every test that libtest lists for every executable in the
-built inventory exactly once across the partitions of one OS. Each partition MUST build the complete inventory for
-its scope, list every executable's tests, and run only the tests deterministically assigned to it with explicit
-exact-name selections that fit the native command-line limit. Libtest's announced count MUST equal each selection.
-Each partition receipt MUST record the source commit and tree, Cargo.lock digest, Rust, Cargo and coverage-tool
-identity, a digest of the profile environment, the inventory digest, the partition index and count, and each
-executable's listed and assigned test names. The receipt MUST store those name lists, hash them and upload them.
-An executable whose tests are not run on a host MUST be recorded with its reason and never omitted silently.
+built inventory exactly once across the partitions of one OS.
+
+#### Scenario: Run a partition of the native suite
+- **WHEN** a runner selects tests and records their results
+- **THEN** Each partition MUST build the complete inventory for
+  its scope, list every executable's tests, and run only the tests deterministically assigned to it with explicit
+  exact-name selections that fit the native command-line limit. Libtest's announced count MUST equal each selection.
+- **AND** Each partition receipt MUST record the source commit and tree, Cargo.lock digest, Rust, Cargo and coverage-tool
+  identity, a digest of the profile environment, the inventory digest, the partition index and count, and each
+  executable's listed and assigned test names. The receipt MUST store those name lists, hash them and upload them.
+- **AND** An executable whose tests are not run on a host MUST be recorded with its reason and never omitted silently.
 
 #### Scenario: A partition skips or repeats a test
 - **WHEN** the assigned test sets for one executable overlap, or their union differs from that executable's listed tests
@@ -278,28 +318,37 @@ An executable whose tests are not run on a host MUST be recorded with its reason
 
 ### Requirement: Receipt-agreement merge with a per-OS coverage gate
 
-Each OS's partition evidence SHALL be merged on one Linux runner. The merge does not rebuild the inventory.
-Instead, N independently built partitions MUST agree. The merge MUST require a receipt for every partition index.
-It MUST require all receipts to be identical on source, tree, Cargo.lock, toolchain, profile environment, mode and
-inventory digest, and consistent with the OS label and the expected source commit. The profile environment is the
-named build and test process variables and cargo-llvm-cov's `show-env` coverage environment. Only the partition's
-target path and the merge-pool size `N` of a `%<N>m` specifier in the profile file name, which `show-env` derives from
-the host's available parallelism, MAY be replaced by fixed tokens before digesting. Every other value MUST be compared
-as written. Each partition MUST upload the neutralised environment whose digest its receipt carries. That environment
-MUST NOT contain credentials. The merge MUST refuse an uploaded environment that differs from its receipt's digest
-and, when two partitions' environments differ, MUST name every differing key. It MUST prove every executable's
-partitions disjoint and complete against its listed tests. Any missing, extra, mismatched or unverifiable receipt
-MUST fail the merge before any report exists. Each instrumented partition MUST export, per function instantiation,
-its main source file, group location and mapped and covered line sets, derived from its own llvm-cov export as
-llvm-cov derives line statistics. Before its receipt is written, that export MUST reproduce the partition's own
-cargo-llvm-cov `--summary-only` line figures exactly, per file and in total, and the receipt MUST carry the export's
-digest. For an instrumented OS, the merge MUST refuse a receipt without that digest or an export that differs from
-it. It MUST require identical source files, instantiations, group locations and mapped lines in every partition,
-union each instantiation's covered lines, and enforce at least 95% by cargo-llvm-cov's line metric: per file, the
-sum over instantiation groups of the most mapped and the most covered lines of any instantiation. This is the
-metric `mise run coverage` holds to `--fail-under-lines 95`. The merge MUST also require identical source-file and
-line sets in every partition's normalized LCOV, union their hit counts and write that OS's merged LCOV, whose
-unique-line figure is informational. No partition percentage may be averaged.
+Each OS's partition evidence SHALL be merged on one Linux runner.
+
+#### Scenario: Combine coverage evidence for one operating system
+- **WHEN** a merge job inspects the receipts and profiles from the native partitions
+- **THEN** The merge does not rebuild the inventory. Instead, N independently built partitions MUST agree. The merge MUST require a receipt for every partition index. It MUST require all receipts to be identical on source, tree, Cargo.lock, toolchain, profile environment, mode and
+  inventory digest, and consistent with the OS label and the expected source commit.
+- **AND** The profile environment is the
+  named build and test process variables and cargo-llvm-cov's `show-env` coverage environment. Only the partition's
+  target path and the merge-pool size `N` of a `%<N>m` specifier in the profile file name, which `show-env` derives from
+  the host's available parallelism, MAY be replaced by fixed tokens before digesting.
+- **AND** Every other value MUST be compared
+  as written. Each partition MUST upload the neutralised environment whose digest its receipt carries. That environment
+  MUST NOT contain credentials. The merge MUST refuse an uploaded environment that differs from its receipt's digest
+  and, when two partitions' environments differ, MUST name every differing key.
+- **AND** It MUST prove every executable's
+  partitions disjoint and complete against its listed tests. Any missing, extra, mismatched or unverifiable receipt
+  MUST fail the merge before any report exists.
+- **AND** Each instrumented partition MUST export, per function instantiation,
+  its main source file, group location and mapped and covered line sets, derived from its own llvm-cov export as
+  llvm-cov derives line statistics.
+- **AND** Before its receipt is written, that export MUST reproduce the partition's own
+  cargo-llvm-cov `--summary-only` line figures exactly, per file and in total, and the receipt MUST carry the export's
+  digest. For an instrumented OS, the merge MUST refuse a receipt without that digest or an export that differs from
+  it.
+- **AND** It MUST require identical source files, instantiations, group locations and mapped lines in every partition,
+  union each instantiation's covered lines, and enforce at least 95% by cargo-llvm-cov's line metric: per file, the
+  sum over instantiation groups of the most mapped and the most covered lines of any instantiation.
+- **AND** This is the
+  metric `mise run coverage` holds to `--fail-under-lines 95`. The merge MUST also require identical source-file and
+  line sets in every partition's normalized LCOV, union their hit counts and write that OS's merged LCOV, whose
+  unique-line figure is informational. No partition percentage may be averaged.
 
 #### Scenario: A partition receipt is missing
 - **WHEN** one partition index of an OS has no uploaded receipt
@@ -336,10 +385,14 @@ unique-line figure is informational. No partition percentage may be averaged.
 ### Requirement: Evidence-neutral seeded dependency cache
 
 A partition MAY speed its build by importing cached dependency artifacts. It SHALL still create a fresh target and
-import only allow-listed artifacts of non-workspace packages into it before its first build. It MUST NOT import
-workspace-crate artifacts, raw profiles, symbolic links or private state and supervisor directories. A missing,
-evicted or stale seed MUST only make the run slower and never cause a failure or change a receipt. Only the default
-branch SHALL export and save a seed, and it SHALL export only what an import would accept.
+import only allow-listed artifacts of non-workspace packages into it before its first build.
+
+#### Scenario: Seed a new partition build
+- **WHEN** a runner produces or consumes a dependency cache
+- **THEN** It MUST NOT import
+  workspace-crate artifacts, raw profiles, symbolic links or private state and supervisor directories. A missing,
+  evicted or stale seed MUST only make the run slower and never cause a failure or change a receipt. Only the default
+  branch SHALL export and save a seed, and it SHALL export only what an import would accept.
 
 #### Scenario: The seed cache was evicted
 - **WHEN** no seed is restored for a partition

@@ -77,12 +77,16 @@ The repository SHALL retain deterministic baseline fixtures for all four modes b
 
 The Peering relationship operation SHALL receive an explicit proposal origin:
 either a direct User/API origin or a Peer origin carrying its checked live
-identity and relationship-member context. The User/API path SHALL retain the
-current direct relationship behavior without inventing a peer sender. A Peer
-origin SHALL remain subject to current-participation validation: its proposer
-is a proposed member, or every existing relationship member is proposed.
-Canonical relationship identity, distinct active membership, and the two-to-
-four member bounds remain runtime-validated.
+identity and relationship-member context.
+
+#### Scenario: Identify who proposed a relationship
+- **WHEN** the runtime receives a proposal to change a relationship
+- **THEN** The User/API path SHALL retain the
+  current direct relationship behavior without inventing a peer sender. A Peer
+  origin SHALL remain subject to current-participation validation: its proposer
+  is a proposed member, or every existing relationship member is proposed.
+- **AND** Canonical relationship identity, distinct active membership, and the two-to-
+  four member bounds remain runtime-validated.
 
 #### Scenario: Direct user relationship proposal
 
@@ -102,12 +106,17 @@ four member bounds remain runtime-validated.
 
 Visibility-source validation SHALL require `ExplicitInput` exactly once in an
 actor request plan and SHALL continue to reject another identity's private
-history or notes. Consolidation-plan validation SHALL accept a unique ordered
-subset of the actual live active parts, require nonempty prompt and descriptive
-phase text, and bound each participant to at most two proposals. It SHALL run
-against the actual topology on every dream; it MUST NOT infer validity from a
-profile's seed list. Built-in plans SHALL retain their exact participants,
-prompt, phase and two-proposal ceiling.
+history or notes.
+
+#### Scenario: Validate material for consolidation
+- **WHEN** a mode supplies input or a consolidation decision
+- **THEN** Consolidation-plan validation SHALL accept a unique ordered
+  subset of the actual live active parts, require nonempty prompt and descriptive
+  phase text, and bound each participant to at most two proposals. It SHALL run
+  against the actual topology on every dream; it MUST NOT infer validity from a
+  profile's seed list.
+- **AND** Built-in plans SHALL retain their exact participants,
+  prompt, phase and two-proposal ceiling.
 
 #### Scenario: Alternate live subset
 

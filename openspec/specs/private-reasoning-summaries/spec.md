@@ -34,13 +34,17 @@ history.
 ### Requirement: Private summary isolation and bounded display projection
 
 Reasoning-summary records SHALL remain producer-private and session-scoped.
-During an admitted selected-speaker turn, Kuru SHALL preserve the existing
-bounded transient preview of streaming reasoning-summary text. That preview
-MUST use only the text fragment, MUST discard provider coordinates, MUST clear
-when the active turn ends, and MUST NOT create or read a durable
-reasoning-summary record. Settled producer-private payloads and their provider
-coordinates MUST NOT enter assistant transcripts, peer prompts, session export,
-forks, cross-session continuity, or durable public runtime event detail.
+
+#### Scenario: Display selected reasoning information
+- **WHEN** the runtime handles an actor's private reasoning summary
+- **THEN** During an admitted selected-speaker turn, Kuru SHALL preserve the existing
+  bounded transient preview of streaming reasoning-summary text. That preview
+  MUST use only the text fragment, MUST discard provider coordinates, MUST clear
+  when the active turn ends, and MUST NOT create or read a durable
+  reasoning-summary record.
+- **AND** Settled producer-private payloads and their provider
+  coordinates MUST NOT enter assistant transcripts, peer prompts, session export,
+  forks, cross-session continuity, or durable public runtime event detail.
 
 #### Scenario: active selected-speaker preview remains transient
 - **WHEN** the selected speaker receives streaming reasoning-summary text
