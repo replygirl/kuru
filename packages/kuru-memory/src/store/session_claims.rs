@@ -290,6 +290,13 @@ impl MemoryStore {
                 );
                 Ok(())
             }
+            Mutation::WriteItem(write) => {
+                ensure!(
+                    proof.is_some_and(|proof| proof.session_id == write.session),
+                    "an item write requires its session driver"
+                );
+                Ok(())
+            }
             Mutation::ReviseNote(request) => {
                 if let super::layout::Editor::Part { session, .. } = &request.editor {
                     ensure!(
@@ -344,6 +351,9 @@ impl MemoryStore {
                 self.check_reasoning_claims(private_reasoning)
             }
             Mutation::RevertNotes(plan) => self.check_transcript_claim(&plan.location),
+            // This operation derives both names from project, mode and
+            // identity. Neither location can identify a session record.
+            Mutation::ForgetReport(_) => Ok(()),
             Mutation::Clear(namespace) | Mutation::ForgetNote { namespace, .. } => {
                 self.check_transcript_claim(namespace)
             }

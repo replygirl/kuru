@@ -739,3 +739,109 @@ fn many_large_groups_have_an_exact_prefix_within_the_serialized_budget() -> Resu
     assert!(encoded_bytes(&projection.groups.into_values().collect::<Vec<_>>())? <= MAX_DIFF_BYTES);
     Ok(())
 }
+
+#[tokio::test]
+async fn selective_restore_recovers_private_classification_and_rejects_reclassification()
+-> Result<()> {
+    let mut memory = MemoryStore::temporary().await?;
+    let scope = memory.history_scope().to_owned();
+    let mode = Mode::Ifs;
+    let profile = kuru_core::ModeProfile::builtin(mode);
+    let parts = profile.roles.seeds();
+    let id = parts[0].id.clone();
+    let owner = HistoryOwner {
+        mode,
+        identity: id.clone(),
+    };
+    let notes = profile.locations(&scope, &id)?.notes;
+    memory
+        .put(
+            &profile.memory.state_keys(&scope, mode).membership,
+            &serde_json::json!({"record_format":"membership.v1", "parts":parts,"relationships":[]}),
+        )
+        .await?;
+    memory.create_session_catalog("one", mode, "one").await?;
+    let (driver, _claim) = layout::claim(&memory, "one").await?;
+    let origin = kuru_core::items::Origin {
+        owner: id.clone(),
+        kind: "held".into(),
+        tie: None,
+        transfer: None,
+        state: Default::default(),
+    };
+    for text in ["replace", "restore", "leave forgotten"] {
+        driver
+            .write_item(items::Write {
+                namespace: notes.clone(),
+                session: "one".into(),
+                origin: origin.clone(),
+                action: items::transfer::Action::Remember { text: text.into() },
+            })
+            .await?;
+    }
+    let before = memory.revision().await?;
+    let saved = memory.notes(&notes, 3).await?;
+    let (replace, restore, forget) = (saved[0].sequence, saved[1].sequence, saved[2].sequence);
+    let mut writes = WriteProvenance::runtime(profile.version([0x44; 32]), None);
+    writes.project = Some(scope.clone());
+    memory.writes = Some(Arc::new(writes));
+    memory
+        .revise_note(layout::RevisionRequest {
+            scope,
+            mode,
+            actor: id,
+            namespace: notes.clone(),
+            text: "changed".into(),
+            editor: layout::Editor::Person {
+                sequence: replace,
+                expected: None,
+            },
+        })
+        .await?;
+    memory.forget_note(&notes, restore).await?;
+    memory.forget_note(&notes, forget).await?;
+    let preview = memory.preview_revert(owner.clone(), before).await?;
+    let request = preview.confirm(
+        &preview.confirmation,
+        RevertChoices {
+            restore: vec![restore],
+            ..Default::default()
+        },
+    )?;
+    memory.apply_revert(&request).await?;
+    assert_eq!(memory.notes(&notes, 3).await?, saved[..2]);
+    assert!(memory.recall(&notes, None, 16).await?.notes.is_empty());
+
+    // Same bytes and holder but a changed marker must still appear in the diff.
+    let selected = main(&memory).await?;
+    sqlx::query("UPDATE messages SET item_origin = NULL WHERE sequence = ?")
+        .bind(restore)
+        .execute(memory.pool.as_ref())
+        .await?;
+    sqlx::query("CALL DOLT_COMMIT('-Am', 'changed item origin fixture', '--author', ?)")
+        .bind(AUTHOR)
+        .fetch_all(memory.pool.as_ref())
+        .await?;
+    let current = main(&memory).await?;
+    let report = memory
+        .compare_revisions(selected.clone(), current.clone(), None, 10)
+        .await?;
+    assert_eq!(report.total, 1);
+    let trace = memory
+        .record_origin(
+            current.clone(),
+            owner.clone(),
+            RecordKey::Note { sequence: restore },
+        )
+        .await?;
+    assert_eq!(trace.latest.unwrap().revision, current.hash());
+    let error = memory
+        .preview_revert(owner, selected.hash().to_owned())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<HistoryRefusal>(),
+        Some(&HistoryRefusal::Ineligible)
+    );
+    memory.close().await
+}

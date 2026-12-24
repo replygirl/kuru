@@ -65,6 +65,11 @@ fn same_label_cannot_mask_changed_wording_or_selection() -> Result<()> {
         ("peering.relationships", json!(edges)),
         ("memory.consolidation", json!(plan)),
         ("memory.personal", json!({"parts":[ids[0]]})),
+        ("memory.timeline", json!([ids[0]])),
+        (
+            "facing.source",
+            json!({"report_with_recent":{"window":4,"weight":0.4}}),
+        ),
         ("peering.direct", json!(false)),
         ("models.codex_parts", json!({&ids[0]: {"model":"alpha"}})),
         ("models.codex_parts", json!({&ids[0]: {"model":"beta"}})),

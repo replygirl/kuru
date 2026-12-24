@@ -91,7 +91,7 @@ struct Membership {
     relationships: Vec<Relationship>,
 }
 
-async fn read_layout(
+pub(super) async fn read_layout(
     tx: &mut Transaction<'_, MySql>,
     scope: &str,
     mode: Mode,
@@ -144,12 +144,33 @@ pub(crate) fn private_owner(namespace: &str) -> Option<(&str, Mode, &str)> {
     })
 }
 
-pub(super) async fn check_forget(tx: &mut Transaction<'_, MySql>, namespace: &str) -> Result<()> {
+pub(super) async fn check_transfer(
+    tx: &mut Transaction<'_, MySql>,
+    scope: &str,
+    mode: Mode,
+    from: &str,
+    to: &str,
+) -> Result<kuru_core::ActorLocations> {
+    let live = membership(tx, scope, mode, false).await?;
+    ensure!(
+        from != to
+            && [from, to]
+                .into_iter()
+                .all(|id| live.parts.iter().any(|p| p.active && p.id == id)),
+        "a transfer needs two active project peers"
+    );
+    read_layout(tx, scope, mode)
+        .await?
+        .layout
+        .resolve(scope, mode, to)
+}
+
+pub(super) async fn check_notes(tx: &mut Transaction<'_, MySql>, namespace: &str) -> Result<()> {
     if let Some((scope, mode, actor)) = private_owner(namespace) {
         let layout = read_layout(tx, scope, mode).await?;
         ensure!(
             layout.layout.resolve(scope, mode, actor)?.notes == namespace,
-            "selected deletion requires an active notes namespace"
+            "operation requires an active notes namespace"
         );
     }
     Ok(())

@@ -350,6 +350,28 @@ impl Harness {
         format!("{}/public/{key}", self.relationship_key(id))
     }
 
+    pub async fn state_timeline(
+        &self,
+        id: &str,
+        cursor: Option<MessageCursor>,
+        limit: usize,
+    ) -> Result<kuru_memory::TimelinePage> {
+        let pool = self.pool_review().await?;
+        ensure!(
+            pool.parts.iter().any(|part| part.id == id)
+                || pool.relationships.iter().any(|link| link.relation.id == id),
+            "unknown state timeline identity"
+        );
+        let mut page = self
+            .memory
+            .report_page(&self.scope, pool.mode, id, cursor, limit)
+            .await?;
+        for entry in &mut page.rows {
+            entry.record.report = visible_report(&entry.record.report);
+        }
+        Ok(page)
+    }
+
     pub async fn relationship_page(
         &self,
         id: &str,

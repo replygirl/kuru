@@ -1704,3 +1704,72 @@ The checked project main state cut SHALL expose a read-only, ordered page of ses
 
 - **WHEN** a matching prefix contains complete ingress records, unrelated local rows and private provider events
 - **THEN** the page retains the origin and settlement metadata required for runtime checks, omits private bodies and provides no origin for unrelated rows.
+
+### Requirement: Chronological modeled state
+
+Each new accepted modeled state report SHALL append one immutable report to that project's mode and identity stream in the same write as its current value. Each row MUST name its origin session and turn or operation and its recording time. Current state and timeline SHALL reconcile through the same receipt. Reading a page MUST preserve the existing source identity and revision rules.
+
+#### Scenario: Repeated reports survive a restart
+
+- **WHEN** a part reports the same modeled activation in more than one turn and the writer reconnects after an accepted write loses its reply
+- **THEN** the reports each appear once in store order with their own note and origin, and the current value is the last accepted report.
+
+#### Scenario: Existing scalar state
+
+- **WHEN** a project has a report from a version that retained only the current state
+- **THEN** that current value remains readable and the timeline contains no invented historical row.
+
+### Requirement: Forget one modeled state report
+
+An explicit authorized forget SHALL remove only the chosen report from the live project stream and advance its revision. If it was the most recent report the same transaction MUST publish the preceding value or a versioned absence if none remains. Earlier revisions SHALL remain intact.
+
+#### Scenario: Repair the current projection
+
+- **WHEN** the person removes a middle report, the latest and then the only remaining report
+- **THEN** the first action preserves the current value, the second restores the remaining report, and the third leaves no current report.
+
+#### Scenario: Foreign or missing row
+
+- **WHEN** the selected sequence belongs to another project stream or was already forgotten
+- **THEN** the command refuses without changing the current value or a neighboring report.
+
+### Requirement: Origin stays with the addressed project note
+
+The project database SHALL retain an optional, checked item origin alongside the addressed note on its selected view. A typed note write and its origin MUST commit together under the existing receipt checks. The project upgrade SHALL preserve earlier untyped notes and historical reads, and older writers MUST refuse the newer schema.
+
+#### Scenario: Identity through change
+
+- **WHEN** the owner revises a note, the person corrects it or the profile moves the owner's layout
+- **THEN** the same project, mode, owner and sequence retain the same origin while another unit cannot read the note.
+
+#### Scenario: Explicit forgetting
+
+- **WHEN** the person forgets a typed note
+- **THEN** the live note and origin disappear together and an unrelated new note cannot inherit either one.
+- **AND** prior checked revisions remain historical.
+
+#### Scenario: Earlier schema and service boundary
+
+- **WHEN** a project with old rows upgrades or a typed note travels through the local service
+- **THEN** existing content and sequence survive, new typed rows retain their origin, and incompatible service peers refuse admission.
+
+### Requirement: Checked transfer ownership and single delivery
+
+A project transfer SHALL have a bounded, session-local address and a marker free of wording. The service MUST couple a change of holder, release, delivery or forget to the exact current record in one checked operation. Earlier ordinary notes and classified origins SHALL retain their meaning.
+
+#### Scenario: Concurrent or repeated transfer
+
+- **WHEN** a slot is occupied or a stale holder tries to act
+- **THEN** the operation is refused without losing or replacing the original
+- **AND** an unknown write outcome must be reconciled before further mutation
+
+#### Scenario: Release survives interruption
+
+- **WHEN** a release commits and the service reply is lost
+- **THEN** recovery converges on one durable effect and replay creates no second copy
+
+#### Scenario: Forgotten contribution
+
+- **WHEN** the person forgets a waiting message or carried item
+- **THEN** no outstanding marker can later publish it or expose its wording
+- **AND** a later use of the same slot is independent

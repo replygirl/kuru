@@ -129,6 +129,11 @@ impl View {
                     };
                 }
                 KeyCode::Char('e') if key.modifiers.is_empty() => {
+                    if note.role == "transfer" {
+                        panel.status =
+                            "Shared wording cannot be edited. Use f to forget this copy.".into();
+                        return None;
+                    }
                     panel.status.clear();
                     let text = if note.content.len() > 8192 {
                         panel.status =
@@ -143,8 +148,11 @@ impl View {
                     };
                 }
                 KeyCode::Char('f') if key.modifiers.is_empty() => {
-                    panel.status =
-                        "Remove this note by sequence, even if someone has changed its wording? History stays intact.".into();
+                    panel.status = if note.role == "transfer" {
+                        "Forget this copy and cancel any pending delivery? History and messages already received stay intact.".into()
+                    } else {
+                        "Remove this note by sequence, even if someone has changed its wording? History stays intact.".into()
+                    };
                     panel.action = Action::Forget;
                 }
                 _ => {}
@@ -214,11 +222,13 @@ mod tests {
                     sequence: -1,
                     role: "dream".into(),
                     content: "Original summary".into(),
+                    origin: None,
                 },
                 StoredNote {
                     sequence: 5,
                     role: "note".into(),
                     content: "Text 猫".into(),
+                    origin: None,
                 },
             ],
         })));

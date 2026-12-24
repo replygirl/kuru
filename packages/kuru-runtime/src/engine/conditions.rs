@@ -11,6 +11,8 @@ use kuru_core::{
 pub(crate) fn tool_abilities(name: &str) -> &'static [Ability] {
     match name {
         "peer_send" | "peer_work" | "ask_consent" | "withdraw_consent" => &[Ability::Message],
+        "pass_carried" => &[Ability::Message, Ability::Remember],
+        "release_carried" => &[Ability::Remember],
         "end_conflict" => &[Ability::Relate, Ability::Message],
         "a2a_send" => &[Ability::Message, Ability::Workspace],
         "relate" => &[Ability::Relate],
@@ -234,7 +236,14 @@ impl Harness {
     }
 
     async fn condition_inputs(&self) -> Result<(Inputs, StateExpectation)> {
-        let Some(row) = self.memory.get_versioned(&self.condition_key()).await? else {
+        self.condition_inputs_on(&self.memory).await
+    }
+
+    async fn condition_inputs_on(
+        &self,
+        memory: &MemoryStore,
+    ) -> Result<(Inputs, StateExpectation)> {
+        let Some(row) = memory.get_versioned(&self.condition_key()).await? else {
             return Ok((Inputs::default(), StateExpectation::Absent));
         };
         let inputs: Inputs = serde_json::from_value(row.value)
@@ -247,6 +256,55 @@ impl Harness {
             "signal refers to a future condition version"
         );
         Ok((inputs, StateExpectation::Version(row.version)))
+    }
+
+    /// Reuse the admitted snapshot through continuations. Outside a turn
+    /// (including a dream), take the condition from the selected view.
+    pub(super) async fn item_state(
+        &self,
+        memory: &MemoryStore,
+        phase: ActorPhase,
+    ) -> Result<kuru_core::items::State> {
+        let mut state = kuru_core::items::State {
+            active: self
+                .topology
+                .parts
+                .iter()
+                .filter(|p| p.active)
+                .map(|p| (p.id.clone(), true))
+                .collect(),
+            ..Default::default()
+        };
+        let rules = &self.profile.conditions;
+        if !rules.has_inputs() {
+            return Ok(state);
+        }
+        let current;
+        let snapshot = if phase != ActorPhase::Dream && self.active_turn.load(Ordering::Acquire) {
+            self.activation
+                .condition
+                .as_deref()
+                .context("missing admitted conditions")?
+        } else {
+            current = Snapshot::checked(rules, self.condition_inputs_on(memory).await?.0)?;
+            &current
+        };
+        state.supplied.clone_from(&snapshot.inputs.supplied);
+        if rules.scope == Scope::Session {
+            state.session = Some(self.session.id.clone());
+        }
+        for notice in &snapshot.notices {
+            match notice {
+                ConditionNotice::Zone { level, zone, .. } => {
+                    state.level =
+                        Some(serde_json::Number::from_f64(*level).context("invalid item level")?);
+                    state.zone = Some(zone.name.clone());
+                }
+                ConditionNotice::Frame { name, .. } => state.frame = Some(name.clone()),
+                _ => {}
+            }
+        }
+        Ok(state)
     }
 
     pub fn condition_rules(&self) -> &Conditions {
@@ -346,6 +404,11 @@ impl Harness {
         catalog: &'a [ToolSpec],
     ) -> std::borrow::Cow<'a, [ToolSpec]> {
         let mut offered = self.finding_tools(actor, catalog, false);
+        if !self.profile.memory.carried().is_empty() && !self.is_carrier(actor) {
+            offered
+                .to_mut()
+                .retain(|tool| !matches!(tool.name.as_str(), "pass_carried" | "release_carried"));
+        }
         if let Some(zone) = self.zone()
             && !zone.withhold.is_empty()
         {

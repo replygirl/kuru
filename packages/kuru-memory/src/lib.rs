@@ -22,13 +22,14 @@ mod store;
 pub use backup::{BackupCancellation, BackupResult, RestoreResult};
 
 pub use facade::{
-    ActiveExportSnapshot, ActorMemory, Candidate, CandidateReconciliation,
+    ActiveExportSnapshot, ActiveTransfer, ActorMemory, Candidate, CandidateReconciliation,
     CandidateReconciliationRecovery, CandidateReconciliationResolution,
     CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
-    DriverPresence, ExportCursor, ExportPage, LegacyImportOutcome, LegacyInventoryScope,
-    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, PersonalCandidate,
-    PersonalDream, PersonalStore, SelectedAbandonResolution, SelectedAbandonUncertain,
-    SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key, pre_turn_rewrite_key,
+    DriverPresence, ExportCursor, ExportPage, ItemNote, ItemNotes, LegacyImportOutcome,
+    LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView,
+    PersonalCandidate, PersonalDream, PersonalStore, SelectedAbandonResolution,
+    SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key,
+    pre_turn_rewrite_key,
 };
 pub use joint::PublicationPending;
 pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal};
@@ -47,6 +48,10 @@ pub use store::messages::{
     MessageScope, MessageSnapshot, MessageStart, MessageStream, StagedParent,
 };
 pub use store::purge::PurgeOutcome;
+pub use store::reports::{
+    ReportSource, StateReport, TimedReport, TimelineEntry, TimelinePage, decode_report,
+    report_value,
+};
 pub use store::{
     CandidateConflict, CandidateInventoryPage, CandidateReconciliationResult, CandidateRefRefusal,
     CandidateRefRejected, CandidateRefState, CandidateRefStatus, ContextSummaryCheckpoint,

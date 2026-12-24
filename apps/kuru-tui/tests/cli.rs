@@ -14,6 +14,8 @@ mod exit_dream;
 #[cfg(windows)]
 #[path = "support/headless.rs"]
 mod headless;
+#[path = "support/held_note.rs"]
+mod held_note;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/personal_memory.rs"]
@@ -5346,6 +5348,106 @@ async fn malformed_export_fails_after_private_staging_without_publishing_a_parti
 }
 
 #[tokio::test]
+async fn timeline_pages_are_addressed_by_identity_and_removal_does_not_rewrite_old_pages()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use anyhow::{Context, ensure};
+        use kuru_core::{Framework, Mode, StateKeys};
+        use kuru_memory::{MemoryStore, StateReport, TimedReport, report_value};
+        use kuru_runtime::{Topology, project_scope};
+
+        let env = Sandbox::warmed().await;
+        let scope = project_scope(&env.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), scope.clone()).await?;
+        let memory = MemoryStore::open(options.clone()).await?;
+        let mode = Mode::Ifs;
+        let topology = Topology {
+            changes: Default::default(),
+            parts: Framework::builtin(mode).parts,
+            relationships: vec![],
+            states: Default::default(),
+            focus: None,
+        };
+        let id = topology.parts[0].id.as_str();
+        memory
+            .put(
+                &format!("{scope}/ifs/topology"),
+                &serde_json::to_value(&topology)?,
+            )
+            .await?;
+        let keys = StateKeys::for_mode(&scope, mode);
+        for turn in ["first", "second"] {
+            let record = TimedReport::now(
+                mode,
+                id,
+                "local",
+                Some(turn),
+                StateReport {
+                    activation: 0.35,
+                    note: format!("modeled {turn}"),
+                },
+            )?;
+            memory
+                .checkpoint_session(
+                    &keys.report_timeline(id),
+                    "local",
+                    &[record.message()?],
+                    &[(keys.state_report(id), report_value(id, &record.report)?)],
+                )
+                .await?;
+        }
+        memory.close().await?;
+
+        let call = |args: &[&str]| -> anyhow::Result<Value> {
+            let output = env
+                .command_for("responses")
+                .env("OPENAI_API_KEY", "")
+                .args(["--mode", "ifs", "memory"])
+                .args(args)
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(serde_json::from_slice(&output.stdout)?)
+        };
+        let page = call(&["timeline", id, "--limit", "1"])?;
+        let latest = &page["rows"][0];
+        ensure!(latest["identity"] == id && latest["report"]["note"] == "modeled second");
+        ensure!(latest["source"]["turn"] == "second" && latest["session_id"] == "local");
+        let cursor = page["next"].as_str().context("missing page token")?;
+        let sequence = latest["sequence"].to_string();
+        for invalid in [
+            &["memory", "timeline", id, "--cursor", "??"][..],
+            &["memory", "timeline", id, "--limit", "0"],
+            &["memory", "--personal", "timeline", id],
+            &["memory", "forget", id],
+            &["memory", "forget", id, "--note", "1", "--report", &sequence],
+        ] {
+            ensure!(!env.run(invalid).status.success());
+        }
+        let export = call(&["export"])?;
+        ensure!(export.to_string().contains("modeled first"));
+        let removed = call(&["forget", id, "--report", &sequence])?;
+        ensure!(removed["identity"] == id && removed["sequence"] == latest["sequence"]);
+        ensure!(removed["history_retained"] == true);
+        let older = call(&["timeline", id, "--cursor", cursor])?;
+        ensure!(older["snapshot"]["historical"] == true);
+        ensure!(older["rows"][0]["report"]["note"] == "modeled first");
+        let remaining = call(&["timeline", id])?;
+        ensure!(remaining["rows"] == older["rows"] && remaining["next"].is_null());
+        memory::await_owner_exit(&options)?;
+        ensure!(call(&["purge", "--yes"])?["project"] == scope);
+        ensure!(!MemoryStore::exists(&env.data, &scope)?);
+        ensure!(!env.run(&["memory", "timeline", id]).status.success());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
     kuru_memory::test_support::closing(async {
         use kuru_core::{Framework, Mode, ProjectPreferences};
@@ -5422,6 +5524,9 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
                 "note",
                 "IFS-NOTE",
             )
+            .await
+            .unwrap();
+        held_note::seed(&memory, &scope, &env.project)
             .await
             .unwrap();
         memory.close().await.unwrap();
@@ -5532,7 +5637,7 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         let mut explicit_command = env.command_for("responses");
         explicit_command
             .env_remove("OPENAI_API_KEY")
-            .args(["--mode", "ifs", "memory", "notes", &ifs_id, "--limit", "1"]);
+            .args(["--mode", "ifs", "memory", "notes", &ifs_id, "--limit", "2"]);
         let output = explicit_command.output().unwrap();
         assert!(
             output.status.success(),
@@ -5542,6 +5647,32 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         let explicit: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(explicit["mode"], "ifs");
         assert_eq!(explicit["notes"][0]["content"], "IFS-NOTE");
+        let waiting = &explicit["notes"][1];
+        assert_eq!(waiting["role"], "transfer");
+        assert_eq!(waiting["origin"]["owner"], ifs_id);
+        assert_eq!(waiting["origin"]["transfer"]["kind"], "held");
+        assert_eq!(waiting["origin"]["transfer"]["delivered"], false);
+        assert_eq!(waiting["content"], "WAITING-WORDING");
+        let number = waiting["sequence"].to_string();
+        assert!(
+            !env.run(&[
+                "--mode",
+                "ifs",
+                "memory",
+                "edit",
+                &ifs_id,
+                "--note",
+                &number,
+                "--text",
+                "substitute"
+            ])
+            .status
+            .success()
+        );
+        let result = without_provider(&[
+            "--mode", "ifs", "memory", "forget", &ifs_id, "--note", &number,
+        ]);
+        assert_eq!(result["sequence"], waiting["sequence"]);
         let mut max_command = env.command_for("responses");
         max_command.env_remove("OPENAI_API_KEY").args([
             "memory",

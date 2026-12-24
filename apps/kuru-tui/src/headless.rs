@@ -318,6 +318,14 @@ fn public_interaction(actor: &str, notice: &kuru_runtime::InteractionNotice) -> 
         } => {
             json!({"phase":"consent","actor":actor,"holder":public_actor(holder),"step":step,"decision":decision,"consequence":consequence})
         }
+        InteractionNotice::Transfer {
+            owner,
+            recipient,
+            status,
+            ..
+        } => {
+            json!({"phase":"transfer","actor":actor,"source":public_actor(owner),"recipient":public_actor(recipient),"status":status})
+        }
         InteractionNotice::Impression { apparent } => {
             json!({"phase":"impression","source":actor,"apparent":public_actor(apparent)})
         }
@@ -428,7 +436,8 @@ impl Encoder {
                 });
                 return;
             }
-            // Signal values and the declared cue stay in the local inspection surface.
+            // Item rules, signal values and declared cues stay in local inspection.
+            Event::Item { actor, .. } => json!({"phase":"item","actor":public_actor(&actor)}),
             Event::Condition { actor, notice } => {
                 use kuru_runtime::ConditionNotice;
                 let change = match notice {
@@ -1102,6 +1111,12 @@ mod tests {
         use kuru_runtime::{Consent, InteractionNotice};
         let mut encoder = Encoder::new("turn");
         for notice in [
+            InteractionNotice::Transfer {
+                owner: "private_real".into(),
+                recipient: "private_peer".into(),
+                slot: "private_topic".into(),
+                status: kuru_runtime::TransferStatus::Waiting,
+            },
             InteractionNotice::Member {
                 kind: kuru_core::RelationshipKind::try_from("private_kind".to_owned()).unwrap(),
                 member: "private_peer".into(),
@@ -1134,6 +1149,11 @@ mod tests {
             assert!(!output.to_string().contains("private"));
             match output["phase"].as_str().unwrap() {
                 "interaction" => assert_eq!(output["degree"], 0.3),
+                "transfer" => {
+                    assert_eq!(output["status"], "waiting");
+                    assert_eq!(output["source"], json!(public_actor("private_real")));
+                    assert_eq!(output["recipient"], json!(public_actor("private_peer")));
+                }
                 "consent" => assert_eq!(output["decision"], "declined"),
                 "conflict" => assert_eq!(output["ended"], Value::Null),
                 "impression" => {
@@ -1143,6 +1163,28 @@ mod tests {
                 _ => panic!("unexpected interaction status"),
             }
         }
+    }
+
+    #[test]
+    fn classified_note_status_keeps_kind_and_rule_private() {
+        use kuru_core::items::{Decision, Standing};
+        let mut encoder = Encoder::new("exact");
+        encoder.event(Event::Item {
+            actor: "PRIVATE_ACTOR".into(),
+            notice: Decision {
+                kind: "PRIVATE_KIND".into(),
+                standing: Standing::Aware,
+                influence: 670,
+                rule: Some("PRIVATE_RULE".into()),
+                stage: Some(("PRIVATE_TRACK".into(), 1)),
+            },
+        });
+        let status = encoder.next().unwrap().detail;
+        assert_eq!(
+            status,
+            json!({"phase":"item","actor":public_actor("PRIVATE_ACTOR")})
+        );
+        assert!(!status.to_string().contains("PRIVATE_"));
     }
 
     #[test]

@@ -320,7 +320,6 @@ async fn native_dream_review_explains_recorded_development_without_the_private_i
 -> Result<()> {
     kuru_memory::test_support::closing(async {
         use kuru_core::declaration::{ModeDeclaration, Statement};
-
         #[cfg(windows)]
         let _serial = SERIAL.lock().await;
         let sandbox = Sandbox::warmed().await?;

@@ -152,11 +152,13 @@ async fn selected_note_deletion_keeps_other_rows_and_prior_revision() {
         rows,
         [
             StoredNote {
+                origin: None,
                 sequence: rows[0].sequence,
                 role: "note".into(),
                 content: "remember this".into(),
             },
             StoredNote {
+                origin: None,
                 sequence: rows[1].sequence,
                 role: "dream".into(),
                 content: "dream insight".into(),
@@ -168,6 +170,7 @@ async fn selected_note_deletion_keeps_other_rows_and_prior_revision() {
     assert_eq!(
         store.notes(notes, 10).await.unwrap(),
         [StoredNote {
+            origin: None,
             sequence: rows[0].sequence,
             role: "note".into(),
             content: "remember this".into(),

@@ -898,6 +898,21 @@ impl View {
                 let label = notice.summary(&actor);
                 ("expression".into(), actor, label)
             }
+            Event::Item { actor, notice } => {
+                let mut label = format!(
+                    "{} · {} · {}/1000",
+                    notice.kind,
+                    notice.standing.label(),
+                    notice.influence
+                );
+                if let Some(rule) = notice.rule {
+                    label.push_str(&format!(" · {rule}"));
+                }
+                if let Some((track, index)) = notice.stage {
+                    label.push_str(&format!(" · {track} {index}"));
+                }
+                ("item".into(), actor, label)
+            }
             Event::Condition { actor, notice } => ("condition".into(), actor, notice.summary()),
             Event::Conversation { actor, notice } => {
                 ("conversation".into(), actor, notice.summary())
@@ -8296,6 +8311,29 @@ mod tests {
     }
 
     #[test]
+    fn classified_note_status_keeps_the_reason_outside_the_reply() {
+        use kuru_core::items::{Decision, Standing};
+        let mut view = fixture();
+        let actor = view.parts[0].0.clone();
+        let name = view.actor_name(&actor);
+        view.event(Event::Item {
+            actor,
+            notice: Decision {
+                kind: "observation".into(),
+                standing: Standing::Aware,
+                influence: 670,
+                rule: Some("release".into()),
+                stage: Some(("practice".into(), 1)),
+            },
+        });
+        assert_eq!(
+            view.activity.last().unwrap(),
+            &format!("item · {name} · observation · aware · 670/1000 · release · practice 1")
+        );
+        assert!(view.transcript.is_empty());
+    }
+
+    #[test]
     fn arrangement_activity_explains_the_decision_without_changing_the_transcript() {
         use kuru_core::arrangement::{Effect, Exchange, Observation, Party, Reason};
         let mut view = fixture();
@@ -8470,6 +8508,57 @@ mod tests {
             view.event(Event::Interaction {
                 actor: source.clone(),
                 notice,
+            });
+            assert_eq!(view.activity.last(), Some(&expected));
+        }
+        use kuru_runtime::TransferStatus;
+        for (status, label, actor, detail) in [
+            (
+                TransferStatus::Waiting,
+                "waiting",
+                &source,
+                format!("to {alias}"),
+            ),
+            (
+                TransferStatus::Queued,
+                "queued",
+                &source,
+                format!("to {alias}"),
+            ),
+            (
+                TransferStatus::Delivered,
+                "delivered",
+                &source,
+                format!("to {alias}"),
+            ),
+            (
+                TransferStatus::Carried,
+                "offered",
+                &source,
+                format!("to {alias}"),
+            ),
+            (
+                TransferStatus::Passed,
+                "passed",
+                &view.parts[2].0.clone(),
+                format!("to {alias} · from {name}"),
+            ),
+            (
+                TransferStatus::Released,
+                "released",
+                &other,
+                format!("from {name}"),
+            ),
+        ] {
+            let expected = format!("{label} · token · {} · {detail}", view.actor_name(actor));
+            view.event(Event::Interaction {
+                actor: actor.clone(),
+                notice: InteractionNotice::Transfer {
+                    slot: "token".into(),
+                    owner: source.clone(),
+                    recipient: other.clone(),
+                    status,
+                },
             });
             assert_eq!(view.activity.last(), Some(&expected));
         }

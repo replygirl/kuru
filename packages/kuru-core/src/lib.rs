@@ -22,8 +22,8 @@ pub use accounting::{
     UsageObservation, UsagePhase,
 };
 pub use activation::{
-    ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, PriorActivation,
-    SilentChoice, SpeakerPassing,
+    ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, MAX_RECENT_REPORTS,
+    PriorActivation, SilentChoice, SpeakerPassing,
 };
 pub use config::{
     AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ClaimDigest, CodexPartModels,
@@ -66,8 +66,8 @@ pub use policy::{
     validate_relationship_members,
 };
 pub use policy::{
-    arrangement, attention, condition, development, edges, expression, interaction, participation,
-    units, visibility,
+    arrangement, attention, condition, development, edges, expression, interaction, items,
+    participation, units, visibility,
 };
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{

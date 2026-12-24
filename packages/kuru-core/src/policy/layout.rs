@@ -123,6 +123,10 @@ pub struct PersonalMemory {
 }
 
 impl PersonalMemory {
+    pub(super) fn owns_notes(&self, actor: &str) -> bool {
+        self.parts.contains(actor) || self.relationships.iter().any(|r| r.id == actor)
+    }
+
     pub(super) fn validate(&self, actors: &BTreeSet<&str>, stores: &BTreeSet<&str>) -> Result<()> {
         ensure!(
             !self.parts.is_empty() || !self.stores.is_empty() || !self.relationships.is_empty(),
@@ -208,9 +212,9 @@ impl MemoryLayout {
 
 impl ModeProfile {
     pub fn personal_notes(&self, actor: &str) -> bool {
-        self.memory.personal().is_some_and(|personal| {
-            personal.parts.contains(actor) || personal.relationships.iter().any(|r| r.id == actor)
-        })
+        self.memory
+            .personal()
+            .is_some_and(|personal| personal.owns_notes(actor))
     }
 
     /// A project-created part cannot become a personal writer by reusing

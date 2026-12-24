@@ -17,6 +17,18 @@ pub enum Consent {
     Missing,
 }
 
+/// Compact transfer progress for the person. The contribution stays in memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferStatus {
+    Waiting,
+    Queued,
+    Delivered,
+    Carried,
+    Passed,
+    Released,
+}
+
 /// The event actor is respectively the speaking relationship, the party
 /// recording an action, the requester, or the true author of the idea.
 /// Never include a contribution, proposed task or member's private text.
@@ -42,6 +54,12 @@ pub enum InteractionNotice {
         step: Step,
         decision: Consent,
         consequence: Option<Refusal>,
+    },
+    Transfer {
+        slot: String,
+        owner: String,
+        recipient: String,
+        status: TransferStatus,
     },
     Impression {
         apparent: String,
@@ -95,6 +113,25 @@ impl InteractionNotice {
                 consequence,
                 ..
             } => other(holder) && (*decision == Consent::Accepted) == consequence.is_none(),
+            Self::Transfer {
+                slot,
+                owner,
+                recipient,
+                status,
+            } => {
+                identifier(slot)
+                    && owner != recipient
+                    && valid_identity(owner)
+                    && valid_identity(recipient)
+                    && match status {
+                        TransferStatus::Waiting
+                        | TransferStatus::Queued
+                        | TransferStatus::Delivered
+                        | TransferStatus::Carried => actor == owner,
+                        TransferStatus::Passed => other(owner) && other(recipient),
+                        TransferStatus::Released => actor == recipient,
+                    }
+            }
             Self::Impression { apparent } => other(apparent),
         }
     }

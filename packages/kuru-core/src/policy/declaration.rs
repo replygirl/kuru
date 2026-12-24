@@ -201,6 +201,18 @@ impl Reader<'_> {
                 )),
             },
             Some(Statement::Value(value)) => {
+                if matches!(
+                    key,
+                    "memory.items" | "memory.ties" | "memory.carried" | "peering.holds"
+                ) && let Err(rule) = items::check_shape(value)
+                {
+                    self.errors.push(Refusal::new(
+                        key,
+                        rule,
+                        "item declarations must preserve source and cannot grant private access",
+                    ));
+                    return default;
+                }
                 if !value.is_null() && let Ok(decoded) = serde_json::from_value::<T>(value.clone())
                     // Persisted parts accept future fields, but an authored
                     // seed must not silently request an unsupported ability.
@@ -284,6 +296,9 @@ impl Reader<'_> {
                         "attention.procedure" => "runtime.exercise_bounds",
                         "memory.development" => "runtime.development",
                         "memory.experience" => "runtime.experience",
+                        "memory.items" | "memory.ties" | "memory.carried" | "peering.holds" => {
+                            "runtime.item_rules"
+                        }
                         "condition.level" => "runtime.restriction",
                         "condition.frames" | "condition.pace" => "runtime.condition",
                         "units.roster" => "runtime.membership",
@@ -428,8 +443,16 @@ impl Reader<'_> {
         work
     }
 
-    fn scoped_memory(&mut self, seeds: &[Part], limit: usize) -> DeclaredMemory {
-        let personal = self.choice("memory.personal", "project_only", None, Some(None));
+    fn scoped_memory(
+        &mut self,
+        seeds: &[Part],
+        units: &[Part],
+        limit: usize,
+        conditions: &condition::Conditions,
+    ) -> DeclaredMemory {
+        let personal: Option<PersonalMemory> =
+            self.choice("memory.personal", "project_only", None, Some(None));
+        let timeline = self.choice("memory.timeline", "no_report_readers", vec![], Some(vec![]));
         let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
         let consolidation: Option<ConsolidationPlan> =
             self.choice("memory.consolidation", "own_history", None, Some(None));
@@ -483,8 +506,28 @@ impl Reader<'_> {
                 &error.to_string(),
             ));
         }
+        let items: Vec<items::Kind> =
+            self.choice("memory.items", "recent_notes", vec![], Some(vec![]));
+        if let Err(error) = items::validate(
+            &items,
+            &roster,
+            conditions,
+            &development,
+            personal.as_ref(),
+            units,
+        ) {
+            self.errors.push(Refusal::new(
+                "memory.items",
+                "runtime.item_rules",
+                &error.to_string(),
+            ));
+        }
         DeclaredMemory {
+            ties: self.choice("memory.ties", "separate_accounts", vec![], Some(vec![])),
+            carried: self.choice("memory.carried", "no_carriers", vec![], Some(vec![])),
             personal,
+            timeline,
+            items,
             stores,
             consolidation,
             development,
@@ -578,12 +621,18 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "layout.outside" => matches!(rule, "runtime.current_signal" | "runtime.equal_peers"),
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
-        "memory.personal" | "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
+        "memory.personal" | "memory.timeline" | "memory.stores" | "visibility.withhold" => {
+            rule == "runtime.isolation"
+        }
         "memory.development" => matches!(
             rule,
             "runtime.development" | "runtime.membership" | "runtime.role_coverage"
         ),
         "memory.experience" => rule == "runtime.experience",
+        "memory.items" | "memory.ties" | "memory.carried" | "peering.holds" => matches!(
+            rule,
+            "runtime.item_rules" | "runtime.isolation" | "runtime.truthful_record"
+        ),
         "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
         "models.codex_parts" => rule == "runtime.model_selection",
         "attention.order" => rule == "runtime.speaker_eligibility",
@@ -966,7 +1015,18 @@ impl ModeDeclaration {
                     .push(Refusal::new(key, rule, &error.to_string()));
             }
         }
-        let memory = reader.scoped_memory(&peers, max_parts);
+        let memory = reader.scoped_memory(&peers, &seeds, max_parts, &conditions);
+        let holds = reader.choice("peering.holds", "immediate_delivery", vec![], Some(vec![]));
+        let voiced = peers.iter().map(|part| part.id.clone()).collect();
+        for (statement, check) in items::transfer::checks(&memory, &holds, &voiced, &conditions) {
+            if let Err(error) = check {
+                reader.errors.push(Refusal::new(
+                    statement,
+                    "runtime.item_rules",
+                    &error.to_string(),
+                ));
+            }
+        }
         if let Err((rule, error)) =
             development::validate_effects(&memory.development, &units, &seeds, &required, max_parts)
         {
@@ -983,6 +1043,13 @@ impl ModeDeclaration {
             Some(vec![]),
         );
         let actors = peers.iter().map(|part| part.id.as_str()).collect();
+        if let Err(error) = visibility::validate_timeline(memory.timeline_readers(), &actors) {
+            reader.errors.push(Refusal::new(
+                "memory.timeline",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+        }
         let names = visibility::store_names(&memory.stores, &actors).unwrap_or_else(|error| {
             reader.errors.push(Refusal::new(
                 "memory.stores",
@@ -1052,7 +1119,11 @@ impl ModeDeclaration {
             attention: Arc::new(attention),
             arrangement: Arc::new(arrangement),
             interactions: Arc::new(interactions),
-            peering: Arc::new(ReferencePeering { direct, edges }),
+            peering: Arc::new(ReferencePeering {
+                direct,
+                edges,
+                holds,
+            }),
             flow: Arc::new(ReferenceFlow {
                 contributions,
                 contributors,

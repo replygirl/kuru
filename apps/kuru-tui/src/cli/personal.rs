@@ -1,5 +1,6 @@
 //! Explicit maintenance bypasses workspace configuration and conversations.
 //! The retained private marker selects exactly one person's store.
+use super::memory_json as json;
 use super::*;
 use kuru_core::{DurableLocation, MemoryLayout};
 use kuru_memory::{BackupCancellation, PersonalIdentity, PersonalStore};
@@ -31,7 +32,11 @@ pub(super) async fn run(
         MemoryCommand::Status
         | MemoryCommand::History { .. }
         | MemoryCommand::Notes { .. }
-        | MemoryCommand::Forget { .. }
+        | MemoryCommand::Forget {
+            note: Some(_),
+            report: None,
+            ..
+        }
         | MemoryCommand::Export { .. }
         | MemoryCommand::Backup { .. }
         | MemoryCommand::Verify { .. }
@@ -130,7 +135,11 @@ async fn inspect(
             )
             .await
         }
-        MemoryCommand::Forget { identity, note } => {
+        MemoryCommand::Forget {
+            identity,
+            note: Some(note),
+            report: None,
+        } => {
             memory
                 .forget(mode, location(identity, &layout), *note)
                 .await?;
@@ -179,13 +188,4 @@ fn location<'a>(name: &'a str, layout: &'a MemoryLayout) -> DurableLocation<'a> 
             owner: name,
         },
     }
-}
-
-async fn json(value: impl serde::Serialize + Send + 'static) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        let mut bytes = serde_json::to_vec_pretty(&value)?;
-        bytes.push(b'\n');
-        write_stdout_ignoring_broken_pipe(&bytes)
-    })
-    .await?
 }

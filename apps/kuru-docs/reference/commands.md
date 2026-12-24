@@ -321,7 +321,8 @@ Model, effort, and framework selections made here are [saved for the project](./
 
 Use **Ctrl+P** to inspect [parts and relationships](../concepts/memory#relationships)
 while keeping an idle draft. Tab switches lists, ↑ and ↓ select a row and
-PgUp/PgDn scroll its details. Inside a relationship, press **a** for activity,
+PgUp/PgDn scroll its details. Press **t** on either list for the selected
+[state timeline](../concepts/memory#state-timelines). Inside a relationship, press **a** for activity,
 **h** for history or **n** for notes. Use → for an older page when offered,
 ← for the relationship list and Esc to close. While a turn is running,
 `/parts` shows the active roster immediately. Wait for idle to open a full
@@ -417,9 +418,11 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru memory candidate-status BRANCH`                          | Recheck one exact retained candidate ref                                                                                    |
 | `kuru memory candidate-abandon BRANCH --base BASE --head HEAD` | Explicitly abandon the exact inspected candidate                                                                            |
 | `kuru memory notes ID`                                         | Read newest durable notes for one selected-mode identity; `--limit` is 1–1000 (default 100)                                 |
+| `kuru memory timeline ID [--limit N] [--cursor NEXT]`          | Read state reports from newest to oldest in pages of 1–1024 (default 50)                                                    |
 | `kuru memory edit ID --note SEQUENCE --text TEXT`              | Replace the wording of one active note, preserving its sequence and earlier revisions                                       |
 | `kuru memory edits ID --note SEQUENCE`                         | Show earlier wording, editor and revision, newest first. Use `--limit` from 1 through 100 (default 20)                      |
 | `kuru memory forget ID --note SEQUENCE`                        | Remove one selected current note and retain prior revision history                                                          |
+| `kuru memory forget ID --report SEQUENCE`                      | Remove one state report and keep the earlier revisions                                                                      |
 | `kuru memory purge --yes`                                      | Remove one project's managed current memory and Dolt history after explicit confirmation                                    |
 | `kuru memory export`                                           | Export every application record from one committed active-memory snapshot                                                   |
 | `kuru memory backup PATH`                                      | Publish a new private native image, including retained history, refs, working sets and usage                                |
@@ -665,12 +668,20 @@ return a JSON view with the selected `mode`, canonical `identity`, chronological
 IDs remain readable; names and roles must resolve among active identities. The
 CLI command reads only an existing current store and does not start a provider,
 tool host, or conversation. Each note includes its stable `sequence` and stored
-role. `memory edit` replaces its text and retains the original in history.
+role. For classified notes the terminal shows the kind and owner, and CLI
+output includes the `origin` recorded at creation. Changes in recall leave
+the note readable. `memory edit` replaces its text and retains the original
+in history.
 Summaries, other dream notes and conversations remain unchanged and can still
 reflect the earlier wording. For private edits, use the terminal notes view
 to keep text out of shell history and command arguments. `memory forget`
-removes the selected sequence even if the wording has changed. It retains
-earlier revisions.
+removes the selected sequence and its origin even if the wording has changed.
+It retains earlier revisions.
+
+A `transfer` row shows its source and status, including `origin.transfer`
+on the command line. Shared wording cannot be edited. Use `f` and F2 in
+the notes panel or `memory forget` to remove the current copy. This cancels
+a pending delivery and leaves conversation history intact.
 
 Candidate inventory and status are read-only and remain available when a prior
 dream transition needs explicit resolution. A missing candidate reports its

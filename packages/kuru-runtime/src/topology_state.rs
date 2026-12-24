@@ -8,10 +8,10 @@ use kuru_memory::{MemoryStore, StateExpectation, VersionedValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{StateReport, Topology, engine::Session};
+use crate::{Topology, engine::Session};
+pub(crate) use kuru_memory::{decode_report, report_value};
 
 pub(crate) const MEMBERSHIP_FORMAT: &str = "membership.v1";
-const REPORT_FORMAT: &str = "state_report.v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MembershipRecord {
@@ -43,39 +43,6 @@ impl MembershipRecord {
         record.record_format = MEMBERSHIP_FORMAT.into();
         Ok(record)
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct ReportRecord {
-    record_format: String,
-    identity: String,
-    report: Value,
-}
-
-pub(crate) fn report_value(identity: &str, report: &StateReport) -> Result<Value> {
-    serde_json::to_value(ReportRecord {
-        record_format: REPORT_FORMAT.into(),
-        identity: identity.into(),
-        report: serde_json::to_value(report)?,
-    })
-    .map_err(Into::into)
-}
-
-pub(crate) fn decode_report(
-    keys: &StateKeys,
-    key: &str,
-    value: Value,
-) -> Result<(String, StateReport)> {
-    let record: ReportRecord = serde_json::from_value(value)?;
-    ensure!(
-        record.record_format == REPORT_FORMAT,
-        "unsupported state report record format"
-    );
-    ensure!(
-        keys.state_report(&record.identity) == key,
-        "state report identity differs from its storage key"
-    );
-    Ok((record.identity, serde_json::from_value(record.report)?))
 }
 
 /// A complete inventory comes only from a full prefix scan. Thereafter runtime
@@ -125,10 +92,12 @@ impl TopologySnapshot {
         for (key, row) in reports {
             let (identity, report) = decode_report(keys, &key, row.value)?;
             ensure!(
-                states.insert(identity, report).is_none(),
+                inventory.report_keys.insert(key),
                 "duplicate retained state report identity"
             );
-            inventory.report_keys.insert(key);
+            if let Some(report) = report {
+                states.insert(identity, report);
+            }
         }
         let mut topology = Topology {
             changes: members.changes,

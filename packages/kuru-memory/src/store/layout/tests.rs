@@ -325,6 +325,7 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             actor: ids[0].clone(),
             namespace: after.notes.clone(),
             editor: Editor::Part {
+                selector: None,
                 session: "one".into(),
                 reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
             },
@@ -334,6 +335,7 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             owner
                 .revise_note(RevisionRequest {
                     editor: Editor::Part {
+                        selector: None,
                         session: "two".into(),
                         reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
                     },
@@ -385,6 +387,7 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             owner
                 .revise_note(RevisionRequest {
                     editor: Editor::Part {
+                        selector: None,
                         session: "one".into(),
                         reference: note_reference(&after.notes, summary.sequence, &summary.content),
                     },

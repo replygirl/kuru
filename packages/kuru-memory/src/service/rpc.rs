@@ -564,9 +564,28 @@ pub enum ViewOperation {
         namespace: String,
         limit: usize,
     },
+    RecallNotes {
+        namespace: String,
+        selector: Option<Box<kuru_core::items::Selector>>,
+        limit: usize,
+    },
+    WriteItem {
+        write: Box<crate::store::items::Write>,
+    },
     ForgetNote {
         namespace: String,
         sequence: i64,
+    },
+    ForgetReport {
+        mode: kuru_core::Mode,
+        identity: String,
+        sequence: i64,
+    },
+    RecentActivation {
+        mode: kuru_core::Mode,
+        identity: String,
+        session: String,
+        window: u8,
     },
     MoveActorLayout {
         change: crate::store::layout::LayoutChange,
@@ -669,7 +688,11 @@ impl ViewOperation {
             Self::ContextSummaryCursor { .. } => C::READ,
             Self::ContextSummaryWindow { .. } => C::READ,
             Self::Notes { .. } => C::READ,
+            Self::RecallNotes { .. } => C::READ,
+            Self::WriteItem { .. } => C::write(Receipt::Unit("view.write_item")),
             Self::ForgetNote { .. } => C::write(Receipt::Unit("view.forget_note")),
+            Self::ForgetReport { .. } => C::write(Receipt::Unit("view.forget_report")),
+            Self::RecentActivation { .. } => C::READ,
             Self::MoveActorLayout { .. } => C::write(Receipt::Unit("view.move_actor_layout")),
             Self::ReviseNote { .. } => C::write(Receipt::Unit("view.revise_note")),
             Self::NoteEdits { .. } => C::READ,
@@ -809,6 +832,7 @@ pub enum ServiceValue {
     MessagePage(Box<crate::MessagePage>),
     CandidateRecord(Box<crate::CandidateRecord>),
     HistoryWindow(HistoryWindow),
+    ActivationLevels(Vec<f64>),
     SessionHistoryWindowAfter(crate::SessionHistoryWindowAfter),
     ComposerHistory(crate::ComposerHistory),
     SessionCatalogPage(crate::SessionCatalogPage),
@@ -820,6 +844,7 @@ pub enum ServiceValue {
     ContextSummaryCursor(Option<crate::ContextSummaryCursor>),
     ContextSummaryWindow(crate::ContextSummaryWindow),
     Notes(Vec<StoredNote>),
+    Recalled(crate::store::items::Window),
     NoteEdits(crate::NoteEdits),
     StoredValue(Option<Value>),
     VersionedValue(Option<crate::VersionedValue>),
@@ -3750,6 +3775,15 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         ViewOperation::Notes { namespace, limit } => {
             ServiceValue::Notes(store.notes(&namespace, limit).await?)
         }
+        ViewOperation::RecallNotes {
+            namespace,
+            selector,
+            limit,
+        } => ServiceValue::Recalled(store.recall(&namespace, selector.as_deref(), limit).await?),
+        ViewOperation::WriteItem { write } => {
+            store.write_item(*write).await?;
+            ServiceValue::Unit
+        }
         ViewOperation::ForgetNote {
             namespace,
             sequence,
@@ -3757,6 +3791,24 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             store.forget_note(&namespace, sequence).await?;
             ServiceValue::Unit
         }
+        ViewOperation::ForgetReport {
+            mode,
+            identity,
+            sequence,
+        } => {
+            store.forget_report(mode, &identity, sequence).await?;
+            ServiceValue::Unit
+        }
+        ViewOperation::RecentActivation {
+            mode,
+            identity,
+            session,
+            window,
+        } => ServiceValue::ActivationLevels(
+            store
+                .recent_activation(mode, &identity, &session, window)
+                .await?,
+        ),
         ViewOperation::MoveActorLayout { change } => {
             store.move_actor_layout(change).await?;
             ServiceValue::Unit

@@ -261,7 +261,37 @@ async fn native_pool_panels_keep_draft_and_release_activity_reads() -> Result<()
             })
             .collect::<Vec<_>>();
         store.checkpoint(&layout.notes, &notes, &older).await?;
-        let membership = profile.memory.state_keys(&scope, Mode::Ifs).membership;
+        let keys = profile.memory.state_keys(&scope, Mode::Ifs);
+        let reports = (1..=25)
+            .map(|n| {
+                kuru_memory::TimedReport::now(
+                    Mode::Ifs,
+                    &id,
+                    &second,
+                    None,
+                    kuru_memory::StateReport {
+                        activation: 0.25,
+                        note: format!("Pair report {n:02}"),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let messages = reports
+            .iter()
+            .map(kuru_memory::TimedReport::message)
+            .collect::<Result<Vec<_>>>()?;
+        store
+            .checkpoint_session(
+                &keys.report_timeline(&id),
+                &second,
+                &messages,
+                &[(
+                    keys.state_report(&id),
+                    kuru_memory::report_value(&id, &reports.last().unwrap().report)?,
+                )],
+            )
+            .await?;
+        let membership = keys.membership;
         let mut state = store.get(&membership).await?.unwrap();
         let legacy = Relationship::new(RelationshipKind::Protection, members.clone())?;
         state["relationships"]
@@ -281,13 +311,46 @@ async fn native_pool_panels_keep_draft_and_release_activity_reads() -> Result<()
                 "Activity",
                 "Last modeled state",
                 "Testing both views",
+                "t states",
             ],
         )?;
+        terminal.send(b"t")?;
+        panel(
+            &mut terminal,
+            &[
+                "State timeline",
+                "64%",
+                "Turn peer-offer",
+                "Testing both views",
+                "← list",
+            ],
+        )?;
+        terminal.send(b"\x1b[D")?;
+        panel(&mut terminal, &["Parts", "Testing both views"])?;
         terminal.send(b"\t")?;
         panel(
             &mut terminal,
-            &["Relationships", "alliance", "Live", "Members", &id],
+            &[
+                "Relationships",
+                "alliance",
+                "Live",
+                "Members",
+                &id,
+                "t states",
+            ],
         )?;
+        terminal.send(b"t")?;
+        panel(
+            &mut terminal,
+            &["State timeline", "Pair report 25", "Operation", "→ older"],
+        )?;
+        terminal.send(b"\x1b[C")?;
+        panel(
+            &mut terminal,
+            &["State timeline", "Pair report 01", "← list"],
+        )?;
+        terminal.send(b"\t")?;
+        panel(&mut terminal, &["Relationships", "Members", &id])?;
         terminal.send(b"a")?;
         panel(
             &mut terminal,
@@ -357,6 +420,13 @@ async fn native_pool_panels_keep_draft_and_release_activity_reads() -> Result<()
         composer(&mut terminal, "keep my draft")?;
         terminal.send(&[0x7f; "keep my draft".len()])?;
         terminal.send(format!("/relationships {}\r", legacy.id).as_bytes())?;
+        panel(&mut terminal, &["Relationships", &legacy.id, "protection"])?;
+        terminal.send(b"t")?;
+        panel(
+            &mut terminal,
+            &["State timeline", "No recorded state reports", "← list"],
+        )?;
+        terminal.send(b"\x1b[D")?;
         panel(&mut terminal, &["Relationships", &legacy.id, "protection"])?;
         terminal.send(b"a")?;
         panel(

@@ -19,7 +19,8 @@ use uuid::Uuid;
 
 use crate::server::Server;
 
-pub(super) const CURRENT_VERSION: i32 = 11;
+pub(super) const CURRENT_VERSION: i32 = ITEM_VERSION;
+pub(super) const ITEM_VERSION: i32 = 12;
 pub(super) const SESSION_WORKSPACE_VERSION: i32 = 11;
 pub(super) const STATE_VERSION: i32 = 9;
 pub(super) const USAGE_CURRENT_VERSION: i32 = 4;
@@ -602,7 +603,21 @@ const V11: Definition = Definition {
     }],
 };
 
-const DEFINITIONS: &[Definition] = &[V2, V3, V4, V5, V6, V7, V8, V9, V10, V11];
+const V12: Definition = Definition {
+    from: SESSION_WORKSPACE_VERSION,
+    to: ITEM_VERSION,
+    id: "kuru.memory.note-origin.v12",
+    sql: &["ALTER TABLE messages ADD COLUMN item_origin LONGTEXT CHARACTER SET utf8mb4 NULL"],
+    transform: "existing messages retain their original bytes and sequence without an inferred origin",
+    postcondition: "version=12;messages.item_origin is nullable LONGTEXT;prior publication records retained",
+    failed_status: &[StatusRow {
+        table: "messages",
+        staged: 0,
+        status: "modified",
+    }],
+};
+
+const DEFINITIONS: &[Definition] = &[V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
 
 #[derive(Clone, Copy)]
 struct Registry {
@@ -993,10 +1008,25 @@ async fn validate_schema_on(
             "state version column differs from schema v9"
         );
     }
+    if found >= ITEM_VERSION {
+        let row = bounded_query(
+            sqlx::query("SELECT data_type, is_nullable, character_set_name, column_default FROM information_schema.columns WHERE table_schema = DATABASE() AND BINARY table_name = BINARY 'messages' AND BINARY column_name = BINARY 'item_origin'")
+                .fetch_one(&mut *connection),
+        )
+        .await?;
+        ensure!(
+            row.try_get::<String, _>(0)?
+                .eq_ignore_ascii_case("longtext")
+                && row.try_get::<String, _>(1)? == "YES"
+                && row.try_get::<String, _>(2)?.eq_ignore_ascii_case("utf8mb4")
+                && row.try_get::<Option<String>, _>(3)?.is_none(),
+            "message item origin differs from schema v12"
+        );
+    }
     #[cfg(test)]
-    if registry.current >= 12 && found >= 12 {
+    if registry.current >= 13 && found >= 13 {
         bounded_query(
-            sqlx::query("SELECT marker FROM kuru_migration_test_v12 LIMIT 0")
+            sqlx::query("SELECT marker FROM kuru_migration_test_v13 LIMIT 0")
                 .fetch_all(&mut *connection),
         )
         .await?;
@@ -3149,15 +3179,15 @@ mod tests {
 
     /// A test-only step after the real publication-record step: it records
     /// its own publication like every later main step.
-    const V12: Definition = Definition {
-        from: 11,
-        to: 12,
-        id: "kuru.memory.test-marker.v12",
-        sql: &["CREATE TABLE kuru_migration_test_v12 (marker INT PRIMARY KEY)"],
+    const V13: Definition = Definition {
+        from: 12,
+        to: 13,
+        id: "kuru.memory.test-marker.v13",
+        sql: &["CREATE TABLE kuru_migration_test_v13 (marker INT PRIMARY KEY)"],
         transform: "none",
-        postcondition: "version=12;test marker table exists;v8 publication records remain exact",
+        postcondition: "version=13;test marker table exists;v8 publication records remain exact",
         failed_status: &[StatusRow {
-            table: "kuru_migration_test_v12",
+            table: "kuru_migration_test_v13",
             staged: 0,
             status: "new table",
         }],
@@ -3173,11 +3203,12 @@ mod tests {
         super::V9,
         super::V10,
         super::V11,
-        V12,
+        super::V12,
+        V13,
     ];
     pub(super) const TEST_REGISTRY: Registry = Registry {
         schema: crate::MemorySchema::Project,
-        current: 12,
+        current: 13,
         definitions: TEST_DEFINITIONS,
     };
     const RELEASED_V10_REGISTRY: Registry = Registry {
@@ -3454,9 +3485,35 @@ mod tests {
                 drop(attempt);
                 ensure!(revision(&main).await? == old_head);
 
+                let prior_registry = Registry {
+                    current: SESSION_WORKSPACE_VERSION,
+                    definitions: &DEFINITIONS[..10],
+                    ..REGISTRY
+                };
+                upgrade_with(prior_registry, &server, &main, &MigrationRunnerHooks::none()).await?;
+                bounded_query(sqlx::query(
+                    "INSERT INTO messages (sequence, namespace, role, content) VALUES (48, 'old-notes', 'note', 'legacy wording')"
+                ).execute(main.as_ref())).await?;
+                commit_fixture(&main, "Preserve the schema 11 note").await?;
+                let prior = revision(&main).await?;
+                let attempt = attempt_name(V12.to, Uuid::new_v4());
+                bounded_query(sqlx::query("CALL DOLT_BRANCH(?, ?)").bind(&attempt).bind(&prior).fetch_all(main.as_ref())).await?;
+                let interrupted = server.pool(&attempt).await?;
+                bounded_query(sqlx::query(V12.sql[0]).execute(interrupted.as_ref())).await?;
+                ensure!(retained_failed_shape(&interrupted, &V12).await?);
+                close_branch_pool(&interrupted).await?;
+                drop(interrupted);
                 upgrade(&server, &main).await?;
                 validate_active_with(REGISTRY, &main).await?;
                 let activated = durable_snapshot(&main).await?;
+                let older = server.pool(&prior).await?;
+                assert_eq!(validate_historical(&older).await?, SESSION_WORKSPACE_VERSION);
+                let legacy: String = bounded_query(sqlx::query_scalar("SELECT content FROM messages WHERE sequence = 48").fetch_one(older.as_ref())).await?;
+                close_branch_pool(&older).await?;
+                assert_eq!(legacy, "legacy wording");
+                let retained: String = bounded_query(sqlx::query_scalar("SELECT content FROM messages WHERE sequence = 48 AND item_origin IS NULL").fetch_one(main.as_ref())).await?;
+                assert_eq!(retained, legacy);
+                assert!(validate_active_with(prior_registry, &main).await.is_err());
                 ensure!(
                     validate_active_with(RELEASED_V10_REGISTRY, &main)
                         .await
@@ -3635,7 +3692,7 @@ mod tests {
         let refusal = validate_active_with(RELEASED_V9_REGISTRY, &main)
             .await
             .unwrap_err();
-        assert!(format!("{refusal:#}").contains("project memory schema version 11"));
+        assert!(format!("{refusal:#}").contains("project memory schema version 12"));
         assert_eq!(durable_snapshot(&main).await?, before);
         let historical_pool = server.pool("historical_schema9").await?;
         assert_eq!(validate_historical(&historical_pool).await?, 9);
@@ -4500,7 +4557,7 @@ mod tests {
                         let built = build_attempt(
                             TEST_REGISTRY,
                             &attempt,
-                            &V12,
+                            &V13,
                             *operation,
                             &AttemptRecord {
                                 branch: name,
@@ -4520,7 +4577,7 @@ mod tests {
                     let built = build_attempt(
                         TEST_REGISTRY,
                         &attempt,
-                        &V12,
+                        &V13,
                         mismatched,
                         &AttemptRecord {
                             branch: &attempts[0].0,
@@ -4634,7 +4691,7 @@ mod tests {
             )
             .await?;
             let attempt = server.pool(&name).await?;
-            let prepared = bounded_query(sqlx::query(V12.sql[0]).execute(attempt.as_ref())).await;
+            let prepared = bounded_query(sqlx::query(V13.sql[0]).execute(attempt.as_ref())).await;
             after_cleanup(prepared.map(|_| ()), close_branch_pool(&attempt).await)?;
             names.push(name);
         }
@@ -4720,7 +4777,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_v12_receipt_order_and_operation_uniqueness_are_enforced() -> Result<()> {
+    async fn test_v13_receipt_order_and_operation_uniqueness_are_enforced() -> Result<()> {
         for repeated_operation in [false, true] {
             let store = super::super::MemoryStore::temporary_cold().await?;
             upgrade_with(
@@ -4742,7 +4799,7 @@ mod tests {
                 )
                 .await?;
                 bounded_query(
-                    sqlx::query("UPDATE kuru_migrations SET operation = ? WHERE version = 12")
+                    sqlx::query("UPDATE kuru_migrations SET operation = ? WHERE version = 13")
                         .bind(operation)
                         .execute(store.pool.as_ref()),
                 )
@@ -5010,7 +5067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retained_v2_attempts_and_candidate_survive_test_v12_progression() -> Result<()> {
+    async fn retained_v2_attempts_and_candidate_survive_test_v13_progression() -> Result<()> {
         let root = crate::test_support::tempdir()?;
         let mut options = crate::test_support::warmed_open_options(
             root.path().join("private"),
@@ -5025,7 +5082,7 @@ mod tests {
         store
             .append("conversation", "user", "written after the v2 upgrade")
             .await?;
-        let candidate = store.begin_candidate("pre-v12 candidate").await?;
+        let candidate = store.begin_candidate("pre-v13 candidate").await?;
         candidate
             .view()
             .append(
@@ -5074,12 +5131,12 @@ mod tests {
             validate_ready_with(TEST_REGISTRY, &store.pool).await?,
             CURRENT_VERSION
         );
-        let v12_operation = Uuid::new_v4();
-        let v12_name = attempt_name(12, v12_operation);
+        let v13_operation = Uuid::new_v4();
+        let v13_name = attempt_name(13, v13_operation);
         let current_base = store.revision().await?;
         bounded_query(
             sqlx::query("CALL DOLT_BRANCH(?, ?)")
-                .bind(&v12_name)
+                .bind(&v13_name)
                 .bind(&current_base)
                 .fetch_all(store.pool.as_ref()),
         )
@@ -5088,7 +5145,7 @@ mod tests {
             validate_ready_with(TEST_REGISTRY, &store.pool)
                 .await
                 .is_err(),
-            "a ready v12 stage must reject while an earlier failed attempt remains"
+            "a ready v13 stage must reject while an earlier failed attempt remains"
         );
 
         upgrade_with(
@@ -5099,25 +5156,25 @@ mod tests {
         )
         .await?;
         validate_active_with(TEST_REGISTRY, &store.pool).await?;
-        assert_eq!(version(&store.pool).await?, 12);
-        let v12_attempt = store.shared.server.pool(&v12_name).await?;
-        assert_eq!(revision(&v12_attempt).await?, store.revision().await?);
-        let v12_receipt: String = bounded_query(
-            sqlx::query_scalar("SELECT operation FROM kuru_migrations WHERE version = 12")
-                .fetch_one(v12_attempt.as_ref()),
+        assert_eq!(version(&store.pool).await?, 13);
+        let v13_attempt = store.shared.server.pool(&v13_name).await?;
+        assert_eq!(revision(&v13_attempt).await?, store.revision().await?);
+        let v13_receipt: String = bounded_query(
+            sqlx::query_scalar("SELECT operation FROM kuru_migrations WHERE version = 13")
+                .fetch_one(v13_attempt.as_ref()),
         )
         .await?;
-        assert_eq!(v12_receipt, v12_operation.hyphenated().to_string());
-        v12_attempt.close().await;
-        drop(v12_attempt);
+        assert_eq!(v13_receipt, v13_operation.hyphenated().to_string());
+        v13_attempt.close().await;
+        drop(v13_attempt);
         assert_eq!(
             reserved_names(&store.pool)
                 .await?
                 .into_iter()
-                .filter(|name| parse_attempt(name).is_ok_and(|(target, _)| target == 12))
+                .filter(|name| parse_attempt(name).is_ok_and(|(target, _)| target == 13))
                 .count(),
             1,
-            "the pristine exact-base v12 attempt must be reused"
+            "the pristine exact-base v13 attempt must be reused"
         );
         // This is a synthetic future schema, beyond the current store API's
         // validated open contract. Inspect the test-registry-backed SQL view.
@@ -5160,11 +5217,11 @@ mod tests {
             )
             .await
             .is_err(),
-            "pre-v12 candidate unexpectedly fast-forwarded into v12 main"
+            "pre-v13 candidate unexpectedly fast-forwarded into v13 main"
         );
         assert_eq!(durable_snapshot(&store.pool).await?, before_stale_merge);
 
-        // Model a future v12 writer through its test registry and SQL view.
+        // Model a future v13 writer through its test registry and SQL view.
         // Released-v5 reopen refusal is checked in the separate old-registry fixture.
         let fresh_name = format!("candidate_{}", Uuid::new_v4().simple());
         let fresh_base = revision(&store.pool).await?;
@@ -5176,15 +5233,15 @@ mod tests {
         )
         .await?;
         let fresh = store.shared.server.pool(&fresh_name).await?;
-        assert_eq!(validate_supported_with(TEST_REGISTRY, &fresh).await?, 12);
+        assert_eq!(validate_supported_with(TEST_REGISTRY, &fresh).await?, 13);
         bounded_query(
             sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
-                .bind(b"post-v12".as_slice())
+                .bind(b"post-v13".as_slice())
                 .bind(json!({"preserved": true}).to_string())
                 .execute(fresh.as_ref()),
         )
         .await?;
-        commit_fixture(&fresh, "Test future-v12 candidate write").await?;
+        commit_fixture(&fresh, "Test future-v13 candidate write").await?;
         let fresh_head = revision(&fresh).await?;
         fresh.close().await;
         drop(fresh);
@@ -5202,16 +5259,16 @@ mod tests {
             .bind(b"conversation".as_slice())
             .bind(b"assistant".as_slice())
             .bind("text-v1")
-            .bind("written after schema v12")
+            .bind("written after schema v13")
             .execute(store.pool.as_ref()),
         )
         .await?;
-        commit_fixture(&store.pool, "Test future-v12 conversation write").await?;
+        commit_fixture(&store.pool, "Test future-v13 conversation write").await?;
         validate_active_with(TEST_REGISTRY, &store.pool).await?;
-        assert_eq!(version(&store.pool).await?, 12);
+        assert_eq!(version(&store.pool).await?, 13);
         let promoted_value: String = bounded_query(
             sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
-                .bind(b"post-v12".as_slice())
+                .bind(b"post-v13".as_slice())
                 .fetch_one(store.pool.as_ref()),
         )
         .await?;
@@ -5271,11 +5328,11 @@ mod tests {
         .await?;
         assert_eq!(
             messages,
-            ["written after the v2 upgrade", "written after schema v12"]
+            ["written after the v2 upgrade", "written after schema v13"]
         );
         let value: String = bounded_query(
             sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
-                .bind(b"post-v12".as_slice())
+                .bind(b"post-v13".as_slice())
                 .fetch_one(main.as_ref()),
         )
         .await?;
@@ -5988,9 +6045,9 @@ mod tests {
         let exported_before_refusal = serde_json::to_value(&records)?;
         let error = validate_active_with(RELEASED_V7_REGISTRY, &store.pool)
             .await
-            .expect_err("a v7 validator must refuse this populated v11 store");
+            .expect_err("a v7 validator must refuse this populated current store");
         assert!(
-            format!("{error:#}").contains("project memory schema version 11"),
+            format!("{error:#}").contains("project memory schema version 12"),
             "unexpected v7-validator refusal: {error:#}"
         );
         assert_eq!(durable_snapshot(&store.pool).await?, before_refusal);

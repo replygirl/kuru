@@ -310,6 +310,7 @@ pub(crate) struct Work {
     pub writer: kuru_memory::Writer,
     pub metrics: OperationMetrics,
     pub received: Vec<Message>,
+    pub recalled: Option<Box<kuru_memory::HistoryWindow>>,
     pub compaction_notices: CompactionNotices,
     pub events: broadcast::Sender<crate::Event>,
     /// Project scope of this work's durable state keys.
@@ -590,6 +591,7 @@ impl WorkerSource {
                 worker_started_work.fetch_add(1, Ordering::SeqCst);
                 let parent_input = work.parents.take();
                 let personal_input = work.personal.take();
+                let recalled = work.recalled.take();
                 let span = work.span.clone();
                 let started = Instant::now();
                 let run = async {
@@ -743,6 +745,7 @@ impl WorkerSource {
                         &work.cancellation,
                         provider.as_ref(),
                         parents.personal.as_deref(),
+                        recalled,
                     )
                     .await?;
                     if !work.received.is_empty() {
@@ -1057,7 +1060,7 @@ impl WorkerSource {
                         "provider call identifiers exceed the bounded replay budget"
                     );
                     let durable_blocks =
-                        durable_completion_blocks(&completion, grant.uses_personal())?;
+                        durable_completion_blocks(&completion, HistoryPrivacy::for_grant(grant))?;
                     if !personal_dream && !durable_blocks.is_empty() {
                         work.cancellation.check()?;
                         let message = Message {
@@ -1426,6 +1429,7 @@ async fn read_notes(
     cancellation: &CancellationToken,
     provider: &dyn Provider,
     personal: Option<&crate::personal::Active>,
+    mut recalled: Option<Box<kuru_memory::HistoryWindow>>,
 ) -> Result<(Vec<Message>, u64)> {
     let mut notes = Vec::new();
     let mut omitted = 0;
@@ -1446,7 +1450,10 @@ async fn read_notes(
                         memory.personal_window(&active.access, store, 16).await
                     }
                     Some(name) => memory.shared(name, 16).await,
-                    None => memory.notes(16).await,
+                    None => match recalled.take() {
+                        Some(window) => Ok(*window),
+                        None => memory.notes(16).await,
+                    },
                 }
                 .map_err(MemoryFailure)
                 .map_err(Into::into)
@@ -1474,6 +1481,27 @@ async fn read_notes(
             }
         } else {
             notes.extend(window.messages);
+        }
+    }
+    if grant.timeline() {
+        let (reports, excluded) = cancellation
+            .wait(async {
+                memory
+                    .own_reports()
+                    .await
+                    .map_err(MemoryFailure)
+                    .map_err(Into::into)
+            })
+            .await?;
+        omitted += excluded;
+        for row in reports {
+            notes.push(Message::text(
+                "note",
+                format!(
+                    "Your earlier modeled state\n{}",
+                    serde_json::to_string(&row)?
+                ),
+            ));
         }
     }
     Ok((notes, omitted))
@@ -2275,19 +2303,50 @@ pub(crate) fn truncate_text(text: &str, max_bytes: usize) -> String {
     format!("{}{MARKER}", &text[..end])
 }
 
+// Retain the call/result pairing without duplicating the report or a
+// protected note as a second source of private text.
+#[derive(Clone, Copy, Default)]
+struct HistoryPrivacy {
+    notes: bool,
+    mail: bool,
+}
+
+impl HistoryPrivacy {
+    const ALL: Self = Self {
+        notes: true,
+        mail: true,
+    };
+
+    fn for_grant(grant: &kuru_core::visibility::NamespaceGrant) -> Self {
+        Self {
+            notes: grant.items().is_some() || grant.uses_personal() || !grant.offers().is_empty(),
+            mail: !grant.holds().is_empty(),
+        }
+    }
+}
+
+fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> bool {
+    matches!(name, "state_report" | "pass_carried" | "release_carried")
+        || (privacy.mail && name == "peer_send")
+        || (privacy.notes && matches!(name, "remember" | "revise_note"))
+        || (name == "remember"
+            && (arguments["scope"] == "personal"
+                || arguments.get("item").is_some()
+                || arguments.get("carry").is_some()))
+}
+
 // Keep a call's ID and name for matching its receipt. Companion text can
 // repeat the note, even when the arguments have already been scrubbed.
-fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, protect_notes: bool) {
+fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) {
     let mut private = false;
     for block in blocks.iter_mut() {
         if let ContentBlock::ToolUse {
             name, arguments, ..
         } = block
-            && matches!(name.as_str(), "remember" | "revise_note")
-            && (protect_notes || arguments["scope"] == "personal")
+            && private_arguments(name, arguments, privacy)
         {
             *arguments = serde_json::json!({});
-            private = true;
+            private |= name != "state_report";
         }
     }
     if private {
@@ -2303,13 +2362,13 @@ fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, protect_notes: bool) {
 // Old memory calls lack audience evidence. Apply this projection to both
 // ordinary private context and each raw row selected for compaction.
 fn historical_message(mut message: Message) -> Message {
-    protect_memory_calls(&mut message.blocks, true);
+    protect_memory_calls(&mut message.blocks, HistoryPrivacy::ALL);
     message
 }
 
 fn durable_completion_blocks(
     completion: &Completion,
-    protect_notes: bool,
+    privacy: HistoryPrivacy,
 ) -> Result<Vec<ContentBlock>> {
     let mut retained_text_bytes = 128 * 1024;
     let mut blocks = completion
@@ -2326,7 +2385,7 @@ fn durable_completion_blocks(
             other => Some(other.clone()),
         })
         .collect::<Vec<_>>();
-    protect_memory_calls(&mut blocks, protect_notes);
+    protect_memory_calls(&mut blocks, privacy);
     // JSON escaping can expand retained text to six bytes per input byte. A
     // 1 MiB encoded ceiling leaves room for the historical 128 KiB text cap
     // while rejecting oversized structured blocks intact, before persistence.
@@ -2426,11 +2485,61 @@ mod tool_receipt_tests {
     }
 
     #[test]
+    fn report_history_never_replays_withheld_arguments_from_legacy_calls() {
+        let reply = Completion::from_legacy(
+            "",
+            vec![kuru_core::ToolCall {
+                id: "r".into(),
+                name: "state_report".into(),
+                arguments: json!({"note":"hidden"}),
+            }],
+            1,
+            1,
+        );
+        let old = Message {
+            role: "assistant".into(),
+            blocks: reply.blocks.clone(),
+        };
+        let kept = historical_message(old).blocks;
+        assert_eq!(
+            kept,
+            durable_completion_blocks(&reply, HistoryPrivacy::default()).unwrap()
+        );
+        assert!(
+            matches!(kept.as_slice(), [ContentBlock::ToolUse { id, name, arguments }] if id == "r" && name == "state_report" && arguments == &json!({}))
+        );
+        assert_eq!(reply.calls()[0].arguments["note"], "hidden");
+        for name in [
+            "remember",
+            "revise_note",
+            "pass_carried",
+            "release_carried",
+            "peer_send",
+        ] {
+            let old = Message {
+                role: "assistant".into(),
+                blocks: vec![ContentBlock::ToolUse {
+                    id: "old".into(),
+                    name: name.into(),
+                    arguments: json!({"text":"earlier personal wording"}),
+                }],
+            };
+            let protected = historical_message(old);
+            assert!(
+                matches!(protected.blocks.as_slice(), [ContentBlock::ToolUse {id, arguments, ..}] if id == "old" && arguments == &json!({}))
+            );
+        }
+    }
+
+    #[test]
     fn personal_calls_keep_only_routing_on_ordinary_and_historical_projection() {
         for (name, scope, protected) in [
             ("remember", Some("personal"), false),
             ("remember", None, true),
             ("revise_note", None, true),
+            ("pass_carried", None, false),
+            ("release_carried", None, false),
+            ("peer_send", None, true),
         ] {
             let mut arguments = json!({"text": "private memory"});
             if let Some(scope) = scope {
@@ -2453,7 +2562,11 @@ mod tool_receipt_tests {
                 1,
                 1,
             );
-            let saved = durable_completion_blocks(&reply, protected).unwrap();
+            let privacy = HistoryPrivacy {
+                notes: protected && name != "peer_send",
+                mail: protected && name == "peer_send",
+            };
+            let saved = durable_completion_blocks(&reply, privacy).unwrap();
             let recovered = historical_message(Message {
                 role: "assistant".into(),
                 blocks: reply.blocks.clone(),
@@ -2480,11 +2593,46 @@ mod tool_receipt_tests {
             1,
             1,
         );
-        let blocks = durable_completion_blocks(&ordinary, true).unwrap();
+        let blocks = durable_completion_blocks(&ordinary, HistoryPrivacy::default()).unwrap();
+        assert_eq!(
+            durable_completion_blocks(&ordinary, HistoryPrivacy::ALL).unwrap(),
+            ordinary.blocks
+        );
         assert_eq!(blocks, ordinary.blocks);
         assert!(
             serde_json::from_slice::<Vec<ContentBlock>>(&serde_json::to_vec(&blocks).unwrap())
                 .is_ok()
+        );
+
+        let personal = Completion::from_legacy(
+            "",
+            vec![kuru_core::ToolCall {
+                id: "personal-call".into(),
+                name: "remember".into(),
+                arguments: json!({"scope":"personal","text":"private"}),
+            }],
+            1,
+            1,
+        );
+        let private = durable_completion_blocks(&personal, HistoryPrivacy::default()).unwrap();
+        assert!(
+            matches!(&private[..],[ContentBlock::ToolUse { id, name, arguments }]
+            if id=="personal-call" && name=="remember" && arguments==&json!({}))
+        );
+
+        let mail = Completion::from_legacy(
+            "",
+            vec![kuru_core::ToolCall {
+                id: "sent".into(),
+                name: "peer_send".into(),
+                arguments: json!({"to":"peer","message":"ordinary reply"}),
+            }],
+            1,
+            1,
+        );
+        assert_eq!(
+            durable_completion_blocks(&mail, HistoryPrivacy::default()).unwrap(),
+            mail.blocks
         );
 
         let mut oversized = ordinary.clone();
@@ -2493,13 +2641,13 @@ mod tool_receipt_tests {
             name: "file_read".into(),
             arguments: json!({"path":"x".repeat(1024 * 1024)}),
         });
-        assert!(durable_completion_blocks(&oversized, true).is_err());
+        assert!(durable_completion_blocks(&oversized, HistoryPrivacy::ALL).is_err());
 
         let mut long_text = Completion::from_legacy("\n".repeat(128 * 1024), vec![], 1, 1);
         long_text.blocks.push(ContentBlock::ReasoningSummary {
             text: "private summary".into(),
         });
-        let blocks = durable_completion_blocks(&long_text, true).unwrap();
+        let blocks = durable_completion_blocks(&long_text, HistoryPrivacy::default()).unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(
             blocks[0],

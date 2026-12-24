@@ -23,6 +23,7 @@ pub use version::ModeVersion;
 
 const MAX_PROPOSALS: usize = 2;
 pub mod development;
+pub mod items;
 mod layout;
 pub use layout::{
     ActorLocations, DurableLocation, MemoryLayout, MemoryScope, MemoryScopeKind, NoteRevision,
@@ -53,6 +54,9 @@ pub trait RolesPolicy: Send + Sync {
 }
 
 pub trait PeeringPolicy: Send + Sync {
+    fn holds(&self) -> &[items::Hold] {
+        &[]
+    }
     fn edges(&self) -> &edges::Edges {
         static REFERENCE: std::sync::LazyLock<edges::Edges> =
             std::sync::LazyLock::new(edges::Edges::default);
@@ -193,6 +197,19 @@ pub struct StateKeys {
 }
 
 impl StateKeys {
+    pub fn for_mode(scope: &str, mode: Mode) -> Self {
+        Self {
+            topology: format!("{scope}/{mode}/topology"),
+            dream_undo: format!("{scope}/{mode}/dream-undo"),
+            membership: format!("{scope}/{mode}/membership"),
+            state_prefix: format!("{scope}/{mode}/state/"),
+        }
+    }
+
+    pub fn report_timeline(&self, identity: &str) -> String {
+        format!("{}/timeline", self.state_report(identity))
+    }
+
     /// Bound SQL keys without changing the exact retained identity.
     pub fn state_report(&self, identity: &str) -> String {
         use sha2::{Digest, Sha256};
@@ -214,6 +231,15 @@ pub struct ConsolidationPlan {
 }
 
 pub trait MemoryPolicy: Send + Sync {
+    fn timeline_readers(&self) -> &[String] {
+        &[]
+    }
+    fn ties(&self) -> &[items::Tie] {
+        &[]
+    }
+    fn carried(&self) -> &[items::Carried] {
+        &[]
+    }
     fn personal(&self) -> Option<&PersonalMemory> {
         None
     }
@@ -227,6 +253,9 @@ pub trait MemoryPolicy: Send + Sync {
         false
     }
     fn development(&self) -> &[development::DevelopmentTrack] {
+        &[]
+    }
+    fn items(&self) -> &[items::Kind] {
         &[]
     }
     fn experience(&self) -> &[development::Parameter] {
@@ -371,6 +400,22 @@ impl ModeProfile {
             .map_err(|(_, error)| error)?;
         }
         development::validate_experience(self.memory.experience(), tracks, &active_set, max_parts)?;
+        items::validate(
+            self.memory.items(),
+            &active_set,
+            &self.conditions,
+            tracks,
+            self.memory.personal(),
+            &seeds,
+        )?;
+        for (_, check) in items::transfer::checks(
+            self.memory.as_ref(),
+            self.peering.holds(),
+            &active_set,
+            &self.conditions,
+        ) {
+            check?;
+        }
         Ok(())
     }
 }
@@ -549,9 +594,13 @@ impl RolesPolicy for ReferenceRoles {
 
 struct ReferencePeering {
     direct: bool,
+    holds: Vec<items::Hold>,
     edges: edges::Edges,
 }
 impl PeeringPolicy for ReferencePeering {
+    fn holds(&self) -> &[items::Hold] {
+        &self.holds
+    }
     fn edges(&self) -> &edges::Edges {
         &self.edges
     }
@@ -787,6 +836,8 @@ impl VisibilityPolicy for ReferenceVisibility {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeclaredMemory {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal: Option<PersonalMemory>,
     #[serde(default)]
@@ -805,9 +856,24 @@ pub struct DeclaredMemory {
     pub development: Vec<development::DevelopmentTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub experience: Vec<development::Parameter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<items::Kind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ties: Vec<items::Tie>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried: Vec<items::Carried>,
 }
 
 impl MemoryPolicy for DeclaredMemory {
+    fn timeline_readers(&self) -> &[String] {
+        &self.timeline
+    }
+    fn ties(&self) -> &[items::Tie] {
+        &self.ties
+    }
+    fn carried(&self) -> &[items::Carried] {
+        &self.carried
+    }
     fn personal(&self) -> Option<&PersonalMemory> {
         self.personal.as_ref()
     }
@@ -826,6 +892,9 @@ impl MemoryPolicy for DeclaredMemory {
     fn experience(&self) -> &[development::Parameter] {
         &self.experience
     }
+    fn items(&self) -> &[items::Kind] {
+        &self.items
+    }
     fn declared_stores(&self) -> &[SharedStore] {
         &self.stores
     }
@@ -834,12 +903,7 @@ impl MemoryPolicy for DeclaredMemory {
         format!("{scope}/transcript/{session}")
     }
     fn state_keys(&self, scope: &str, mode: Mode) -> StateKeys {
-        StateKeys {
-            topology: format!("{scope}/{mode}/topology"),
-            dream_undo: format!("{scope}/{mode}/dream-undo"),
-            membership: format!("{scope}/{mode}/membership"),
-            state_prefix: format!("{scope}/{mode}/state/"),
-        }
+        StateKeys::for_mode(scope, mode)
     }
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan {
         if let Some(plan) = &self.consolidation {

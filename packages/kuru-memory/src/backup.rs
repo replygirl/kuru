@@ -1447,8 +1447,49 @@ mod tests {
             .context("missing fixture membership")?
             .version;
         let prior = profile.locations(scope, &owner)?;
-        writer.append(&prior.notes, "note", "before move").await?;
+        let items = vec![kuru_core::items::Kind {
+            name: "occasion".into(),
+            owner: owner.clone(),
+            standing: kuru_core::items::Standing::Aware,
+            influence: 400,
+            emphasize: None,
+            rules: vec![],
+        }];
+        let request = Request {
+            scope,
+            session: "writer",
+            actor: &owner,
+            phase: ActorPhase::Speak,
+            completed_turns: 0,
+            view: "main",
+        };
         profile.memory = std::sync::Arc::new(DeclaredMemory {
+            items: items.clone(),
+            ..Default::default()
+        });
+        let initial = profile.grant_in(request, &Default::default(), Default::default())?;
+        let actor = writer.for_actor(initial.into())?;
+        actor.note_item("occasion", "before move").await?;
+        let earlier = actor.item_notes(1).await?.rows.remove(0);
+        ensure!(earlier.message.plain_text() == Some("before move"));
+        // Even a manually assembled profile that bypassed declaration checks
+        // cannot route personal grants back into this project's note history.
+        profile.memory = std::sync::Arc::new(DeclaredMemory {
+            items: items.clone(),
+            personal: Some(kuru_core::PersonalMemory {
+                parts: [owner.clone()].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let personal = profile.grant_in(request, &Default::default(), Default::default())?;
+        ensure!(personal.personal_notes() && personal.items().is_none());
+        let blocked = writer.for_actor(personal.into())?;
+        ensure!(blocked.item_notes(1).await.is_err() && blocked.notes(1).await.is_err());
+        ensure!(blocked.note_item("occasion", "forbidden").await.is_err());
+        ensure!(writer.notes(&prior.notes, 2).await?.len() == 1);
+        profile.memory = std::sync::Arc::new(DeclaredMemory {
+            items,
             layout: MemoryLayout::Grouped {
                 history: "journal".into(),
                 notes: "memo".into(),
@@ -1470,24 +1511,40 @@ mod tests {
             )
             .await?;
         let locations = profile.locations(scope, &owner)?;
-        let grant = profile.grant(Request {
-            scope,
-            session: "writer",
-            actor: &owner,
-            phase: ActorPhase::Speak,
-            completed_turns: 0,
-            view: "main",
-        })?;
+        let plain = writer.for_actor(profile.grant(request)?.into())?;
+        ensure!(plain.notes(1).await?.total_rows == 0);
+        let grant = profile.grant_in(request, &Default::default(), Default::default())?;
         let actor = writer.for_actor(grant.into())?;
+        let moved = actor.item_notes(1).await?.rows.remove(0);
+        ensure!(
+            moved.id == earlier.id,
+            "a layout move changed the item identity"
+        );
         let visible = actor.notes(1).await?;
         let reference = visible.messages[0]
             .plain_text()
             .and_then(|text| text.strip_prefix("[note "))
             .and_then(|text| text.strip_suffix("] before move"))
             .context("managed actor did not receive the moved note")?;
+        ensure!(
+            plain
+                .revise_note(reference, "no current approval")
+                .await
+                .is_err()
+        );
+        // A rejected service mutation may fence this client until its
+        // existing receipt proves that the earlier edit did not commit.
+        ensure!(writer.reconcile().await? != Some(true));
         actor
             .revise_note(reference, "captured revised wording")
             .await?;
+        let exported = writer.begin_active_export().await?.page(None).await?;
+        ensure!(exported.records.iter().any(|record|matches!(record,
+            crate::StorageRecord::Message{sequence,namespace,role,content,item_origin:Some(stamp),..}
+                if *sequence==earlier.id.sequence && namespace==&locations.notes
+                   && role=="note" && content=="captured revised wording"
+                   && stamp.owner==owner && stamp.kind=="occasion"
+        )), "export lost the stable item and its provenance");
         ensure!(writer.notes(&prior.notes, 1).await?.is_empty());
         Ok((owner, locations))
     }
@@ -1526,6 +1583,15 @@ mod tests {
                 let (writer, driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("writer").await?.context("writer catalog missing")?))).await?;
                 let (note_owner, locations) = prepare_alternate_memory(&writer, &scope).await?;
+                let report_keys = kuru_core::StateKeys::for_mode(&scope, Mode::Ifs);
+                let report = crate::TimedReport::now(
+                    Mode::Ifs, &note_owner, "writer", Some("original-turn"),
+                    crate::StateReport { activation: 0.72, note: "captured state".into() },
+                )?;
+                writer.checkpoint_session(
+                    &report_keys.report_timeline(&note_owner), "writer", &[report.message()?],
+                    &[(report_keys.state_report(&note_owner), crate::report_value(&note_owner, &report.report)?)],
+                ).await?;
                 let from = crate::RevisionTarget::main(writer.revision().await?);
                 memory.create_session("sibling", Mode::Ifs, "independent backup writer").await?;
                 let (sibling, sibling_driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
@@ -1658,7 +1724,16 @@ mod tests {
                     start:MessageStart::Continue {cursor:original.next.context("missing source cursor")?},
                 }).await.unwrap_err();
                 ensure!(rejected.downcast_ref::<MessageRefusal>() == Some(&MessageRefusal::Cursor), "restore accepted a source cursor");
-                ensure!(offline.notes(&checked_location.notes, 1).await?[0].content == "captured revised wording");
+                let retained = offline.notes(&checked_location.notes, 1).await?.remove(0);
+                ensure!(retained.content == "captured revised wording");
+                ensure!(retained.origin.is_some_and(|o|o.kind=="occasion" && o.owner == note_owner), "remapped restore lost the item origin");
+                let timeline = offline.read_messages(
+                    crate::store::reports::scope(offline.history_scope(), Mode::Ifs, &note_owner)?,
+                    MessageRead::Page { direction: MessageDirection::Older, limit: 1,
+                        start: MessageStart::From { id: None, revision: None } },
+                ).await?;
+                ensure!(timeline.rows.len() == 1 && crate::TimedReport::decode(&timeline.rows[0].message, Mode::Ifs, &note_owner)? == report,
+                    "remapped restore lost the report or changed its attribution");
                 let prompts = offline.composer_history("writer").await?;
                 ensure!(prompts.prompts.len() == 1 && prompts.prompts[0].text == "captured literal prompt", "remapped restore did not retain the exact composer history cut");
                 let history = offline.session_history_window(&actor, "writer", 8).await?;
@@ -2477,7 +2552,7 @@ mod tests {
                     .inspect(source, crate::store::test_supervisor()?, &cancelled)
                     .await?;
                 ensure!(
-                    inspected.schema_version == 11,
+                    inspected.schema_version == 12,
                     "copied main schema differs from capture"
                 );
                 let found = inspected
