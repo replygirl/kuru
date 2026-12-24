@@ -34,7 +34,13 @@ an empty pipe, label appended data and exit 130 on cancellation awaiting EOF.
 
 ### Requirement: Versioned allowlisted public stream
 
-Run SHALL offer mutually exclusive `--output-format stream-json` and existing final `--json`. Stream JSONL v1 MUST use checked monotonic record sequence and fixed started/status/snapshot/gap/terminal kinds, a safe exact turn correlation and bounded redacted/control-safe public fields. Facing progress MUST be labeled a replaceable snapshot with exact turn/request-round and actual snapshot sequence/truncation; unknown watch loss MUST remain distinct from exact broadcast omissions. It MUST NOT serialize raw Event/detail, summaries, histories, tool arguments/results, cognitive/peer bodies, credentials or private actor output. Replay MUST NOT invent missing live identity/order. Existing final JSON MUST preserve TurnOutput shape; debug, compaction, hook and error output MUST remain on stderr.
+Run SHALL offer mutually exclusive `--output-format stream-json` and existing final `--json`.
+
+#### Scenario: Emit public progress records
+- **WHEN** a caller requests machine-readable streaming output
+- **THEN** Stream JSONL v1 MUST use checked monotonic record sequence and fixed started/status/snapshot/gap/terminal kinds, a safe exact turn correlation and bounded redacted/control-safe public fields.
+- **AND** Facing progress MUST be labeled a replaceable snapshot with exact turn/request-round and actual snapshot sequence/truncation; unknown watch loss MUST remain distinct from exact broadcast omissions. It MUST NOT serialize raw Event/detail, summaries, histories, tool arguments/results, cognitive/peer bodies, credentials or private actor output.
+- **AND** Replay MUST NOT invent missing live identity/order. Existing final JSON MUST preserve TurnOutput shape; debug, compaction, hook and error output MUST remain on stderr.
 
 #### Scenario: Partial progress, lag and round changes
 - **WHEN** public activity or facing text advances faster than a consumer, or changes request round

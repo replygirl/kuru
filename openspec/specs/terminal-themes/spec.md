@@ -28,14 +28,19 @@ geometry, private history and permission decisions.
 
 ### Requirement: Color capability negotiation
 
-Nonempty `NO_COLOR` SHALL disable decorative color regardless of theme. Otherwise
-Kuru SHALL select truecolor from a compatible advertised terminal with truecolor
-capability, 256-color from a 256-color terminal, or classic 16-color from a known
-classic terminal; unknown, dumb and monochrome terminals SHALL receive plain
-styling. Native Windows TUI startup MAY use its already-enabled VT output
-capability. A 16-color path MUST emit classic SGR color codes instead of RGB or
-indexed extended-color codes. Negotiation MUST NOT query a provider or mutate
-process-global environment.
+Nonempty `NO_COLOR` SHALL disable decorative color regardless of theme.
+
+#### Scenario: Choose terminal colors
+- **WHEN** the renderer determines the color capabilities and effective user settings
+- **THEN** Otherwise
+  Kuru SHALL select truecolor from a compatible advertised terminal with truecolor
+  capability, 256-color from a 256-color terminal, or classic 16-color from a known
+  classic terminal; unknown, dumb and monochrome terminals SHALL receive plain
+  styling. Native Windows TUI startup MAY use its already-enabled VT output
+  capability.
+- **AND** A 16-color path MUST emit classic SGR color codes instead of RGB or
+  indexed extended-color codes. Negotiation MUST NOT query a provider or mutate
+  process-global environment.
 
 #### Scenario: Color disabled
 - **WHEN** nonempty NO_COLOR is inherited alongside a truecolor terminal and selected theme
