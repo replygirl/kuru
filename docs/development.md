@@ -546,7 +546,13 @@ refreshed. Every matrix job that runs a partition task (`coverage:shard` or
 `bundle-inputs` job fetched and verified once for the run
 ([import](#bundled-engine-build-inputs)).
 
-The release workflow is held to the same rule; no job is exempt. PR CI cannot
+On Linux, PR jobs that need the native secret store use the same Ubuntu
+archive and retry limits as full CI and release tests. They select Ubuntu's
+official HTTPS archive for the runner's mirror list, keep signature checks
+and try the update and install sequence at most twice. A second failure
+stops the job before the tests.
+
+The release workflow is held to the same rule. No job is exempt. PR CI cannot
 run it, so the delivery package's `release_workflow` tests stand in for its
 `notes` and `build-docs` jobs. For each job they derive the tools its steps
 need from the workflow text and the mise task graph those steps reach: each

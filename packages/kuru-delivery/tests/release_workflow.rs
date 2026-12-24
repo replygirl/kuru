@@ -121,8 +121,8 @@ fn required_release_checks_precede_the_only_publication_job() {
     assert!(session.contains("dbus-run-session -- bash -euo pipefail -s -- \"$@\""));
     assert!(session.contains("secret-tool clear kuru-ci-fixture probe"));
     assert!(session.ends_with("  \"$@\"\nKURU_NATIVE_STORE\n"));
-    // The apt step is CI's shard copy, including the backstop its run body
-    // does not carry; only CI's runner.os selection differs.
+    // Keep the installer, fetch bounds and outer deadline in sync across
+    // all three jobs. PRs need it only for selected native fixture owners.
     let apt = "Install Ubuntu native secret-store fixture tools";
     let linux = "\n        if: runner.os == 'Linux'\n";
     let release_steps = workflow_steps(&tests);
@@ -132,6 +132,15 @@ fn required_release_checks_precede_the_only_publication_job() {
     assert_eq!(
         named_step(&release_steps, apt),
         shard_apt.replacen(linux, "\n", 1)
+    );
+    let pr_steps = workflow_steps(workflow_job(&pr, "checks", "ci-gate"));
+    let pr_apt = named_step(&pr_steps, apt);
+    assert!(pr_apt.contains("\n        id: secrets\n"));
+    assert!(pr_apt.contains("if: runner.os == 'Linux' &&"));
+    let setup = "\n        shell: bash\n";
+    assert_eq!(
+        pr_apt.split_once(setup).unwrap().1,
+        shard_apt.split_once(setup).unwrap().1
     );
 
     let assembly = job("assemble-candidate");
