@@ -82,6 +82,14 @@ impl Harness {
             .map(|finding| &finding.code)
             .collect::<BTreeSet<_>>();
         let mut tools = Cow::Borrowed(base);
+        if self.profile.memory.note_revision().is_some_and(|policy| {
+            self.session.turns >= policy.after_turns && policy.parts.contains(actor)
+        }) && base.iter().any(|tool| tool.name == "remember")
+        {
+            tools.to_mut().push(spec("revise_note",
+                "Revise one of your own current notes. Copy its exact reference from [note REFERENCE] and provide replacement text.",
+                json!({"reference":{"type":"string"},"text":{"type":"string"}}), &["reference","text"]));
+        }
         if !codes.is_empty() {
             tools.to_mut().push(spec("record_finding",
                 "Record a declared observation for a future dream. Only the selected code is recorded.",

@@ -271,16 +271,32 @@ impl MemoryStore {
 
     pub(super) fn check_mutation_claim(&self, mutation: &Mutation) -> Result<()> {
         // A previously claimed driver cannot continue shared writes either.
-        if let Some(proof) = self
+        let proof = self
             .session_caller
             .as_ref()
             .map(SessionCaller::current_proof)
             .transpose()?
-            .flatten()
-        {
+            .flatten();
+        if let Some(proof) = &proof {
             self.check_session_claim(&proof.session_id)?;
         }
         match mutation {
+            Mutation::MoveActorLayout(_) => {
+                let proof = proof.context("memory layout change requires a session driver")?;
+                let live = self.live_session_drivers()?;
+                ensure!(
+                    matches!(&live[..], [driver] if driver.proof == proof),
+                    super::layout::LayoutRefusal::OtherDriver
+                );
+                Ok(())
+            }
+            Mutation::ReviseNote(request) => {
+                ensure!(
+                    proof.is_some_and(|proof| proof.session_id == request.session),
+                    "part note revision requires its session driver"
+                );
+                Ok(())
+            }
             Mutation::Append {
                 namespace,
                 session_id,

@@ -534,6 +534,12 @@ pub enum ViewOperation {
         namespace: String,
         sequence: i64,
     },
+    MoveActorLayout {
+        change: crate::store::layout::LayoutChange,
+    },
+    ReviseNote {
+        request: crate::store::layout::RevisionRequest,
+    },
     PutMany {
         values: Vec<(String, Value)>,
     },
@@ -598,6 +604,8 @@ impl ViewOperation {
             Self::ContextSummaryWindow { .. } => C::READ,
             Self::Notes { .. } => C::READ,
             Self::ForgetNote { .. } => C::write(Receipt::Unit("view.forget_note")),
+            Self::MoveActorLayout { .. } => C::write(Receipt::Unit("view.move_actor_layout")),
+            Self::ReviseNote { .. } => C::write(Receipt::Unit("view.revise_note")),
             Self::PutMany { .. } => C::write(Receipt::Unit("view.put_many")),
             Self::PutManyConditional { .. } => C::write(Receipt::Unit("view.put_many_conditional")),
             Self::GetVersioned { .. } => C::READ,
@@ -828,6 +836,7 @@ pub enum CandidateTransitionResult {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceFault {
+    LayoutRejected(crate::store::layout::LayoutRefusal),
     SessionDriverRejected(crate::SessionDriverRefusal),
     GenerationChanged,
     StorageFailed,
@@ -1754,6 +1763,10 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                     error.downcast_ref::<crate::SessionDriverRejected>()
                 {
                     ServiceFault::SessionDriverRejected(rejected.0.clone())
+                } else if let Some(reason) =
+                    error.downcast_ref::<crate::store::layout::LayoutRefusal>()
+                {
+                    ServiceFault::LayoutRejected(reason.clone())
                 } else if error
                     .downcast_ref::<crate::store::CandidateConflict>()
                     .is_some()
@@ -1800,6 +1813,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                         ServiceFault::SessionLifecycleRejected(_) => "session_lifecycle_rejected",
                         ServiceFault::SessionTurnRejected(_) => "session_turn_rejected",
                         ServiceFault::StorageFailed => "storage_failed",
+                        ServiceFault::LayoutRejected(_) => "layout_rejected",
                         ServiceFault::GenerationChanged => "generation_changed",
                     };
                     eprintln!("{record} fault={kind}");
@@ -2832,6 +2846,7 @@ pub(super) fn resolve_response(response: ServiceResponse) -> Result<ServiceValue
         ServiceResponse::Rejected(ServiceFault::SessionDriverRejected(reason)) => {
             Err(crate::SessionDriverRejected(reason).into())
         }
+        ServiceResponse::Rejected(ServiceFault::LayoutRejected(reason)) => Err(reason.into()),
         ServiceResponse::Success(value) => Ok(*value),
         ServiceResponse::Rejected(ServiceFault::GenerationChanged) => {
             bail!("memory service generation changed during the operation")
@@ -3466,6 +3481,14 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             sequence,
         } => {
             store.forget_note(&namespace, sequence).await?;
+            ServiceValue::Unit
+        }
+        ViewOperation::MoveActorLayout { change } => {
+            store.move_actor_layout(change).await?;
+            ServiceValue::Unit
+        }
+        ViewOperation::ReviseNote { request } => {
+            store.revise_note(request).await?;
             ServiceValue::Unit
         }
         ViewOperation::PutMany { values } => {

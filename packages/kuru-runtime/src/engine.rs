@@ -32,8 +32,8 @@ use kuru_core::{
     Message, Mode, ModeProfile, ModelInfo, ModelMetadata, ModelPreference, ModelRoute, Part,
     ProjectPreferences, Relationship, RelationshipKind, RelationshipOrigin, SessionUsage,
     StateKeys, ToolCall, ToolSpec, UsagePhase, enrich_model, load_instructions,
-    validate_contributions, validate_facing, validate_identity_namespace, validate_peer_edge,
-    validate_recipients, validate_relationship_members, visibility::Flow,
+    validate_contributions, validate_facing, validate_peer_edge, validate_recipients,
+    validate_relationship_members, visibility::Flow,
 };
 use kuru_memory::{
     Candidate, CandidateInventoryPage, CandidateRefStatus, CandidateTransitionResolution,
@@ -650,6 +650,7 @@ impl Drop for DriverWork {
 pub struct Harness {
     pub config: Config,
     pub(crate) profile: ModeProfile,
+    configured_profile: Option<ModeProfile>,
     pub topology: Topology,
     pub session: Session,
     report_inventory: Option<ReportInventory>,
@@ -1120,7 +1121,9 @@ impl Harness {
         let mut config = config;
         config.mode = session.mode;
         config.validate()?;
-        let profile = override_profile.unwrap_or_else(|| ModeProfile::builtin(config.mode));
+        let profile = override_profile
+            .clone()
+            .unwrap_or_else(|| ModeProfile::builtin(config.mode));
         ensure!(
             profile.mode == config.mode,
             "mode profile does not match saved session mode"
@@ -1156,6 +1159,7 @@ impl Harness {
         let topology = snapshot.topology;
         validate_topology_with_profile(&topology, &config, &profile)?;
         let actor_namespaces = prepared_actor_namespaces(&scope, &profile, &topology)?;
+        ensure_layout(&memory, &scope, &profile, snapshot.expectation).await?;
         let mut session = session;
         session.focus = topology.focus.clone();
         // A new or resumed runtime starts a new grant session. The checked
@@ -1175,6 +1179,7 @@ impl Harness {
             permits: Arc::new(Semaphore::new(config.max_parallel)),
             config,
             profile,
+            configured_profile: override_profile,
             topology,
             session,
             report_inventory: Some(snapshot.inventory),
@@ -1742,11 +1747,7 @@ impl Harness {
         let mut config = self.config.clone();
         config.mode = session.mode;
         config.validate()?;
-        let profile = if session.mode == self.profile.mode {
-            self.profile.clone()
-        } else {
-            ModeProfile::builtin(session.mode)
-        };
+        let profile = self.profile_for(session.mode);
         profile.validate(config.max_parts)?;
         let snapshot = topology_state::load(
             &self.memory,
@@ -1763,6 +1764,7 @@ impl Harness {
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &topology)?;
         checked_transcript_key(&self.scope, &session.id, &profile)?;
         self.tools.revalidate_root()?;
+        ensure_layout(&self.memory, &self.scope, &profile, snapshot.expectation).await?;
         #[cfg(test)]
         self.pause_before_resume_publication().await?;
         self.pending_selection = Some(PreparedSessionSelection {
@@ -3126,11 +3128,7 @@ impl Harness {
             self.pending_publication.is_none(),
             "pending memory publication must be reconciled before another state change"
         );
-        let profile = if config.mode == self.profile.mode {
-            self.profile.clone()
-        } else {
-            ModeProfile::builtin(config.mode)
-        };
+        let profile = self.profile_for(config.mode);
         profile.validate(config.max_parts)?;
         validate_topology_with_profile(&topology, &config, &profile)?;
         topology_state::clear_inactive_focus(&mut topology);
@@ -3220,6 +3218,7 @@ impl Harness {
         .await?;
         validate_topology_with_profile(&snapshot.topology, &config, &profile)?;
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &snapshot.topology)?;
+        ensure_layout(&self.memory, &self.scope, &profile, snapshot.expectation).await?;
         let pending = self
             .pending_publication
             .as_mut()
@@ -3651,11 +3650,7 @@ impl Harness {
         let mut config = self.config.clone();
         config.mode = session.mode;
         config.validate()?;
-        let profile = if config.mode == self.profile.mode {
-            self.profile.clone()
-        } else {
-            ModeProfile::builtin(config.mode)
-        };
+        let profile = self.profile_for(config.mode);
         profile.validate(config.max_parts)?;
         let snapshot = topology_state::load(
             &memory,
@@ -3669,6 +3664,7 @@ impl Harness {
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &snapshot.topology)?;
         self.tools.revalidate_root()?;
         self.tools.validate_permission_context(&config)?;
+        ensure_layout(&memory, &self.scope, &profile, snapshot.expectation).await?;
         self.pending_selection = Some(PreparedSessionSelection {
             config,
             profile,
@@ -4216,23 +4212,39 @@ impl Harness {
         }
     }
 
+    fn profile_for(&self, mode: Mode) -> ModeProfile {
+        if mode == self.profile.mode {
+            return self.profile.clone();
+        }
+        self.configured_profile
+            .as_ref()
+            .filter(|profile| profile.mode == mode)
+            .cloned()
+            .unwrap_or_else(|| ModeProfile::builtin(mode))
+    }
+
     pub async fn set_mode(&mut self, mode: Mode) -> Result<()> {
         self.reconcile_with_refresh(false).await?;
         let mut config = self.config.clone();
         config.mode = mode;
         config.validate()?;
-        let profile = if mode == self.profile.mode {
-            self.profile.clone()
-        } else {
-            ModeProfile::builtin(mode)
-        };
+        let profile = self.profile_for(mode);
         profile.validate(config.max_parts)?;
         let mut topology = if mode == self.profile.mode && !self.active_turn.load(Ordering::Acquire)
         {
             self.refresh_topology_for_turn().await?;
             self.topology.clone()
         } else {
-            read_topology_with_profile(&self.memory, &self.scope, &profile).await?
+            // A refused move cannot leave the catalog or preferred mode
+            // pointing at an unusable layout. A new mode has no members yet
+            // and is initialized after the successful session checkpoint.
+            let keys = checked_state_keys(&self.scope, &profile)?;
+            let next = topology_state::load(&self.memory, &keys, &profile, None, None).await?;
+            if mode != self.profile.mode && !matches!(next.expectation, StateExpectation::Absent) {
+                validate_topology_with_profile(&next.topology, &config, &profile)?;
+                ensure_layout(&self.memory, &self.scope, &profile, next.expectation).await?;
+            }
+            next.topology
         };
         if mode == self.profile.mode {
             topology.focus = self.session.focus.clone();
@@ -4829,6 +4841,9 @@ impl Harness {
             self.withhold(id, source, rule);
         }
         let stores = access.grant().writable_stores().collect::<Vec<_>>();
+        if self.profile.memory.note_revision().is_some() && !access.grant().can_revise_notes() {
+            tools.retain(|tool| tool.name != "revise_note");
+        }
         if !stores.is_empty()
             && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "remember")
         {
@@ -5611,10 +5626,8 @@ impl Harness {
                     )
                     .await?;
                 for id in recipients {
-                    batch
-                        .get_mut(&id)
-                        .expect("checked input recipient")
-                        .extend_from_slice(&messages);
+                    let inputs = batch.get_mut(&id).expect("checked input recipient");
+                    inputs.extend_from_slice(&messages);
                 }
             }
             for id in batch.keys() {
@@ -6161,6 +6174,31 @@ impl Harness {
                 }
                 Ok("finding recorded".into())
             }
+            "revise_note" => {
+                let reference = string_arg(&call.arguments, "reference")?;
+                let text = string_arg(&call.arguments, "text")?;
+                ensure!(
+                    call.arguments
+                        .as_object()
+                        .is_some_and(|fields| fields.len() == 2)
+                        && text.len() <= 8192
+                        && reference.len() <= 96,
+                    "invalid note revision"
+                );
+                let grant = self
+                    .tool_batches
+                    .grant(sender)
+                    .context("missing private note grant")?;
+                ensure!(grant.can_revise_notes(), "private note revision denied");
+                let access = self.memory.for_actor(grant)?;
+                self.tool_batches
+                    .serial_effect(sender)
+                    .store(true, Ordering::Release);
+                if let Err(error) = access.revise_note(reference, text).await {
+                    self.resolve_cognitive_write(error).await?;
+                }
+                Ok("revised your private note".into())
+            }
             "remember" => {
                 let text = string_arg(&call.arguments, "text")?;
                 ensure!(text.len() <= 8192, "memory note too large");
@@ -6426,16 +6464,35 @@ pub fn project_scope(cwd: &Path) -> Result<String> {
     Ok(Project::resolve(&cwd.canonicalize()?)?.scope())
 }
 
+async fn ensure_layout(
+    memory: &MemoryStore,
+    scope: &str,
+    profile: &ModeProfile,
+    membership: StateExpectation,
+) -> Result<()> {
+    let stores = profile
+        .memory
+        .declared_stores()
+        .iter()
+        .map(|store| store.name.clone())
+        .collect();
+    memory
+        .ensure_mode_layout(
+            scope,
+            profile.mode,
+            profile.memory.layout(),
+            stores,
+            membership,
+        )
+        .await
+}
+
 pub(crate) fn checked_identity_namespace(
     scope: &str,
     profile: &ModeProfile,
     identity: &str,
 ) -> Result<String> {
-    let namespace = profile
-        .memory
-        .identity_namespace(scope, profile.mode, identity);
-    validate_identity_namespace(scope, profile.mode, identity, &namespace)?;
-    Ok(namespace)
+    Ok(profile.locations(scope, identity)?.history)
 }
 
 pub(crate) fn checked_transcript_key(
@@ -6633,6 +6690,7 @@ fn is_cognitive(name: &str) -> bool {
             | "relate"
             | "state_report"
             | "remember"
+            | "revise_note"
             | "a2a_send"
             | tool_results::READ
     )
@@ -6741,10 +6799,11 @@ async fn resolve_notes_namespace_with_profile(
             })?
     };
     let identity = resolve_human_identity(&topology, identity)?;
-    let namespace = format!(
-        "{}/notes",
-        checked_identity_namespace(scope, profile, &identity)?
-    );
+    let namespace = memory
+        .mode_layout(scope, profile.mode)
+        .await?
+        .resolve(scope, profile.mode, &identity)?
+        .notes;
     Ok((identity, namespace))
 }
 

@@ -105,6 +105,32 @@ opportunistic and depends on the selected model and service. Kuru records cache 
 only when the provider reports cached input; a matching prefix alone is not a
 cache-hit claim.
 
+The memory policy chooses an identity's private history and notes locations.
+Both resolve together through `MemoryLayout`. The reference layout keeps
+`identity/ID` and `identity/ID/notes` within the project and mode. A suffix
+stays below the identity. The grouped layout puts history and notes in two
+distinct named groups under `private/ID`. This applies equally to relationships
+and retained inactive parts. The runtime checks owner, scope and length before
+granting access. Public transcripts, shared stores and bookkeeping keep
+separate fixed locations.
+
+At profile admission, a changed layout requires the sole session driver and
+no pending dream. The memory owner checks membership and layout versions and
+validates each stored location. It moves the affected message namespaces and
+rebinds summary IDs and cursors with the descriptor in one Dolt revision.
+The store preserves sequences, session attribution, original source revisions
+and prior wording. An unplaceable owner or populated shared store stops the
+move. Interrupted work follows ordinary mutation receipts. Inspection uses
+the published descriptor. A move grants no new visibility.
+
+A mode can grant `revise_note` to named parts after a completed-turn threshold.
+An eligible speaking or deliberating part receives a reference alongside each
+visible personal note. The checked writer verifies the driver, owner,
+location, sequence, role and earlier text before replacing it. A competing
+edit invalidates the reference. Shared entries, summaries and private history
+are outside this operation. The reference mode policy grants no note revision
+and requests no notification of human corrections.
+
 Memory selects checked identity namespaces, transcript and state keys, and each
 dream's consolidation plan. The runtime validates those paths against the actual
 project and identity before use. Actor tasks follow the namespace of the
@@ -383,8 +409,9 @@ toward the operational cost of a session.
 
 The memory policy selects dream participants from the current active parts,
 along with the prompt, descriptive phase and a proposal limit of at most two per
-part. The runtime validates that plan before creating a candidate, preserves its
-participant/result order under the existing parallel budget, and retains typed
+part. The runtime validates declarations before creating a candidate, checks the
+effective plan against the candidate before issuing any request or write,
+preserves participant order under the existing parallel budget and retains typed
 Dream accounting. Candidate writes, promotion, cancellation, retirement checks
 and compensating undo remain runtime-owned.
 

@@ -353,6 +353,32 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             namespace: "actor".into(),
             sequence: 1,
         },
+        ViewOperation::MoveActorLayout {
+            change: crate::store::layout::LayoutChange {
+                scope: "project/sample".into(),
+                mode: Mode::Ifs,
+                membership: crate::StateExpectation::Version(1),
+                expected: crate::StateExpectation::Absent,
+                target: crate::store::layout::PublishedLayout {
+                    layout: kuru_core::MemoryLayout::Grouped {
+                        history: "journal".into(),
+                        notes: "memo".into(),
+                    },
+                    stores: ["shared".into()].into(),
+                },
+            },
+        },
+        ViewOperation::ReviseNote {
+            request: crate::store::layout::RevisionRequest {
+                scope: "project/sample".into(),
+                mode: Mode::Ifs,
+                session: "session".into(),
+                actor: "part".into(),
+                namespace: "notes".into(),
+                reference: "reference".into(),
+                text: "revision".into(),
+            },
+        },
         ViewOperation::PutMany { values: values() },
         ViewOperation::PutManyConditional {
             expected: vec![("key".into(), crate::StateExpectation::Absent)],
@@ -695,6 +721,12 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.context_summary_window", false, None),
     ("view.notes", false, None),
     ("view.forget_note", true, Some("view.forget_note")),
+    (
+        "view.move_actor_layout",
+        true,
+        Some("view.move_actor_layout"),
+    ),
+    ("view.revise_note", true, Some("view.revise_note")),
     ("view.put_many", true, Some("view.put_many")),
     (
         "view.put_many_conditional",
@@ -925,6 +957,14 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             serde_variants::<kuru_core::ContentBlock>("ContentBlock", unknown_tag("type"))?,
         ),
         ("mode", serde_variants::<Mode>("Mode", unknown_unit())?),
+        (
+            "memory_layout",
+            serde_variants::<kuru_core::MemoryLayout>("MemoryLayout", unknown_tag("kind"))?,
+        ),
+        (
+            "layout_refusal",
+            serde_variants::<crate::store::layout::LayoutRefusal>("LayoutRefusal", unknown_unit())?,
+        ),
         (
             "session_lifecycle_state",
             serde_variants::<crate::SessionLifecycleState>(

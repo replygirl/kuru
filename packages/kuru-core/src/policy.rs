@@ -13,6 +13,8 @@ pub mod facing;
 
 const MAX_PROPOSALS: usize = 2;
 pub mod development;
+mod layout;
+pub use layout::{ActorLocations, MemoryLayout, NoteRevision};
 pub mod visibility;
 use visibility::{SharedStore, VisibilityRule, VisibilityRules};
 
@@ -182,13 +184,24 @@ pub struct ConsolidationPlan {
 }
 
 pub trait MemoryPolicy: Send + Sync {
+    fn layout(&self) -> MemoryLayout {
+        MemoryLayout::default()
+    }
+    fn note_revision(&self) -> Option<&NoteRevision> {
+        None
+    }
+    fn notify_on_correction(&self) -> bool {
+        false
+    }
     fn development(&self) -> &[development::DevelopmentTrack] {
         &[]
     }
     fn declared_stores(&self) -> &[SharedStore] {
         &[]
     }
-    fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String;
+    fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
+        self.layout().history(scope, mode, identity)
+    }
     fn transcript_namespace(&self, scope: &str, session: &str) -> String;
     fn state_keys(&self, scope: &str, mode: Mode) -> StateKeys;
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan;
@@ -249,14 +262,7 @@ impl ModeProfile {
                     &self.visibility.context_sources(&seed.id, phase),
                 )?;
             }
-            validate_identity_namespace(
-                "project/example",
-                self.mode,
-                &seed.id,
-                &self
-                    .memory
-                    .identity_namespace("project/example", self.mode, &seed.id),
-            )?;
+            self.locations("project/example", &seed.id)?;
         }
         ensure!(
             self.memory
@@ -328,12 +334,20 @@ pub fn validate_identity_namespace(
     namespace: &str,
 ) -> Result<()> {
     ensure!(
-        !identity.is_empty() && !identity.contains('/') && !identity.contains('\0'),
+        !identity.is_empty()
+            && !identity.contains('/')
+            && !namespace.contains('\0')
+            && namespace.len() <= 1024,
         "invalid identity namespace subject"
     );
     let prefix = format!("{scope}/{mode}/identity/{identity}");
+    let group = format!("{scope}/{mode}/private/{identity}/");
     ensure!(
-        namespace == prefix || namespace.starts_with(&format!("{prefix}/")),
+        namespace == prefix
+            || namespace.starts_with(&format!("{prefix}/"))
+            || namespace
+                .strip_prefix(&group)
+                .is_some_and(visibility::identifier),
         "mode namespace escapes its identity scope"
     );
     ensure!(
@@ -665,6 +679,12 @@ impl VisibilityPolicy for ReferenceVisibility {
 #[serde(deny_unknown_fields)]
 pub struct DeclaredMemory {
     #[serde(default)]
+    pub layout: MemoryLayout,
+    #[serde(default)]
+    pub note_revision: Option<NoteRevision>,
+    #[serde(default)]
+    pub notify_on_correction: bool,
+    #[serde(default)]
     pub stores: Vec<SharedStore>,
     #[serde(default)]
     pub proposal_limit: Option<usize>,
@@ -675,6 +695,15 @@ pub struct DeclaredMemory {
 }
 
 impl MemoryPolicy for DeclaredMemory {
+    fn layout(&self) -> MemoryLayout {
+        self.layout.clone()
+    }
+    fn note_revision(&self) -> Option<&NoteRevision> {
+        self.note_revision.as_ref()
+    }
+    fn notify_on_correction(&self) -> bool {
+        self.notify_on_correction
+    }
     fn development(&self) -> &[development::DevelopmentTrack] {
         &self.development
     }
@@ -682,9 +711,6 @@ impl MemoryPolicy for DeclaredMemory {
         &self.stores
     }
 
-    fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
-        format!("{scope}/{mode}/identity/{identity}")
-    }
     fn transcript_namespace(&self, scope: &str, session: &str) -> String {
         format!("{scope}/transcript/{session}")
     }

@@ -24,6 +24,7 @@ use uuid::Uuid;
 pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 pub(crate) mod composer;
+pub(crate) mod layout;
 mod public_transcript_proof;
 mod session_claims;
 mod session_queries;
@@ -3768,10 +3769,14 @@ impl MemoryStore {
     /// Historical Dolt revisions remain intact.
     pub async fn forget_note(&self, namespace: &str, sequence: i64) -> Result<()> {
         identifier("namespace", namespace, 1024)?;
-        ensure!(
-            namespace.ends_with("/notes"),
-            "selected deletion requires a notes namespace"
-        );
+        if let Some((scope, _, _)) = layout::private_owner(namespace) {
+            self.ensure_history_scope(scope)?;
+        } else {
+            ensure!(
+                namespace.ends_with("/notes") && !namespace.contains("/stores/"),
+                "selected deletion requires a notes namespace"
+            );
+        }
         self.mutate(
             "forget note",
             Mutation::ForgetNote {
@@ -5096,6 +5101,8 @@ enum Mutation {
         mode: Option<SessionModeCheckpoint>,
     },
     Clear(String),
+    MoveActorLayout(layout::LayoutChange),
+    ReviseNote(layout::RevisionRequest),
     ForgetNote {
         namespace: String,
         sequence: i64,
@@ -5349,10 +5356,13 @@ async fn apply(
                 .execute(Observed(&mut transaction))
                 .await?;
         }
+        Mutation::MoveActorLayout(change) => change.apply(&mut transaction).await?,
+        Mutation::ReviseNote(request) => layout::revise(&mut transaction, request).await?,
         Mutation::ForgetNote {
             namespace,
             sequence,
         } => {
+            layout::check_forget(&mut transaction, &namespace).await?;
             let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
                 .bind(namespace.as_bytes())
                 .bind(sequence)

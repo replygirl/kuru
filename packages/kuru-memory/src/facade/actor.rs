@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use kuru_core::{
-    Message,
+    MemoryLayout, Message, Mode,
     visibility::{NamespaceGrant, summary_namespace},
 };
 use serde_json::Value;
 
-use super::{MemoryStore, store};
+use super::{Backend, MemoryStore, ViewOperation, store, unit};
+use crate::store::layout::{LayoutChange, PublishedLayout, RevisionRequest, note_reference};
 use crate::{
     ContextSummaryCheckpoint, ContextSummaryCursor, ContextSummaryWindow, HistoryWindow,
     PublicTranscriptPage, PublicTurnRecord, ReasoningSummaryRecord, SessionHistoryWindowAfter,
@@ -31,6 +32,56 @@ pub struct ActorMemory {
 }
 
 impl MemoryStore {
+    /// Inspection reads the last published layout without constructing or
+    /// changing the selected mode. Older projects have no descriptor.
+    pub async fn mode_layout(&self, scope: &str, mode: Mode) -> Result<MemoryLayout> {
+        self.ensure_history_scope(scope)?;
+        let value = self.get(&PublishedLayout::key(scope, mode)).await?;
+        Ok(PublishedLayout::decode(value)?.layout)
+    }
+
+    /// Called only at profile admission while holding a session driver.
+    pub async fn ensure_mode_layout(
+        &self,
+        scope: &str,
+        mode: Mode,
+        layout: MemoryLayout,
+        stores: std::collections::BTreeSet<String>,
+        membership: crate::StateExpectation,
+    ) -> Result<()> {
+        self.ensure_history_scope(scope)?;
+        let previous = self
+            .get_versioned(&PublishedLayout::key(scope, mode))
+            .await?;
+        let expected = previous
+            .as_ref()
+            .map_or(crate::StateExpectation::Absent, |row| {
+                crate::StateExpectation::Version(row.version)
+            });
+        let target = PublishedLayout { layout, stores };
+        if PublishedLayout::decode(previous.map(|row| row.value))? == target {
+            return Ok(());
+        }
+        let change = LayoutChange {
+            scope: scope.into(),
+            mode,
+            membership,
+            expected,
+            target,
+        };
+        match &self.backend {
+            Backend::Local(store) => store.move_actor_layout(change).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(
+                    remote
+                        .call(ViewOperation::MoveActorLayout { change })
+                        .await?,
+                )
+            }
+        }
+    }
+
     pub fn for_actor(&self, grant: Arc<NamespaceGrant>) -> Result<ActorMemory> {
         let expected = grant.request();
         self.ensure_history_scope(expected.scope)?;
@@ -105,7 +156,7 @@ impl ActorMemory {
 
     pub async fn note(&self, role: &str, text: &str) -> Result<()> {
         self.store
-            .append(&self.grant.notes_namespace(), role, text)
+            .append(self.grant.notes_namespace(), role, text)
             .await
     }
 
@@ -133,9 +184,57 @@ impl ActorMemory {
 
     pub async fn notes(&self, limit: usize) -> Result<HistoryWindow> {
         ensure!(self.grant.notes(), "actor notes withheld");
+        if self.grant.can_revise_notes() {
+            let namespace = self.grant.notes_namespace();
+            let notes = self.store.notes(namespace, limit).await?;
+            let total_rows = if notes.len() == limit {
+                self.store.history_window(namespace, 0).await?.total_rows
+            } else {
+                notes.len() as u64
+            };
+            let messages = notes
+                .into_iter()
+                .map(|note| {
+                    if note.role == "note" {
+                        let reference = note_reference(namespace, note.sequence, &note.content);
+                        Message::text(&note.role, format!("[note {reference}] {}", note.content))
+                    } else {
+                        Message::text(&note.role, note.content)
+                    }
+                })
+                .collect();
+            return Ok(HistoryWindow {
+                messages,
+                total_rows,
+            });
+        }
         self.store
-            .history_window(&self.grant.notes_namespace(), limit)
+            .history_window(self.grant.notes_namespace(), limit)
             .await
+    }
+
+    pub async fn revise_note(&self, reference: &str, text: &str) -> Result<()> {
+        ensure!(
+            self.grant.can_revise_notes(),
+            "private note revision denied"
+        );
+        let actor = self.grant.request();
+        let request = RevisionRequest {
+            scope: actor.scope.into(),
+            mode: self.grant.mode(),
+            session: actor.session.into(),
+            actor: actor.actor.into(),
+            namespace: self.grant.notes_namespace().into(),
+            reference: reference.into(),
+            text: text.into(),
+        };
+        match &self.store.backend {
+            Backend::Local(store) => store.revise_note(request).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(remote.call(ViewOperation::ReviseNote { request }).await?)
+            }
+        }
     }
 
     pub async fn after(

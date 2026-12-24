@@ -89,6 +89,13 @@ and `truncated` in the result. `kuru memory notes ID --limit N` accepts N from
 1 through 1000 and defaults to 100. It reads an existing current Dolt store and
 does not import legacy SQLite data or create memory for a fresh project.
 
+Note inspection and forget follow the last published layout for that mode.
+A layout change moves private history, notes and context summaries in one
+revision before the mode next runs. Their owners and session limits stay the
+same. Close competing sessions or resolve a pending dream before retrying a
+blocked move. If Kuru names an owner with no destination, the previous layout
+and its data remain available.
+
 Each returned note includes its stable `sequence` and stored `role`, including
 notes written by dreaming. `kuru memory forget ID --note SEQUENCE` removes that
 one row from the selected identity's active notes namespace and records a new

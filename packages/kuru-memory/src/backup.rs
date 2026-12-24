@@ -1379,6 +1379,70 @@ mod tests {
         }).await
     }
 
+    async fn prepare_alternate_memory(
+        writer: &crate::MemoryStore,
+        scope: &str,
+    ) -> Result<(String, kuru_core::ActorLocations)> {
+        use kuru_core::{
+            ActorPhase, DeclaredMemory, MemoryLayout, Mode, ModeProfile, NoteRevision,
+            visibility::Request,
+        };
+        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let parts = profile.roles.seeds();
+        let owner = parts[0].id.clone();
+        let key = profile.memory.state_keys(scope, profile.mode).membership;
+        writer.put(&key, &serde_json::json!({"record_format":"membership.v1","parts":parts,"relationships":[]})).await?;
+        let version = writer
+            .get_versioned(&key)
+            .await?
+            .context("missing fixture membership")?
+            .version;
+        let prior = profile.locations(scope, &owner)?;
+        writer.append(&prior.notes, "note", "before move").await?;
+        profile.memory = std::sync::Arc::new(DeclaredMemory {
+            layout: MemoryLayout::Grouped {
+                history: "journal".into(),
+                notes: "memo".into(),
+            },
+            note_revision: Some(NoteRevision {
+                parts: [owner.clone()].into(),
+                after_turns: 0,
+            }),
+            ..Default::default()
+        });
+        let membership = crate::StateExpectation::Version(version);
+        writer
+            .ensure_mode_layout(
+                scope,
+                profile.mode,
+                profile.memory.layout(),
+                Default::default(),
+                membership,
+            )
+            .await?;
+        let locations = profile.locations(scope, &owner)?;
+        let grant = profile.grant(Request {
+            scope,
+            session: "writer",
+            actor: &owner,
+            phase: ActorPhase::Speak,
+            completed_turns: 0,
+            view: "main",
+        })?;
+        let actor = writer.for_actor(grant.into())?;
+        let visible = actor.notes(1).await?;
+        let reference = visible.messages[0]
+            .plain_text()
+            .and_then(|text| text.strip_prefix("[note "))
+            .and_then(|text| text.strip_suffix("] before move"))
+            .context("managed actor did not receive the moved note")?;
+        actor
+            .revise_note(reference, "captured revised wording")
+            .await?;
+        ensure!(writer.notes(&prior.notes, 1).await?.is_empty());
+        Ok((owner, locations))
+    }
+
     #[tokio::test]
     async fn managed_backup_keeps_writer_admitted_and_restores_the_captured_cut() -> Result<()> {
         kuru_memory::test_support::closing(async {
@@ -1411,10 +1475,11 @@ mod tests {
                 memory.create_session("writer", Mode::Ifs, "backup writer").await?;
                 let (writer, driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("writer").await?.context("writer catalog missing")?))).await?;
+                let (note_owner, locations) = prepare_alternate_memory(&writer, &scope).await?;
                 memory.create_session("sibling", Mode::Ifs, "independent backup writer").await?;
                 let (sibling, sibling_driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 sibling_driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("sibling").await?.context("sibling catalog missing")?))).await?;
-                let actor = format!("{scope}/ifs/identity/actor");
+                let actor = locations.history;
                 let target = root.path().join("backup");
                 let cancellation = BackupCancellation::default();
                 let (writer_ready, start_backup) = tokio::sync::oneshot::channel();
@@ -1481,6 +1546,11 @@ mod tests {
                 let offline = crate::store::MemoryStore::open(target_options).await?;
                 test_support::closing::register(offline.server_for_teardown());
                 restored = Some(offline.clone());
+                let layout_key = crate::store::layout::PublishedLayout::key(&scope, Mode::Ifs);
+                let published = crate::store::layout::PublishedLayout::decode(offline.get(&layout_key).await?)?;
+                let checked_location = published.layout.resolve(offline.history_scope(), Mode::Ifs, &note_owner)?;
+                ensure!(checked_location.history == actor && checked_location.notes == locations.notes);
+                ensure!(offline.notes(&checked_location.notes, 1).await?[0].content == "captured revised wording");
                 let prompts = offline.composer_history("writer").await?;
                 ensure!(prompts.prompts.len() == 1 && prompts.prompts[0].text == "captured literal prompt", "remapped restore did not retain the exact composer history cut");
                 let history = offline.session_history_window(&actor, "writer", 8).await?;

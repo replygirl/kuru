@@ -860,6 +860,7 @@ impl WorkerSource {
                             // new mandatory summary after all receipts have settled.
                             let summary_growth = compaction_source
                                 .as_ref()
+                                .filter(|_| grant.can_compact())
                                 .map_or(0, |_| work.compaction_policy.output_reserve_tokens);
                             let budget =
                                 ToolResultBudget::share(&required, calls.len(), summary_growth);

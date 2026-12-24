@@ -1,5 +1,7 @@
-//! Real-Dolt proof that the selected memory policy changes only checked
-//! identity suffixes while preserving the durable project/state contract.
+//! Real-Dolt proof that selected memory locations and grants preserve the
+//! durable project and state contract.
+
+mod layout;
 
 use std::{
     path::Path,
@@ -42,6 +44,11 @@ struct AlternateMemory {
 }
 
 impl MemoryPolicy for AlternateMemory {
+    fn layout(&self) -> kuru_core::MemoryLayout {
+        kuru_core::MemoryLayout::Suffix {
+            name: "alternate".into(),
+        }
+    }
     fn identity_namespace(&self, scope: &str, mode: Mode, identity: &str) -> String {
         if self.invalid_namespace {
             format!("{scope}/{mode}/outside")

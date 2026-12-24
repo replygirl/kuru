@@ -63,7 +63,9 @@ impl Provider for Script {
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         let mut calls = vec![];
-        let actor = request.actor.ends_with(&self.reporter);
+        let actor = request
+            .actor
+            .ends_with(&format!("/{}/journal", self.reporter));
         let base = request.instructions.contains("Phase: dream: first");
         let changed = request.instructions.contains("Phase: dream: second");
         if actor && changed && self.retire {
@@ -117,6 +119,10 @@ fn profile(retire: bool) -> (ModeProfile, Arc<Script>, String) {
     let ids = profile.roles.authored_order();
     let reporter = ids[1].clone();
     let policy = DeclaredMemory {
+        layout: kuru_core::MemoryLayout::Grouped {
+            history: "journal".into(),
+            notes: "findings".into(),
+        },
         consolidation: Some(ConsolidationPlan {
             participants: vec![reporter.clone()],
             prompt: "Use the initial plan.".into(),
@@ -305,7 +311,8 @@ async fn dream_findings_wait_for_next_candidate_and_stage_only_undo_survives_mov
         ensure!(memory.get(&key).await?.is_none());
         let first = provider.take();
         ensure!(first.len() == 1 && first[0].instructions.contains("Phase: dream: first"));
-        ensure!(first[0].actor.ends_with(&provider.reporter));
+        ensure!(first[0].actor == harness.namespace(&provider.reporter));
+        let second_location = harness.namespace(&second);
 
         for abort in [true, false] {
             let (staged, release) = harness.pause_before_next_dream_promotion();
@@ -320,7 +327,7 @@ async fn dream_findings_wait_for_next_candidate_and_stage_only_undo_survives_mov
             .context("candidate failed to stage")??;
             ensure!(memory.get(&key).await?.is_none());
             let calls = provider.take();
-            ensure!(calls.len() == 1 && calls[0].actor.ends_with(&second));
+            ensure!(calls.len() == 1 && calls[0].actor == second_location);
             ensure!(calls[0].instructions.contains("Phase: dream: second"));
             if abort {
                 drop(dream);

@@ -118,6 +118,13 @@ stage-only and joint membership compensation, including a private staged
 candidate, a moved live base and a reopened session. Request capture checks
 the effect on the visibility policy before promotion and after undo.
 
+Layout tests exercise actual Dolt moves, disconnection before commit,
+archived and relationship ownership, signed note sequences and prior revisions.
+The service fixture revises one note and checks its wording and active layout
+after a remapped restore. Recorded provider requests cover compaction,
+visibility and the first request after a revision. The same tests run on the
+native test platforms.
+
 Observed local results are recorded in the archived change ledgers. Hosted CI
 and release results are recorded separately; the dated release evidence below
 retains its stated version and platform scope.

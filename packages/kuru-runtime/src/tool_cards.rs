@@ -643,6 +643,7 @@ mod tests {
             "state_report",
             "record_finding",
             "remember",
+            "revise_note",
             "a2a_send",
         ] {
             let binding = cards

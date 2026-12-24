@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use kuru_core::{
-    ActorPhase, DeclaredMemory, Mode, ModeProfile,
+    ActorPhase, DeclaredMemory, MemoryLayout, Mode, ModeProfile, NoteRevision,
     visibility::{Flow, Request, SharedStore, Source, VisibilityRule, VisibilityRules},
 };
 
@@ -31,6 +31,126 @@ fn store(reader: &str, writer: &str) -> SharedStore {
         name: "memo".into(),
         readers: [reader.to_owned()].into(),
         writers: [writer.to_owned()].into(),
+    }
+}
+
+#[test]
+fn note_authority_follows_the_typed_layout_part_phase_and_visibility() {
+    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let ids = profile.roles.authored_order();
+    let actor = &ids[0];
+    let peer = &ids[1];
+    let reference = profile.grant(request(actor, 4)).unwrap();
+    assert!(!reference.can_revise_notes());
+    assert!(!profile.memory.notify_on_correction());
+    assert_eq!(
+        reference.notes_namespace(),
+        format!("{}/notes", reference.namespace())
+    );
+    let policy = DeclaredMemory {
+        layout: MemoryLayout::Grouped {
+            history: "journal".into(),
+            notes: "observations".into(),
+        },
+        note_revision: Some(NoteRevision {
+            parts: [actor.clone()].into(),
+            after_turns: 1,
+        }),
+        notify_on_correction: true,
+        stores: vec![store(actor, peer)],
+        consolidation: Some(profile.memory.consolidation_plan(&ids)),
+        ..Default::default()
+    };
+    let copy: DeclaredMemory =
+        serde_json::from_value(serde_json::to_value(&policy).unwrap()).unwrap();
+    assert_eq!(copy, policy);
+    profile.memory = Arc::new(copy);
+    profile.validate(100).unwrap();
+    assert!(profile.memory.notify_on_correction());
+    assert!(!profile.grant(request(actor, 0)).unwrap().can_revise_notes());
+    assert!(!profile.grant(request(peer, 1)).unwrap().can_revise_notes());
+    let grant = profile.grant(request(actor, 1)).unwrap();
+    assert!(grant.can_revise_notes());
+    assert_eq!(
+        grant.namespace(),
+        format!("project/example/ifs/private/{actor}/journal")
+    );
+    assert_eq!(
+        grant.notes_namespace(),
+        format!("project/example/ifs/private/{actor}/observations")
+    );
+    assert_eq!(
+        grant.shared_store("memo", false).unwrap(),
+        "project/example/ifs/stores/memo"
+    );
+    assert!(
+        !profile
+            .grant(Request {
+                view: "candidate",
+                ..request(actor, 1)
+            })
+            .unwrap()
+            .can_revise_notes()
+    );
+    assert!(
+        !profile
+            .grant(Request {
+                phase: ActorPhase::Dream,
+                ..request(actor, 1)
+            })
+            .unwrap()
+            .can_revise_notes()
+    );
+    profile.visibility = Arc::new(VisibilityRules {
+        withhold: vec![rule("private", actor, Source::Notes {})],
+    });
+    assert!(!profile.grant(request(actor, 1)).unwrap().can_revise_notes());
+    assert!(profile.grant(request(actor, 3)).unwrap().can_revise_notes());
+    let mut invalid = policy;
+    invalid
+        .note_revision
+        .as_mut()
+        .unwrap()
+        .parts
+        .insert("foreign".into());
+    profile.memory = Arc::new(invalid);
+    assert!(profile.validate(100).is_err());
+    assert!(profile.grant(request(actor, 3)).is_err());
+}
+
+#[test]
+fn private_layout_refuses_escaped_colliding_and_foreign_keys() {
+    for layout in [
+        MemoryLayout::Grouped {
+            history: "h".into(),
+            notes: "h".into(),
+        },
+        MemoryLayout::Grouped {
+            history: "h".into(),
+            notes: "../other".into(),
+        },
+        MemoryLayout::Suffix {
+            name: "notes".into(),
+        },
+        MemoryLayout::Suffix {
+            name: "too-long".repeat(10),
+        },
+    ] {
+        assert!(layout.resolve("project/sample", Mode::Ifs, "part").is_err());
+    }
+    for actor in [".", "other/part", "\0", ""] {
+        assert!(
+            MemoryLayout::default()
+                .resolve("project/sample", Mode::Ifs, actor)
+                .is_err()
+        );
+    }
+    for value in [
+        serde_json::json!({"kind": "reference", "owner":"other"}),
+        serde_json::json!({"kind": "grouped", "history":"h", "notes":"n", "owner":"other"}),
+        serde_json::json!({"kind": "path", "location": "other"}),
+    ] {
+        assert!(serde_json::from_value::<MemoryLayout>(value).is_err());
     }
 }
 
