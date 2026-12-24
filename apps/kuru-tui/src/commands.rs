@@ -44,6 +44,7 @@ pub(crate) enum CommandId {
     Permissions,
     Quit,
     Relate,
+    Relationships,
     Resume,
     Retry,
     SessionBoundaries,
@@ -246,7 +247,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::Parts,
         name: "/parts",
         usage: "/parts",
-        summary: "Show current parts",
+        summary: "Inspect parts and their states · Ctrl+P while idle",
     },
     CommandSpec {
         id: CommandId::Permissions,
@@ -265,6 +266,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/relate",
         usage: "/relate KIND ID,ID",
         summary: "Change a relationship",
+    },
+    CommandSpec {
+        id: CommandId::Relationships,
+        name: "/relationships",
+        usage: "/relationships [ID]",
+        summary: "Inspect relationship activity, history and notes",
     },
     CommandSpec {
         id: CommandId::Resume,
@@ -374,7 +381,7 @@ impl CommandRequest<'_> {
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
-            Permissions | Sessions | SessionBoundaries => {
+            Permissions | Relationships | Sessions | SessionBoundaries => {
                 BusyAction::Refuse("Wait for this operation to finish before opening a picker")
             }
             Model | Effort | Mode if self.args.is_empty() => BusyAction::Refuse(

@@ -19,6 +19,7 @@ use super::{
 use theme::{Role, Theme};
 
 mod cards;
+mod inspection;
 mod markdown;
 #[cfg(test)]
 mod markdown_tests;
@@ -264,6 +265,9 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     );
     if area.width == 0 || area.height == 0 {
         return;
+    }
+    if let Some(panel) = &view.review {
+        return inspection::draw(frame, view, panel, area, targets);
     }
     if let Some(notes) = &view.notes {
         return draw_notes(frame, view, notes, area, targets);

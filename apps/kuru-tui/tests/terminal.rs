@@ -53,6 +53,8 @@ mod external_editor;
 mod headless;
 #[path = "support/highlight.rs"]
 mod highlight;
+#[path = "support/inspection.rs"]
+mod inspection;
 #[path = "support/markdown.rs"]
 mod markdown;
 #[path = "support/mcp_oauth_https.rs"]
@@ -4823,7 +4825,13 @@ fn smoke(sandbox: &Sandbox, reduced: bool, full: bool, expect_notice: bool) -> R
         let resume = terminal.pause_for(Duration::from_secs(1))?;
         terminal.command("hello from a terminal", None)?;
         drop(resume);
-        terminal.command("/parts", None)?;
+        terminal.submit("/parts")?;
+        terminal.wait_text(&["Parts", "Activity", "Esc close"], &[])?;
+        terminal.send(b"\x1b")?;
+        terminal.wait_composer_frame(
+            &["What shall we explore or build?", "↵ send"],
+            READY_TIMEOUT,
+        )?;
         terminal.send(b"\x1bOQ")?;
         terminal.wait_text(&["Models", "Esc back"], &[])?;
         terminal.close_picker(b"\r")?;

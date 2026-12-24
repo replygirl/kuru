@@ -266,7 +266,8 @@ the session and select the saved text.
 | `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                          |
 | `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                         |
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                                        |
-| `/parts`                                     | Inspect active parts and relationships                                                                           |
+| `/parts` or Ctrl+P                           | Inspect roles, activity and last modeled states, including archived parts                                        |
+| `/relationships [ID]`                        | Inspect a relationship's members, activity, retained history and notes                                           |
 | `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                              |
 | `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                 |
 | `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                |
@@ -297,6 +298,14 @@ See [terminal presentation](./configuration#terminal-presentation) for the
 built-in choices, user files and automatic background matching.
 
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
+
+Use **Ctrl+P** to inspect [parts and relationships](../concepts/memory#relationships)
+while keeping an idle draft. Tab switches lists, ↑ and ↓ select a row and
+PgUp/PgDn scroll its details. Inside a relationship, press **a** for activity,
+**h** for history or **n** for notes. Use → for an older page when offered,
+← for the relationship list and Esc to close. While a turn is running,
+`/parts` shows the active roster immediately. Wait for idle to open a full
+relationship view.
 
 `/config` is read-only and uses the configuration snapshot captured when the TUI started; it does not reread configuration files or activate new workspace authority. It shows bounded per-layer and final-leaf sources, redacts secret-bearing values, and leaves named environment-variable references visible without resolving them. The captured saved mode/model/effort and the current live runtime selection are labeled separately. `/config` takes no arguments and does not open an editor.
 

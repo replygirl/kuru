@@ -1,0 +1,436 @@
+//! Values for the private inspection overlay. Neither a selected record nor
+//! its continuation travels through the composer, transcript or recall.
+use super::*;
+use kuru_memory::MessageCursor;
+use kuru_runtime::{
+    OlderActivity, RelationshipContent, RelationshipProposer, RelationshipStream, StateReport,
+};
+
+const PAGE: usize = 24;
+
+#[derive(Clone, Debug)]
+pub(super) enum Request {
+    Activity(String, Option<Arc<OlderActivity>>),
+    Rows(String, RelationshipStream, Option<MessageCursor>),
+}
+
+#[derive(Clone, Debug)]
+enum Screen {
+    Live,
+    Parts,
+    Relationships,
+    Relationship(String),
+    Unavailable,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Row {
+    pub(super) label: String,
+    pub(super) detail: String,
+    id: Option<String>,
+}
+
+impl Row {
+    fn new(label: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            detail: detail.into(),
+            id: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Panel {
+    screen: Screen,
+    pub(super) title: &'static str,
+    pub(super) context: String,
+    pub(super) rows: Vec<Row>,
+    pub(super) selected: usize,
+    pub(super) offset: usize,
+    pub(super) notice: String,
+    pub(super) request: Option<Request>,
+    older: Option<Request>,
+}
+
+fn report(state: Option<&StateReport>) -> String {
+    state.map_or_else(
+        || "Modeled state · not reported".into(),
+        |s| {
+            format!(
+                "Last modeled state · activation {:.2}\n{}",
+                s.activation, s.note
+            )
+        },
+    )
+}
+
+fn selected_text(selected: bool) -> &'static str {
+    if selected { " · focused" } else { "" }
+}
+
+impl Panel {
+    fn new(screen: Screen, title: &'static str, context: String) -> Self {
+        Self {
+            screen,
+            title,
+            context,
+            rows: vec![],
+            selected: 0,
+            offset: 0,
+            notice: String::new(),
+            request: None,
+            older: None,
+        }
+    }
+
+    pub(super) async fn open(
+        harness: &Harness,
+        command: commands::CommandRequest<'_>,
+        request: Option<Request>,
+    ) -> Self {
+        Self::read(harness, command, request)
+            .await
+            .unwrap_or_else(|_| {
+                let mut panel =
+                    Self::new(Screen::Unavailable, "Inspection unavailable", String::new());
+                panel.notice =
+                    "Could not read this selection or page. Reopen to check the current record."
+                        .into();
+                panel
+            })
+    }
+
+    async fn read(
+        harness: &Harness,
+        command: commands::CommandRequest<'_>,
+        request: Option<Request>,
+    ) -> Result<Self> {
+        match request {
+            Some(Request::Activity(id, cursor)) => {
+                let page = match cursor {
+                    Some(cursor) => {
+                        Arc::into_inner(cursor)
+                            .context("activity page still in use")?
+                            .read()
+                            .await?
+                    }
+                    None => harness.relationship_activity(&id).await?,
+                };
+                let mut panel = Self::new(
+                    Screen::Relationship(id.clone()),
+                    "Relationship activity",
+                    id.clone(),
+                );
+                panel.older = page
+                    .next
+                    .map(|next| Request::Activity(id, Some(Arc::new(next))));
+                if page.formation_missing {
+                    panel.notice = "Formation not recorded".into();
+                }
+                for event in page.rows {
+                    let action = if event.formed { "Formed" } else { "Activated" };
+                    let (who, source) = match event.proposer {
+                        RelationshipProposer::User => ("user", "User".into()),
+                        RelationshipProposer::Peer(sender) => ("peer", format!("Peer {sender}")),
+                        RelationshipProposer::Mode => ("mode", "Mode rule".into()),
+                    };
+                    let turn = event
+                        .turn
+                        .as_ref()
+                        .map_or_else(|| "Outside a turn".into(), |id| format!("Turn {id}"));
+                    let reference = event.turn.as_deref().unwrap_or(&event.session);
+                    panel.rows.push(Row::new(
+                        format!("{action} · {who} · {reference}"),
+                        format!("Proposed by {source}\nSession {}\n{turn}", event.session),
+                    ));
+                }
+                Ok(panel)
+            }
+            Some(Request::Rows(id, stream, cursor)) => {
+                let page = harness.relationship_page(&id, stream, cursor, PAGE).await?;
+                let title = match stream {
+                    RelationshipStream::History => "Relationship history",
+                    RelationshipStream::Notes => "Relationship notes",
+                };
+                let mut panel = Self::new(Screen::Relationship(id.clone()), title, id.clone());
+                panel.older = page.next.map(|next| Request::Rows(id, stream, Some(next)));
+                if page.snapshot.historical {
+                    panel.notice = "Earlier revision · new writes are outside this page".into();
+                }
+                for row in page.rows {
+                    let (kind, text) = match row.content {
+                        RelationshipContent::Note(text) => ("Note", Some(text)),
+                        RelationshipContent::MatchesPublicAnswer(text) => {
+                            ("Matches public answer", Some(text))
+                        }
+                        RelationshipContent::PrivateInput => ("Private input", None),
+                        RelationshipContent::PrivateReply => ("Private reply", None),
+                        RelationshipContent::ToolRequest => ("Tool request", None),
+                        RelationshipContent::ToolReceipt => ("Tool receipt", None),
+                        RelationshipContent::Withheld => ("Private record", None),
+                    };
+                    let session = row.session.as_deref().unwrap_or("not recorded");
+                    let body = text.as_deref().unwrap_or("Private content withheld");
+                    panel.rows.push(Row::new(
+                        format!("#{} · {kind}", row.id.sequence),
+                        format!("Session {session}\n\n{body}"),
+                    ));
+                }
+                Ok(panel)
+            }
+            None => {
+                let pool = harness.pool_review().await?;
+                let context = format!("{} · session {}", pool.mode, pool.session);
+                if command.id == CommandId::Parts {
+                    ensure!(command.args.is_empty(), "parts takes no arguments");
+                    let mut panel = Self::new(Screen::Parts, "Parts", context);
+                    for peer in pool.parts {
+                        let activity = if !peer.active {
+                            "Archived"
+                        } else if !peer.available {
+                            "Unavailable"
+                        } else {
+                            "Idle"
+                        };
+                        let roster = if peer.active { "Active" } else { "Archived" };
+                        let focus = selected_text(peer.focused);
+                        panel.rows.push(Row::new(
+                            format!("{} · {roster}", peer.name),
+                            format!(
+                                "Role · {}\nActivity · {activity}{focus}\nID {}\n\n{}",
+                                peer.role,
+                                peer.id,
+                                report(peer.report.as_ref())
+                            ),
+                        ));
+                    }
+                    return Ok(panel);
+                }
+                let mut panel = Self::new(Screen::Relationships, "Relationships", context);
+                for link in pool.relationships {
+                    let relation = link.relation;
+                    let status = if link.live { "Live" } else { "Inactive" };
+                    let mut names = Vec::new();
+                    let mut members = Vec::new();
+                    for id in relation.members {
+                        let member = pool
+                            .parts
+                            .iter()
+                            .find(|p| p.id == id)
+                            .context("missing member")?;
+                        names.push(member.name.as_str());
+                        members.push(format!("{} · {id}", member.name));
+                    }
+                    let mut row = Row::new(
+                        format!("{} · {}", relation.kind, names.join(" + ")),
+                        format!(
+                            "{status}{}\nID {}\n\nMembers\n{}\n\n{}",
+                            selected_text(link.focused),
+                            relation.id,
+                            members.join("\n"),
+                            report(link.report.as_ref())
+                        ),
+                    );
+                    row.id = Some(relation.id);
+                    panel.rows.push(row);
+                }
+                if !command.args.is_empty() {
+                    panel.selected = panel
+                        .rows
+                        .iter()
+                        .position(|row| row.id.as_deref() == Some(command.args))
+                        .context("unknown relationship")?;
+                }
+                Ok(panel)
+            }
+        }
+    }
+
+    pub(super) fn help(&self) -> String {
+        let actions = match self.screen {
+            Screen::Live | Screen::Unavailable => "",
+            Screen::Parts => "Tab relationships · ",
+            Screen::Relationships if self.rows.is_empty() => "Tab parts · ",
+            Screen::Relationships => "Tab parts · a activity · h history · n notes · ",
+            Screen::Relationship(_) => "← list · a activity · h history · n notes · ",
+        };
+        let older = if self.older.is_some() {
+            "→ older · "
+        } else {
+            ""
+        };
+        format!("{actions}{older}Esc close")
+    }
+
+    fn select(&mut self, index: usize) {
+        self.selected = index.min(self.rows.len().saturating_sub(1));
+        self.offset = 0;
+    }
+
+    fn key(&mut self, key: KeyEvent) -> Option<String> {
+        if !key.modifiers.is_empty() {
+            return None;
+        }
+        let id = match &self.screen {
+            Screen::Relationships => self.rows.get(self.selected).and_then(|row| row.id.clone()),
+            Screen::Relationship(id) => Some(id.clone()),
+            _ => None,
+        };
+        match key.code {
+            KeyCode::Up => self.select(self.selected.saturating_sub(1)),
+            KeyCode::Down => self.select(self.selected + 1),
+            KeyCode::Home => self.select(0),
+            KeyCode::End => self.select(self.rows.len()),
+            KeyCode::PageUp => self.offset = self.offset.saturating_sub(5),
+            KeyCode::PageDown => self.offset = self.offset.saturating_add(5),
+            KeyCode::Tab if matches!(self.screen, Screen::Parts) => {
+                return Some("/relationships".into());
+            }
+            KeyCode::Tab if matches!(self.screen, Screen::Relationships) => {
+                return Some("/parts".into());
+            }
+            KeyCode::Left | KeyCode::Tab if matches!(self.screen, Screen::Relationship(_)) => {
+                return Some(format!("/relationships {}", id?));
+            }
+            KeyCode::Enter | KeyCode::Char('a') => {
+                self.request = Some(Request::Activity(id?, None))
+            }
+            KeyCode::Char('h') => {
+                self.request = Some(Request::Rows(id?, RelationshipStream::History, None))
+            }
+            KeyCode::Char('n') => {
+                self.request = Some(Request::Rows(id?, RelationshipStream::Notes, None))
+            }
+            KeyCode::Right => self.request = self.older.take(),
+            _ => {}
+        }
+        self.request.as_ref().map(|_| "/relationships".into())
+    }
+}
+
+impl View {
+    pub(super) fn review_key(&mut self, key: KeyEvent) -> Option<String> {
+        if key.code == KeyCode::Esc {
+            self.review = None;
+            if !self.busy {
+                self.status = "Ready".into();
+            }
+            return None;
+        }
+        let panel = self.review.as_mut()?;
+        panel.offset = self.targets.scroll;
+        panel.key(key)
+    }
+
+    pub(super) fn open_busy_roster(&mut self) {
+        let mut panel = Panel::new(Screen::Live, "Active roster", "Turn in progress".into());
+        for (id, name) in &self.parts {
+            let activity = self.part_activity.get(id).map_or("idle", String::as_str);
+            panel
+                .rows
+                .push(Row::new(name, format!("Activity · {activity}\nID {id}")));
+        }
+        self.review = Some(Box::new(panel));
+    }
+
+    pub(super) fn close_busy_roster(&mut self) {
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|p| matches!(p.screen, Screen::Live))
+        {
+            self.review = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    fn key(view: &mut View, code: KeyCode) -> Option<String> {
+        view.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn frame(view: &mut View, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut targets = pointer::Targets::default();
+        terminal
+            .draw(|frame| render::draw_with_targets(frame, view, &mut targets))
+            .unwrap();
+        view.targets = targets;
+        terminal
+            .backend()
+            .buffer()
+            .content
+            .chunks(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn busy_roster_yields_to_approval_and_preserves_drafts_and_queue() {
+        let mut view = crate::ui::tests::fixture();
+        view.begin_operation();
+        view.insert("/parts");
+        assert_eq!(key(&mut view, KeyCode::Enter).as_deref(), Some("/parts"));
+        view.open_busy_roster();
+        assert!(frame(&mut view, 80, 24).contains("Active roster"));
+        view.terminal_event(TerminalEvent::Paste("untouched".into()));
+        assert_eq!(view.input, "");
+        assert!(key(&mut view, KeyCode::Tab).is_none());
+        view.close_busy_roster();
+        assert!(view.review.is_none());
+        view.insert("/relationships");
+        assert!(key(&mut view, KeyCode::Enter).is_none());
+        assert_eq!(view.input, "/relationships");
+        assert!(view.notice.is_some());
+        assert_eq!(view.queue.len(), 0);
+        view.open_busy_roster();
+        key(&mut view, KeyCode::Esc);
+        assert!(view.review.is_none());
+        assert_eq!(key(&mut view, KeyCode::Esc).as_deref(), Some("/cancel"));
+    }
+
+    #[test]
+    fn private_panel_clamps_pages_and_leaves_the_editor_and_transcript_alone() {
+        let mut view = crate::ui::tests::fixture();
+        view.insert("keep this");
+        view.cursor = 3;
+        let mut panel = Panel::new(Screen::Parts, "Parts", "ifs".into());
+        panel.rows.push(Row::new(
+            "Observer · Archived",
+            "Modeled state · not reported",
+        ));
+        panel.rows.push(Row::new(
+            "Detail",
+            format!("bad\u{1b}[m\n{}end", "文\n".repeat(24)),
+        ));
+        view.review = Some(Box::new(panel));
+        let first = frame(&mut view, 80, 24);
+        assert!(first.contains("Archived") && first.contains("not reported"));
+        key(&mut view, KeyCode::End);
+        let detail = frame(&mut view, 120, 36);
+        assert!(detail.contains("bad�[m") && !detail.contains('\u{1b}'));
+        for _ in 0..8 {
+            key(&mut view, KeyCode::PageDown);
+            frame(&mut view, 60, 15);
+        }
+        assert!(frame(&mut view, 60, 15).contains("end"));
+        key(&mut view, KeyCode::PageUp);
+        assert!(!frame(&mut view, 60, 15).contains("end"));
+        key(&mut view, KeyCode::Home);
+        key(&mut view, KeyCode::Up);
+        assert_eq!(view.review.as_ref().unwrap().selected, 0);
+        for (columns, rows) in [(1, 1), (10, 3), (40, 7), (80, 24), (120, 36)] {
+            assert!(!frame(&mut view, columns, rows).contains("keep this"));
+        }
+        key(&mut view, KeyCode::Esc);
+        assert_eq!(view.input, "keep this");
+        assert_eq!(view.cursor, 3);
+        assert!(view.transcript.is_empty());
+    }
+}

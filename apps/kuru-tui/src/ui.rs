@@ -60,6 +60,7 @@ mod composer;
 mod edit;
 mod external_editor;
 mod history;
+mod inspection;
 mod mentions;
 mod notes;
 mod palette;
@@ -283,6 +284,7 @@ fn session_picker_label(session: &SessionSummary) -> String {
 pub(crate) enum DispatchOutcome {
     Account(crate::authentication::session::Feedback),
     Command(String),
+    Review(Box<inspection::Panel>),
     Notes(Box<notes::Panel>),
     Shell(Option<kuru_runtime::UserShellEvidence>),
     Session {
@@ -311,7 +313,8 @@ impl DispatchOutcome {
             | Self::Sessions(_)
             | Self::SessionBoundaries { .. }
             | Self::Workspace(_)
-            | Self::Notes(_) => false,
+            | Self::Notes(_)
+            | Self::Review(_) => false,
         }
     }
 }
@@ -353,6 +356,7 @@ pub struct View {
     command_completion: Option<CommandCompletion>,
     mentions: Option<mentions::Picker>,
     notes: Option<Box<notes::Panel>>,
+    review: Option<Box<inspection::Panel>>,
     command_registry: Arc<commands::Registry>,
     saved_input: Option<(SavedDraft, edit::Edits)>,
     account: accounts::Panel,
@@ -476,6 +480,7 @@ impl View {
             command_completion: None,
             mentions: None,
             notes: None,
+            review: None,
             command_registry: Arc::new(commands::Registry::default()),
             saved_input: None,
             account: accounts::Panel::default(),
@@ -725,6 +730,7 @@ impl View {
     }
 
     fn settle(&mut self) {
+        self.close_busy_roster();
         self.queue.settled();
         self.operation_start = None;
         self.preview = None;
@@ -1165,6 +1171,7 @@ impl View {
     fn idle_composer(&self) -> bool {
         !self.busy
             && !self.account.reviewing
+            && self.review.is_none()
             && self.notes.is_none()
             && self.instruction_prompt.is_none()
             && self.permission_prompt.is_none()
@@ -1185,6 +1192,7 @@ impl View {
                 self.memory_notice = None;
                 self.key(key)
             }
+            TerminalEvent::Paste(_) if self.review.is_some() => return (false, None),
             TerminalEvent::Paste(text) if let Some(notes) = &mut self.notes => {
                 notes.paste(&text);
                 None
@@ -1229,6 +1237,7 @@ impl View {
             TerminalEvent::Mouse(event)
                 if !self.mouse_released
                     && !self.account.reviewing
+                    && self.review.is_none()
                     && self.notes.is_none()
                     && self.picker.is_none()
                     && self.transcript_search.is_none()
@@ -1282,6 +1291,9 @@ impl View {
         }
         if self.account.reviewing {
             return self.account.review_key(key, self.targets.account_review);
+        }
+        if self.review.is_some() {
+            return self.review_key(key);
         }
         if self.account_key(key) {
             return None;
@@ -1678,6 +1690,11 @@ impl View {
         let old_cursor = self.cursor;
         let old_len = self.input.len();
         match key.code {
+            KeyCode::Char('p')
+                if key.modifiers == KeyModifiers::CONTROL && self.idle_composer() =>
+            {
+                return Some("/parts".into());
+            }
             KeyCode::Char('n')
                 if key.modifiers == KeyModifiers::CONTROL && self.idle_composer() =>
             {
@@ -3100,7 +3117,10 @@ async fn apply_completion(
     let mut can_continue = message
         .as_ref()
         .is_ok_and(|result| result.keeps_queue(&view.session));
-    let notices = {
+    let inspecting = matches!(&message, Ok(DispatchOutcome::Review(_)));
+    let notices = if inspecting {
+        vec![]
+    } else {
         let mut harness = harness.lock().await;
         let recovery = harness.reconcile_compaction_notices().await;
         let notices = harness.take_compaction_notices();
@@ -3153,6 +3173,11 @@ async fn apply_completion(
             } else {
                 "Cancelled shell · check effects before running again".into()
             };
+            view.completion_locked = true;
+        }
+        Ok(DispatchOutcome::Review(panel)) => {
+            view.review = Some(panel);
+            view.status = "Inspecting memory".into();
             view.completion_locked = true;
         }
         Ok(DispatchOutcome::Notes(panel)) => {
@@ -3255,8 +3280,10 @@ async fn apply_completion(
     if !notices.is_empty() {
         present_settled_compactions(events, view, notices);
     }
-    view.apply_runtime(project_runtime(harness).await);
-    view.usage = Some(harness.lock().await.session_usage().await?);
+    if !inspecting {
+        view.apply_runtime(project_runtime(harness).await);
+        view.usage = Some(harness.lock().await.session_usage().await?);
+    }
     if !can_continue {
         view.withdraw_queue();
     }
@@ -3573,6 +3600,7 @@ where
                     if view.busy && pending_approval.is_none() && !request.reply.is_closed() {
                         view.notification_pending = !view.focused;
                         view.dismiss_theme_preview();
+                        view.close_busy_roster();
                         view.permission_prompt = Some(PermissionPrompt {
                             display: request.display.clone(),
                             whole_tool: request.scope.target().is_none(),
@@ -3591,6 +3619,7 @@ where
                     if view.busy && pending_instruction.is_none() && !request.reply.is_closed() {
                         view.notification_pending = !view.focused;
                         view.dismiss_theme_preview();
+                        view.close_busy_roster();
                         view.instruction_prompt = Some(InstructionPrompt {
                             display: request.display.clone(),
                             persistent_allowed: request.persistent_allowed,
@@ -4058,10 +4087,7 @@ where
                     view.show_scene = false;
                     view.scroll = 0;
                 } else if view.busy && command_id == Some(CommandId::Parts) && no_args {
-                    let roster = view.parts.iter().map(|(id, name)| format!("{name} · {id}")).collect::<Vec<_>>().join("\n");
-                    view.transcript.push(("kuru".into(), format!("Active roster\n{roster}")));
-                    view.show_scene = false;
-                    view.scroll = 0;
+                    view.open_busy_roster();
                 } else if !no_args
                     && matches!(
                         command_id,
@@ -4140,6 +4166,7 @@ where
                     let command_registry = view.command_registry.clone();
                     let boundary_cut = view.boundary_cut.take();
                     let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
+                    let inspection = view.review.take().and_then(|panel| panel.request);
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -4164,6 +4191,7 @@ where
                                     inbox,
                                     boundary_cut,
                                     note_update,
+                                    inspection,
                                     permission: Some(approval),
                                     instructions: Some(InstructionReviewSender::new(instruction_tx)),
                                 },
@@ -4235,6 +4263,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    inspection: Option<inspection::Request>,
     note_update: Option<Box<notes::Panel>>,
     inbox: Option<kuru_runtime::TurnInbox>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
@@ -4275,6 +4304,7 @@ async fn dispatch_controlled_inner(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        inspection,
         note_update,
         inbox,
         boundary_cut,
@@ -4287,6 +4317,12 @@ async fn dispatch_controlled_inner(
         .map(|(entry, args)| commands::expand_custom(entry, args));
     if command.starts_with('/') && registered.is_none() && custom_prompt.is_none() {
         anyhow::bail!("unknown command; use /help");
+    }
+    if let Some(request) = registered
+        && matches!(request.id, CommandId::Parts | CommandId::Relationships)
+    {
+        let panel = inspection::Panel::open(harness, request, inspection).await;
+        return Ok(DispatchOutcome::Review(Box::new(panel)));
     }
     // Candidate and file-checkpoint recovery and tool inspection use their
     // own checked stores. An unrelated uncertain memory write must not
@@ -4316,7 +4352,7 @@ async fn dispatch_controlled_inner(
         Some(CommandId::Theme) => anyhow::bail!("/theme requires an interactive terminal"),
         Some(CommandId::Copy) => anyhow::bail!("/copy requires an interactive terminal"),
         Some(CommandId::Config) => anyhow::bail!("/config is a local read-only TUI command"),
-        Some(CommandId::Parts) => serde_json::to_string_pretty(&harness.topology)?,
+        Some(CommandId::Parts | CommandId::Relationships) => unreachable!("handled above"),
         Some(CommandId::Mode) => {
             harness.set_mode(args.parse::<Mode>()?).await?;
             format!("Mode: {args}")

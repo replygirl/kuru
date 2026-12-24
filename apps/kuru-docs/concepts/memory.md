@@ -26,6 +26,12 @@ the actors receive.
 
 ## Relationships
 
+Open `/relationships` or press Tab from `/parts`. Each entry lists its
+members and whether it is live. Press **a** for activity, **h** for
+history or **n** for notes. Use → to continue to older records, ← to
+return to the list and Esc to close. Each history or notes page continues
+from the same revision. Reopen to see later writes.
+
 Two to four unique active parts can form a **protection**, **polarization**, or **alliance** relationship. Parts may propose these relationships during a turn. You can also activate one explicitly:
 
 ```text

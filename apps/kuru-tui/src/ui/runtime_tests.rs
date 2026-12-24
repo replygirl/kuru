@@ -161,6 +161,12 @@ impl Provider for CapturingProvider {
 fn command_text(outcome: DispatchOutcome) -> String {
     match outcome {
         DispatchOutcome::Command(text) => text,
+        DispatchOutcome::Review(panel) => panel
+            .rows
+            .into_iter()
+            .map(|r| r.detail)
+            .collect::<Vec<_>>()
+            .join("\n"),
         DispatchOutcome::Notes(panel) => serde_json::to_string(&panel.data).unwrap(),
         DispatchOutcome::Account(_)
         | DispatchOutcome::Shell(_)
@@ -201,6 +207,50 @@ async fn assert_runtime_projection(view: &View, harness: &Arc<tokio::sync::Mutex
     assert_eq!(view.focus, runtime.focus);
     assert!(view.part_activity.is_empty());
     assert!(view.routes.is_empty());
+}
+
+#[tokio::test]
+async fn pool_inspection_reports_unavailable_selections_and_archived_members_without_private_details()
+ {
+    kuru_memory::test_support::closing(async {
+        let (_dir, mut h, models) = fixture().await;
+        let role = h.topology.parts[0].role.clone();
+        h.apply_dream(vec![kuru_runtime::DreamProposal::Add {
+            name: "Observer".into(),
+            role,
+            instruction: "PRIVATE tendency".into(),
+        }])
+        .await
+        .unwrap();
+        h.undo_dream().await.unwrap();
+        let DispatchOutcome::Review(panel) = dispatch(&mut h, &models, "/parts").await.unwrap()
+        else {
+            panic!("expected parts")
+        };
+        assert!(
+            panel
+                .rows
+                .iter()
+                .any(|r| r.label.contains("Observer") && r.detail.contains("Archived"))
+        );
+        assert!(!format!("{panel:?}").contains("PRIVATE"));
+        for command in ["/relationships PRIVATE", "/parts PRIVATE"] {
+            let DispatchOutcome::Review(error) = dispatch(&mut h, &models, command).await.unwrap()
+            else {
+                panic!("expected inspection")
+            };
+            assert!(error.notice.contains("Could not read"));
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+        let DispatchOutcome::Review(empty) =
+            dispatch(&mut h, &models, "/relationships").await.unwrap()
+        else {
+            panic!("expected relationships")
+        };
+        assert!(empty.notice.is_empty() && empty.rows.is_empty());
+        h.shutdown(false).await.unwrap();
+    })
+    .await
 }
 
 #[tokio::test]
@@ -258,6 +308,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             DispatchOutcome::Account(_)
             | DispatchOutcome::Command(_)
             | DispatchOutcome::Notes(_)
+            | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
@@ -289,6 +340,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             DispatchOutcome::Account(_)
             | DispatchOutcome::Command(_)
             | DispatchOutcome::Notes(_)
+            | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)

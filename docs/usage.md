@@ -53,7 +53,8 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/mcp login [--device\|--no-browser] ALIAS` | Sign in to one OAuth-enabled MCP alias |
 | `/mcp status ALIAS` | Inspect redacted local MCP authorization and availability state |
 | `/mcp logout ALIAS` | Delete the local credential and report remote revocation separately |
-| `/parts` | Inspect parts and relationships |
+| `/parts` or Ctrl+P | Inspect roles, activity and last modeled reports, including archived parts |
+| `/relationships [ID]` | Inspect relationship members, activations, history and notes |
 | `/mode ifs` | Change the current framework |
 | `/model MODEL_ID` | Select a model |
 | `/effort LEVEL` | Set provider reasoning effort |
@@ -73,6 +74,13 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/dream` | Run bounded memory/topology consolidation |
 | `/undo-dream` | Restore the previous topology change |
 | `/quit` | End the session |
+
+Ctrl+P preserves an idle draft. Tab switches between the parts and
+relationship lists. Select with ↑ or ↓, then press **a** for activity,
+**h** for history or **n** for notes. Use PgUp/PgDn within a record, →
+to load an older page, ← to return to the list and Esc to close.
+See [inspection and privacy](memory.md#inspecting-parts-and-relationships).
+During a turn `/parts` shows the active roster immediately.
 
 Supported relationship kinds are `protection`, `polarization` and `alliance`.
 The four reference profiles let a relationship speak for three completed
