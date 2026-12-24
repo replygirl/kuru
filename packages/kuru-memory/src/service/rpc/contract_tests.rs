@@ -173,6 +173,7 @@ fn invocation_start() -> kuru_core::InvocationStart {
         actor_id: "actor".into(),
         route: "responses".into(),
         model: "model".into(),
+        effort: Some("future".into()),
         price_at_invocation: Some(kuru_core::PriceSchedule {
             basis: kuru_core::PriceBasis::ApiStandard {
                 api_model: "model".into(),
@@ -514,6 +515,10 @@ pub(super) fn ledger_operation_samples() -> Vec<LedgerOperation> {
         LedgerOperation::Settle {
             invocation_id: "invocation".into(),
             outcome: InvocationOutcome::Succeeded,
+            provider_attempt_us: Some(vec![1, 23]),
+        },
+        LedgerOperation::Breakdown {
+            session_id: "session".into(),
         },
         LedgerOperation::Session {
             session_id: "session".into(),
@@ -836,6 +841,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("ledger.admit", true, None),
     ("ledger.observe", true, None),
     ("ledger.settle", true, None),
+    ("ledger.breakdown", false, None),
     ("ledger.session", false, None),
 ];
 

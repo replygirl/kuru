@@ -345,6 +345,7 @@ pub async fn age_open_store(
                     actor_id: identity.clone(),
                     route: ROUTE.into(),
                     model: MODEL.into(),
+                    effort: None,
                     price_at_invocation: None,
                 })
                 .await?;

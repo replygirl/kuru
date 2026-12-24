@@ -143,6 +143,12 @@ pub trait Provider: Send + Sync {
         Ok(())
     }
 
+    /// Connectors with their own replay loop report the exact wire intervals.
+    /// Other implementations time one call to `stream` as one attempt.
+    fn reports_attempts(&self) -> bool {
+        false
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>>;
     /// Bind a private handoff to this login, without transferring credentials.
     /// Environment and demo routes have no persistent login session.
@@ -373,6 +379,10 @@ pub trait ProviderSink: Send {
     /// silence on the next attempt. Never conveys generated output.
     fn request_progress(&mut self, _retry_wait: Duration) {}
 
+    /// Timing boundaries do not signal stream progress or expose request data.
+    fn attempt_started(&mut self) {}
+    fn attempt_finished(&mut self) {}
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
@@ -440,6 +450,18 @@ impl ProviderSink for CompletionCollector<'_> {
     fn request_progress(&mut self, retry_wait: Duration) {
         if let Some(observer) = self.observer.as_mut() {
             observer.request_progress(retry_wait);
+        }
+    }
+
+    fn attempt_started(&mut self) {
+        if let Some(observer) = &mut self.observer {
+            observer.attempt_started();
+        }
+    }
+
+    fn attempt_finished(&mut self) {
+        if let Some(observer) = &mut self.observer {
+            observer.attempt_finished();
         }
     }
 
@@ -810,6 +832,7 @@ impl ResponsesProvider {
             // Start measuring silence again as this attempt goes on the wire.
             if let Some(observer) = sink.as_mut() {
                 observer.request_progress(Duration::ZERO);
+                observer.attempt_started();
             }
             let response = {
                 let retry = sink
@@ -847,6 +870,9 @@ impl ResponsesProvider {
                     unreachable!();
                 };
                 drop(response);
+                if let Some(observer) = &mut sink {
+                    observer.attempt_finished();
+                }
                 let allowance = budget.begin_rotation(crate::IO_TIMEOUT)?;
                 let refreshed = manager.refresh_with_allowance(current, allowance).await?;
                 same_session(initial, &refreshed)?;
@@ -862,6 +888,9 @@ impl ResponsesProvider {
                 }
             })
             .await;
+            if let Some(observer) = &mut sink {
+                observer.attempt_finished();
+            }
             if !rejected.retryable {
                 tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry terminal");
                 return Err(rejected.error);
@@ -1367,6 +1396,10 @@ impl Provider for ResponsesProvider {
         }
     }
 
+    fn reports_attempts(&self) -> bool {
+        true
+    }
+
     fn login_binding(&self) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         let Authentication::Subscription { initial, .. } = &self.auth else {
@@ -1543,7 +1576,9 @@ impl ResponsesProvider {
             self.is_subscription(),
             sink,
         )
-        .await?;
+        .await;
+        sink.attempt_finished();
+        let response = response?;
         let result = completion(&response.value, operation)?;
         if let Some(input_tokens) = result.usage.input_tokens {
             tracing::debug!(
@@ -2015,10 +2050,16 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Events(Vec<ProviderEvent>, Arc<AtomicUsize>);
+    struct Events(Vec<ProviderEvent>, Arc<AtomicUsize>, Vec<bool>);
     impl ProviderSink for Events {
         fn retry(&mut self, _: ProviderRetryOutcome, _: Duration) {
             self.1.fetch_add(1, Ordering::SeqCst);
+        }
+        fn attempt_started(&mut self) {
+            self.2.push(true);
+        }
+        fn attempt_finished(&mut self) {
+            self.2.push(false);
         }
 
         fn emit<'a>(
@@ -3413,7 +3454,12 @@ mod tests {
         ])
         .await;
         let provider = ResponsesProvider::new(&peer.url, "").unwrap();
-        provider.complete(request()).await.unwrap();
+        let mut observed = Events::default();
+        assert!(provider.reports_attempts());
+        collect_completion(&provider, request(), Some(&mut observed))
+            .await
+            .unwrap();
+        assert_eq!(observed.2, [true, false, true, false]);
         let sent = peer.requests.lock().await;
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0].body, sent[1].body);

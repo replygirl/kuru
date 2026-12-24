@@ -975,24 +975,17 @@ pub(crate) fn apply_model_catalog(config: &mut Config, models: &[ModelInfo]) -> 
         let model = models
             .first()
             .context("provider returned no models; set an explicit model")?;
-        config.model = model.id.clone();
-        if config.effort.is_none() {
-            config.effort = model.default_effort.clone();
-        }
+        config.select_automatic_model(model);
     }
     validate_effort(models, &config.model, config.effort.as_deref())
 }
 
 pub fn validate_effort(models: &[ModelInfo], model: &str, effort: Option<&str>) -> Result<()> {
-    if let (Some(model), Some(effort)) = (models.iter().find(|m| m.id == model), effort) {
-        ensure!(
-            model.efforts.is_empty() || model.efforts.iter().any(|e| e == effort),
-            "effort '{effort}' unsupported by {}; available: {}",
-            model.id,
-            model.efforts.join(", ")
-        );
+    kuru_core::ModelPreference {
+        model: model.into(),
+        effort: effort.map(str::to_owned),
     }
-    Ok(())
+    .validate_effort(models)
 }
 
 async fn open_memory(

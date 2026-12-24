@@ -894,3 +894,188 @@ fn update_notice_schema_matches_personal_native_preference() {
     assert!(!Config::default().update.notice);
     assert!(managed_schema().is_valid(&json_from_toml("[constraints.update]\nnotice=false")));
 }
+
+#[test]
+fn codex_part_choices_follow_personal_layers_and_keep_closed_schema() {
+    use kuru_core::{Mode, ModelOrigin, ModelPreference, ProjectPreferences};
+    for malformed in [
+        r#"{"model":"a","model":"b"}"#,
+        r#"{"model":"a","effort":null,"effort":"b"}"#,
+        r#"{"model":null}"#,
+        r#"{"model":"a","route":"other"}"#,
+        r#"["a","b"]"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ModelPreference>(malformed).is_err(),
+            "{malformed}"
+        );
+    }
+    let validator = schema();
+    for (source, expected) in [
+        (
+            "[codex_parts.ifs.Builder]\nmodel='future'\neffort='very-deep'",
+            true,
+        ),
+        ("[codex_parts.jungian.'A name']\nmodel='future'", true),
+        ("[codex_parts.invalid.Builder]\nmodel='future'", false),
+        (
+            "[codex_parts.ifs.Builder]\nprovider='responses'\nmodel='future'",
+            false,
+        ),
+        ("[codex_parts.ifs.Builder]\neffort='only'", false),
+        ("[codex_parts.ifs]\nBuilder=['positional','effort']", false),
+        ("[codex_parts.ifs.Builder]\nmodel=' '", false),
+        ("[codex_parts.ifs.Builder]\nmodel='x'\neffort=''", false),
+        ("[codex_parts.ifs.' ']\nmodel='x'", false),
+        ("[codex_parts.ifs.Builder]\nmodel=\"x\\n\"", false),
+        ("[model_settings]\nremembered={}", false),
+    ] {
+        assert_eq!(
+            validator.is_valid(&json_from_toml(source)),
+            expected,
+            "schema: {source}"
+        );
+        assert_eq!(parse_config(source).is_ok(), expected, "native: {source}");
+    }
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    let user = root.path().join("user.toml");
+    let local = root.path().join("local.toml");
+    let discovered = project.join(".kuru/config.local.toml");
+    write(&user, "[codex_parts.ifs.id]\nmodel='user'");
+    write(
+        project.join(".kuru/config.toml"),
+        "[codex_parts.ifs.Builder]\nmodel='project'",
+    );
+    write(&local, "[codex_parts.ifs.id]\nmodel='explicit'");
+    let mut prefs = ProjectPreferences::default();
+    assert_eq!(
+        serde_json::to_value(&prefs).unwrap(),
+        serde_json::json!({"mode":null, "providers":{}})
+    );
+    prefs.codex_parts.entry(Mode::Ifs).or_default().insert(
+        "id".into(),
+        ModelPreference {
+            model: "remembered".into(),
+            effort: None,
+        },
+    );
+    assert_eq!(
+        serde_json::from_str::<ProjectPreferences>(&serde_json::to_string(&prefs).unwrap())
+            .unwrap(),
+        prefs
+    );
+    for (remembered, have_local, explicit, typed, expected) in [
+        (false, false, false, false, "project"),
+        (true, false, false, false, "remembered"),
+        (true, true, false, false, "local"),
+        (true, true, true, false, "explicit"),
+        (true, true, true, true, "invocation"),
+    ] {
+        let overrides = InvocationOverrides {
+            typed_config: if typed {
+                vec!["codex_parts.ifs.Builder.model='invocation'".into()]
+            } else {
+                vec![]
+            },
+            ..InvocationOverrides::default()
+        };
+        let snapshot = ConfigSnapshot::parse_with_layers(
+            Some(&user),
+            &project,
+            have_local.then_some((&discovered, "[codex_parts.ifs.Builder]\nmodel='local'")),
+            explicit.then_some(&local),
+            None,
+            overrides,
+        )
+        .unwrap();
+        let empty = ProjectPreferences::default();
+        let config = snapshot
+            .finalize(if remembered { &prefs } else { &empty })
+            .unwrap();
+        let (choice, source) = config
+            .personal_model(Mode::Ifs, "id", Some("builder"))
+            .unwrap();
+        assert_eq!(choice.model, expected);
+        assert_eq!(source == ModelOrigin::Saved, expected == "remembered");
+        assert!(
+            config
+                .personal_model(Mode::Freudian, "id", Some("builder"))
+                .is_none()
+        );
+        assert!(
+            config
+                .personal_model(Mode::Ifs, "different-id", None)
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn model_locks_survive_snapshot_finalization_and_automatic_discovery() {
+    use kuru_core::{Mode, ModelInfo, ModelMetadata, ModelPreference, ProjectPreferences};
+    let root = TempDir::new().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let managed = root.path().join("managed.toml");
+    write(
+        &managed,
+        "[defaults]\neffort='next'\n[constraints]\nmodel='auto'\neffort='next'",
+    );
+    let mut config = ConfigSnapshot::parse_with_layers(
+        None,
+        &project,
+        None,
+        None,
+        Some(&managed),
+        InvocationOverrides::default(),
+    )
+    .unwrap()
+    .finalize(&ProjectPreferences::default())
+    .unwrap();
+    let model = ModelInfo {
+        id: "selected".into(),
+        name: "Selected".into(),
+        efforts: vec![],
+        default_effort: Some("other".into()),
+        metadata: ModelMetadata::default(),
+    };
+    config.select_automatic_model(&model);
+    config.validate().unwrap();
+    assert_eq!(config.effort.as_deref(), Some("next"));
+    assert!(config.model_settings.check("other", Some("next")).is_err());
+    assert!(config.model_settings.check("selected", None).is_err());
+    assert!(config.model_settings.constrained());
+    config.effort = None;
+    assert!(config.validate().is_err());
+
+    write(
+        &managed,
+        "[defaults.codex_parts.ifs.Builder]\nmodel='anchor'\n[constraints.codex_parts.ifs.Builder]\nmodel='anchor'",
+    );
+    let config = ConfigSnapshot::parse_with_layers(
+        None,
+        &project,
+        None,
+        None,
+        Some(&managed),
+        InvocationOverrides::default(),
+    )
+    .unwrap()
+    .finalize(&ProjectPreferences::default())
+    .unwrap();
+    let choice = ModelPreference {
+        model: "new".into(),
+        effort: None,
+    };
+    assert!(
+        config
+            .model_settings
+            .check_part(Mode::Ifs, "id", Some("builder"), &choice)
+            .is_err()
+    );
+    config
+        .model_settings
+        .check_part(Mode::Jungian, "id", Some("builder"), &choice)
+        .unwrap();
+}

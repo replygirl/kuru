@@ -1,0 +1,619 @@
+use super::*;
+use crate::DreamProposal;
+use async_trait::async_trait;
+use kuru_connectors::{ProviderEvent, ProviderSink};
+use kuru_core::{
+    CompletionRequest, ConfigSnapshot, InvocationOverrides, PriceBasis, PriceSchedule,
+    SourceCitation, Sourced, Usage,
+};
+
+fn config() -> Config {
+    Config {
+        provider: "codex".into(),
+        model: "pool".into(),
+        effort: Some("standard".into()),
+        mode: Mode::Freudian,
+        dream_every: 0,
+        dream_on_exit: false,
+        ..Config::default()
+    }
+}
+
+fn pair(model: &str, effort: &str) -> ModelPreference {
+    ModelPreference {
+        model: model.into(),
+        effort: Some(effort.into()),
+    }
+}
+
+fn catalog() -> Vec<ModelInfo> {
+    [("large", 96_000, 4_096, "2"), ("small", 32_000, 2_048, "1")]
+        .into_iter()
+        .map(|(model, window, output, price)| ModelInfo {
+            id: model.into(),
+            name: model.into(),
+            efforts: if model == "large" {
+                vec!["deep".into()]
+            } else {
+                vec![]
+            },
+            default_effort: None,
+            metadata: ModelMetadata {
+                context_window_tokens: Some(Sourced::advertised(window)),
+                max_output_tokens: Some(Sourced::advertised(output)),
+                prices: Some(PriceSchedule {
+                    basis: PriceBasis::ApiEquivalent {
+                        api_model: model.into(),
+                    },
+                    source: SourceCitation {
+                        url: "https://example.invalid/prices".into(),
+                        checked_on: "2026-12-20".into(),
+                    },
+                    input_per_million_usd: price.into(),
+                    cached_input_per_million_usd: None,
+                    output_per_million_usd: price.into(),
+                    long_context_tier: None,
+                    cache_write: None,
+                    promotional_available_at_least_through: None,
+                }),
+                ..ModelMetadata::default()
+            },
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Probe {
+    requests: Mutex<Vec<CompletionRequest>>,
+    peer: Mutex<Option<String>>,
+}
+
+impl Probe {
+    fn take(&self) -> Vec<CompletionRequest> {
+        std::mem::take(&mut self.requests.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl Provider for Probe {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(catalog())
+    }
+
+    async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        self.requests.lock().unwrap().push(request.clone());
+        let speaking = request.instructions.contains("Phase: speak and act:");
+        if request.model == "refused" || (speaking && request.model == "silent") {
+            bail!("scripted model rejection");
+        }
+        let mut calls = Vec::new();
+        if speaking && let Some(peer) = self.peer.lock().unwrap().take() {
+            calls.extend([
+                ToolCall {
+                    id: "consult".into(),
+                    name: "peer_send".into(),
+                    arguments: json!({"to":peer,"message":"consult"}),
+                },
+                ToolCall {
+                    id: "task".into(),
+                    name: "peer_work".into(),
+                    arguments: json!({"to":peer,"task":"verify"}),
+                },
+            ]);
+        }
+        let mut response = Completion::from_legacy("answer", calls, 100, 100);
+        response.usage = Usage {
+            input_tokens: Some(100),
+            output_tokens: Some(100),
+            cached_input_tokens: Some(0),
+            reasoning_output_tokens: Some(0),
+        };
+        sink.emit(ProviderEvent::Completed(response)).await
+    }
+}
+
+#[tokio::test]
+async fn actor_pairs_set_the_wire_window_output_compaction_and_frozen_price_for_every_phase()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let mut profile = ModeProfile::builtin(Mode::Freudian);
+        let parts = profile.roles.seeds();
+        let primary = &parts[0].id;
+        let peer = &parts[1].id;
+        profile
+            .codex_parts
+            .insert(primary.clone(), pair("declared", "mode-effort"));
+        let mut harness = Harness::new_with_test_profile(
+            config(),
+            root.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await?;
+        assert_eq!(harness.part_model(primary)?.origin, ModelOrigin::Mode);
+        harness
+            .set_part_model(primary, Some(pair("large", "deep")))
+            .await?;
+        harness
+            .set_part_model(peer, Some(pair("small", "next-effort")))
+            .await?;
+        assert!(
+            harness
+                .set_part_model(primary, Some(pair("large", "other")))
+                .await
+                .is_err()
+        );
+        assert_eq!(harness.part_model(primary)?.choice, pair("large", "deep"));
+        *provider.peer.lock().unwrap() = Some(peer.clone());
+        harness.run_for("collect evidence", Some(primary)).await?;
+        harness
+            .compact_controlled(Some(primary), &CancellationToken::new())
+            .await?;
+        harness.dream().await?;
+        let captured = provider.take();
+        let primary_namespace = harness.namespace(primary);
+        let peer_namespace = harness.namespace(peer);
+        let compact = format!("{primary}#compact");
+        for phase in [
+            "deliberate",
+            "speak and act:",
+            "peer consultation:",
+            "peer work:",
+            "dream:",
+        ] {
+            assert!(
+                captured
+                    .iter()
+                    .any(|r| r.instructions.contains(&format!("Phase: {phase}"))),
+                "missing {phase}"
+            );
+        }
+        assert!(captured.iter().any(|r| r.actor == compact));
+        let usage = harness.usage_breakdown().await?;
+        assert_eq!(usage.session, harness.session_usage().await?);
+        assert_eq!(usage.session.invocation_count, captured.len() as u64);
+        for request in &captured {
+            let budget = request.context_budget.as_ref().unwrap();
+            if request.actor == primary_namespace || request.actor == compact {
+                assert_eq!(request.model, "large");
+                assert_eq!(request.effort.as_deref(), Some("deep"));
+                assert_eq!(budget.window.value, 96_000);
+                assert_eq!(
+                    budget.output_reserve_tokens,
+                    if request.actor == compact { 1024 } else { 4096 }
+                );
+            } else if request.actor == peer_namespace {
+                assert_eq!(request.model, "small");
+                assert_eq!(request.effort.as_deref(), Some("next-effort"));
+                assert_eq!(budget.window.value, 32_000);
+                assert_eq!(budget.output_reserve_tokens, 2048);
+            } else {
+                assert_eq!(request.model, "pool");
+                assert_eq!(request.effort.as_deref(), Some("standard"));
+            }
+        }
+        for (id, millionths) in [(primary, 400), (peer, 200)] {
+            let row = &usage.actors[id];
+            assert!(row.provider_time_complete);
+            let totals = &row.totals;
+            assert_eq!(
+                totals.api_equivalent.known_usd,
+                Some(format!("0.{:06}", millionths * totals.invocation_count))
+            );
+            assert_eq!(
+                totals.known_usage.input_tokens,
+                Some(100 * totals.invocation_count)
+            );
+        }
+        assert_eq!(
+            harness.set_part_model(primary, None).await?.origin,
+            ModelOrigin::Mode
+        );
+        harness.ask(primary, vec![], "plain", vec![]).await?;
+        assert_eq!(provider.take()[0].model, "declared");
+        harness.profile.codex_parts.clear();
+        harness.ask(primary, vec![], "plain", vec![]).await?;
+        assert_eq!(provider.take()[0].model, "pool");
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn refusal_names_the_setting_and_never_retries_the_part_on_another_model() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let mut harness = Harness::new(
+            config(),
+            root.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+        )
+        .await?;
+        let id = harness.resolve("Reality")?;
+        harness
+            .set_part_model(&id, Some(pair("refused", "ultra")))
+            .await?;
+        let turn = harness.run("other drafts can speak").await?;
+        assert_ne!(turn.speaker, id);
+        let errors = turn
+            .events
+            .iter()
+            .filter(|event| event.kind() == "error")
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1);
+        let assert_named = |message: &str, model: &str| {
+            for fact in ["Reality", model, "ultra", "saved choice", "/effort"] {
+                assert!(message.contains(fact), "missing {fact}: {message}");
+            }
+        };
+        assert_named(&errors[0].detail(), "refused");
+        let requests = provider.take();
+        let actor = harness.namespace(&id);
+        let targeted = requests
+            .iter()
+            .filter(|request| request.actor == actor)
+            .collect::<Vec<_>>();
+        assert_eq!(targeted.len(), 1);
+        assert_eq!(targeted[0].model, "refused");
+        let failed = harness
+            .run_for("no eligible draft", Some(&id))
+            .await
+            .unwrap_err();
+        assert_named(&failed.to_string(), "refused");
+        assert!(failed.to_string().contains("all peers failed"));
+        assert_eq!(provider.take().len(), 1);
+        harness
+            .set_part_model(&id, Some(pair("silent", "ultra")))
+            .await?;
+        let failed = harness
+            .run_for("speaking fails", Some(&id))
+            .await
+            .unwrap_err();
+        assert_named(&failed.to_string(), "silent");
+        let requests = provider.take();
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.model == "silent" && r.effort.as_deref() == Some("ultra"))
+        );
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn declared_fallback_speaks_on_its_own_pair_after_a_required_draft_is_refused() -> Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        use kuru_core::declaration::{ModeDeclaration, Statement};
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let mut declaration = ModeDeclaration::builtin(Mode::Freudian);
+        let parts = declaration.resolve(32)?.roles.seeds();
+        let (designated, fallback) = (&parts[0].id, &parts[1].id);
+        declaration.statements.insert(
+            "facing.dynamic".into(),
+            Statement::Value(json!({
+                "designated": {"speaker":{"id":designated}, "fallback":{"id":fallback}}
+            })),
+        );
+        declaration.statements.insert(
+            "models.codex_parts".into(),
+            Statement::Value(json!({
+                (designated):pair("refused","ultra"), (fallback):pair("large","deep")
+            })),
+        );
+        let mut harness = Harness::new_with_test_profile(
+            config(),
+            root.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+            declaration.resolve(32)?,
+        )
+        .await?;
+        let output = harness.run("retain the authorized fallback").await?;
+        assert_eq!(output.speaker, *fallback);
+        let requests = provider.take();
+        let designated_namespace = harness.namespace(designated);
+        let mut refused = requests
+            .iter()
+            .filter(|call| call.actor == designated_namespace);
+        assert_eq!(refused.next().unwrap().model, "refused");
+        assert!(refused.next().is_none());
+        let reply = requests.last().unwrap();
+        assert_eq!(reply.actor, harness.namespace(fallback));
+        assert_eq!(reply.model, "large");
+        assert_eq!(reply.effort.as_deref(), Some("deep"));
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn locks_apply_before_admission_and_to_effective_choices_between_turns() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let workspace = root.path().join("project");
+        std::fs::create_dir(&workspace)?;
+        let managed = root.path().join("outside.toml");
+        std::fs::write(&managed, "[defaults]\nmode='freudian'\nmodel='large'\neffort='deep'\n[constraints]\nmodel='large'\neffort='deep'")?;
+        let snapshot = ConfigSnapshot::parse_with_layers(
+            None, &workspace, None, None, Some(&managed), InvocationOverrides::default()
+        )?;
+        let provider = Arc::new(Probe::default());
+        let memory = MemoryStore::temporary().await?;
+        let mut profile = ModeProfile::builtin(Mode::Freudian);
+        let id = profile.roles.seeds()[0].id.clone();
+        let defaults = snapshot.finalize(&ProjectPreferences::default())?;
+        let admission = Harness::admit_session(memory.clone(), &workspace, None).await?;
+        for refused in [pair("other", "deep"), pair("large", "changed")] {
+            let mut preferences = ProjectPreferences::default();
+            preferences.codex_parts.entry(Mode::Freudian).or_default().insert(id.clone(), refused.clone());
+            let saved = snapshot.finalize(&preferences)?;
+            assert!(admission.check_model_choices(&saved).await.is_err());
+            let mut configured = defaults.clone();
+            configured.codex_parts.entry(Mode::Freudian).or_default().insert("Desire".into(), refused);
+            assert!(admission.check_model_choices(&configured).await.is_err());
+        }
+        admission.check_model_choices(&defaults).await?;
+        admission.close().await?;
+        profile.codex_parts.insert(id.clone(), pair("other", "deep"));
+        let rejected = Harness::new_with_test_profile(defaults.clone(), &workspace, memory.clone(), provider.clone(), None, profile).await;
+        assert!(rejected.err().unwrap().to_string().contains("managed"));
+        let mut harness = Harness::new(defaults, &workspace, memory.clone(), provider.clone(), None).await?;
+        harness.set_part_model(&id, Some(pair("large", "deep"))).await?;
+        let original = Harness::load_preferences(&memory, &workspace).await?;
+        assert!(harness.set_part_model(&id, Some(pair("other", "deep"))).await.is_err());
+        assert!(harness.set_part_model(&id, Some(pair("large", "changed"))).await.is_err());
+        assert!(harness.set_model("other", Some("deep".into())).await.is_err());
+        assert!(harness.set_effort(None).await.is_err());
+        assert_eq!(harness.part_model(&id)?.choice, pair("large", "deep"));
+        assert_eq!(Harness::load_preferences(&memory, &workspace).await?, original);
+        assert!(provider.take().is_empty());
+        harness.shutdown(false).await
+    }).await
+}
+
+#[tokio::test]
+async fn choices_survive_mode_and_membership_changes_without_following_retired_names() -> Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let mut settings = config();
+        settings.mode = Mode::Ifs;
+        let planner = ModeProfile::builtin(Mode::Ifs)
+            .roles
+            .seeds()
+            .into_iter()
+            .find(|p| p.name == "Planner")
+            .unwrap();
+        let overrides = settings.codex_parts.entry(Mode::Ifs).or_default();
+        overrides.insert(planner.id.clone(), pair("id-only", "one"));
+        overrides.insert(planner.name.clone(), pair("named", "two"));
+        let mut harness = Harness::new(
+            settings,
+            root.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+        )
+        .await?;
+        assert_eq!(harness.part_model("Planner")?.choice.model, "id-only");
+        harness
+            .set_part_model("Planner", Some(pair("personal", "three")))
+            .await?;
+        for mode in Mode::ALL {
+            assert!(ModeProfile::builtin(mode).codex_parts.is_empty());
+            harness.set_mode(mode).await?;
+            let expected = if mode == Mode::Ifs {
+                "personal"
+            } else {
+                "pool"
+            };
+            let id = if mode == Mode::Ifs {
+                planner.id.clone()
+            } else {
+                harness.topology.parts[0].id.clone()
+            };
+            harness.ask(&id, vec![], "mode", vec![]).await?;
+            assert_eq!(provider.take()[0].model, expected);
+        }
+        harness.set_mode(Mode::Ifs).await?;
+        assert!(harness.part_model("Planner")?.remembered);
+        let report = harness
+            .apply_dream(vec![
+                DreamProposal::Retire {
+                    id: planner.id.clone(),
+                },
+                DreamProposal::Add {
+                    name: "New Planner".into(),
+                    role: planner.role.clone(),
+                    instruction: "Check dependencies".into(),
+                },
+            ])
+            .await?;
+        assert_eq!(report.accepted.len(), 2, "{report:?}");
+        let added = harness.resolve("New Planner")?;
+        assert!(harness.part_model(&planner.id).is_err());
+        assert!(harness.set_part_model(&planner.id, None).await.is_err());
+        assert!(harness.part_model("Planner").is_err());
+        harness.ask(&added, vec![], "created", vec![]).await?;
+        assert_eq!(provider.take().last().unwrap().model, "pool");
+        assert!(
+            harness
+                .model_notices(&catalog())?
+                .iter()
+                .any(|line| line.contains("Planner"))
+        );
+        // Older stores can reuse an archived name. The current impersonation
+        // screen is stricter. Exercise the same checked candidate resolver.
+        let mut reused = harness.topology.clone();
+        reused
+            .parts
+            .iter_mut()
+            .find(|part| part.id == added)
+            .unwrap()
+            .name
+            .clone_from(&planner.name);
+        let choice = resolve(&harness.config, &harness.profile, &reused, &added)?;
+        assert_eq!(choice.choice.model, "named");
+        assert!(!choice.remembered);
+        harness.undo_dream().await?;
+        harness.ask(&planner.id, vec![], "restored", vec![]).await?;
+        assert_eq!(provider.take().last().unwrap().model, "personal");
+        let other = harness.resolve("Guardian")?;
+        let relation = harness
+            .relate(
+                RelationshipKind::Alliance,
+                vec![planner.id.clone(), other.clone()],
+            )
+            .await?;
+        // A case-insensitive display name can never claim an exact ID,
+        // even one held by an archived peer or an inactive relationship.
+        let mut collision = reused.clone();
+        collision.relationships.push(relation.clone());
+        let mut reserved = harness.config.clone();
+        for id in [&planner.id, &other, &relation.id] {
+            reserved
+                .codex_parts
+                .entry(Mode::Ifs)
+                .or_default()
+                .insert(id.clone(), pair("reserved", "strict"));
+            let uppercase = id.to_ascii_uppercase();
+            assert_ne!(&uppercase, id);
+            collision
+                .parts
+                .iter_mut()
+                .find(|p| p.id == added)
+                .unwrap()
+                .name
+                .clone_from(&uppercase);
+            assert_eq!(
+                resolve(&reserved, &harness.profile, &collision, &added)?
+                    .choice
+                    .model,
+                "pool"
+            );
+            assert!(target(&collision, &uppercase).is_err());
+        }
+        assert_eq!(target(&collision, &other)?, other);
+        assert_eq!(harness.part_model(&relation.id)?.choice.model, "pool");
+        harness
+            .set_part_model(&relation.id, Some(pair("relation", "future")))
+            .await?;
+        let output = harness.run_for("shared", Some(&relation.id)).await?;
+        assert_eq!(output.speaker, relation.id);
+        assert!(
+            provider
+                .take()
+                .iter()
+                .all(|r| r.model == "relation" && r.effort.as_deref() == Some("future"))
+        );
+        // An already stored membership may predate the impersonation screen.
+        // Read it through real turn admission and check the new holder's wire pair.
+        let membership = checked_state_keys(&harness.scope, &harness.profile)?.membership;
+        harness
+            .memory
+            .put(
+                &membership,
+                &serde_json::to_value(MembershipRecord::from_topology(&reused))?,
+            )
+            .await?;
+        let output = harness.run_for("legacy name holder", Some(&added)).await?;
+        assert_eq!(output.speaker, added);
+        assert!(
+            provider
+                .take()
+                .iter()
+                .all(|r| r.model == "named" && r.effort.as_deref() == Some("two"))
+        );
+        let usage = harness.usage_breakdown().await?;
+        for id in [&planner.id, &added, &relation.id] {
+            assert!(usage.actors.contains_key(id));
+        }
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn launch_notices_are_advisory_and_codex_overrides_never_change_other_routes() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let mut profile = ModeProfile::builtin(Mode::Freudian);
+        let seeds = profile.roles.seeds();
+        profile
+            .codex_parts
+            .insert(seeds[0].id.clone(), pair("large", "withdrawn"));
+        let mut settings = config();
+        let mut prefs = ProjectPreferences::default();
+        prefs
+            .codex_parts
+            .entry(Mode::Freudian)
+            .or_default()
+            .insert(seeds[1].id.clone(), pair("large", "also-withdrawn"));
+        settings.model_settings.load_remembered(&prefs)?;
+        for route in ["codex", "responses", "demo"] {
+            settings.provider = route.into();
+            let mut harness = Harness::new_with_test_profile(
+                settings.clone(),
+                root.path(),
+                MemoryStore::temporary().await?,
+                provider.clone(),
+                None,
+                profile.clone(),
+            )
+            .await?;
+            let notices = harness.model_notices(&catalog())?;
+            if route == "codex" {
+                assert_eq!(notices.len(), 2);
+                assert!(notices[0].contains("mode declaration"));
+                assert!(notices[1].contains("saved choice"));
+                assert!(
+                    harness
+                        .set_part_model("Desire", Some(pair("large", "unknown")))
+                        .await
+                        .is_err()
+                );
+                harness
+                    .set_part_model("Desire", Some(pair("absent", "future")))
+                    .await?;
+                let overridden = harness.model_notices(&catalog())?;
+                assert_eq!(overridden.len(), 1);
+                assert!(overridden[0].contains("inactive mode declaration"));
+                assert!(overridden[0].contains("Using saved choice"));
+                harness.ask(&seeds[0].id, vec![], "unknown", vec![]).await?;
+                assert_eq!(provider.take()[0].effort.as_deref(), Some("future"));
+            } else {
+                assert!(notices.is_empty());
+                assert!(
+                    harness
+                        .set_part_model("Reality", Some(pair("large", "deep")))
+                        .await
+                        .is_err()
+                );
+                harness.run("no route transition").await?;
+                assert!(
+                    provider
+                        .take()
+                        .iter()
+                        .all(|r| r.model == "pool" && r.effort.as_deref() == Some("standard"))
+                );
+            }
+            harness.shutdown(false).await?;
+        }
+        Ok(())
+    })
+    .await
+}

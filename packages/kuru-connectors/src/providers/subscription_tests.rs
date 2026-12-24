@@ -13,8 +13,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{future::Future, pin::Pin};
 use tokio::sync::{mpsc, oneshot};
 
-struct DiscardSink;
+#[derive(Default)]
+struct DiscardSink(usize);
 impl ProviderSink for DiscardSink {
+    fn attempt_finished(&mut self) {
+        self.0 += 1;
+    }
+
     fn emit<'a>(
         &'a mut self,
         _: ProviderEvent,
@@ -675,7 +680,7 @@ async fn mapped_native_continuation_fits_at_mixed_boundary_and_keeps_pending_wir
         .unwrap(),
     );
     let error = provider
-        .stream(requests[2].clone(), &mut DiscardSink)
+        .stream(requests[2].clone(), &mut DiscardSink::default())
         .await
         .unwrap_err();
     let fit = error.downcast_ref::<kuru_core::ContextTooLarge>().unwrap();
@@ -815,7 +820,7 @@ async fn successive_native_outputs_keep_all_opaque_ranges_at_the_limit() {
         .unwrap(),
     );
     let error = provider
-        .stream(requests[2].clone(), &mut DiscardSink)
+        .stream(requests[2].clone(), &mut DiscardSink::default())
         .await
         .unwrap_err();
     let fit = error.downcast_ref::<kuru_core::ContextTooLarge>().unwrap();
@@ -1157,14 +1162,15 @@ async fn rejected_503_then_401_shares_one_finite_rotation_budget() {
     ])
     .await;
     let (provider, _manager, _directory) = subscription(&peer).await;
+    let mut sink = DiscardSink::default();
     assert_eq!(
-        provider
-            .complete(request())
+        collect_completion(&provider, request(), Some(&mut sink))
             .await
             .unwrap()
             .text_projection(),
         "bounded rotation"
     );
+    assert_eq!(sink.0, 3, "token refresh is not a provider attempt");
     assert_eq!(
         provider
             .complete(request())
@@ -1691,7 +1697,7 @@ async fn real_idle_stream_is_bounded_and_dropped() {
     });
     let _abort = AbortOnDrop(server.abort_handle());
     let response = http::client().unwrap().get(url).send().await.unwrap();
-    let mut sink = DiscardSink;
+    let mut sink = DiscardSink::default();
     let error = sse::response(
         response,
         Duration::from_millis(100),

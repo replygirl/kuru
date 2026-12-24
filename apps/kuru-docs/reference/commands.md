@@ -269,23 +269,27 @@ the session and select the saved text.
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                                           |
 | `/parts` or Ctrl+P                           | Inspect roles, activity and last modeled states, including archived parts                                           |
 | `/relationships [ID]`                        | Inspect a relationship's members, activity, retained history and notes                                              |
-| `/notes NAME_OR_ID` or Ctrl+N                | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm                                   |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
 | `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                               |
 | `/undo-dream`                                | Review and confirm undo of the latest eligible membership or stage change                                           |
 | `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                                 |
-| `/model MODEL_ID`                            | Select a model and its advertised default effort                                                                    |
-| `/effort LEVEL`                              | Select effort; `default` clears an explicit value                                                                   |
+| `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)                 |
+| `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                            |
+| `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                          |
+| `/model [@PART] [MODEL_ID]`                  | Select a model and its advertised default effort                                                                    |
+| `/effort [@PART] [LEVEL]`                    | Pick effort or use `default` to clear an explicit value                                                             |
 | `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                          |
 | `/focus auto`                                | Return to contextual speaker selection                                                                              |
 | `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                    |
 | `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                                 |
+| `/notes NAME_OR_ID` or Ctrl+N                | Inspect notes. Select with ↑↓, press e to edit or f to forget, then F2 to confirm                                   |
 | `/memory-candidates [CURSOR]`                | List one bounded page of retained dream candidate refs                                                              |
 | `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                            |
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                    |
 | `/retry`                                     | Safely retry the last durably retained local submission                                                             |
-| `/cost`                                      | Show this session's reported usage and estimated API cost                                                           |
+| `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
+| `/cost`                                      | Show session and part usage, price estimates and provider time                                                      |
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
@@ -342,6 +346,20 @@ written. Escape closes the list without editing or cancelling.
 `/clear` clears this terminal view. Stored conversation, usage and session identity remain available after resume. `/status` uses the local session snapshot, includes the escaped memory directory, and makes no provider request. Local output such as `/help` stays where it appeared as later turns complete.
 
 Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/NAME.md` under Kuru's user configuration directory. A file needs YAML `name` and `description` frontmatter followed by a nonempty Markdown prompt. `/NAME` sends the captured prompt as a normal turn; optional arguments are separately labeled literal text. It never runs a shell command. Built-in names win collisions, followed by project and user entries. After workspace trust, `/help` and Tab show only effective commands. Project entries join the complete base authority manifest; see [skills and custom prompts](./configuration#skills-and-custom-prompts).
+
+## Codex part settings
+
+Type `/model @` or `/effort @` to see each part's effective pair and source. In Freudian mode, open the picker for one part with `/model @Reality`. Follow with `/effort @Reality`. You can also supply the model ID or effort directly after the name. Use `@"New Planner"` around names with spaces, or the stable ID from `/parts`. Leave off `@PART` for the project setting.
+
+Choose **Clear saved choice** or type `/model @Reality clear` to remove a saved pair. `/effort @Reality default` clears only the explicit effort. Prefix a reserved literal value with `=`, such as `=clear`. An overriding file can still determine the [effective choice](./configuration#codex-choices-by-part).
+
+Kuru accepts a new effort unless the selected model advertises a nonempty list without it. Contradictions at startup trigger a notice. A provider refusal identifies the part and choice. Kuru keeps the requested pair and lets other parts continue when possible.
+
+## Session and part costs
+
+`/cost` shows session totals first. Page down for each part and relationship, including archived IDs. The model and effort shown are current. Token counts and estimates come from actual invocation records, including reported usage from compaction and interrupted work. Subscription prices are comparisons to API pricing. They do not indicate a bill or quota.
+
+Provider time adds each send attempt, including retries, and excludes queueing, request preparation and retry delays. Calls can run concurrently. Earlier records without timing and missing reports or prices remain unknown or incomplete.
 
 ## CLI commands
 

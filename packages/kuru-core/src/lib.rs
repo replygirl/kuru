@@ -16,20 +16,22 @@ mod types;
 mod work;
 
 pub use accounting::{
-    InvocationOutcome, InvocationStart, InvocationUsage, MoneyEstimate, SessionUsage,
-    UnappliedPriceTerm, UsageCompleteness, UsageObservation, UsagePhase,
+    ActorUsage, InvocationOutcome, InvocationStart, InvocationUsage, MAX_USAGE_ATTEMPTS,
+    MoneyEstimate, SessionUsage, UnappliedPriceTerm, UsageBreakdown, UsageCompleteness,
+    UsageObservation, UsagePhase,
 };
 pub use activation::{
     ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, PriorActivation,
     SilentChoice, SpeakerPassing,
 };
 pub use config::{
-    AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ClaimDigest, Config,
-    ConfigDisplayBounds, ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot, HookCommand,
-    HookEvent, InvocationOverrides, LifecycleHooks, ManifestDigest, McpConfig, McpOAuthConfig,
-    MemoryConfig, ModelPreference, ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay,
-    SafeManifest, SafeSource, SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig,
-    UiNotifications, UiThemeName, UpdateConfig, load_instructions,
+    AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ClaimDigest, CodexPartModels,
+    Config, ConfigDisplayBounds, ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot,
+    HookCommand, HookEvent, InvocationOverrides, LifecycleHooks, ManifestDigest, McpConfig,
+    McpOAuthConfig, MemoryConfig, ModelOrigin, ModelPreference, ModelSettings, PartModels,
+    ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay, SafeManifest, SafeSource,
+    SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig, UiNotifications, UiThemeName,
+    UpdateConfig, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,

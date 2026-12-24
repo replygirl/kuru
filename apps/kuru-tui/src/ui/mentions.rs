@@ -218,6 +218,12 @@ impl View {
                 .modifiers
                 .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && self.input.get(start..self.cursor) == Some("@")
+            && !crate::commands::parse(&self.input).is_some_and(|request| {
+                matches!(
+                    request.id,
+                    crate::commands::CommandId::Model | crate::commands::CommandId::Effort
+                )
+            })
             && (start == 0 || self.input[..start].ends_with(char::is_whitespace))
         {
             self.mentions = Some(Picker {

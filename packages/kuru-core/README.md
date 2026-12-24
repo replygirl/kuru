@@ -120,6 +120,7 @@ effect in the table below. A required value refuses none.
 | `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
 | `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
+| `models.codex_parts` | Map stable IDs to a Codex `model` and optional `effort`. Personal selections take priority | Inherit the project pair |
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
 | `work.handoffs` | `parts` by default, or `none`. Worker declarations require an available worker pool | No handoffs |

@@ -160,7 +160,7 @@ impl Provider for CapturingProvider {
 
 fn command_text(outcome: DispatchOutcome) -> String {
     match outcome {
-        DispatchOutcome::Command(text) => text,
+        DispatchOutcome::Command(text) | DispatchOutcome::Report { text, .. } => text,
         DispatchOutcome::Review(panel) => panel
             .rows
             .into_iter()
@@ -254,6 +254,116 @@ async fn pool_inspection_reports_unavailable_selections_and_archived_members_wit
 }
 
 #[tokio::test]
+async fn codex_part_arguments_and_archived_cost_rows_retain_exact_values() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_core::{InvocationOutcome, InvocationStart, UsagePhase};
+
+        let directory = tempfile::tempdir()?;
+        let memory = temporary_memory().await;
+        let mut harness = Harness::new(
+            Config {
+                provider: "codex".into(),
+                model: "shared".into(),
+                mode: Mode::Freudian,
+                dream_every: 0,
+                dream_on_exit: false,
+                ..Config::default()
+            },
+            directory.path(),
+            memory.clone(),
+            Arc::new(DemoProvider),
+            None,
+        )
+        .await?;
+        let models = vec![ModelInfo {
+            id: "clear".into(),
+            name: "Clear".into(),
+            efforts: vec!["future".into()],
+            default_effort: Some("future".into()),
+            metadata: Default::default(),
+        }];
+        harness.use_initial_catalog(&models);
+        for (command, effective) in [
+            (
+                "/model @\"Reality\" =clear",
+                "clear / future (saved choice)",
+            ),
+            ("/effort @Reality default", "clear / default (saved choice)"),
+            (
+                "/model @Reality new-model",
+                "new-model / default (saved choice)",
+            ),
+            (
+                "/effort @Reality =default",
+                "new-model / default (saved choice)",
+            ),
+            (
+                "/effort @Reality =clear",
+                "new-model / clear (saved choice)",
+            ),
+            ("/effort @Reality clear", "shared / default (project)"),
+        ] {
+            let feedback = command_text(dispatch(&mut harness, &models, command).await?);
+            assert!(feedback.contains(effective), "{feedback}");
+            if command.ends_with("=default") {
+                assert_eq!(
+                    harness.part_model("Reality")?.choice.effort.as_deref(),
+                    Some("default")
+                );
+            }
+            if command.ends_with("=clear") && command.starts_with("/model") {
+                assert!(
+                    dispatch(&mut harness, &models, "/effort @Reality other")
+                        .await
+                        .is_err()
+                );
+            }
+        }
+        for command in [
+            "/model @\"Broken",
+            "/model @\"Bad\"quote",
+            "/model @\"\"",
+            "/model @Absent a",
+        ] {
+            assert!(
+                dispatch(&mut harness, &models, command).await.is_err(),
+                "{command}"
+            );
+        }
+        let ledger = memory.usage_ledger()?;
+        for (id, timings) in [("prior", None), ("timed", Some(vec![27_500, 17_500]))] {
+            ledger
+                .admit(InvocationStart {
+                    session_id: harness.session.id.clone(),
+                    invocation_id: id.into(),
+                    operation_id: "historical".into(),
+                    actor_id: "archived".into(),
+                    phase: UsagePhase::Deliberate,
+                    route: "codex".into(),
+                    model: "retired-model".into(),
+                    effort: None,
+                    price_at_invocation: None,
+                })
+                .await?;
+            ledger
+                .settle_with_timing(id, InvocationOutcome::Cancelled, timings)
+                .await?;
+        }
+        let cost = command_text(dispatch(&mut harness, &models, "/cost").await?);
+        assert!(cost.contains("Archived archived · current choice unavailable"));
+        assert!(
+            cost.contains("2 calls · provider time 45 ms known (incomplete) · 2 attempts recorded"),
+            "{cost}"
+        );
+        assert!(
+            cost.contains("API-equivalent: unknown (incomplete; not applied: invocation price)")
+        );
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn slash_commands_change_real_runtime_state_and_validate_errors() {
     kuru_memory::test_support::closing(async {
         let memory = temporary_memory().await;
@@ -307,6 +417,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             DispatchOutcome::Turn(result) => result,
             DispatchOutcome::Account(_)
             | DispatchOutcome::Command(_)
+            | DispatchOutcome::Report { .. }
             | DispatchOutcome::Notes(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
@@ -325,6 +436,11 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             usage_before_retry.invocation_count
         )));
         assert!(cost.contains("API-equivalent estimate (not a subscription charge)"));
+        assert!(
+            cost.contains("alliance · Desire + Reality")
+                || cost.contains("alliance · Reality + Desire"),
+            "{cost}"
+        );
         let report = command_text(dispatch(&mut h, &models, "/metrics json").await.unwrap());
         let report: serde_json::Value = serde_json::from_str(&report).unwrap();
         assert_eq!(report["scope"], "current_harness");
@@ -339,6 +455,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             DispatchOutcome::Turn(result) => result,
             DispatchOutcome::Account(_)
             | DispatchOutcome::Command(_)
+            | DispatchOutcome::Report { .. }
             | DispatchOutcome::Notes(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)

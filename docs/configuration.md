@@ -132,6 +132,8 @@ Selected skill bodies and direct references are limited to 256 KiB per file,
 or over-limit sources are omitted from discovery or rejected at selection with
 a bounded notice or tool error; Kuru never presents a partial selected body.
 
+## Remembered choices
+
 Mode, model and effort choices made in the terminal with F2/F3/F4 or the matching
 slash commands are saved immediately. Relaunching from the same canonical directory
 and data store restores those choices in a new conversation. A symlink to that
@@ -152,7 +154,40 @@ saved normally.
 was supplied for the invocation; it does not change the remembered framework for
 future fresh conversations. Session history is only resumed when requested.
 
-This example contains the default scalar values:
+### Codex choices by part
+
+On the `codex` route you can set a model and optional effort for a particular
+part of a mode. Replace the values below with entries from `kuru models`.
+
+```toml
+[codex_parts.freudian.Reality]
+model = "model-id"
+effort = "medium"
+```
+
+Use the exact stable ID from `/parts` to follow a part through retirement
+and restoration, or its unique active name to follow whoever holds that name
+in this mode. Names match without ASCII case distinctions. Quote TOML keys
+with punctuation or spaces. Relationships have their own IDs. Kuru reports
+unmatched selectors when the mode opens and leaves them inactive. New dreams
+cannot imitate retired parts. In older rosters with reused names, a saved
+choice still belongs only to the original ID.
+
+Part choices follow the layer order above. Within one layer an exact ID wins
+over a name. Interactive choices bind the mode and stable ID, after shared
+project files and before local or explicit overrides. File entries stay in the
+file when you clear a saved pair. Managed model and effort constraints apply to
+every part, including relationships and choices supplied by a mode.
+
+For each part Kuru uses your pair first, then any pair declared by the mode,
+then the project choice. The four built-in modes declare none. API-key access
+ignores `codex_parts`. A changed model or effort also changes the prompt cache
+key, so parts on different pairs have separate opportunities for cache reuse.
+See [terminal settings and cost](usage.md#choose-a-model-for-one-part).
+
+## Default settings
+
+The example shows the default scalar values.
 
 ```toml
 mode = "ifs"

@@ -91,6 +91,16 @@ and notes, and the storage-level read-only account can still read across
 namespaces. Actors receive no database credentials. Tool, filesystem and
 shell permissions remain independent.
 
+On the Codex route the runtime resolves one model and effort before building
+each actor's work item. A personal pair from [configuration or saved
+preferences](configuration.md#codex-choices-by-part) wins over an optional
+mode declaration. Otherwise the actor uses the project pair. Relationships
+never inherit a member's choice. Resolution checks the current mode, stable
+identity, unique active name and managed locks. Model output has no path to
+change a choice. All phases share the resolver. Its catalog entry supplies
+the context window, output limit and price terms. Compaction uses the same
+actor model with the separate compaction reserve.
+
 The request builder puts common Kuru rules and reviewed project instructions
 before the speaking actor's identity, phase and changing public transcript.
 The runtime marks the byte boundary after common instructions. The native ChatGPT
@@ -98,7 +108,8 @@ connector renders shared and actor-local instructions as separate developer text
 blocks and supplies a cache routing key derived from the shared instructions,
 the actually offered tool schemas, model and effort. Changing private context or
 actor identity does not change that key; different phase tool inventories retain
-separate keys. The native endpoint rejects the API's explicit cache-breakpoint
+separate keys. Choosing different pairs for two parts also separates their
+cache keys, even under identical common instructions. The native endpoint rejects the API's explicit cache-breakpoint
 field, so Kuru does not send it. API-key requests and callers without a boundary
 keep their existing wire shape. Tool schemas use a stable order. Cache reuse is
 opportunistic and depends on the selected model and service. Kuru records cache use
@@ -432,6 +443,14 @@ records on a permanent project-owned Dolt branch, outside live and candidate
 history. Usage commits cannot invalidate a dream's promotion base or disappear
 with an abandoned candidate. Session totals are folded from invocation records;
 there is no independently mutable total to replay twice.
+
+The optional actor breakdown folds the same ordered records by stable ID,
+including archived actors. Each invocation records its model and requested
+effort. Settlement retains each send's elapsed time, excluding actor queueing,
+request preparation and retry delays. Compaction has a separate invocation and
+phase. A retry is another attempt within the invocation. Calls before timing
+was recorded leave time unknown. The summary used by the dock stays compact,
+while `/cost` requests the grouped fold and reuses its session total.
 
 Context assembly inventories optional history separately from mandatory
 instructions, current input and tool receipts. It can omit whole older rows

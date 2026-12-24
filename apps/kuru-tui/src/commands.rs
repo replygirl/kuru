@@ -105,7 +105,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::Cost,
         name: "/cost",
         usage: "/cost",
-        summary: "Show known session usage and estimates",
+        summary: "Show usage, estimates and provider time by part",
     },
     CommandSpec {
         id: CommandId::Dream,
@@ -122,7 +122,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Effort,
         name: "/effort",
-        usage: "/effort LEVEL",
+        usage: "/effort [@PART] [LEVEL|default|clear]",
         summary: "Choose reasoning effort",
     },
     CommandSpec {
@@ -236,7 +236,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Model,
         name: "/model",
-        usage: "/model ID",
+        usage: "/model [@PART] [ID|clear]",
         summary: "Choose a model",
     },
     CommandSpec {

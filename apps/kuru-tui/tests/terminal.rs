@@ -1402,6 +1402,12 @@ fn diagnostics(data: &std::path::Path) -> Result<String> {
 #[ignore = "subprocess entry exercised by terminal driver regressions"]
 fn terminal_fixture_process() -> Result<()> {
     match std::env::var("KURU_TERMINAL_FIXTURE")?.as_str() {
+        "part-models" => {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(kuru_memory::test_support::closing(part_models_ui()))?;
+        }
         "actor-recovery" => {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1704,6 +1710,148 @@ fn nested_size_fixture(inner: &str) -> Result<()> {
 
 fn fixture(mode: &str) -> Result<Terminal> {
     fixture_with_size(mode, 35, 120)
+}
+
+/// A test-owned provider on the subscription configuration path, without
+/// opening a provider credential store. Reopen the same project on each run.
+async fn part_models_ui() -> Result<()> {
+    use kuru_core::{InvocationOutcome, InvocationStart, ModelInfo, ModelMetadata, UsagePhase};
+    use kuru_runtime::Harness;
+    let root = PathBuf::from(std::env::var_os("KURU_MODEL_FIXTURE").context("fixture root")?);
+    let project = root.join("project");
+    let memory = MemoryStore::open(
+        kuru_memory::test_support::warmed_open_options(
+            root.join("data"),
+            kuru_runtime::project_scope(&project)?,
+        )
+        .await?,
+    )
+    .await?;
+    let preferences = Harness::load_preferences(&memory, &project).await?;
+    let config = Config::load_with_preferences(
+        None,
+        &project,
+        None,
+        &preferences,
+        SelectionOverrides::default(),
+    )?;
+    let harness = Harness::new(
+        config,
+        &project,
+        memory.clone(),
+        Arc::new(kuru_connectors::DemoProvider),
+        None,
+    )
+    .await?;
+    let models = ["base", "rapid"]
+        .into_iter()
+        .map(|model| ModelInfo {
+            id: model.into(),
+            name: model.into(),
+            efforts: vec!["low".into(), "deep".into()],
+            default_effort: Some("low".into()),
+            metadata: ModelMetadata::default(),
+        })
+        .collect::<Vec<_>>();
+    harness.use_initial_catalog(&models);
+    let ledger = memory.usage_ledger()?;
+    let invocation = format!("historical-{}", harness.session.id);
+    ledger
+        .admit(InvocationStart {
+            session_id: harness.session.id.clone(),
+            invocation_id: invocation.clone(),
+            operation_id: "prior".into(),
+            actor_id: harness.resolve("Desire")?,
+            phase: UsagePhase::Deliberate,
+            route: "codex".into(),
+            model: "base".into(),
+            effort: None,
+            price_at_invocation: None,
+        })
+        .await?;
+    ledger
+        .settle(&invocation, InvocationOutcome::Cancelled)
+        .await?;
+    kuru::ui::run(harness, models).await?;
+    memory.close().await
+}
+
+#[test]
+fn real_pty_codex_part_choices_survive_pickers_clear_and_relaunch() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    std::fs::create_dir(sandbox.project.join(".kuru"))?;
+    std::fs::write(
+        sandbox.project.join(".kuru/config.toml"),
+        "provider='codex'\nmode='freudian'\nmodel='base'\ndream_on_exit=false\ndream_every=0\n[codex_parts.freudian.Desire]\nmodel='rapid'\neffort='withdrawn'",
+    )?;
+    for step in 0..3 {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "terminal_fixture_process",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("KURU_TERMINAL_FIXTURE", "part-models")
+            .env("KURU_MODEL_FIXTURE", sandbox.root.path())
+            .env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 35, 120)?;
+        terminal.wait_composer_frame(&["↵ send", "withdrawn"], sandbox.startup_timeout)?;
+        terminal.command("/model @", None)?;
+        let expected = if step == 1 {
+            "rapid / deep (saved choice)"
+        } else {
+            "base / default (project)"
+        };
+        terminal.wait_composer_frame(&["Reality", expected], READY_TIMEOUT)?;
+        if step == 0 {
+            terminal.command("/model @Reality", Some("Models · Reality"))?;
+            terminal.close_picker(b"\x1b[B\r")?;
+            terminal.wait_composer_frame(&["Saved · Reality · rapid / low"], READY_TIMEOUT)?;
+            terminal.command("/effort @Reality", Some("Efforts · Reality"))?;
+            terminal.close_picker(b"\x1b[B\r")?;
+            terminal.wait_composer_frame(&["Saved · Reality · rapid / deep"], READY_TIMEOUT)?;
+            for (rows, cols) in [(35, 120), (24, 80)] {
+                terminal.resize(rows, cols)?;
+                terminal.command("/cost", None)?;
+                terminal
+                    .wait_composer_frame(&["Session usage", "By part", "↵ send"], READY_TIMEOUT)?;
+                let screen = terminal.screen();
+                ensure!(
+                    screen.contains("API-standard estimate: unknown")
+                        && dock(&screen).contains("cost unknown"),
+                    "{screen}"
+                );
+                ensure!(
+                    screen.contains("Desire · rapid / withdrawn (configuration)")
+                        && screen.contains("1 call · provider time unknown"),
+                    "{screen}"
+                );
+                if cols == 80 {
+                    terminal.send(b"\x1b[6~")?;
+                }
+                terminal.wait_composer_frame(
+                    &[
+                        "Reality · rapid / deep (saved choice)",
+                        "API-equivalent: unknown",
+                    ],
+                    READY_TIMEOUT,
+                )?;
+            }
+        }
+        if step == 1 {
+            terminal.command("/model @Reality", Some("Models · Reality"))?;
+            terminal.wait_text(&["Clear saved choice"], &[])?;
+            terminal.close_picker(b"\x1b[B\r")?;
+            terminal.wait_composer_frame(&["Cleared · Reality · base / default"], READY_TIMEOUT)?;
+        }
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+    }
+    Ok(())
 }
 
 async fn actor_recovery_ui() -> Result<()> {

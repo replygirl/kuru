@@ -80,6 +80,10 @@ struct RepeatedSummaryProvider {
 
 #[async_trait]
 impl Provider for RepeatedSummaryProvider {
+    fn reports_attempts(&self) -> bool {
+        true
+    }
+
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         if self.speaking_only && !request.instructions.contains("Phase: speak") {
             return sink
@@ -91,6 +95,9 @@ impl Provider for RepeatedSummaryProvider {
                 )))
                 .await;
         }
+        // The preparatory reply above is local. Time just the sidecar
+        // send so the retry below can reproduce its exact settlement.
+        sink.attempt_started();
         let summary = ProviderReasoningSummary {
             item_id: Some("repeated-item".into()),
             output_index: Some(0),
@@ -399,15 +406,24 @@ async fn repeated_reasoning_sidecars_deduplicate_or_fail_without_private_persist
                         1,
                     );
                     let ledger = memory.usage_ledger().unwrap();
+                    let breakdown = ledger.breakdown(&harness.session.id).await.unwrap();
+                    let actor = &breakdown.actors[&target];
+                    assert_eq!(actor.provider_attempts, 1);
+                    assert!(actor.provider_time_complete);
+                    let attempts = Some(vec![actor.known_provider_us.unwrap()]);
                     assert!(
                         ledger
-                            .settle(&invocation, InvocationOutcome::Succeeded)
+                            .settle_with_timing(
+                                &invocation,
+                                InvocationOutcome::Succeeded,
+                                attempts.clone()
+                            )
                             .await
                             .is_err(),
                         "failed sidecar invocation had no durable failed outcome"
                     );
                     ledger
-                        .settle(&invocation, InvocationOutcome::Failed)
+                        .settle_with_timing(&invocation, InvocationOutcome::Failed, attempts)
                         .await
                         .unwrap();
                 }
@@ -686,6 +702,7 @@ async fn failed_ledger_settlement_after_sidecar_does_not_persist_a_private_summa
             actor_id: actor_id.clone(),
             route: "demo".into(),
             model: "demo".into(),
+            effort: None,
             price_at_invocation: None,
         };
         let ledger = memory.usage_ledger().unwrap();

@@ -1,3 +1,6 @@
+pub(crate) mod selection;
+pub use selection::{CodexPartModels, ModelOrigin, ModelSettings, PartModels};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
@@ -345,13 +348,41 @@ impl McpConfig {
 pub struct ProjectPreferences {
     pub mode: Option<Mode>,
     pub providers: BTreeMap<String, ModelPreference>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub codex_parts: CodexPartModels,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ModelPreference {
     pub model: String,
     pub effort: Option<String>,
+}
+
+// A derived struct deserializer also accepts arrays. Require a table but
+// pass its entries straight to Serde to keep duplicate-field checks.
+impl<'de> Deserialize<'de> for ModelPreference {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Table;
+        impl<'de> serde::de::Visitor<'de> for Table {
+            type Value = ModelPreference;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a model selection table")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                entries: A,
+            ) -> Result<Self::Value, A::Error> {
+                #[derive(Deserialize)]
+                #[serde(remote = "ModelPreference", deny_unknown_fields)]
+                struct Fields {
+                    model: String,
+                    effort: Option<String>,
+                }
+                Fields::deserialize(serde::de::value::MapAccessDeserializer::new(entries))
+            }
+        }
+        input.deserialize_map(Table)
+    }
 }
 
 /// Explicit invocation selections are applied before semantic validation, so a
@@ -658,10 +689,10 @@ impl ProjectPreferences {
         );
         for (provider, choice) in &self.providers {
             alias("saved provider", provider)?;
-            nonempty("saved model", &choice.model, 256)?;
-            if let Some(effort) = &choice.effort {
-                nonempty("saved effort", effort, 128)?;
-            }
+            choice.validate()?;
+        }
+        for choices in self.codex_parts.values() {
+            selection::validate_parts(choices)?;
         }
         Ok(())
     }
@@ -765,6 +796,10 @@ pub struct Config {
     pub provider: String,
     pub model: String,
     pub effort: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub codex_parts: CodexPartModels,
+    #[serde(skip)]
+    pub model_settings: ModelSettings,
     /// Used only when neither live discovery nor the offline catalog supplies a
     /// context window. It cannot override a verified provider limit.
     pub assumed_context_window_tokens: Option<u64>,
@@ -804,6 +839,8 @@ impl Default for Config {
             provider: "codex".into(),
             model: "auto".into(),
             effort: None,
+            codex_parts: CodexPartModels::default(),
+            model_settings: ModelSettings::default(),
             assumed_context_window_tokens: None,
             context_output_reserve_tokens: None,
             context_compaction_threshold_percent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
@@ -842,6 +879,7 @@ pub struct ConfigSnapshot {
     discovered_local: Option<toml::Value>,
     discovered_local_origins: BTreeMap<String, LayerOrigin>,
     constraints: Vec<(Vec<String>, toml::Value)>,
+    model_settings: ModelSettings,
     overrides: InvocationOverrides,
     manifest: AuthorityManifest,
     memory: MemoryConfig,
@@ -1251,6 +1289,7 @@ impl ConfigSnapshot {
             toml::Value::try_from(Config::default()).expect("default config serializes");
         let mut origins = BTreeMap::new();
         let mut captured_config_sources = Vec::new();
+        let mut model_settings = ModelSettings::default();
         let mut total_bytes: usize = 0;
         let mut layers = Vec::new();
         let constraints = if let Some(path) = managed {
@@ -1332,6 +1371,10 @@ impl ConfigSnapshot {
                         != Some(&toml::Value::Boolean(true)),
                 "update.notice is a personal preference and cannot be enabled by repository configuration"
             );
+            model_settings.capture(
+                &patch,
+                selection::Layer::File(captured_config_sources.len()),
+            );
             merge_with_origins(
                 &mut merged,
                 &mut origins,
@@ -1375,9 +1418,20 @@ impl ConfigSnapshot {
         let mut themes =
             ThemeCatalog::capture(user_prompt_root, &workspace, directory_exclusion.as_deref());
         themes.locked = constraints.iter().any(|(key, _)| key == &["ui", "theme"]);
+        if let Some(patch) = &discovered_local {
+            model_settings.capture(patch, selection::Layer::Local);
+        }
+        if let Some(patch) = &local {
+            model_settings.capture(patch, selection::Layer::Explicit);
+        }
+        for assignment in &overrides.typed_config {
+            model_settings.capture(&typed_assignment(assignment)?, selection::Layer::Invocation);
+        }
+        model_settings.lock(&constraints)?;
         let provisional = Self {
             themes,
             workspace,
+            model_settings,
             merged,
             origins,
             captured_config_sources,
@@ -1951,6 +2005,8 @@ impl ConfigSnapshot {
             .validate()
             .map_err(|_| config_error("validation", self.workspace()))?;
         self.check_constraints(&config, true)?;
+        config.model_settings.clone_from(&self.model_settings);
+        config.model_settings.load_remembered(preferences)?;
         Ok(config)
     }
 
@@ -2139,6 +2195,11 @@ impl Config {
             Self::PROVIDERS.contains(&self.provider.as_str()),
             "provider must be codex, responses, or demo"
         );
+        self.model_settings
+            .check(&self.model, self.effort.as_deref())?;
+        for choices in self.codex_parts.values() {
+            selection::validate_parts(choices)?;
+        }
         nonempty("model", &self.model, 256)?;
         if let Some(effort) = &self.effort {
             nonempty("effort", effort, 128)?;
@@ -4145,6 +4206,7 @@ mod config_display_projection_tests {
         );
         let preferences = ProjectPreferences {
             mode: Some(Mode::Freudian),
+            codex_parts: Default::default(),
             providers: BTreeMap::from([(
                 "codex".into(),
                 ModelPreference {
@@ -4318,6 +4380,7 @@ mod config_display_projection_tests {
         .unwrap();
         let preferences = ProjectPreferences {
             mode: Some(Mode::Freudian),
+            codex_parts: Default::default(),
             providers: BTreeMap::from([(
                 "codex".into(),
                 ModelPreference {

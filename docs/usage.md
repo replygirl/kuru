@@ -56,8 +56,8 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/parts` or Ctrl+P | Inspect roles, activity and last modeled reports, including archived parts |
 | `/relationships [ID]` | Inspect relationship members, activations, history and notes |
 | `/mode ifs` | Change the current framework |
-| `/model MODEL_ID` | Select a model |
-| `/effort LEVEL` | Set provider reasoning effort |
+| `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
+| `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
 | `/focus NAME_OR_ID` | Temporarily select the speaking identity |
 | `/focus auto` | Return to contextual speaker selection |
 | `/relate alliance ID,ID` | Activate a relationship of 2–4 parts |
@@ -69,7 +69,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-status` | Inspect the project's managed memory status |
 | `/parents [stop\|allow\|approve N]` | List [parent stores](memory.md#parent-directories), limit inheritance or approve a displayed parent for this destination |
 | `/memory-history` | Inspect committed memory revisions |
-| `/cost` | Inspect this session's reported usage and estimated API cost |
+| `/cost` | Inspect session and part usage, estimated prices and provider time |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
 | `/dream` | Run consolidation and show the published counts |
@@ -196,6 +196,28 @@ Malformed or oversized entries are omitted with a bounded notice. See
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
 
+## Choose a model for one part
+
+For a Codex session, `/model @` or `/effort @` lists each current pair and
+where it came from. Use `/model @Reality` to open a picker for Reality in
+Freudian mode. Use `/effort @Reality` to pick an effort on that model.
+You can also enter `/model @Reality MODEL_ID` and `/effort @Reality LEVEL`.
+For spaces, use `/model @"New Planner"` or the ID from `/parts`. Use a
+relationship's own ID to set its pair. A change applies on the next call.
+
+`/effort @Reality default` asks the provider to choose the effort. To remove
+the saved pair, choose **Clear saved choice** or use `/model @Reality clear`.
+A higher-priority file can still supply a pair. See [configuration
+precedence](configuration.md#codex-choices-by-part). Omit `@PART` for the
+project-wide setting. Prefix a literal reserved value with `=`, for example
+`=clear`, `=default` or `=@model`.
+
+A nonempty advertised list limits new efforts. With no list or no matching
+catalog entry Kuru preserves your choice. If that list later changes, Kuru
+reports conflicts at startup and keeps the pair. A provider refusal names
+the affected part and setting. Kuru never switches to a substitute model.
+Other parts can continue if the phase allows it.
+
 ## Run your own command
 
 Start an idle draft with `!` and your command, such as `!git status --short`.
@@ -296,10 +318,18 @@ again. If a path would exceed the shared 128 KiB limit, the draft stays intact.
 ## Usage and context
 
 `/cost` includes inference for deliberation, speaking, peer consultation and
-dreaming, including reported usage from failed or interrupted work. Cached input
+dreaming, plus manual and automatic compaction. It includes reported usage from failed or interrupted work. Cached input
 and reasoning output are subsets of the input and output totals. They are not
 added a second time. A completed `/retry` does not make a new provider call or add
 usage.
+
+Below the session totals, `/cost` shows the current selection for each part and
+relationship, plus their recorded calls, tokens, estimates and summed provider
+time. Page down for more rows. Archived IDs retain their own totals. A current
+choice can differ from the one that incurred a cost. Provider time adds each
+send attempt, including retries, and excludes permit waits, context preparation
+and retry delays. Parallel calls can add up to more than elapsed wall time.
+Older calls without timing leave an unknown or incomplete total.
 
 Missing reports and prices are shown as unknown or incomplete. An incomplete
 estimate names the priced terms it left out, such as a long-context tier or a
@@ -316,7 +346,8 @@ The context indicator describes one request, preferring the facing speaker when
 available. It is not a shared context window for the whole pool. Token estimates
 name whether they use local `o200k` tokenization or a byte fallback; neither is
 an exact provider count. Matching common prompt prefixes do not establish a cache
-hit. Only a provider's reported cached-input tokens count as observed cache use,
+hit. Different model or effort choices split cache keys. Only a provider's
+reported cached-input tokens count as observed cache use,
 and an absent report remains unknown. Assumed window limits and omitted history
 are labelled. The composer keeps a
 standing row with that context estimate and the session cost estimate, beside the

@@ -162,13 +162,23 @@ async fn accounting_wait_does_not_consume_provider_silence_or_mask_an_accounting
         for call in CALLS {
             for fail in [false, true] {
                 let start = Instant::now();
+                let mut attempts = Vec::new();
                 let result = bounded_completion(
                     &UsageThenAnswer,
                     request(),
                     &mut SlowAccounting { fail },
                     call,
+                    &mut attempts,
                 )
                 .await;
+                assert_eq!(
+                    attempts,
+                    [if fail {
+                        0
+                    } else {
+                        (STREAM_IDLE_TIMEOUT / 2).as_micros() as u64
+                    }]
+                );
                 if fail {
                     let error = result.unwrap_err();
                     assert!(error.is::<crate::actor::AccountingFailure>(), "{error:#}");
@@ -190,14 +200,21 @@ struct DeferredRetry {
 
 #[async_trait]
 impl Provider for DeferredRetry {
+    fn reports_attempts(&self) -> bool {
+        true
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![])
     }
 
     async fn stream(&self, _: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         let wait = STREAM_IDLE_TIMEOUT * 3;
+        sink.attempt_started();
+        sink.attempt_finished();
         sink.request_progress(wait);
         tokio::time::sleep(wait).await;
+        sink.attempt_started();
         self.replayed
             .store(true, std::sync::atomic::Ordering::SeqCst);
         if self.answer {
@@ -219,11 +236,13 @@ async fn server_pacing_excludes_only_the_scheduled_delay_and_cancellation_stops_
             };
             let mut observer = Recording::default();
             let cancellation = crate::CancellationToken::new();
+            let mut attempts = Vec::new();
             let run = cancellation.wait(bounded_completion(
                 &provider,
                 request(),
                 &mut observer,
                 call,
+                &mut attempts,
             ));
             let cancel = async {
                 tokio::time::sleep(STREAM_IDLE_TIMEOUT * 2).await;
@@ -233,11 +252,15 @@ async fn server_pacing_excludes_only_the_scheduled_delay_and_cancellation_stops_
             assert!(crate::turn_was_cancelled(&stopped.unwrap_err()));
             assert!(observer.0.is_empty());
             assert!(!provider.replayed.load(Ordering::SeqCst));
+            assert_eq!(attempts, [0]);
 
             let start = Instant::now();
-            let completion = bounded_completion(&provider, request(), &mut observer, call)
-                .await
-                .unwrap();
+            attempts.clear();
+            let completion =
+                bounded_completion(&provider, request(), &mut observer, call, &mut attempts)
+                    .await
+                    .unwrap();
+            assert_eq!(attempts, [0, 0]);
             assert_eq!(completion.text_projection(), "answer");
             assert!(provider.replayed.load(Ordering::SeqCst));
             assert_eq!(start.elapsed(), STREAM_IDLE_TIMEOUT * 3);
@@ -245,9 +268,12 @@ async fn server_pacing_excludes_only_the_scheduled_delay_and_cancellation_stops_
 
             provider.answer = false;
             let start = Instant::now();
-            let failure = bounded_completion(&provider, request(), &mut observer, call)
-                .await
-                .unwrap_err();
+            attempts.clear();
+            let failure =
+                bounded_completion(&provider, request(), &mut observer, call, &mut attempts)
+                    .await
+                    .unwrap_err();
+            assert_eq!(attempts, [0, STREAM_IDLE_TIMEOUT.as_micros() as u64]);
             assert!(failure.is::<ProviderSilence>());
             assert_eq!(start.elapsed(), STREAM_IDLE_TIMEOUT * 4);
             assert_eq!(observer.0, [completed()]);
@@ -270,10 +296,13 @@ async fn a_stream_delivering_deltas_past_the_previous_flat_bound_completes() {
             };
             let mut observer = Recording::default();
             let start = Instant::now();
-            let completion = bounded_completion(&provider, request(), &mut observer, call)
-                .await
-                .unwrap_or_else(|error| panic!("{call} failed while streaming: {error:#}"));
+            let mut attempts = Vec::new();
+            let completion =
+                bounded_completion(&provider, request(), &mut observer, call, &mut attempts)
+                    .await
+                    .unwrap_or_else(|error| panic!("{call} failed while streaming: {error:#}"));
             assert_eq!(start.elapsed(), streaming, "{call}");
+            assert_eq!(attempts, [streaming.as_micros() as u64]);
             assert_eq!(completion.text_projection(), "answer", "{call}");
             // The progress adapter forwards every event to the observer unchanged.
             let mut expected = (0..u64::from(deltas)).map(delta).collect::<Vec<_>>();
@@ -292,12 +321,15 @@ async fn a_provider_that_falls_silent_fails_one_window_after_its_last_event() {
             let provider = FallsSilentProvider { pause };
             let mut observer = Recording::default();
             let start = Instant::now();
-            let error = bounded_completion(&provider, request(), &mut observer, call)
-                .await
-                .unwrap_err();
+            let mut attempts = Vec::new();
+            let error =
+                bounded_completion(&provider, request(), &mut observer, call, &mut attempts)
+                    .await
+                    .unwrap_err();
             // The window re-arms on the second event rather than counting from
             // the start of the call.
             assert_eq!(start.elapsed(), pause + STREAM_IDLE_TIMEOUT, "{call}");
+            assert_eq!(attempts, [(pause + STREAM_IDLE_TIMEOUT).as_micros() as u64]);
             assert!(error.is::<ProviderSilence>(), "{call}: {error:#}");
             assert_eq!(
                 format!("{error:#}"),
@@ -329,15 +361,18 @@ async fn a_progressing_stream_remains_cancellable_past_the_previous_limit() {
                 tokio::time::sleep(stop_at).await;
                 cancellation.cancel();
             };
+            let mut attempts = Vec::new();
             let run = cancellation.wait(bounded_completion(
                 &provider,
                 request(),
                 &mut observer,
                 call,
+                &mut attempts,
             ));
             let (result, ()) = tokio::join!(run, cancel);
             assert!(crate::turn_was_cancelled(&result.unwrap_err()), "{call}");
             assert_eq!(start.elapsed(), stop_at, "{call}");
+            assert_eq!(attempts, [stop_at.as_micros() as u64]);
             assert_eq!(observer.0, (0..5).map(delta).collect::<Vec<_>>(), "{call}");
         }
     })

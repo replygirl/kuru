@@ -218,6 +218,8 @@ pub struct ModeProfile {
     pub eligible: facing::SpeakerEligibility,
     pub activation: crate::ActivationPolicy,
     pub work: crate::WorkPolicy,
+    /// Optional Codex-only defaults by stable identity. A person's settings win.
+    pub codex_parts: crate::PartModels,
     pub visibility: Arc<dyn VisibilityPolicy>,
     pub memory: Arc<dyn MemoryPolicy>,
 }
@@ -231,6 +233,7 @@ impl ModeProfile {
         self.activation.validate()?;
         self.peering.edges().validate()?;
         self.work.validate()?;
+        crate::config::selection::validate_parts(&self.codex_parts)?;
         let seeds = self.roles.seeds();
         self.eligible.validate(&seeds)?;
         facing::validate_policy(self.facing.as_ref(), &seeds, &self.eligible)?;

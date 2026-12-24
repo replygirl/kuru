@@ -232,6 +232,7 @@ async fn receipted_writes_reuse_their_pooled_session() -> Result<()> {
                     actor_id: "speaker".into(),
                     route: "responses".into(),
                     model: "model".into(),
+                    effort: None,
                     price_at_invocation: None,
                 }),
             )

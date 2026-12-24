@@ -62,6 +62,7 @@ mod external_editor;
 mod history;
 mod inspection;
 mod mentions;
+mod models;
 mod notes;
 mod palette;
 use palette::CommandCompletion;
@@ -285,6 +286,10 @@ pub(crate) enum DispatchOutcome {
     Account(crate::authentication::session::Feedback),
     Command(String),
     Review(Box<inspection::Panel>),
+    Report {
+        text: String,
+        usage: Option<Box<SessionUsage>>,
+    },
     Notes(Box<notes::Panel>),
     Shell(Option<kuru_runtime::UserShellEvidence>),
     Session {
@@ -306,7 +311,7 @@ impl DispatchOutcome {
     fn keeps_queue(&self, session: &str) -> bool {
         match self {
             Self::Turn(turn) => turn.output.session == session,
-            Self::Command(_) => true,
+            Self::Command(_) | Self::Report { .. } => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::Session { .. }
@@ -388,6 +393,8 @@ pub struct View {
     pub status: String,
     pub speaker: String,
     pub picker: Option<Picker>,
+    model_target: Option<kuru_runtime::PartModel>,
+    reading_report: bool,
     pub permission_prompt: Option<PermissionPrompt>,
     pub instruction_prompt: Option<InstructionPrompt>,
     pub permission_rows: Option<Vec<PermissionRow>>,
@@ -507,6 +514,8 @@ impl View {
             status: "Ready · /help for commands".into(),
             speaker: "pool".into(),
             picker: None,
+            model_target: None,
+            reading_report: false,
             permission_prompt: None,
             instruction_prompt: None,
             permission_rows: None,
@@ -752,7 +761,7 @@ impl View {
             Picker::Models => self.models.iter().map(|m| m.id.clone()).collect(),
             Picker::Efforts => {
                 let mut efforts = vec!["default".to_owned()];
-                if let Some(model) = self.models.iter().find(|m| m.id == self.model) {
+                if let Some(model) = self.models.iter().find(|m| m.id == self.picker_model()) {
                     efforts.extend(
                         model
                             .efforts
@@ -783,29 +792,42 @@ impl View {
         let Some(picker) = self.picker else {
             return Vec::new();
         };
+        let mut options = self.picker_choices(picker);
+        if self
+            .model_target
+            .as_ref()
+            .is_some_and(|target| target.remembered)
+        {
+            options.push(models::CLEAR.to_owned());
+        }
         let query = self.query.to_lowercase();
-        self.picker_choices(picker)
+        options
             .into_iter()
             .filter(|option| option.to_lowercase().contains(&query))
             .collect()
     }
 
     fn open_picker(&mut self, picker: Picker) {
+        self.open_picker_for(picker, None)
+    }
+
+    fn open_picker_for(&mut self, picker: Picker, target: Option<kuru_runtime::PartModel>) {
         self.dismiss_theme_preview();
         if self.busy && picker != Picker::Themes {
             self.notify("Finish or cancel the current turn to change settings.");
             return;
         }
         self.query.clear();
+        self.picker = Some(picker);
+        self.model_target = target;
         let current = match picker {
             Picker::Themes => self.presentation.theme.as_str(),
-            Picker::Models => &self.model,
-            Picker::Efforts => &self.effort,
+            Picker::Models => self.picker_model(),
+            Picker::Efforts => self.picker_effort(),
             Picker::Modes => &self.mode,
             Picker::Sessions => &self.session,
             Picker::NoteOwners | Picker::SessionBoundaries => "",
         };
-        self.picker = Some(picker);
         self.selected = self
             .options()
             .iter()
@@ -1395,6 +1417,7 @@ impl View {
                 KeyCode::Esc => {
                     self.boundary_cut = None;
                     self.picker = None;
+                    self.model_target = None;
                 }
                 KeyCode::Up => self.selected = self.selected.saturating_sub(1),
                 KeyCode::Down => self.selected = (self.selected + 1).min(len.saturating_sub(1)),
@@ -1449,7 +1472,19 @@ impl View {
                         }
                         None => return None,
                     };
-                    return value.map(|v| format!("{command} {v}"));
+                    if let Some(part) = self.model_target.take() {
+                        let value = value.as_deref()?;
+                        let value = if part.remembered
+                            && self.selected + 1 == len
+                            && value == models::CLEAR
+                        {
+                            "clear".to_owned()
+                        } else {
+                            models::escaped(value)
+                        };
+                        return Some(format!("{command} @{} {value}", part.id));
+                    }
+                    return value.map(|v| format!("{command} {}", models::escaped(&v)));
                 }
                 KeyCode::Delete if self.picker == Some(Picker::Sessions) => {
                     let selected = self.options().get(self.selected).cloned()?;
@@ -2059,59 +2094,73 @@ fn project_transcript_message(role: &str, content: String) -> (String, String) {
     }
 }
 
-fn format_session_usage(usage: &SessionUsage) -> String {
-    let component = |name: &str, known: Option<u64>, complete: bool| match known {
+fn component(name: &str, known: Option<u64>, complete: bool) -> String {
+    match known {
         Some(value) if complete => format!("{name}: {value} tokens"),
         Some(value) => format!("{name}: {value} known tokens (incomplete)"),
         None => format!("{name}: unknown"),
+    }
+}
+// An incomplete estimate names the priced terms it left out so the reader
+// knows what a reprice would add, rather than only that something is missing.
+fn money(name: &str, amount: &kuru_core::MoneyEstimate) -> String {
+    let unapplied = if amount.unapplied.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; not applied: {}",
+            amount
+                .unapplied
+                .iter()
+                .map(|term| term.label())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     };
-    // An incomplete estimate names the priced terms it left out so the reader
-    // knows what a reprice would add, rather than only that something is missing.
-    let money = |name: &str, amount: &kuru_core::MoneyEstimate| {
-        let unapplied = if amount.unapplied.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "; not applied: {}",
-                amount
-                    .unapplied
-                    .iter()
-                    .map(|term| term.label())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        match &amount.known_usd {
-            Some(value) if !amount.incomplete => format!("{name}: ${value} estimated"),
-            Some(value) => format!("{name}: ${value} known subtotal (incomplete{unapplied})"),
-            None if unapplied.is_empty() => format!("{name}: unknown"),
-            None => format!("{name}: unknown (incomplete{unapplied})"),
-        }
-    };
+    match &amount.known_usd {
+        Some(value) if !amount.incomplete => format!("{name}: ${value} estimated"),
+        Some(value) => format!("{name}: ${value} known subtotal (incomplete{unapplied})"),
+        None if unapplied.is_empty() => format!("{name}: unknown"),
+        None => format!("{name}: unknown (incomplete{unapplied})"),
+    }
+}
+
+fn counted(count: u64, singular: &str) -> String {
+    let suffix = if count == 1 { "" } else { "s" };
+    format!("{count} {singular}{suffix}")
+}
+
+fn format_session_usage(usage: &SessionUsage) -> String {
     let mut lines = vec![
         format!(
-            "Session usage · {} provider invocations",
-            usage.invocation_count
+            "Session usage · {}",
+            counted(usage.invocation_count, "provider invocation")
         ),
-        component(
-            "Input",
-            usage.known_usage.input_tokens,
-            usage.component_complete.input_tokens,
+        format!(
+            "{} · {}",
+            component(
+                "Input",
+                usage.known_usage.input_tokens,
+                usage.component_complete.input_tokens
+            ),
+            component(
+                "Output",
+                usage.known_usage.output_tokens,
+                usage.component_complete.output_tokens
+            ),
         ),
-        component(
-            "Output",
-            usage.known_usage.output_tokens,
-            usage.component_complete.output_tokens,
-        ),
-        component(
-            "Cached input (subset)",
-            usage.known_usage.cached_input_tokens,
-            usage.component_complete.cached_input_tokens,
-        ),
-        component(
-            "Reasoning output (subset)",
-            usage.known_usage.reasoning_output_tokens,
-            usage.component_complete.reasoning_output_tokens,
+        format!(
+            "{} · {}",
+            component(
+                "Cached input (subset)",
+                usage.known_usage.cached_input_tokens,
+                usage.component_complete.cached_input_tokens
+            ),
+            component(
+                "Reasoning output (subset)",
+                usage.known_usage.reasoning_output_tokens,
+                usage.component_complete.reasoning_output_tokens
+            ),
         ),
         money("API-standard estimate", &usage.api_standard),
         money(
@@ -2126,8 +2175,8 @@ fn format_session_usage(usage: &SessionUsage) -> String {
     }
     if usage.incomplete_invocations > 0 {
         lines.push(format!(
-            "{} invocation(s) have incomplete usage evidence.",
-            usage.incomplete_invocations
+            "Incomplete usage evidence for {}.",
+            counted(usage.incomplete_invocations, "invocation")
         ));
     }
     lines.join("\n")
@@ -3153,6 +3202,7 @@ async fn apply_completion(
             activity_closed: activity.closed,
         });
     }
+    let mut report_usage = None;
     match message {
         Ok(DispatchOutcome::Workspace(_)) => {
             view.notify("Use kuru --resume SESSION to open this workspace.");
@@ -3160,6 +3210,12 @@ async fn apply_completion(
         Ok(DispatchOutcome::Account(feedback)) => {
             view.account_feedback(feedback);
             view.status = "Ready".into();
+            view.completion_locked = true;
+        }
+        Ok(DispatchOutcome::Report { text, usage }) => {
+            view.show_report(text);
+            report_usage = usage;
+            view.status = "Complete · PageDown for details".into();
             view.completion_locked = true;
         }
         Ok(DispatchOutcome::Shell(result)) => {
@@ -3290,7 +3346,10 @@ async fn apply_completion(
         let harness = harness.lock().await;
         view.apply_runtime(project_runtime_snapshot(&harness));
         if !harness.review_pending() {
-            view.usage = Some(harness.session_usage().await?);
+            view.usage = Some(match report_usage {
+                Some(usage) => *usage,
+                None => harness.session_usage().await?,
+            });
         }
         if let Some(report) = harness.parent_report()
             && report != &view.parent_report
@@ -3430,6 +3489,10 @@ where
         terminal.account
     });
     let mut background = background::Probe::default();
+    for notice in harness.model_notices(&view.models)? {
+        view.transcript.push(("kuru".into(), notice));
+        view.show_scene = false;
+    }
     view.config_projection = config_projection;
     view.presentation = harness.config.ui.clone();
     view.theme = Theme::new(&view.presentation, terminal_signals.color_depth);
@@ -3925,6 +3988,10 @@ where
             };
 
             if let Some(command) = command {
+                if std::mem::take(&mut view.reading_report) {
+                    view.transcript_navigation.follow();
+                    view.scroll = 0;
+                }
                 let registered = commands::parse(&command);
                 if let Some(control) = view.account_control(registered, account.as_ref()).await {
                     dirty = true;
@@ -4133,6 +4200,20 @@ where
                     view.show_scene = false;
                     view.scroll = 0;
                 } else if !view.busy {
+                    if let Some(request) = registered
+                        && matches!(request.id, CommandId::Model | CommandId::Effort)
+                        && request.args.starts_with('@')
+                    {
+                        let session = harness.lock().await;
+                        match view.pick_for_part(&session, request) {
+                            Ok(true) => continue,
+                            Ok(false) => {},
+                            Err(error) => {
+                                view.notify(error.to_string());
+                                continue;
+                            }
+                        }
+                    }
                     if command_id == Some(CommandId::Model) && no_args {
                         view.open_picker(Picker::Models);
                         continue;
@@ -4378,9 +4459,15 @@ async fn dispatch_controlled_inner(
         ) => unreachable!("handled above"),
         Some(CommandId::Mode) => {
             harness.set_mode(args.parse::<Mode>()?).await?;
-            format!("Mode: {args}")
+            models::opened(harness, models, format!("Mode: {args}"))?
+        }
+        Some(command @ (CommandId::Model | CommandId::Effort))
+            if args.starts_with('@') && harness.config.provider == "codex" =>
+        {
+            return models::change(harness, models, command, args).await;
         }
         Some(CommandId::Model) => {
+            let args = models::literal(args);
             ensure!(!args.is_empty(), "model ID required");
             let effort = models
                 .iter()
@@ -4393,6 +4480,7 @@ async fn dispatch_controlled_inner(
             let effort = if args == "default" {
                 None
             } else {
+                let args = models::literal(args);
                 ensure!(!args.is_empty(), "effort required");
                 Some(args)
             };
@@ -4473,7 +4561,7 @@ async fn dispatch_controlled_inner(
         Some(CommandId::MemoryHistory) => {
             serde_json::to_string_pretty(&harness.memory_revisions(20).await?)?
         }
-        Some(CommandId::Cost) => format_session_usage(&harness.session_usage().await?),
+        Some(CommandId::Cost) => return models::report(harness).await,
         Some(CommandId::Metrics) => crate::metrics::terminal(&harness.metrics(), args),
         Some(CommandId::Mcp) => match commands::parse_mcp(args)? {
             commands::McpRequest::Status { alias } => {
@@ -4598,7 +4686,7 @@ async fn dispatch_controlled_inner(
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
-                notice: format!("Created session {session}"),
+                notice: models::opened(harness, models, format!("Created session {session}"))?,
             });
         }
         Some(CommandId::Resume) => {
@@ -4621,7 +4709,7 @@ async fn dispatch_controlled_inner(
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
-                notice: format!("Resumed session {args}"),
+                notice: models::opened(harness, models, format!("Resumed session {args}"))?,
             });
         }
         Some(CommandId::SessionRename) => {
@@ -4729,7 +4817,11 @@ async fn dispatch_controlled_inner(
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
-                notice: format!("Forked session {child} · current project memory remains shared"),
+                notice: models::opened(
+                    harness,
+                    models,
+                    format!("Forked session {child} · current project memory remains shared"),
+                )?,
             });
         }
         Some(CommandId::Export) => {

@@ -598,6 +598,7 @@ mod tests {
                 actor_id: "fixture".into(),
                 route: "fixture".into(),
                 model: "fixture".into(),
+                effort: None,
                 price_at_invocation: None,
             })
             .await?;
