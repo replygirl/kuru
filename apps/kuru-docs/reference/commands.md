@@ -21,6 +21,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Home</kbd> / <kbd>End</kbd>                                             | Go to the line boundary. Add <kbd>Ctrl</kbd> for the whole draft                |
 | <kbd>Shift</kbd> with a movement key                                         | Extend the draft selection across characters, words or rows                     |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>                  | Undo / redo a draft edit                                                        |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> during an exercise                              | Exit the exercise and cancel any active turn                                    |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> while idle                                      | Edit the draft in an external editor                                            |
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> with selected text                              | Cut that text to the terminal clipboard                                         |
 | <kbd>Up</kbd> / <kbd>Down</kbd>                                              | Move by displayed row. Press Up at the top while idle to browse project prompts |
@@ -273,14 +274,17 @@ the session and select the saved text.
 | `/units apply EVENT`                         | Apply a declared event                                                                                              |
 | `/units archive ID`, `/units restore ID`     | Change active membership while retaining memory                                                                     |
 | `/units undo ID`                             | Reverse the latest eligible change for this identity                                                                |
+| `/profile [NAME]`                            | List [profiles](./configuration#conversation-profiles) or change the next turn's instructions                       |
+| `/exercise [NAME]`                           | List [guided exercises](../concepts/frameworks#profiles-and-guided-exercises) or start one in this session          |
+| `/exercise exit`                             | Leave the exercise, including during a turn                                                                         |
+| `/condition`                                 | Inspect the [modeled condition](../concepts/frameworks#modeled-conditions), frame and pace                          |
+| `/condition signal NAME VALUE CONFIDENCE`    | Supply one declared signal while idle                                                                               |
+| `/condition frame NAME`                      | Choose an available frame while idle                                                                                |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
 | `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                               |
 | `/undo-dream`                                | Review and confirm undo of the latest eligible membership or stage change                                           |
 | `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                                 |
-| `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)                 |
-| `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                            |
-| `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                          |
 | `/model [@PART] [MODEL_ID]`                  | Select a model and its advertised default effort                                                                    |
 | `/effort [@PART] [LEVEL]`                    | Pick effort or use `default` to clear an explicit value                                                             |
 | `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                          |
@@ -292,7 +296,6 @@ the session and select the saved text.
 | `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                            |
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                    |
 | `/retry`                                     | Safely retry the last durably retained local submission                                                             |
-| `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/cost`                                      | Show session and part usage, price estimates and provider time                                                      |
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |

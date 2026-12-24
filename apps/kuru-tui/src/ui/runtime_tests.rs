@@ -282,7 +282,7 @@ async fn codex_part_arguments_and_archived_cost_rows_retain_exact_values() -> an
             default_effort: Some("future".into()),
             metadata: Default::default(),
         }];
-        harness.use_initial_catalog(&models);
+        harness.use_model_catalog(&models);
         for (command, effective) in [
             (
                 "/model @\"Reality\" =clear",
@@ -369,6 +369,17 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
         let memory = temporary_memory().await;
         let candidate_source = memory.clone();
         let (_dir, mut h, models) = fixture_with_memory(memory).await;
+        assert!(
+            command_text(dispatch(&mut h, &models, "/profile").await.unwrap())
+                .contains("/profile default")
+        );
+        assert!(
+            command_text(dispatch(&mut h, &models, "/exercise").await.unwrap())
+                .contains("offers no exercises")
+        );
+        assert!(dispatch(&mut h, &models, "/profile missing").await.is_err());
+        assert!(dispatch(&mut h, &models, "/exercise absent").await.is_err());
+        assert!(dispatch(&mut h, &models, "/exercise exit").await.is_err());
         assert!(
             command_text(dispatch(&mut h, &models, "/parts").await.unwrap()).contains("manager")
         );
@@ -518,6 +529,21 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
                 .as_array()
                 .is_some_and(|revisions| !revisions.is_empty())
         );
+        let hash = revisions[0]["hash"].as_str().unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&command_text(
+            dispatch(&mut h, &models, &format!("/memory-history {hash}"))
+                .await
+                .unwrap(),
+        ))
+        .unwrap();
+        assert_eq!(detail["hash"], hash);
+        assert!(detail.get("membership").is_none());
+        assert!(
+            dispatch(&mut h, &models, "/memory-history invalid")
+                .await
+                .is_err()
+        );
+        assert_eq!(h.memory().revision().await.unwrap(), hash);
         let candidate = candidate_source
             .begin_candidate("TUI exact-ref recovery")
             .await

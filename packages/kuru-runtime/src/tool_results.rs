@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use anyhow::{Context, Result};
 use kuru_connectors::{RETAINED_TOOL_BYTES, ToolResultBudget};
-use kuru_core::{Message, ToolCall};
+use kuru_core::{Message, ToolCall, condition::Ability};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,6 +19,7 @@ struct Capture {
     owner: String,
     id: Uuid,
     text: Box<str>,
+    required: &'static [Ability],
     origin: ResultOrigin,
 }
 
@@ -104,6 +105,7 @@ impl ToolResults {
                 owner: context.owner,
                 id: context.id,
                 text: text.into_boxed_str(),
+                required: crate::engine::tool_abilities(&call.name),
                 origin,
             });
         }
@@ -118,6 +120,7 @@ impl ToolResults {
         &self,
         context: ResultContext,
         arguments: &Value,
+        allows_ability: impl Fn(Ability) -> bool,
         allows_reply: impl FnOnce(&str, bool) -> bool,
     ) -> Result<String> {
         #[derive(Deserialize)]
@@ -133,6 +136,7 @@ impl ToolResults {
             .captures
             .iter()
             .find(|entry| entry.id == args.result_id && entry.owner == context.owner)
+            .filter(|entry| entry.required.iter().copied().all(&allows_ability))
             .filter(|entry| match &entry.origin {
                 ResultOrigin::Consultation { peer, named } => allows_reply(peer, *named),
                 ResultOrigin::ToolHost | ResultOrigin::Runtime => true,
@@ -172,7 +176,8 @@ mod tests {
                 ResultOrigin::ToolHost,
             );
         }
-        let read = |arguments| results.read(context(999), &arguments, |_, _| unreachable!());
+        let read =
+            |arguments| results.read(context(999), &arguments, |_| true, |_, _| unreachable!());
         assert!(read(json!({"result_id":context(0).id})).is_err());
         assert!(read(json!({"result_id":context(1).id})).is_ok());
         assert!(read(json!({"result_id":context(1).id,"path":"other"})).is_err());

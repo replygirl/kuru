@@ -29,7 +29,7 @@ pub async fn read_note_edits(
     sequence: i64,
     limit: usize,
 ) -> Result<NoteEditHistory> {
-    let (identity, namespace) =
+    let (identity, namespace, _) =
         resolve_notes_namespace_with_profile(memory, cwd, &ModeProfile::builtin(mode), identity)
             .await?;
     let edits = memory.note_edits(&namespace, sequence, limit).await?;
@@ -70,9 +70,9 @@ async fn edit_selected(
     previous: Option<&str>,
     text: &str,
 ) -> Result<EditNoteResult> {
-    let (identity, namespace) =
+    let (identity, namespace, project) =
         resolve_notes_namespace_with_profile(memory, cwd, profile, identity).await?;
-    memory
+    writers::note_edit(memory, project, profile)
         .edit_note(&namespace, sequence, previous, text)
         .await?;
     let mode = profile.mode;

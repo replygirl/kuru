@@ -267,6 +267,13 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     if area.width == 0 || area.height == 0 {
         return;
     }
+    if let Some(exercise) = &view.exercise {
+        draw_exercise(frame, view, area, exercise);
+    }
+    let area = body_area(view, area);
+    if area.height == 0 {
+        return;
+    }
     if let Some(panel) = &view.review {
         return inspection::draw(frame, view, panel, area, targets);
     }
@@ -298,7 +305,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         0
     };
     let rows = Layout::vertical([
-        Constraint::Length(if area.height >= 16 { 2 } else { 1 }),
+        Constraint::Length(header_rows(view, area)),
         Constraint::Min(0),
         Constraint::Length(preview_height),
         Constraint::Length(1),
@@ -403,6 +410,7 @@ fn draw_account(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Ta
 }
 
 pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
+    let size = body_area(view, size);
     if view.transcript.is_empty() || size.width < 14 || size.height < 7 {
         view.scroll = 0;
         return;
@@ -416,7 +424,7 @@ pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
         0
     };
     let rows = Layout::vertical([
-        Constraint::Length(if size.height >= 16 { 2 } else { 1 }),
+        Constraint::Length(header_rows(view, size)),
         Constraint::Min(0),
         Constraint::Length(preview_height),
         Constraint::Length(1),
@@ -671,6 +679,54 @@ fn draw_tiny(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targe
     ));
 }
 
+// Keep the exit key outside every popup, including full-screen editors.
+// On ordinary screens it occupies the existing header's spare row.
+fn body_area(view: &View, mut area: Rect) -> Rect {
+    if view.exercise.is_some() && area.height > 0 {
+        area.y += 1;
+        area.height -= 1;
+    }
+    area
+}
+
+fn header_rows(view: &View, area: Rect) -> u16 {
+    if area.height >= 16 && view.exercise.is_none() {
+        2
+    } else {
+        1
+    }
+}
+
+fn draw_exercise(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    exercise: &kuru_runtime::ExerciseProgress,
+) {
+    let width = usize::from(area.width);
+    let exit = if width >= 40 {
+        "  Ctrl+Q or /exercise exit  "
+    } else {
+        " Ctrl+Q "
+    };
+    let status = format!("  {}", exercise.indicator());
+    let line = if width < 18 {
+        Line::from(Span::styled("Ctrl+Q exit", bold(&view.theme, AMBER)))
+    } else {
+        Line::from(vec![
+            Span::styled(
+                clipped(&status, width.saturating_sub(exit.width())),
+                bold(&view.theme, LILAC),
+            ),
+            Span::styled(exit, bold(&view.theme, AMBER)),
+        ])
+    };
+    frame.render_widget(
+        Paragraph::new(line),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+}
+
 fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
     let mut spans = vec![Span::raw("  ")];
@@ -680,12 +736,12 @@ fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
             .enumerate()
             .map(|(i, c)| Span::styled(c.to_string(), bold(theme, PALETTE[i]))),
     );
-    spans.push(Span::styled("  /  ", style(theme, EDGE)));
-    spans.push(Span::styled(
-        clipped(&view.project, usize::from(area.width.saturating_sub(38))),
-        style(theme, MUTED),
-    ));
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let profile = if area.width >= 32 {
+        format!("Profile {}", view.profile)
+    } else {
+        view.profile.clone()
+    };
+    let mut left = usize::from(area.width).saturating_sub(8);
     if area.width >= 62 {
         let label = format!(
             "{}  ·  {} turns  ",
@@ -693,11 +749,33 @@ fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
             view.turns
         );
         let width = label.width() as u16;
-        frame.render_widget(
-            Paragraph::new(label).style(style(theme, MUTED)),
-            Rect::new(area.right().saturating_sub(width), area.y, width, 1),
-        );
+        if left >= profile.width() + usize::from(width) + 2 {
+            left -= usize::from(width) + 2;
+            frame.render_widget(
+                Paragraph::new(label).style(style(theme, MUTED)),
+                Rect::new(area.right().saturating_sub(width), area.y, width, 1),
+            );
+        }
     }
+    let path_width = left.saturating_sub(profile.width() + 5);
+    spans.push(Span::raw("  "));
+    if path_width >= 6 {
+        spans.push(Span::styled(
+            clipped(&view.project, path_width),
+            style(theme, MUTED),
+        ));
+        spans.push(Span::styled("  /  ", style(theme, EDGE)));
+    }
+    spans.push(Span::styled(clipped(&profile, left), style(theme, MINT)));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(
+            area.x,
+            area.y,
+            (left as u16).saturating_add(8).min(area.width),
+            1,
+        ),
+    );
 }
 
 fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
@@ -2245,6 +2323,33 @@ fn draw_notes(
     }
 }
 
+fn version_caption(view: &View, selected: &str, width: u16) -> Option<String> {
+    use kuru_core::{Mode, ModeProfile, ModeVersion};
+    use std::sync::LazyLock;
+
+    // Reuse the active generation, including an authored label. Resolve
+    // inactive built-ins only when the user actually previews another mode.
+    static BUILT_INS: LazyLock<[ModeVersion; Mode::ALL.len()]> = LazyLock::new(|| {
+        Mode::ALL.map(|mode| kuru_runtime::mode_version(&ModeProfile::builtin(mode)))
+    });
+    let mode = selected.parse::<Mode>().ok()?;
+    let version = view
+        .mode_version
+        .as_ref()
+        .filter(|v| v.mode == mode)
+        .or_else(|| BUILT_INS.iter().find(|v| v.mode == mode))?;
+    let digits = if width >= 45 { 12 } else { 6 };
+    let mut text = format!(
+        " Profile {:.digits$} · Prompts {:.digits$}",
+        version.profile_sha256, version.prompts_sha256
+    );
+    if let Some(label) = &version.label {
+        text.push_str(" · ");
+        text.push_str(label);
+    }
+    Some(clipped(&text, usize::from(width)))
+}
+
 fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let theme = &view.theme;
     let options = view.options();
@@ -2450,7 +2555,15 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
     } else {
         " ↵ selects · Esc back"
     };
-    frame.render_widget(Paragraph::new(guide).style(style(theme, MUTED)), rows[2]);
+    let mut footer = ratatui::text::Text::from(guide);
+    if modes
+        && rows[2].height >= 2
+        && let Some(label) = options.get(view.selected)
+        && let Some(version) = version_caption(view, label, rows[2].width)
+    {
+        footer.push_line(version);
+    }
+    frame.render_widget(Paragraph::new(footer).style(style(theme, MUTED)), rows[2]);
 }
 
 #[cfg(test)]

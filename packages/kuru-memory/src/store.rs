@@ -26,6 +26,8 @@ mod candidate_reconciliation;
 pub(crate) mod composer;
 pub(crate) mod layout;
 pub(crate) mod messages;
+pub(crate) mod provenance;
+pub use provenance::{Revision, RevisionRecord, RevisionSource, WriteProvenance, Writer};
 mod public_transcript_proof;
 mod session_claims;
 mod session_queries;
@@ -484,6 +486,7 @@ pub struct MemoryStore {
     shared: Arc<Shared>,
     pool: Arc<MemoryPool>,
     branch: String,
+    pub(crate) writes: Option<Arc<WriteProvenance>>,
     logical_receipt: Option<LogicalReceipt>,
     session_caller: Option<session_claims::SessionCaller>,
     public_transcript_proof: Arc<StdMutex<Option<PublicTranscriptProof>>>,
@@ -1781,11 +1784,6 @@ async fn abandon_candidate(store: &MemoryStore, names: &CandidateNames) -> Resul
         .context(CandidateFailureStage::Cleanup)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Revision {
-    pub hash: String,
-    pub message: String,
-}
 #[derive(Debug, Serialize)]
 pub struct MemoryStatus {
     pub engine: &'static str,
@@ -2632,6 +2630,7 @@ impl MemoryStore {
             shared,
             pool,
             branch: "main".into(),
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),
@@ -2808,6 +2807,7 @@ impl MemoryStore {
             shared: self.shared.clone(),
             pool,
             branch: usage_ledger::BRANCH.into(),
+            writes: self.writes.clone(),
             logical_receipt: self.logical_receipt.clone(),
             session_caller: self.session_caller.clone(),
             public_transcript_proof: Default::default(),
@@ -3379,6 +3379,7 @@ impl MemoryStore {
                     &label,
                     mutation,
                     logical.as_ref(),
+                    store.writes.as_deref(),
                 ),
             )
             .await;
@@ -4098,6 +4099,7 @@ impl MemoryStore {
                     &label,
                     mutation,
                     logical.as_ref(),
+                    store.writes.as_deref(),
                     #[cfg(test)]
                     pause.as_deref(),
                 ),
@@ -4614,6 +4616,7 @@ impl MemoryStore {
             shared: self.shared.clone(),
             pool,
             branch,
+            writes: self.writes.clone(),
             logical_receipt: None,
             session_caller: self.session_caller.clone(),
             public_transcript_proof: Default::default(),
@@ -4747,28 +4750,6 @@ impl MemoryStore {
     pub async fn revision(&self) -> Result<String> {
         self.readable()?;
         revision(&self.pool).await
-    }
-    pub async fn revisions(&self, limit: usize) -> Result<Vec<Revision>> {
-        self.readable()?;
-        let limit = i64::try_from(limit).context("revision limit exceeds integer range")?;
-        let rows = crate::pool::within(
-            QUERY_TIMEOUT,
-            sqlx::query(
-                "SELECT commit_hash, message FROM dolt_log ORDER BY commit_order DESC, commit_hash ASC LIMIT ?",
-            )
-                .bind(limit)
-                .fetch_all(self.pool.as_ref()),
-        )
-        .await
-        .context("revision read deadline exceeded")??;
-        rows.into_iter()
-            .map(|row| {
-                Ok(Revision {
-                    hash: row.try_get("commit_hash")?,
-                    message: row.try_get("message")?,
-                })
-            })
-            .collect()
     }
     pub async fn status(&self) -> Result<MemoryStatus> {
         self.readable()?;
@@ -5276,8 +5257,10 @@ async fn apply(
     label: &str,
     mutation: Mutation,
     logical: Option<&LogicalReceipt>,
+    writes: Option<&WriteProvenance>,
     #[cfg(test)] pause: Option<&ApplyPause>,
 ) -> Result<()> {
+    let message = provenance::message(label, operation, writes, Some(&mutation))?;
     let mut transaction = connection.begin().await?;
     crate::pool::advanced();
     let version: i32 = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
@@ -5567,7 +5550,7 @@ async fn apply(
         pause.receipt_inserted.pause().await?;
     }
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
-        .bind(format!("{label} [{operation}]"))
+        .bind(message)
         .bind(AUTHOR)
         .fetch_all(Observed(&mut transaction))
         .await?;
@@ -5612,7 +5595,9 @@ async fn apply_session_lifecycle(
     label: &str,
     mutation: SessionLifecycleMutation,
     logical: Option<&LogicalReceipt>,
+    writes: Option<&WriteProvenance>,
 ) -> Result<SessionLifecycleOutcome> {
+    let message = provenance::message(label, operation, writes, None)?;
     let mut transaction = connection.begin().await?;
     crate::pool::advanced();
     let session_id = mutation.session_id().to_owned();
@@ -5822,7 +5807,7 @@ async fn apply_session_lifecycle(
             .await?;
     }
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
-        .bind(format!("{label} [{operation}]"))
+        .bind(message)
         .bind(AUTHOR)
         .fetch_all(Observed(&mut transaction))
         .await?;
@@ -11695,6 +11680,7 @@ mod tests {
                             matches!(
                                 client
                                     .call(ServiceCall::View {
+                                        writes: None,
                                         candidate: Some(handle),
                                         operation: Box::new(ViewOperation::PutMany {
                                             values: vec![(
@@ -12573,6 +12559,7 @@ mod tests {
             shared: store.shared.clone(),
             pool: old_pool.clone(),
             branch: branch.clone(),
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),
@@ -12644,6 +12631,7 @@ mod tests {
             shared: reopened.shared.clone(),
             pool: preserved.clone(),
             branch,
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),
@@ -12746,6 +12734,18 @@ mod tests {
             migrations::CURRENT_VERSION
         );
         let first = store.revision().await?;
+        let legacy = store.revision_record(&base, true).await?;
+        assert_eq!(legacy.revision.provenance, RevisionSource::Unrecorded);
+        assert_eq!(legacy.revision.message, "released v1 payload");
+        assert_eq!(legacy.writes, None);
+        assert_eq!(
+            store
+                .revision_record(&first, true)
+                .await?
+                .revision
+                .provenance,
+            RevisionSource::NoMode
+        );
         let mut ancestor = first.clone();
         for _ in 1..migrations::CURRENT_VERSION {
             ancestor = sqlx::query_scalar("SELECT parent_hash FROM dolt_commit_ancestors WHERE commit_hash = ? AND parent_index = 0")
@@ -12991,6 +12991,7 @@ mod tests {
             }),
             pool: pool.clone(),
             branch,
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),
@@ -14002,6 +14003,7 @@ mod tests {
             },
             None,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -14024,6 +14026,7 @@ mod tests {
                     public_turn: None,
                     mode: None,
                 },
+                None,
                 None,
                 None,
             )

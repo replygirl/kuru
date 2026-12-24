@@ -346,6 +346,8 @@ impl McpConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProjectPreferences {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::conversation::ProfileChoice>,
     pub mode: Option<Mode>,
     pub providers: BTreeMap<String, ModelPreference>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -438,6 +440,8 @@ pub enum AuthorityClaimCategory {
     ProjectSkillMaterial,
     ProjectCommands,
     LifecycleHooks,
+    // Claim ordinals feed the trust digest. Keep new variants at the end.
+    ProjectProfiles,
 }
 
 impl AuthorityClaimCategory {
@@ -456,6 +460,7 @@ impl AuthorityClaimCategory {
             Self::ProjectSkillMetadata => "project skill metadata",
             Self::ProjectSkillMaterial => "selected project skill material",
             Self::ProjectCommands => "project commands",
+            Self::ProjectProfiles => "project conversation profiles",
             Self::LifecycleHooks => "lifecycle hooks",
         }
     }
@@ -683,6 +688,9 @@ impl SafeManifest {
 
 impl ProjectPreferences {
     pub fn validate(&self) -> Result<()> {
+        if let Some(profile) = &self.profile {
+            profile.validate()?;
+        }
         ensure!(
             self.providers.len() <= 64,
             "too many saved provider choices"
@@ -803,6 +811,10 @@ pub struct Config {
     pub codex_deliberation: Option<ModelPreference>,
     #[serde(skip)]
     pub model_settings: ModelSettings,
+    /// Only a saved choice may initialize a new session. The caller supplies
+    /// the separately reviewed catalog when preparing the runtime.
+    #[serde(skip)]
+    pub initial_profile: Option<crate::conversation::ProfileChoice>,
     /// Used only when neither live discovery nor the offline catalog supplies a
     /// context window. It cannot override a verified provider limit.
     pub assumed_context_window_tokens: Option<u64>,
@@ -845,6 +857,7 @@ impl Default for Config {
             codex_parts: CodexPartModels::default(),
             codex_deliberation: None,
             model_settings: ModelSettings::default(),
+            initial_profile: None,
             assumed_context_window_tokens: None,
             context_output_reserve_tokens: None,
             context_compaction_threshold_percent: DEFAULT_COMPACTION_THRESHOLD_PERCENT,
@@ -2012,6 +2025,7 @@ impl ConfigSnapshot {
         self.model_settings.check_tier(&config)?;
         config.model_settings.clone_from(&self.model_settings);
         config.model_settings.load_remembered(preferences)?;
+        config.initial_profile.clone_from(&preferences.profile);
         Ok(config)
     }
 
@@ -3148,9 +3162,20 @@ fn derive_manifest(
             project_skills.len(),
         )?;
     }
-    let project_commands = prompt_catalog.project_commands().collect::<Vec<_>>();
-    if !project_commands.is_empty() {
-        let entries = project_commands
+    for (category, project_documents) in [
+        (
+            AuthorityClaimCategory::ProjectCommands,
+            prompt_catalog.project_commands().collect::<Vec<_>>(),
+        ),
+        (
+            AuthorityClaimCategory::ProjectProfiles,
+            prompt_catalog.project_profiles().collect::<Vec<_>>(),
+        ),
+    ] {
+        if project_documents.is_empty() {
+            continue;
+        }
+        let entries = project_documents
             .iter()
             .map(|command| {
                 (
@@ -3165,10 +3190,12 @@ fn derive_manifest(
             .collect::<Vec<_>>();
         push_prompt_sources_claim(
             &mut claims,
-            AuthorityClaimCategory::ProjectCommands,
+            category,
             &entries,
-            project_commands.iter().map(|command| &command.source.path),
-            project_commands.len(),
+            project_documents
+                .iter()
+                .map(|document| &document.source.path),
+            project_documents.len(),
         )?;
     }
     let project_material = selected_material
@@ -4216,6 +4243,7 @@ mod config_display_projection_tests {
         let preferences = ProjectPreferences {
             mode: Some(Mode::Freudian),
             codex_parts: Default::default(),
+            profile: None,
             providers: BTreeMap::from([(
                 "codex".into(),
                 ModelPreference {
@@ -4390,6 +4418,7 @@ mod config_display_projection_tests {
         let preferences = ProjectPreferences {
             mode: Some(Mode::Freudian),
             codex_parts: Default::default(),
+            profile: None,
             providers: BTreeMap::from([(
                 "codex".into(),
                 ModelPreference {

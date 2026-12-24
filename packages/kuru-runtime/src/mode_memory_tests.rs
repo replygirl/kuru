@@ -3,6 +3,7 @@
 
 mod corrections;
 mod layout;
+mod wording;
 
 use std::{
     path::Path,

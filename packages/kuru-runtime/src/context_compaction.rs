@@ -236,10 +236,7 @@ impl CompactionSource {
         if let Some(prior) = &self.prior {
             messages.push(Message::text(
                 "context_summary",
-                format!(
-                    "Prior rolling summary through source sequence {}:\n{}",
-                    prior.record.through_sequence, prior.record.summary
-                ),
+                crate::prompts::prior_summary(prior.record.through_sequence, &prior.record.summary),
             ));
         }
         Ok(CompletionRequest {

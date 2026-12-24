@@ -393,6 +393,17 @@ impl Encoder {
                 });
                 return;
             }
+            // Signal values and the declared cue stay in the local inspection surface.
+            Event::Condition { actor, notice } => {
+                use kuru_runtime::ConditionNotice;
+                let change = match notice {
+                    ConditionNotice::Signal { .. } => "signal",
+                    ConditionNotice::Zone { .. } => "zone",
+                    ConditionNotice::Frame { .. } => "frame",
+                    ConditionNotice::Pace { .. } => "pace",
+                };
+                json!({"phase":"condition","actor":public_actor(&actor),"change":change})
+            }
             Event::UnitChanged {
                 actor,
                 cause,

@@ -267,7 +267,7 @@ impl Account {
         cancel: &CancellationToken,
         guide: watch::Sender<String>,
     ) -> Feedback {
-        match action {
+        let feedback = match action {
             Action::Login { device, no_browser } => {
                 let previous = if self.subscription.is_none() {
                     self.auth.status().await.ok().and_then(|status| status.account_id)
@@ -316,7 +316,15 @@ impl Account {
                     Feedback::signed_out("Could not verify the project or login. Nothing sent. Check /auth and retry /login.")
                 })
             }
+        };
+        if self.subscription.is_some() && feedback.gate.is_some() {
+            let models = match feedback.gate {
+                Some(Gate::Ready) => feedback.models.as_deref().unwrap_or_default(),
+                _ => &[],
+            };
+            harness.use_model_catalog(models);
         }
+        feedback
     }
 
     async fn login(

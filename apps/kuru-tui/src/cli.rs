@@ -683,11 +683,17 @@ pub enum MemoryCommand {
         #[arg(long)]
         remap_project: bool,
     },
-    /// List recent committed memory revisions.
+    /// List revisions, inspect one write, or compare the selected mode's wording.
     History {
         /// Maximum number of recent revisions to show.
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = 20, conflicts_with_all = ["revision", "check_wording"])]
         limit: usize,
+        /// Show the full writer record and verifiable instructions at a revision.
+        #[arg(long, value_name = "HASH", conflicts_with = "check_wording")]
+        revision: Option<String>,
+        /// Compare stored instructions with the selected mode without adopting changes.
+        #[arg(long)]
+        check_wording: bool,
     },
     /// List bounded retained dream candidate refs.
     Candidates {
@@ -1629,6 +1635,14 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         cli.command,
         Some(Command::Memory {
             command: MemoryCommand::Backup { .. }
+                | MemoryCommand::History {
+                    revision: Some(_),
+                    ..
+                }
+                | MemoryCommand::History {
+                    check_wording: true,
+                    ..
+                }
                 | MemoryCommand::Notes { .. }
                 | MemoryCommand::Edit { .. }
                 | MemoryCommand::Edits { .. }
@@ -1853,8 +1867,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     MemoryCommand::Status => {
                         println!("{}", serde_json::to_string_pretty(&memory.status().await?)?)
                     }
-                    MemoryCommand::History { limit } => {
-                        print_history(memory, *limit).await?;
+                    MemoryCommand::History { check_wording: true, .. } => {
+                        let comparison = kuru_runtime::compare_wording(memory, &cwd, config.mode).await?;
+                        println!("{}", serde_json::to_string_pretty(&comparison)?);
+                    }
+                    MemoryCommand::History { limit, revision, .. } => {
+                        print_history(memory, *limit, revision.as_deref()).await?;
                     }
                     MemoryCommand::Candidates { limit, after } => {
                         ensure!(
@@ -2466,6 +2484,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::ProjectSkillMetadata,
         Category::ProjectSkillMaterial,
         Category::ProjectCommands,
+        Category::ProjectProfiles,
         Category::ToolPermissions,
         Category::LifecycleHooks,
     ]
@@ -2540,7 +2559,14 @@ fn command_claim_categories(
             | Command::Trust { .. },
         ) => &[],
     };
-    categories.iter().copied().collect()
+    let mut categories: std::collections::BTreeSet<_> = categories.iter().copied().collect();
+    if matches!(
+        command,
+        None | Some(Command::Run { .. } | Command::Serve { .. })
+    ) {
+        categories.insert(Category::ProjectProfiles);
+    }
+    categories
 }
 
 fn explicitly_selected_models(cli: &Cli) -> bool {
@@ -2738,7 +2764,12 @@ pub(crate) struct ProjectLease {
     _directory: Directory,
 }
 
-async fn print_history(memory: &MemoryStore, limit: usize) -> Result<()> {
+async fn print_history(memory: &MemoryStore, limit: usize, revision: Option<&str>) -> Result<()> {
+    if let Some(hash) = revision {
+        let detail = kuru_runtime::inspect_revision(memory, hash).await?;
+        println!("{}", serde_json::to_string_pretty(&detail)?);
+        return Ok(());
+    }
     ensure!(
         (1..=1000).contains(&limit),
         "memory history limit must be between 1 and 1000"
@@ -3103,6 +3134,14 @@ async fn build_windows_source(source: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn only_ordinary_conversation_uses_the_profile_grant() {
+        let grant = AuthorityClaimCategory::ProjectProfiles;
+        assert!(command_claim_categories(None).contains(&grant));
+        assert!(!command_claim_categories(Some(&Command::Dream)).contains(&grant));
+        assert!(!command_claim_categories(Some(&Command::Models)).contains(&grant));
+    }
 
     #[test]
     fn tools_inspection_activates_tool_authority_without_unrelated_memory_claims() {

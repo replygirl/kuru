@@ -851,6 +851,7 @@ async fn canonical_dream_additions_survive_promotion_stopped_reload_and_reversal
         .unwrap();
         let session = harness.session.id.clone();
         let legacy_id = harness.topology.parts[1].id.clone();
+        let authored_instruction = harness.topology.parts[1].instruction.clone();
         let legacy_instruction = "Legacy persisted instruction without the current preamble 🪶";
         harness
             .topology
@@ -947,7 +948,7 @@ async fn canonical_dream_additions_survive_promotion_stopped_reload_and_reversal
                 .find(|part| part.id == legacy_id)
                 .unwrap()
                 .instruction,
-            legacy_instruction
+            authored_instruction
         );
         assert_eq!(
             reloaded
@@ -968,7 +969,7 @@ async fn canonical_dream_additions_survive_promotion_stopped_reload_and_reversal
                 .find(|part| part.id == legacy_id)
                 .unwrap()
                 .instruction,
-            legacy_instruction
+            authored_instruction
         );
         assert!(
             !reloaded

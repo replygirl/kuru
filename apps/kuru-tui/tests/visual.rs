@@ -21,8 +21,11 @@ fn fixture(mode: Mode) -> View {
             project: "plain-project".into(),
             motion: true,
             runtime: RuntimeSnapshot {
+                profile: "default".into(),
+                exercise: None,
                 turns: 0,
                 mode: mode.to_string(),
+                mode_version: None,
                 model: "demo".into(),
                 effort: "default".into(),
                 parts: framework
@@ -596,6 +599,14 @@ fn mode_picker_previews_selection_and_filtering_never_changes_the_live_pool() {
         view.selected = 0;
         let (buffer, _) = render(&view, 140, 50, &format!("picker-{mode}"));
         let screen = text(&buffer);
+        let version =
+            kuru_runtime::mode_version(&kuru_core::ModeProfile::builtin(mode.parse().unwrap()));
+        assert!(screen.contains(&version.profile_sha256[..12]));
+        assert!(screen.contains(&version.prompts_sha256[..12]));
+        let (small, _) = render(&view, 46, 18, &format!("picker-compact-{mode}"));
+        let compact = text(&small);
+        assert!(compact.contains(&version.profile_sha256[..6]));
+        assert!(compact.contains(&version.prompts_sha256[..6]));
         assert!(screen.contains(if mode == "ifs" {
             "Current parts"
         } else {

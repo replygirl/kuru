@@ -1793,6 +1793,7 @@ fn remembered_selections_override_defaults_but_not_explicit_invocation_choices()
     );
     let preferences = ProjectPreferences {
         codex_parts: Default::default(),
+        profile: None,
         mode: Some(Mode::Jungian),
         providers: BTreeMap::from([
             (
@@ -1876,6 +1877,7 @@ fn stored_preferences_reject_malformed_choices_without_restricting_future_capabi
     let dir = TempDir::new().unwrap();
     let mut preferences = ProjectPreferences {
         codex_parts: Default::default(),
+        profile: None,
         mode: None,
         providers: BTreeMap::from([(
             "future-provider".into(),

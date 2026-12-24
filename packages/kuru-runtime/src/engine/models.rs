@@ -165,18 +165,18 @@ impl HarnessAdmission {
             SessionDriverTarget::Catalog(catalog) => catalog.mode,
             SessionDriverTarget::Absent(_) => config.mode,
         };
-        let scope = project_scope(&self.cwd)?;
         let profile = ModeProfile::builtin(mode);
         let topology =
-            read_topology_with_profile(&self.memory, self.memory.history_scope(&scope)?, &profile)
-                .await?;
+            read_topology_with_profile(&self.memory, &self.history_scope, &profile).await?;
         validate(config, &profile, &topology)
     }
 }
 
 impl Harness {
-    /// Reuse the catalog already discovered at launch for all affected parts.
-    pub fn use_initial_catalog(&self, models: &[ModelInfo]) {
+    /// Model bounds and prices belong to the current account. Replace the
+    /// cached catalog on launch and each admitted change of login.
+    pub fn use_model_catalog(&mut self, models: &[ModelInfo]) {
+        self.model_infos.take();
         let _ = self.model_infos.set(models.to_vec());
     }
 

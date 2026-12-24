@@ -22,6 +22,9 @@ pub enum Statement {
 #[serde(deny_unknown_fields)]
 pub struct ModeDeclaration {
     pub mode: Mode,
+    /// A display label. Resolution always binds it to a computed digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_label: Option<String>,
     #[serde(default)]
     pub statements: BTreeMap<String, Statement>,
     #[serde(default)]
@@ -205,6 +208,23 @@ impl Reader<'_> {
                 {
                     return decoded;
                 }
+                if key == "condition.level"
+                    && value
+                        .get("zones")
+                        .and_then(Value::as_array)
+                        .is_some_and(|zones| {
+                            zones.iter().any(|zone| {
+                                zone.get("grant").is_some() || zone.get("allow").is_some()
+                            })
+                        })
+                {
+                    self.errors.push(Refusal::new(
+                        key,
+                        "runtime.restriction",
+                        "a zone can only withhold abilities and cannot grant them",
+                    ));
+                    return default;
+                }
                 if key == "units.roster"
                     && let Some(events) = value.get("events").and_then(serde_json::Value::as_object)
                     && let Some((cause, _)) = events.iter().find(|(_, changes)| {
@@ -227,6 +247,8 @@ impl Reader<'_> {
                 self.errors.push(Refusal::new(
                     key,
                     match key {
+                        "condition.level" => "runtime.restriction",
+                        "condition.frames" | "condition.pace" => "runtime.condition",
                         "units.roster" => "runtime.membership",
                         "units.kinds" => "runtime.unit_kind",
                         "units.centre" | "units.inside" => "runtime.equal_peers",
@@ -237,6 +259,51 @@ impl Reader<'_> {
             }
         }
         default
+    }
+
+    fn conditions(&mut self, peers: &[Part]) -> condition::Conditions {
+        let conditions = condition::Conditions {
+            scope: self.choice(
+                "condition.scope",
+                "this_session",
+                condition::Scope::Session,
+                None,
+            ),
+            quantity: self.choice("condition.level", "no_condition", None, Some(None)),
+            frames: self.choice("condition.frames", "no_frame", None, Some(None)),
+            pace: self.choice(
+                "condition.pace",
+                "unpaced",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+        };
+        if let Some(quantity) = &conditions.quantity
+            && let Err(error) = quantity.validate()
+        {
+            self.errors.push(Refusal::new(
+                "condition.level",
+                "runtime.restriction",
+                &error.to_string(),
+            ));
+        }
+        if let Some(frames) = &conditions.frames
+            && let Err(error) = frames.validate()
+        {
+            self.errors.push(Refusal::new(
+                "condition.frames",
+                "runtime.condition",
+                &error.to_string(),
+            ));
+        }
+        if let Err(error) = conditions.check_pace(peers) {
+            self.errors.push(Refusal::new(
+                "condition.pace",
+                "runtime.condition",
+                &error.to_string(),
+            ));
+        }
+        conditions
     }
 
     fn work_policy(&mut self) -> crate::WorkPolicy {
@@ -338,6 +405,15 @@ impl Reader<'_> {
     }
 
     fn check_claims(&mut self) {
+        if let Some(label) = &self.declaration.version_label
+            && !super::version::valid_label(label)
+        {
+            self.errors.push(Refusal::new(
+                "version_label",
+                "declaration.value",
+                "use a trimmed single line of 1–80 bytes",
+            ));
+        }
         for key in self.declaration.statements.keys() {
             if key == "memory.join_histories" {
                 self.errors.push(Refusal::new(
@@ -396,6 +472,8 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         ),
         "roles.required" => rule == "runtime.role_coverage",
         "units.kinds" => rule == "runtime.unit_kind",
+        "condition.level" => rule == "runtime.restriction",
+        "condition.pace" | "condition.frames" => rule == "runtime.condition",
         "units.roster" => rule == "runtime.membership",
         "units.centre" | "units.inside" => rule == "runtime.equal_peers",
         "roles.order" => rule == "runtime.order",
@@ -405,6 +483,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "memory.development" => rule == "runtime.development",
         "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
         "models.codex_parts" => rule == "runtime.model_selection",
+        "conversation.exercises" => rule == "runtime.exercise_bounds",
         "flow.participation" => rule == "runtime.participation",
         "flow.contributors" => rule == "runtime.isolation",
         "work.handoffs" => rule == "runtime.available_workers",
@@ -423,6 +502,7 @@ impl ModeDeclaration {
     pub fn empty(mode: Mode) -> Self {
         Self {
             mode,
+            version_label: None,
             statements: BTreeMap::new(),
             claims: BTreeMap::new(),
         }
@@ -640,6 +720,7 @@ impl ModeDeclaration {
                 &error.to_string(),
             ));
         }
+        let conditions = Arc::new(reader.conditions(&peers));
         let work = reader.work_policy();
         let participation = reader.choice::<Option<participation::Participation>>(
             "flow.participation",
@@ -745,6 +826,19 @@ impl ModeDeclaration {
                 Some(false),
             ),
         };
+        let exercises: Vec<crate::conversation::Exercise> = reader.choice(
+            "conversation.exercises",
+            "no_exercises",
+            vec![],
+            Some(vec![]),
+        );
+        if let Err(error) = crate::conversation::validate_exercises(&exercises) {
+            reader.errors.push(Refusal::new(
+                "conversation.exercises",
+                "runtime.exercise_bounds",
+                &error.to_string(),
+            ));
+        }
         reader.check_claims();
         if !reader.errors.is_empty() {
             return Err(Refusals(reader.errors));
@@ -757,6 +851,7 @@ impl ModeDeclaration {
                 required,
             }),
             units,
+            conditions,
             peering: Arc::new(ReferencePeering { direct, edges }),
             flow: Arc::new(ReferenceFlow {
                 contributions,
@@ -766,6 +861,7 @@ impl ModeDeclaration {
             facing: Arc::new(dynamic),
             eligible,
             codex_parts,
+            exercises: exercises.into(),
             work,
             activation,
             visibility: Arc::new(visibility),

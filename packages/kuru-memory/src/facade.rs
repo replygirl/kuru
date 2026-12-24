@@ -115,6 +115,7 @@ enum DreamLeaseBackend {
 #[derive(Clone)]
 struct RemoteView {
     session: Arc<RemoteSession>,
+    writes: Option<Arc<crate::WriteProvenance>>,
     attachment: Arc<AsyncMutex<ServiceAttachment>>,
     candidate: Option<Uuid>,
     candidate_creation_id: Option<Uuid>,
@@ -479,9 +480,11 @@ impl RemoteSession {
         options: OpenOptions,
         project: PathBuf,
         executable: PathBuf,
+        writes: Option<Arc<crate::WriteProvenance>>,
         (handle, creation_id, branch): (Uuid, Uuid, String),
     ) -> Result<RemoteView> {
         let mut view = Self::new_session_view(attachment, options, project, executable)?;
+        view.writes = writes;
         view.candidate = Some(handle);
         view.candidate_creation_id = Some(creation_id);
         view.pinned_view = branch;
@@ -523,6 +526,7 @@ impl RemoteSession {
         session.register(&attachment)?;
         Ok(RemoteView {
             session,
+            writes: None,
             attachment,
             candidate: None,
             candidate_creation_id: None,
@@ -707,7 +711,10 @@ impl RemoteSession {
         }
     }
 
-    async fn recover_candidate_unit(self: &Arc<Self>) -> Result<Option<CandidateUnitRecovery>> {
+    async fn recover_candidate_unit(
+        self: &Arc<Self>,
+        writes: Option<Arc<crate::WriteProvenance>>,
+    ) -> Result<Option<CandidateUnitRecovery>> {
         let _mutation = self.mutations.lock().await;
         self.ensure_open()?;
         let pending = self
@@ -773,6 +780,7 @@ impl RemoteSession {
             self.register(&attachment)?;
             RemoteView {
                 session: self.clone(),
+                writes,
                 attachment,
                 candidate: Some(handle),
                 candidate_creation_id: Some(creation_id),
@@ -786,6 +794,7 @@ impl RemoteSession {
                 self.options.clone(),
                 self.project.clone(),
                 self.executable.clone(),
+                writes,
                 (handle, creation_id, branch),
             )?
         };
@@ -861,6 +870,7 @@ impl RemoteSession {
 
     async fn recover_candidate_transition(
         self: &Arc<Self>,
+        writes: Option<Arc<crate::WriteProvenance>>,
     ) -> Result<Option<CandidateTransitionRecovery>> {
         let _mutation = self.mutations.lock().await;
         self.ensure_open()?;
@@ -957,6 +967,7 @@ impl RemoteSession {
                 self.register(&attachment)?;
                 RemoteView {
                     session: self.clone(),
+                    writes,
                     attachment,
                     candidate: Some(handle),
                     candidate_creation_id: Some(pending.creation_id),
@@ -970,6 +981,7 @@ impl RemoteSession {
                     self.options.clone(),
                     self.project.clone(),
                     self.executable.clone(),
+                    writes,
                     (handle, pending.creation_id, branch),
                 )?
             };
@@ -1070,7 +1082,10 @@ impl RemoteSession {
         Ok(Some(resolution))
     }
 
-    async fn recover_candidate_begin(self: &Arc<Self>) -> Result<Option<Candidate>> {
+    async fn recover_candidate_begin(
+        self: &Arc<Self>,
+        writes: Option<Arc<crate::WriteProvenance>>,
+    ) -> Result<Option<Candidate>> {
         let _mutation = self.mutations.lock().await;
         self.ensure_open()?;
         let pending = self
@@ -1113,6 +1128,7 @@ impl RemoteSession {
             self.register(&attachment)?;
             RemoteView {
                 session: self.clone(),
+                writes,
                 attachment,
                 candidate: Some(handle),
                 candidate_creation_id: Some(pending.id),
@@ -1128,6 +1144,7 @@ impl RemoteSession {
                 self.options.clone(),
                 self.project.clone(),
                 self.executable.clone(),
+                writes,
                 (handle, pending.id, branch),
             )?
         };
@@ -1154,6 +1171,7 @@ impl RemoteSession {
 impl RemoteSession {
     async fn recover_reconciliation(
         self: &Arc<Self>,
+        writes: Option<Arc<crate::WriteProvenance>>,
         branch: &str,
         from: &str,
         live: &str,
@@ -1240,6 +1258,7 @@ impl RemoteSession {
             self.register(&attachment)?;
             RemoteView {
                 session: self.clone(),
+                writes,
                 attachment,
                 candidate: Some(handle),
                 candidate_creation_id: Some(pending.creation_id),
@@ -1253,6 +1272,7 @@ impl RemoteSession {
                 self.options.clone(),
                 self.project.clone(),
                 self.executable.clone(),
+                writes,
                 (handle, pending.creation_id, pending.branch),
             )?
         };
@@ -1537,8 +1557,13 @@ impl RemoteView {
     }
 
     async fn call(&self, operation: ViewOperation) -> Result<ServiceValue> {
+        let writes = match operation.contract().mutation {
+            service::rpc::Mutation::Write => self.writes.as_deref().cloned().map(Box::new),
+            service::rpc::Mutation::Read => None,
+        };
         self.call_raw(ServiceCall::View {
             candidate: self.candidate,
+            writes,
             operation: Box::new(operation),
         })
         .await
@@ -1598,6 +1623,7 @@ impl RemoteView {
         self.session.register(&attachment)?;
         Ok(Self {
             session: self.session.clone(),
+            writes: self.writes.clone(),
             attachment,
             candidate: None,
             candidate_creation_id: None,
@@ -1624,6 +1650,24 @@ fn session_lifecycle_outcome(value: ServiceValue) -> Result<store::SessionLifecy
 }
 
 impl MemoryStore {
+    /// Clones share the connection and its uncertainty fence, never a mutable
+    /// current writer. A read or sibling view cannot change this attribution.
+    pub fn with_provenance(&self, writes: crate::WriteProvenance) -> Self {
+        let mut view = self.clone();
+        match &mut view.backend {
+            Backend::Local(local) => local.writes = Some(Arc::new(writes)),
+            Backend::Remote(remote) => remote.writes = Some(Arc::new(writes)),
+        }
+        view
+    }
+
+    pub fn provenance(&self) -> Option<&crate::WriteProvenance> {
+        match &self.backend {
+            Backend::Local(local) => local.writes.as_deref(),
+            Backend::Remote(remote) => remote.writes.as_deref(),
+        }
+    }
+
     /// Observe legacy scopes and checked activation controls without starting
     /// Dolt, electing a service, or retaining an import snapshot.
     pub fn legacy_inventory(data_dir: &Path) -> Result<Option<LegacyProjectInventory>> {
@@ -2139,12 +2183,13 @@ impl MemoryStore {
             attachment.store_instance() == session.factory.store_instance(),
             "memory store identity changed before successor reattachment"
         );
-        let view = RemoteSession::new_view(
+        let mut view = RemoteSession::new_view(
             attachment,
             session.options.clone(),
             session.project.clone(),
             session.executable.clone(),
         )?;
+        view.writes = remote.writes.clone();
         Ok(Some(Self {
             backend: Backend::Remote(view),
             #[cfg(any(test, feature = "test-support"))]
@@ -3061,7 +3106,7 @@ impl MemoryStore {
         &self,
         checkpoint: &store::ContextSummaryCheckpoint,
     ) -> Result<()> {
-        service::rpc::validate_context_summary_checkpoint_request(checkpoint)?;
+        service::rpc::validate_context_summary_checkpoint_request(checkpoint, self.provenance())?;
         match &self.backend {
             Backend::Local(store) => store.checkpoint_context_summary(checkpoint).await,
             Backend::Remote(remote) => {
@@ -3249,6 +3294,7 @@ impl MemoryStore {
                     remote
                         .call_raw(ServiceCall::PutReasoningSummaries {
                             records: records.to_vec(),
+                            writes: remote.writes.as_deref().cloned().map(Box::new),
                         })
                         .await?,
                 )
@@ -3332,7 +3378,12 @@ impl MemoryStore {
             Backend::Local(store) => store.pinned_view() != "main",
             Backend::Remote(view) => view.candidate.is_some(),
         };
-        store::versioned_state::validate_conditional(expected, values, candidate)?;
+        store::versioned_state::validate_conditional(
+            expected,
+            values,
+            candidate,
+            self.provenance(),
+        )?;
         #[cfg(any(test, feature = "test-support"))]
         self.check_state_write_fixture()?;
         match &self.backend {
@@ -3409,7 +3460,12 @@ impl MemoryStore {
     pub async fn recover_candidate_unit(&self) -> Result<Option<CandidateUnitRecovery>> {
         match &self.backend {
             Backend::Local(_) => Ok(None),
-            Backend::Remote(remote) => remote.session.recover_candidate_unit().await,
+            Backend::Remote(remote) => {
+                remote
+                    .session
+                    .recover_candidate_unit(remote.writes.clone())
+                    .await
+            }
         }
     }
 
@@ -3596,7 +3652,12 @@ impl MemoryStore {
     pub async fn recover_candidate_begin(&self) -> Result<Option<Candidate>> {
         match &self.backend {
             Backend::Local(_) => Ok(None),
-            Backend::Remote(remote) => remote.session.recover_candidate_begin().await,
+            Backend::Remote(remote) => {
+                remote
+                    .session
+                    .recover_candidate_begin(remote.writes.clone())
+                    .await
+            }
         }
     }
 
@@ -3607,7 +3668,12 @@ impl MemoryStore {
     ) -> Result<Option<CandidateTransitionRecovery>> {
         match &self.backend {
             Backend::Local(_) => Ok(None),
-            Backend::Remote(remote) => remote.session.recover_candidate_transition().await,
+            Backend::Remote(remote) => {
+                remote
+                    .session
+                    .recover_candidate_transition(remote.writes.clone())
+                    .await
+            }
         }
     }
 
@@ -3685,6 +3751,26 @@ impl MemoryStore {
             Backend::Remote(remote) => match remote.call(ViewOperation::Revision).await? {
                 ServiceValue::Revision(revision) => Ok(revision),
                 _ => bail!("memory service returned the wrong revision response"),
+            },
+        }
+    }
+
+    pub async fn revision_record(
+        &self,
+        hash: &str,
+        include_membership: bool,
+    ) -> Result<crate::RevisionRecord> {
+        match &self.backend {
+            Backend::Local(store) => store.revision_record(hash, include_membership).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::RevisionRecord {
+                    hash: hash.into(),
+                    include_membership,
+                })
+                .await?
+            {
+                ServiceValue::RevisionRecord(record) => Ok(*record),
+                _ => bail!("memory service returned the wrong revision record"),
             },
         }
     }
@@ -3999,6 +4085,7 @@ impl Candidate {
                 );
                 let ServiceValue::Revision(head) = attachment
                     .call(ServiceCall::View {
+                        writes: None,
                         candidate: Some(handle),
                         operation: Box::new(ViewOperation::Revision),
                     })
@@ -4015,6 +4102,7 @@ impl Candidate {
                     session.options.clone(),
                     session.project.clone(),
                     session.executable.clone(),
+                    candidate.view.writes.clone(),
                     (handle, creation_id, branch),
                 )?;
                 Ok(Self {
@@ -4151,6 +4239,7 @@ impl Candidate {
                     .view
                     .session
                     .recover_reconciliation(
+                        candidate.view.writes.clone(),
                         &candidate.view.pinned_view,
                         expected_head,
                         expected_live,
@@ -4180,6 +4269,7 @@ impl Candidate {
                 .checked_call_locked(
                     &mut attachment,
                     ServiceCall::View {
+                        writes: None,
                         candidate: Some(candidate.handle),
                         operation: Box::new(ViewOperation::Revision),
                     },
@@ -5175,6 +5265,7 @@ mod tests {
                                     .checked_call_locked_with_id(
                                         &mut attachment,
                                         ServiceCall::View {
+                                            writes: None,
                                             candidate: remote.candidate,
                                             operation: Box::new(ViewOperation::RenameSession {
                                                 session_id: "managed-lifecycle".into(),
@@ -5203,6 +5294,7 @@ mod tests {
                                     .checked_call_locked_with_id(
                                         &mut attachment,
                                         ServiceCall::View {
+                                            writes: None,
                                             candidate: remote.candidate,
                                             operation: Box::new(ViewOperation::RenameSession {
                                                 session_id: "managed-lifecycle".into(),
@@ -5226,6 +5318,7 @@ mod tests {
                                 .checked_call_locked_with_id(
                                     &mut attachment,
                                     ServiceCall::View {
+                                        writes: None,
                                         candidate: remote.candidate,
                                         operation: Box::new(ViewOperation::RenameSession {
                                             session_id: "managed-lifecycle".into(),
@@ -7633,6 +7726,7 @@ mod tests {
                                 .checked_call_locked_with_id(
                                     &mut attachment,
                                     ServiceCall::View {
+                                        writes: None,
                                         candidate: remote.candidate,
                                         operation: Box::new(
                                             ViewOperation::CheckpointContextSummary {
@@ -7696,6 +7790,7 @@ mod tests {
                             .checked_call_locked_with_id(
                                 &mut attachment,
                                 ServiceCall::View {
+                                    writes: None,
                                     candidate: remote.candidate,
                                     operation: Box::new(ViewOperation::CheckpointContextSummary {
                                         record: checkpoint.record.clone(),
@@ -8259,9 +8354,15 @@ mod tests {
                         )
                         .1
                         .await?;
+                        let writes = crate::WriteProvenance::runtime(
+                            kuru_core::ModeProfile::builtin(Mode::Ifs).version([0x12; 32]),
+                            Some("candidate-session".into()),
+                        );
+                        let memory = memory.with_provenance(writes.clone());
                         let old_main_clone = memory.clone();
                         let candidate = memory.begin_candidate("accepted private write").await?;
                         let private = candidate.view();
+                        ensure!(private.provenance() == Some(&writes));
                         let Backend::Remote(remote) = &private.backend else {
                             bail!("candidate unit fixture did not attach to the service")
                         };
@@ -8305,6 +8406,7 @@ mod tests {
                             loop {
                                 let value = witness
                                     .call(ServiceCall::View {
+                                        writes: None,
                                         candidate: Some(handle),
                                         operation: Box::new(ViewOperation::Get {
                                             key: "accepted-private".into(),
@@ -8419,6 +8521,14 @@ mod tests {
                             (None, None)
                         };
                         ensure!(candidate.view().get("accepted-private").await? == Some(json!(1)));
+                        let recovered = candidate.view();
+                        let hash = recovered.revision().await?;
+                        let record = recovered.revision_record(&hash, true).await?;
+                        ensure!(record.writes.as_ref() == Some(&writes));
+                        ensure!(recovered.provenance() == Some(&writes));
+                        let live = rebound_main.as_ref().unwrap_or(&memory);
+                        ensure!(live.provenance() == Some(&writes));
+                        ensure!(live.revision_record(&hash, true).await.is_err());
                         candidate.view().put("after-proof", &json!(2)).await?;
                         candidate.promote().await?;
                         let observer = if restart_owner {
@@ -8428,6 +8538,9 @@ mod tests {
                         };
                         ensure!(observer.get("accepted-private").await? == Some(json!(1)));
                         ensure!(observer.get("after-proof").await? == Some(json!(2)));
+                        ensure!(observer.revision_record(&hash, true).await? == record);
+                        let latest = observer.revision().await?;
+                        ensure!(observer.revision_record(&latest, false).await?.writes.as_ref() == Some(&writes));
                         observer.close().await?;
                         if restart_owner {
                             rebound_clone
@@ -11064,14 +11177,32 @@ mod managed_coverage_contract_tests {
                 let mut attachment = remote.session.factory.connect().await?;
                 let generation = attachment.generation().to_owned();
                 let request_id = Uuid::new_v4();
-                let checkpoint = |text: &str| ServiceCall::View {
+                let mut evidence = crate::WriteProvenance::runtime(
+                    kuru_core::ModeProfile::builtin(Mode::Ifs).version([0xda; 32]),
+                    None,
+                );
+                for (key, part) in [("receipt-state", "one"), ("second-key", "two")] {
+                    evidence.attribute_state(
+                        key,
+                        crate::Writer::Part {
+                            id: part.into(),
+                            instruction_sha256: "b".repeat(64),
+                        },
+                    );
+                }
+                let request = |text: &str, writes| ServiceCall::View {
+                    writes: Some(Box::new(writes)),
                     candidate: None,
                     operation: Box::new(ViewOperation::Checkpoint {
                         namespace: "checked-receipt".into(),
                         messages: vec![Message::text("user", text)],
-                        values: vec![("receipt-state".into(), json!(text))],
+                        values: vec![
+                            ("receipt-state".into(), json!(text)),
+                            ("second-key".into(), json!(true)),
+                        ],
                     }),
                 };
+                let checkpoint = |text: &str| request(text, evidence.clone());
                 let (method, digest) = checkpoint("accepted")
                     .unit_receipt_fingerprint("main")?
                     .context("checkpoint receipt absent")?;
@@ -11082,6 +11213,9 @@ mod managed_coverage_contract_tests {
                     ServiceValue::Unit
                 ));
                 let committed = memory.revision().await?;
+                let record = memory.revision_record(&committed, false).await?;
+                ensure!(record.writes.as_ref() == Some(&evidence));
+                ensure!(record.operation_id.is_some());
                 ensure!(matches!(
                     attachment
                         .call_with_id(request_id, checkpoint("accepted"))
@@ -11111,6 +11245,20 @@ mod managed_coverage_contract_tests {
                     memory.get("receipt-state").await? == Some(json!("accepted"))
                         && memory.revision().await? == committed
                 );
+                let mut changed = evidence.clone();
+                changed.attribute_state("second-key", crate::Writer::Runtime);
+                let changed_writer = attachment
+                    .call_with_id(request_id, request("accepted", changed))
+                    .await
+                    .err()
+                    .context("changed receipt writer was replayed")?;
+                ensure!(
+                    changed_writer
+                        .to_string()
+                        .contains("logical mutation ID conflicts")
+                );
+                ensure!(memory.revision().await? == committed);
+                ensure!(memory.revision_record(&committed, false).await? == record);
                 let outcome = |id, original_generation: String, argument_digest: String| {
                     ServiceCall::Outcome {
                         original_id: id,
@@ -11164,6 +11312,7 @@ mod managed_coverage_contract_tests {
                 ensure!(
                     attachment
                         .call(ServiceCall::View {
+                            writes: None,
                             candidate: Some(Uuid::new_v4()),
                             operation: Box::new(ViewOperation::Revision)
                         })

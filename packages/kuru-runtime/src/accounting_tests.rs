@@ -3099,7 +3099,11 @@ async fn candidate_compaction_stays_isolated_and_conflicts_without_losing_main_h
             )
             .await
             .unwrap();
-        let candidate = memory.begin_candidate("context-compaction").await.unwrap();
+        let candidate = harness
+            .memory
+            .begin_candidate("context-compaction")
+            .await
+            .unwrap();
         let candidate_view = candidate.view();
         let error = harness
             .ask_in_controlled(
@@ -3122,6 +3126,23 @@ async fn candidate_compaction_stays_isolated_and_conflicts_without_losing_main_h
             .unwrap()
             .unwrap();
         assert_eq!(candidate_cursor.through_sequence, 1);
+        let summary = candidate_view
+            .revisions(4)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|item| item.message.starts_with("context summary checkpoint ["))
+            .expect("the candidate summary has no revision");
+        let writes = candidate_view
+            .revision_record(&summary.hash, false)
+            .await
+            .unwrap()
+            .writes
+            .unwrap();
+        assert_eq!(writes.version, crate::mode_version(&harness.profile));
+        assert_eq!(writes.session_id.as_ref(), Some(&harness.session.id));
+        assert!(matches!(writes.writer, kuru_memory::Writer::Part { id, .. } if id == actor));
+        assert!(memory.revision_record(&summary.hash, false).await.is_err());
         let notices = harness.take_compaction_notices();
         assert_eq!(notices.len(), 1);
         let crate::Event::Compaction {

@@ -18,7 +18,9 @@ const MAX_CANDIDATES: usize = 256;
 const MAX_METADATA_FILE: usize = 8 * 1024;
 const MAX_METADATA_TOTAL: usize = 64 * 1024;
 const MAX_COMMAND_FILE: usize = 64 * 1024;
-const MAX_COMMAND_TOTAL: usize = 256 * 1024;
+const MAX_PROFILE_FILE: usize = 8 * 1024;
+const MAX_PROFILES: usize = 64;
+const MAX_DOCUMENT_TOTAL: usize = 256 * 1024;
 const MAX_MATERIAL_FILE: usize = 256 * 1024;
 pub(crate) const MAX_MATERIAL_TOTAL: usize = 1024 * 1024;
 pub(crate) const MAX_MATERIAL_SOURCES: usize = 128;
@@ -41,13 +43,15 @@ pub struct SkillMetadata {
 }
 
 #[derive(Clone, Debug)]
-pub struct CustomCommand {
+pub struct PromptDocument {
     pub name: String,
     pub description: String,
     pub body: String,
     pub(crate) source: PromptSource,
     pub(crate) content: String,
 }
+
+pub type CustomCommand = PromptDocument;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -68,6 +72,7 @@ pub(crate) struct PromptMaterial {
 pub struct PromptCatalog {
     skills: BTreeMap<String, SkillMetadata>,
     commands: BTreeMap<String, CustomCommand>,
+    profiles: BTreeMap<String, PromptDocument>,
     notices: Vec<String>,
 }
 
@@ -87,6 +92,7 @@ impl PromptCatalog {
         let mut catalog = Self::default();
         let mut metadata_bytes = 0usize;
         let mut command_bytes = 0usize;
+        let mut profile_bytes = 0usize;
         let user = user_config_root.and_then(|path| {
             let canonical = path.canonicalize().ok()?;
             if canonical.starts_with(project) {
@@ -138,11 +144,12 @@ impl PromptCatalog {
                     Err(_) => catalog.notice("a skill was omitted (invalid source or limit)"),
                 }
             }
-            let command_root = if project_origin {
-                base.join(".kuru/commands")
+            let root = if project_origin {
+                base.join(".kuru")
             } else {
-                base.join("commands")
+                base.to_owned()
             };
+            let command_root = root.join("commands");
             for name in catalog.names(&command_root, false, exclusion)? {
                 if built_ins
                     .iter()
@@ -159,38 +166,62 @@ impl PromptCatalog {
                     continue;
                 }
                 let path = command_root.join(format!("{name}.md"));
-                let attempt = (|| -> Result<CustomCommand> {
-                    let (mut file, source) = open_checked(&path, base, project_origin, exclusion)?;
-                    let frontmatter = read_frontmatter(&mut file)?;
-                    let parsed = parse_frontmatter(&frontmatter, &name)?;
-                    let mut bytes = frontmatter.clone();
-                    file.by_ref()
-                        .take((MAX_COMMAND_FILE + 1 - bytes.len()) as u64)
-                        .read_to_end(&mut bytes)?;
-                    ensure!(bytes.len() <= MAX_COMMAND_FILE, "command file limit");
-                    let next_total = command_bytes
-                        .checked_add(bytes.len())
-                        .context("command total overflow")?;
-                    ensure!(next_total <= MAX_COMMAND_TOTAL, "command total limit");
-                    verify(&path, &file, &source, exclusion)?;
-                    let body = String::from_utf8(bytes[frontmatter.len()..].to_vec())?;
-                    ensure!(!body.trim().is_empty(), "empty command body");
-                    command_bytes = next_total;
-                    Ok(CustomCommand {
-                        name: parsed.name,
-                        description: parsed.description,
-                        body,
-                        source,
-                        content: String::from_utf8(bytes)?,
-                    })
-                })();
-                match attempt {
+                match read_document(
+                    base,
+                    &path,
+                    &name,
+                    project_origin,
+                    exclusion,
+                    MAX_DOCUMENT_TOTAL - command_bytes,
+                    MAX_COMMAND_FILE,
+                ) {
                     Ok(command) => {
-                        catalog.commands.insert(command.name.clone(), command);
+                        command_bytes += command.content.len();
+                        catalog.commands.insert(name, command);
                     }
                     Err(_) => {
                         catalog.notice("a custom command was omitted (invalid source or limit)")
                     }
+                }
+            }
+            let profile_root = root.join("profiles");
+            for name in catalog.names(&profile_root, false, exclusion)? {
+                if name == crate::conversation::DEFAULT_PROFILE {
+                    catalog.notice("profile default omitted (reserved name)");
+                    continue;
+                }
+                if catalog.profiles.contains_key(&name) {
+                    continue;
+                }
+                if catalog.profiles.len() >= MAX_PROFILES {
+                    catalog.notice("additional profiles exceeded the 64-entry catalog limit");
+                    continue;
+                }
+                let path = profile_root.join(format!("{name}.md"));
+                match read_document(
+                    base,
+                    &path,
+                    &name,
+                    project_origin,
+                    exclusion,
+                    MAX_DOCUMENT_TOTAL - profile_bytes,
+                    MAX_PROFILE_FILE,
+                ) {
+                    Ok(profile)
+                        if profile
+                            .body
+                            .chars()
+                            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+                    {
+                        catalog.notice(&format!(
+                            "profile {name} omitted (control character in body)"
+                        ));
+                    }
+                    Ok(profile) => {
+                        profile_bytes += profile.content.len();
+                        catalog.profiles.insert(name, profile);
+                    }
+                    Err(reason) => catalog.notice(&format!("profile {name} omitted ({reason})")),
                 }
             }
         }
@@ -215,6 +246,14 @@ impl PromptCatalog {
 
     pub(crate) fn project_skills(&self) -> impl Iterator<Item = &SkillMetadata> {
         self.skills.values().filter(|entry| entry.source.project)
+    }
+
+    pub fn conversation_profiles(&self) -> crate::conversation::Profiles {
+        crate::conversation::Profiles::capture(self.profiles.values())
+    }
+
+    pub(crate) fn project_profiles(&self) -> impl Iterator<Item = &PromptDocument> {
+        self.profiles.values().filter(|entry| entry.source.project)
     }
 
     pub(crate) fn project_commands(&self) -> impl Iterator<Item = &CustomCommand> {
@@ -441,7 +480,7 @@ fn valid_reference_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && !name.starts_with('-')
@@ -521,6 +560,40 @@ fn verify(
         "prompt source changed during read"
     );
     Ok(())
+}
+
+fn read_document(
+    base: &Path,
+    path: &Path,
+    name: &str,
+    project: bool,
+    exclusion: Option<&DirectoryExclusion>,
+    remaining: usize,
+    file_limit: usize,
+) -> Result<PromptDocument> {
+    let (mut file, source) =
+        open_checked(path, base, project, exclusion).context("unavailable or unsafe source")?;
+    let frontmatter = read_frontmatter(&mut file).context("invalid or oversized frontmatter")?;
+    let parsed = parse_frontmatter(&frontmatter, name).context("invalid name or description")?;
+    let offset = frontmatter.len();
+    let mut bytes = frontmatter;
+    file.by_ref()
+        .take((file_limit + 1 - offset) as u64)
+        .read_to_end(&mut bytes)
+        .context("source read failed")?;
+    ensure!(bytes.len() <= file_limit, "file exceeds {file_limit} bytes");
+    ensure!(bytes.len() <= remaining, "catalog exceeds 256 KiB");
+    verify(path, &file, &source, exclusion).context("source changed while reading")?;
+    let content = String::from_utf8(bytes).context("body is not UTF-8")?;
+    let body = content[offset..].to_owned();
+    ensure!(!body.trim().is_empty(), "empty body");
+    Ok(PromptDocument {
+        name: parsed.name,
+        description: parsed.description,
+        body,
+        source,
+        content,
+    })
 }
 
 fn read_frontmatter(file: &mut File) -> Result<Vec<u8>> {

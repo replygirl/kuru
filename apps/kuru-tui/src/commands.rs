@@ -14,12 +14,14 @@ pub(crate) enum CommandId {
     Auth,
     Clear,
     Compact,
+    Condition,
     Config,
     Copy,
     Cost,
     Dream,
     Dreams,
     Effort,
+    Exercise,
     Export,
     FileCheckpoints,
     FileInspect,
@@ -44,6 +46,7 @@ pub(crate) enum CommandId {
     Parents,
     Parts,
     Permissions,
+    Profile,
     Quit,
     Relate,
     Relationships,
@@ -91,6 +94,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Compact retained context for one or all active identities",
     },
     CommandSpec {
+        id: CommandId::Condition,
+        name: "/condition",
+        usage: "/condition [signal NAME VALUE CONFIDENCE | frame NAME]",
+        summary: "View current state, supply a signal or change the frame",
+    },
+    CommandSpec {
         id: CommandId::Config,
         name: "/config",
         usage: "/config",
@@ -125,6 +134,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/effort",
         usage: "/effort [@PART] [LEVEL|default|clear]",
         summary: "Choose reasoning effort",
+    },
+    CommandSpec {
+        id: CommandId::Exercise,
+        name: "/exercise",
+        usage: "/exercise [NAME|exit]",
+        summary: "List, start or leave a guided exercise",
     },
     CommandSpec {
         id: CommandId::Export,
@@ -213,8 +228,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::MemoryHistory,
         name: "/memory-history",
-        usage: "/memory-history",
-        summary: "Inspect memory revisions",
+        usage: "/memory-history [HASH]",
+        summary: "List revisions or inspect one writer record",
     },
     CommandSpec {
         id: CommandId::MemoryStatus,
@@ -269,6 +284,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/permissions",
         usage: "/permissions",
         summary: "Inspect and revoke tool grants",
+    },
+    CommandSpec {
+        id: CommandId::Profile,
+        name: "/profile",
+        usage: "/profile [NAME]",
+        summary: "List or select a conversation profile",
     },
     CommandSpec {
         id: CommandId::Quit,
@@ -392,6 +413,10 @@ impl CommandRequest<'_> {
             Theme => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
+            Exercise if self.args == "exit" => BusyAction::Now,
+            Exercise | Profile => {
+                BusyAction::Refuse("Wait for this turn to finish or use /exercise exit")
+            }
             Auth | Help | Config | Copy | Status | Parts | Cost | Quit if self.args.is_empty() => {
                 BusyAction::Now
             }
@@ -404,6 +429,9 @@ impl CommandRequest<'_> {
             }
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
+            }
+            Condition => {
+                BusyAction::Refuse("Wait for this operation to finish before using /condition")
             }
             Units => BusyAction::Refuse("Wait for this operation to finish before using /units"),
             Dreams | Permissions | Relationships | Sessions | SessionBoundaries | UndoDream => {

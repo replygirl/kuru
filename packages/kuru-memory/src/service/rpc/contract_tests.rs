@@ -17,10 +17,12 @@ fn state_cut_and_conditional_envelope_counts_match_actual_wire_serialization() -
     let expected = vec![("escaped/\"key".into(), crate::StateExpectation::Absent)];
     let values = vec![("escaped/\"key".into(), json!({"text":"\u{1}\\\"é"}))];
     for candidate in [None, Some(HANDLE)] {
+        let writes = candidate.map(|_| sample_writes(false));
         let request = ServiceRequest::with_id(
             GENERATION,
             HANDLE,
             ServiceCall::View {
+                writes: writes.clone().map(Box::new),
                 candidate,
                 operation: Box::new(ViewOperation::PutManyConditional {
                     expected: expected.clone(),
@@ -32,6 +34,7 @@ fn state_cut_and_conditional_envelope_counts_match_actual_wire_serialization() -
             GENERATION,
             HANDLE,
             ServiceCall::View {
+                writes: writes.clone().map(Box::new),
                 candidate,
                 operation: Box::new(ViewOperation::PutManyConditional {
                     expected: vec![],
@@ -43,7 +46,7 @@ fn state_cut_and_conditional_envelope_counts_match_actual_wire_serialization() -
             encoded_bytes(&request)?,
             encoded_bytes(&empty)? - 4 + encoded_bytes(&expected)? + encoded_bytes(&values)?
         );
-        validate_conditional_request(&expected, &values, candidate.is_some())?;
+        validate_conditional_request(&expected, &values, candidate.is_some(), writes.as_ref())?;
     }
     let value = crate::VersionedValue {
         value: json!({"escaped":"\u{1}é"}),
@@ -486,6 +489,10 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
         ViewOperation::Reconcile,
         ViewOperation::Revision,
         ViewOperation::Revisions { limit: 1 },
+        ViewOperation::RevisionRecord {
+            hash: "a".repeat(32),
+            include_membership: true,
+        },
         ViewOperation::Status,
     ])
 }
@@ -526,6 +533,30 @@ pub(super) fn ledger_operation_samples() -> Vec<LedgerOperation> {
     ]
 }
 
+fn sample_writes(attribute_state: bool) -> crate::WriteProvenance {
+    let mut writes = crate::WriteProvenance::runtime(
+        kuru_core::ModeVersion {
+            mode: Mode::Ifs,
+            label: Some("example".into()),
+            profile_sha256: "a".repeat(64),
+            prompts_sha256: "b".repeat(64),
+        },
+        Some("session".into()),
+    );
+    writes.project = Some(format!("project/{}", "c".repeat(64)));
+    writes.turn_id = Some("turn".into());
+    if attribute_state {
+        writes.attribute_state(
+            "key",
+            crate::Writer::Part {
+                id: "part".into(),
+                instruction_sha256: "c".repeat(64),
+            },
+        );
+    }
+    writes
+}
+
 /// One sample per `ServiceCall` variant. `View` and `Ledger` carry one
 /// representative operation; their operations are sampled separately.
 pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
@@ -563,6 +594,7 @@ pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
         ServiceCall::PutMany { values: values() },
         ServiceCall::PutReasoningSummaries {
             records: vec![reasoning_summary()],
+            writes: Some(Box::new(sample_writes(false))),
         },
         ServiceCall::Get { key: "key".into() },
         ServiceCall::Reconcile,
@@ -575,8 +607,9 @@ pub(super) fn service_call_samples() -> Result<Vec<ServiceCall>> {
             argument_digest: "digest".into(),
         },
         ServiceCall::View {
+            writes: Some(Box::new(sample_writes(true))),
             candidate: Some(HANDLE),
-            operation: Box::new(ViewOperation::Status),
+            operation: Box::new(ViewOperation::PutMany { values: values() }),
         },
         ServiceCall::BeginCandidate {
             label: "dream".into(),
@@ -716,6 +749,7 @@ fn labelled_calls() -> Result<Vec<(String, ServiceCall)>> {
         calls.push((
             label,
             ServiceCall::View {
+                writes: None,
                 candidate: None,
                 operation: Box::new(operation),
             },
@@ -836,6 +870,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.reconcile", false, None),
     ("view.revision", false, None),
     ("view.revisions", false, None),
+    ("view.revision_record", false, None),
     ("view.status", false, None),
     ("ledger.mark_new_session", true, None),
     ("ledger.admit", true, None),
@@ -1164,6 +1199,14 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
         (
             "service_value",
             serde_variants::<ServiceValue>("ServiceValue", unknown_adjacent("kind"))?,
+        ),
+        (
+            "writer",
+            serde_variants::<crate::Writer>("Writer", unknown_tag("writer"))?,
+        ),
+        (
+            "revision_source",
+            serde_variants::<crate::RevisionSource>("RevisionSource", unknown_tag("source"))?,
         ),
         (
             "service_fault",
@@ -1510,6 +1553,37 @@ fn wire_surface() -> Result<String> {
         ),
         ("service_call", internal(&service_call_samples()?, "kind")?),
         (
+            "writer",
+            internal(
+                &[
+                    crate::Writer::Runtime,
+                    crate::Writer::Part {
+                        id: "part".into(),
+                        instruction_sha256: "c".repeat(64),
+                    },
+                    crate::Writer::Relationship {
+                        id: "edge".into(),
+                        instruction_sha256: "d".repeat(64),
+                    },
+                ],
+                "writer",
+            )?,
+        ),
+        (
+            "revision_source",
+            internal(
+                &[
+                    crate::RevisionSource::NoMode,
+                    crate::RevisionSource::Unrecorded,
+                    crate::RevisionSource::Mode {
+                        mode: Mode::Ifs,
+                        version: "a".repeat(12),
+                    },
+                ],
+                "source",
+            )?,
+        ),
+        (
             "view_operation",
             internal(&view_operation_samples()?, "operation")?,
         ),
@@ -1666,6 +1740,22 @@ fn wire_surface() -> Result<String> {
                 truncated: false,
             }
         ))?)
+    ));
+    lines.push(format!(
+        "projection revision_record {}",
+        shape(&serde_json::to_value(crate::RevisionRecord {
+            revision: crate::Revision {
+                hash: "a".repeat(32),
+                message: "state".into(),
+                provenance: crate::RevisionSource::Mode {
+                    mode: Mode::Ifs,
+                    version: "a".repeat(12)
+                }
+            },
+            writes: Some(sample_writes(true)),
+            operation_id: Some(HANDLE.to_string()),
+            membership: Some(json!({"parts":[]})),
+        })?)
     ));
     let mut request = ServiceRequest::with_id(GENERATION, HANDLE, ServiceCall::Revision);
     request.driver = Some(driver_proof());

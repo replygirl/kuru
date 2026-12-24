@@ -132,6 +132,36 @@ Selected skill bodies and direct references are limited to 256 KiB per file,
 or over-limit sources are omitted from discovery or rejected at selection with
 a bounded notice or tool error; Kuru never presents a partial selected body.
 
+## Conversation profiles
+
+Put a UTF-8 Markdown file at `profiles/NAME.md` under Kuru's user
+configuration directory or at `.kuru/profiles/NAME.md` in the project.
+For example, you can write `brief.md` like this.
+
+```markdown
+---
+name: brief
+description: Give short answers
+---
+Lead with the conclusion. Use short paragraphs.
+```
+
+The name must match the stem. Use at most 64 lowercase ASCII letters,
+digits and single interior hyphens. `default` is reserved. The description
+must contain 1–1024 printable characters and the body needs actual text.
+Kuru checks at most 256 entries per directory and keeps up to 64 effective
+profiles, with an 8 KiB file limit including frontmatter and 256 KiB total.
+Linked, malformed and oversized entries are omitted with a bounded notice.
+
+Project definitions take precedence over personal ones and join the base
+[workspace trust](#workspace-trust) manifest. Trust allows selection.
+Only `/profile NAME` changes the active wording. The checked file contents
+stay fixed for the launch. The session and project preferences store the
+name and a fingerprint of the trimmed instructions and source kind. If the
+text or source kind changes, select it again after review or use
+`/profile default`. A profile can neither authorize tools nor change
+what memory a part can read.
+
 ## Remembered choices
 
 Mode, model and effort choices made in the terminal with F2/F3/F4 or the matching

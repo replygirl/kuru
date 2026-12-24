@@ -191,3 +191,59 @@ Session-bound raw appends, checkpoints, journals/session records and compaction 
 #### Scenario: Accepted checkpoint precedes claim loss
 - **WHEN** a checkpoint is accepted and its reply is lost before the claim or owner ends
 - **THEN** exact receipt recovery establishes that checkpoint once, stale replay is refused, and subsequent publication or interruption never guesses nonexecution from claim loss.
+
+### Requirement: Active generation and writer follow the admitted work
+
+Each runtime content mutation for a mode SHALL use the active generation, originating project, selected session and admitted turn when applicable. An actor write SHALL carry the acting ID and digest of the instruction used. Every runtime-owned write SHALL remain distinguishable, including markers committed with an actor message. Attribution MUST NOT change provider requests, actor grants, private visibility or tool authority.
+
+#### Scenario: Concurrent modes and delayed work
+
+- **WHEN** two sessions under one checked owner write from different modes or generations
+- **THEN** each revision identifies its own mode, writer and originating session
+- **AND** cancellation, a late tool receipt or a subsequent switch does not apply the previous turn to unrelated work
+- **AND** a missing generation refuses new work without changing history or consuming staged publication
+
+#### Scenario: Exact actor evidence
+
+- **WHEN** a part or relationship contributes a note, reply, state report or summary
+- **THEN** its writer carries the digest of the part instruction or the actual relationship identity text used for that work
+- **AND** runtime records carry no actor identity and generated relationship wording is never copied to metadata
+
+#### Scenario: Public response
+
+- **WHEN** a turn publishes a public answer and the runtime checkpoint in one revision
+- **THEN** the final answer names its responding actor and the journal, session and edge updates name the runtime
+- **AND** a generated empty-response notice names only the runtime
+
+#### Scenario: Candidate and operation boundaries
+
+- **WHEN** a dream publishes actor notes and runtime changes on its candidate
+- **THEN** promotion retains those writers and undo leaves the promoted evidence in history
+- **AND** metadata never grants access and an operation label cannot supply a forged record even without a writer
+
+### Requirement: Inspect retained versions and verified wording
+
+Memory history SHALL provide the full provenance of a named reachable revision without changing memory. Part wording MAY be shown only when a single stored identity at that revision matches its recorded instruction digest. Otherwise Kuru SHALL distinguish a recorded digest from unavailable wording. Inspection MUST exclude unrelated state, private messages and reasoning.
+
+#### Scenario: Inspect an operation
+
+- **WHEN** a person selects a revision from history in a terminal or on the command line
+- **THEN** both show the same revision, operation, version, author label, session, turn and per-write author evidence where recorded
+- **AND** unrecorded and storage-only entries stay distinct without borrowing the current version
+
+#### Scenario: Instruction evidence
+
+- **WHEN** a part's identity and instruction digest match its unique retained entry
+- **THEN** inspection shows its instruction without showing other members or private contributions
+- **AND** a generated relationship instruction or a mismatching part entry shows the digest and explains that wording was not kept at that revision
+
+#### Scenario: Compare without launching
+
+- **WHEN** a person checks the selected pool's wording before opening a session
+- **THEN** the command identifies differing authored IDs and the installed version without starting a provider, creating a session, adopting text or changing the revision
+
+#### Scenario: Mode selection
+
+- **WHEN** a person browses modes
+- **THEN** the selected definition shows the profile and shared prompt digests in compact form with any label
+- **AND** search and selection still use canonical names, and version displays stay out of the conversation and store status

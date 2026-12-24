@@ -279,6 +279,30 @@ A profile SHALL support person-like parts and declared state, process or drive u
 - **WHEN** a profile claims control for a centre, tries to merge histories or introduces a cycle
 - **THEN** validation refuses the relevant declaration before activation.
 
+### Requirement: Separate profile and common prompt versions
+
+Kuru SHALL identify each resolved mode by a deterministic SHA-256 of its declaration, resolved choices, instructions and named compiled policy revisions. It SHALL compute a separate SHA-256 for shared prompt wording. An optional author label MUST accompany the digests and MUST NOT substitute for them. The version SHALL stay outside serialized parts and model requests.
+
+#### Scenario: Editing one mode
+
+- **WHEN** a declaration, default, role set, part instruction, relationship rule, part model or effort, or dream prompt changes
+- **THEN** the mode digest changes even with the same label and the common digest stays fixed
+
+#### Scenario: Compiled behavior changes
+
+- **WHEN** a named compiled policy's behavior golden changes
+- **THEN** its existing revision fails the guard and adopting the new revision changes the mode digest
+
+#### Scenario: Editing a shared rule
+
+- **WHEN** the common peer rules, deliberation, speaking, consultation or compaction prompts change
+- **THEN** the output of the shared digest changes across modes while the profile digest remains independent
+
+#### Scenario: Project instructions are separate
+
+- **WHEN** only project instructions or skills differ
+- **THEN** neither digest changes and request composition retains its existing prefix boundary and private context rules
+
 ### Requirement: Declared live membership events
 A mode SHALL declare a closed set, additions in known roles or permission to form new roles. It MAY declare bounded named events to form or divide a unit, revise a name, role or standing, or replace two consenting parts with one successor. The declaration SHALL reject instructions to join private histories and name the offending statement and rule.
 
@@ -289,3 +313,57 @@ A mode SHALL declare a closed set, additions in known roles or permission to for
 #### Scenario: An event attempts to combine histories
 - **WHEN** an event asks to join the two participants' private memories
 - **THEN** validation names the event and the rule against combining private histories.
+
+### Requirement: Bounded guided exercise declarations
+
+A mode SHALL be able to declare exercises using ordered steps, bounded repeats, optional entries and a checked return to an earlier step. The statement SHALL round-trip as data and expose an empty default. The contract SHALL name the broken rule for malformed scope, bounds or transitions. Built-in modes SHALL contain no exercise content without explicit approval.
+
+#### Scenario: Conditional progress
+
+- **WHEN** a step's entry condition is unmet
+- **THEN** the runtime skips that optional step or returns to its earlier declared destination within the same total bound.
+
+#### Scenario: Invalid return
+
+- **WHEN** a declaration requests a forward return or a cycle without intervening work
+- **THEN** resolution refuses the exercise statement before any actor request.
+
+### Requirement: Whole-system conditions and pace
+A mode MAY describe a bounded quantity with session or shared scope, declared signal sources, ordered zones, frame choices and independent activation paces. These SHALL remain separate from any actor or authority. An invalid grant or an inconsistent statement SHALL be refused by statement and rule.
+
+#### Scenario: Declaration removes abilities
+- **WHEN** a fixture defines zones with different limits and a frame whose identity is hidden from peers
+- **THEN** serialization preserves its limits, signal interpretations, restrictions, pace and visibility.
+
+#### Scenario: Condition attempts a grant
+- **WHEN** a declaration claims that a condition can confer an ability
+- **THEN** validation names the statement and rejects the attempted grant before a turn.
+
+### Requirement: Adopt authored wording by identity at launch
+
+Kuru SHALL compare stored membership to the selected definition without mutation and adopt changed authored instructions in one checked revision on launch. Adoption MUST preserve stable IDs, memories, live edits, standing, dream additions and earlier history. An admitted session SHALL use its own definition for provider requests despite later adoptions. Dream undo SHALL preserve the adopted wording.
+
+#### Scenario: Earlier pool
+
+- **WHEN** stored parts carry different instructions for the same stable IDs
+- **THEN** inspection identifies the differences without writing
+- **AND** launch records one conditional membership update under the active generation, with no adoption write on a repeat launch
+- **AND** an unchanged resumed session contributes no duplicate checkpoint, while new sessions and changed projections still persist
+
+#### Scenario: Roster changes
+
+- **WHEN** an authored part was renamed or retired and a dream added a replacement
+- **THEN** adoption updates only the matching original's instruction, keeps its name and standing and preserves the added part's exact bytes
+- **AND** undo restores the previous roster with the adopted instructions
+
+#### Scenario: Two generations
+
+- **WHEN** an earlier session continues after another launch adopted a different instruction
+- **THEN** requests from both parts and relationships keep each session's admitted wording and writes retain its generation
+- **AND** an older reload cannot undo a later adoption
+
+#### Scenario: Racing change
+
+- **WHEN** membership changed since the checked comparison
+- **THEN** no stale roster can be installed
+- **AND** launch accepts an already completed adoption or reports the conflict without blindly retrying it

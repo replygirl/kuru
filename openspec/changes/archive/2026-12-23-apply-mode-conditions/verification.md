@@ -1,0 +1,14 @@
+# Verification
+
+## 1. Policy [critical]
+
+- [x] 1.1 @integration (agent) round-trip a mixed declaration and try invalid zones, grants, signals, frames and pace statements -> 157 combined core tests passed on macOS, including declaration round trips, attempts to grant abilities, invalid limits and unknown release signals. Each refusal identifies its statement and rule.
+- [x] 1.2 @unit (agent) replay declared ticks for two units and exercise held-back accumulation and release -> A controlled turn sequence checked different baselines, threshold crossings, rise and recovery, held-back accumulation and release on a new signal revision. Replaying the same inputs produced the same levels.
+
+## 2. Dispatch [critical]
+
+- [x] 2.1 @eval (agent) send the same script under two zones and include forged calls -> In a scripted turn the same text reached all three deliberators and then one. The constrained request offered only state_report. All four invented calls were refused, the file stayed absent and no private note appeared.
+- [x] 2.2 @integration (agent) inspect recorded signals and both kinds of frame with a captured provider -> The captured provider saw the cue and original message. It received neither the hidden name nor the frame marker. A separately disclosed cue included the name. Recorded raw input 1.0, estimate 1.0 and confidence 0.75 produced the expected low zone.
+- [x] 2.3 @runtime (agent) change a signal and pace through real memory, resume and replay with another session -> Managed Dolt restored the held levels on resume. A second session observed shared inputs and changed the signal and frame, while replay of the first settled turn was byte-equivalent as JSON with no provider call. Session-only input stayed local.
+- [x] 2.4 @e2e (agent) inspect and enter a declaration through an interactive terminal -> The native macOS PTY showed input, estimate, confidence and the selected hidden frame at 80 columns. At 120 columns the exercise and profile coexisted with that condition. Frame captures showed zero turns before the first submission. Six focused tests passed including the parent that launches the ignored PTY child.
+- [x] 2.5 @equivalence (agent) run ordinary profiles, formatting, lint, documentation and specification checks -> The combined suite passed all 157 core checks. Nine condition and conversation cases passed. A broader default-stack reproduction overflowed during active relationship tool work. Boxing dispatch once per nonempty tool batch fixed it. The relationship, private layout and three condition checks passed at default stack size. Core, runtime and TUI lint, Windows-target TUI lint, format, docs build and content checks and strict change validation passed. The full runtime rerun is queued separately to avoid duplicate native suites. Live accounts and platform-native Windows and Linux runs were outside this local check.

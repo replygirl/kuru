@@ -5,6 +5,7 @@ use kuru_core::{Contribution, FacingDecision, PriorActivation, SilentChoice, Spe
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
+    pub(super) condition: Option<Box<conditions::Snapshot>>,
     pub(super) edge: edges::Change,
     pub(super) direct: bool,
     pub(super) reports: BTreeMap<String, f64>,
@@ -21,6 +22,14 @@ pub(super) struct Choice {
 
 impl Harness {
     fn current_activation(&self, id: &str, drafted: bool) -> Option<f64> {
+        let input = self.raw_activation(id, drafted);
+        if let Some(level) = self.paced_level(id, input, false) {
+            return self.profile.conditions.pace.get(id)?.audible(level);
+        }
+        input
+    }
+
+    pub(super) fn raw_activation(&self, id: &str, drafted: bool) -> Option<f64> {
         let report = self.activation.reports.get(id).copied();
         let current = self.profile.activation.current(report, drafted);
         self.profile
@@ -352,9 +361,7 @@ impl Harness {
             }
         }
         shared.push(']');
-        let prompt = format!(
-            "User request: {effective_prompt}\nExplicit contributions to this speaking identity: {shared}\nRespond directly as the current conversational identity. Use tools to perform requested work when permitted. Do not narrate the whole pool."
-        );
+        let prompt = prompts::speaking_request(effective_prompt, &shared);
         Ok((speaker, relation, prompt))
     }
 }

@@ -259,3 +259,155 @@ fn project_skill_metadata_precedes_user_and_oversized_entries_are_omitted() {
             .any(|notice| notice.contains("omitted"))
     );
 }
+
+#[test]
+fn profiles_bind_reviewed_bytes_origin_and_precedence_without_entering_other_prompts() {
+    let project = tempfile::tempdir().unwrap();
+    let user = tempfile::tempdir().unwrap();
+    let text = |body: &str| format!("---\nname: short\ndescription: Brief\n---\n{body}\n");
+    write(user.path().join("profiles/short.md"), text("PERSONAL"));
+    let before = capture(project.path(), Some(user.path()));
+    let personal = before.prompt_catalog().conversation_profiles();
+    let remembered = personal.select("short").unwrap();
+    assert_eq!(
+        personal.instructions(remembered.as_ref()).unwrap(),
+        "PERSONAL"
+    );
+    assert!(before.manifest().claims().is_empty());
+    let file = project.path().join(".kuru/profiles/short.md");
+    write(&file, text("PERSONAL"));
+    let shadow = capture(project.path(), Some(user.path()));
+    assert!(
+        shadow
+            .prompt_catalog()
+            .conversation_profiles()
+            .instructions(remembered.as_ref())
+            .is_err()
+    );
+    write(&file, text("PROJECT"));
+    let snapshot = capture(project.path(), Some(user.path()));
+    assert_eq!(snapshot.manifest().claims().len(), 1);
+    assert_eq!(
+        snapshot.manifest().claims()[0].category(),
+        AuthorityClaimCategory::ProjectProfiles
+    );
+    assert_ne!(
+        snapshot.manifest().full_digest(),
+        shadow.manifest().full_digest()
+    );
+    assert_eq!(snapshot.instructions(), before.instructions());
+    let profiles = snapshot.prompt_catalog().conversation_profiles();
+    assert_eq!(
+        profiles.list().map(|(name, _)| name).collect::<Vec<_>>(),
+        ["default", "short"]
+    );
+    let selection = profiles.select("short").unwrap();
+    write(&file, text("CHANGED"));
+    assert_eq!(
+        profiles.instructions(selection.as_ref()).unwrap(),
+        "PROJECT"
+    );
+    let changed = capture(project.path(), Some(user.path()));
+    assert!(
+        changed
+            .prompt_catalog()
+            .conversation_profiles()
+            .instructions(selection.as_ref())
+            .is_err()
+    );
+    let config = snapshot
+        .finalize(&kuru_core::ProjectPreferences {
+            profile: selection.clone(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(config.initial_profile, selection);
+    assert!(
+        !toml::to_string(&config)
+            .unwrap()
+            .contains("initial_profile")
+    );
+}
+
+#[test]
+fn profiles_refuse_bad_metadata_control_bytes_and_overflow_without_echoing_bodies() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(".kuru/profiles");
+    let put = |name: &str, body: &str| {
+        write(
+            dir.join(format!("{name}.md")),
+            format!("---\nname: {name}\ndescription: Test\n---\n{body}"),
+        )
+    };
+    put("default", "PRIVATE");
+    put("empty", "\n\n");
+    put("control", "PRIVATE\u{1b}[31m");
+    put("long", &"X".repeat(8192));
+    write(
+        dir.join("broken.md"),
+        "---\nname: wrong\ndescription: PRIVATE\n---\nBODY",
+    );
+    write(dir.join("bad.md"), "---\nname: bad\ndescription: PRIVATE");
+    write(
+        dir.join("binary.md"),
+        b"---\nname: binary\ndescription: Test\n---\n\xff",
+    );
+    let snapshot = capture(project.path(), None);
+    let catalog = snapshot.prompt_catalog();
+    let notices = catalog.notices().join("\n");
+    for reason in [
+        "reserved name",
+        "empty body",
+        "control character",
+        "8192 bytes",
+        "name or description",
+        "frontmatter",
+        "UTF-8",
+    ] {
+        assert!(notices.contains(reason), "{notices}");
+    }
+    assert!(!notices.contains("PRIVATE"));
+    let profiles = catalog.conversation_profiles();
+    assert!(profiles.select("broken").is_err());
+    assert!(profiles.select("default").unwrap().is_none());
+    assert_eq!(profiles.list().count(), 1);
+    assert!(snapshot.manifest().claims().is_empty());
+    for index in 0..65 {
+        put(&format!("profile-{index:02}"), "hello");
+    }
+    let snapshot = capture(project.path(), None);
+    assert_eq!(
+        snapshot
+            .prompt_catalog()
+            .conversation_profiles()
+            .list()
+            .count(),
+        65
+    );
+    assert!(
+        snapshot
+            .prompt_catalog()
+            .notices()
+            .join("\n")
+            .contains("64-entry")
+    );
+    for index in 0..65 {
+        put(&format!("profile-{index:02}"), &"x".repeat(8100));
+    }
+    let snapshot = capture(project.path(), None);
+    assert!(
+        snapshot
+            .prompt_catalog()
+            .notices()
+            .join("\n")
+            .contains("256 KiB")
+    );
+    assert_eq!(
+        snapshot
+            .prompt_catalog()
+            .conversation_profiles()
+            .list()
+            .count(),
+        33
+    );
+}

@@ -12,7 +12,9 @@ kuru memory inventory
 kuru memory import [--source-scope SCOPE]
 kuru memory import --all-projects
 kuru memory status
-kuru memory history
+kuru memory history [--limit N]
+kuru memory history --revision HASH
+kuru memory history --check-wording
 kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
@@ -90,6 +92,67 @@ the newest requested messages in chronological order, with `requested_limit`
 and `truncated` in the result. `kuru memory notes ID --limit N` accepts N from
 1 through 1000 and defaults to 100. It reads an existing current Dolt store and
 does not import legacy SQLite data or create memory for a fresh project.
+
+The history field `provenance.source` describes the evidence for a revision.
+When it is `mode`, the entry gives the mode and the first 12 hexadecimal
+digits of the profile digest. Use the full revision hash to identify the
+write. `unrecorded` means no version was recorded, including ordinary
+revisions from older releases. Kuru never substitutes the currently selected
+mode. `no_mode` identifies known storage operations such as schema upgrades.
+Backup and restore retain the recorded evidence, including when the original
+store's history moves to a different checked project.
+
+Use `kuru memory history` to list the latest 20 revisions. Set `--limit` to
+a number from 1 to 1000 to change the list size. Copy a full hash into
+`kuru memory history --revision HASH` or `/memory-history HASH` to see that
+revision's recorded operation, version, writers and instruction evidence.
+The command accepts revisions reachable from the selected history.
+
+`writes.version` contains the mode, optional author label and both complete
+[version digests](architecture.md#mode-versions). `writes.writer` is the
+default writer for that revision. `writes.state_writers` gives any exceptions,
+keyed by the SHA-256 of each state key. For a part, `instructions` includes
+the text if the stored membership at that revision contains one matching ID
+and the exact recorded instruction digest. Relationship instructions are
+generated on demand. If only the digest is available, the result reports
+`unavailable`. This can also happen when an older session writes after a
+wording upgrade.
+
+Before starting a session, run `kuru memory history --check-wording` to
+compare the selected mode's stored pool with the installed definition. For
+another mode, use `kuru --mode jungian memory history --check-wording`.
+`stored_pool` tells you whether that pool exists. `changed_parts` lists the
+stable IDs that would receive new wording. Both detail and wording checks
+require an existing store. Neither starts a conversation nor changes memory.
+
+Runtime writes bind the resolved [mode and prompt versions](architecture.md#mode-versions)
+to the selected session and originating project digest. Work done in a
+turn records its turn ID. A separate operation such as a note correction or
+manual dream has a receipt even when there is no turn. A standalone note
+command uses the selected mode without inventing a session.
+
+An actor's replies, private notes, findings, reports and summaries identify
+the part or relationship and the digest of its instruction at dispatch.
+Relationship wording can change with focus and visible members. The record
+keeps just its digest. Runtime actions such as copying an input, recording a
+tool result or changing membership have a separate runtime writer. One
+transaction can hold an actor's proposal and a runtime progress marker.
+The final public answer keeps its speaker, even if a later tool request had
+no answer text. The journal, session changes and any empty-response notice
+belong to the runtime.
+Dream activity uses the same records on the candidate. Promotion preserves
+them and undo leaves the original revisions in history.
+
+When you open a pool after a built-in wording update, Kuru adopts the changed
+instructions in one revision. A renamed part keeps its name and a retired
+one stays archived. Their IDs, notes and conversations stay the same. A part
+added by a dream keeps its own instruction. Reversing a dream restores the
+roster with the adopted wording. A session already in progress continues
+using the wording it opened with.
+
+If another session changes the roster during adoption and the newer revision
+still needs an update, reopen the project to compare again. Kuru never
+overwrites the competing revision.
 
 Note inspection, edits and forget follow the last published layout for that mode.
 A layout change moves private history, notes and context summaries in one
@@ -624,6 +687,7 @@ the private database path.
 ```sh
 kuru memory --separate-store . status
 kuru memory --separate-store . history
+kuru memory --separate-store . history --revision HASH
 kuru sessions --separate-store .
 kuru sessions --separate-store . export SESSION_ID --output conversation.md
 kuru memory --separate-store . export --output earlier.json
@@ -632,6 +696,8 @@ kuru memory verify /private/backups/earlier
 ```
 
 Inspection reads the existing supported schema without upgrading it.
+`--check-wording` compares the current project's mode and is unavailable
+on a separate store.
 The session list includes removed entries and their lifecycle state.
 To use the old history as a project again, [restore the verified
 backup](#backup-and-recovery) into an absent target with `--remap-project`.

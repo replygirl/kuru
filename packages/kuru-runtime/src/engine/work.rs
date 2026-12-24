@@ -185,12 +185,17 @@ impl Harness {
 
                 let generation = turn.instruction_generation;
                 let allowed = turn.used < self.config.max_tool_calls;
-                let (completion, invocation_id) = self.ask_controlled_with_invocation(
-                    actor, inputs,
-                    "peer work: address this peer's explicit task. Use permitted tools as needed. Share only the result in your final reply.",
-                    ActorPhase::Deliberate, turn.available(self, actor, ActorPhase::Deliberate), turn.cancellation,
-                    turn.public_input_override,
-                ).await?;
+                let (completion, invocation_id) = self
+                    .ask_controlled_with_invocation(
+                        actor,
+                        inputs,
+                        prompts::PEER_WORK,
+                        ActorPhase::Deliberate,
+                        turn.available(self, actor, ActorPhase::Deliberate),
+                        turn.cancellation,
+                        turn.public_input_override,
+                    )
+                    .await?;
                 turn.charge(&completion);
                 let calls = completion.calls();
                 let text = if calls.is_empty() {

@@ -2737,11 +2737,29 @@ An unconfirmed native SQL copy stays unpublished. Query cancellation uses
 the original retained connection ID and requires an actual terminal response
 and the exact command's return to idle before reporting settlement.
 
+Use `MemoryStore::with_provenance` to bind a mode generation to the next
+writes from a cloned view. Each attributed service mutation includes that
+record in its receipt fingerprint. Reusing an operation ID with different
+attribution conflicts. The original encoding remains in use for calls
+without attribution. The writer can override individual state keys in one
+batch. Only their digests enter the metadata, and every override must match
+a write. Attribution confers no access or driver authority.
+
+The ordinary Dolt operation commit keeps the receipt on the first line.
+Attributed writes add a `kuru.writes.v1` header and a length- and
+digest-checked JSON payload in that same commit, limited together to
+60 KiB. List reads fetch the first 512 characters per message and its byte
+length. `revision_record` checks an exact reachable hash and, when requested
+for a part, reads membership at that revision. Only the runtime projects
+historical wording for inspection. Keep private history, repository text and
+reasoning out of metadata. The usage branch has a separate format.
+
 `service/rpc/protocol-surface.txt` pins the wire surface to `PROTOCOL_MAJOR`
 and `PROTOCOL_MINOR` in `service.rs`. It records one sampled shape per variant
 for requests and for the nested wire enums they carry: content blocks, turn
 transitions, transcript positions, usage proofs, price terms and export cursor
-phases. Every optional field in a sample is populated. Response and
+phases. Every optional field in a sample is populated. The revision record
+also has a projection fixture. Other response and
 unit-valued enums are pinned only by their variant names, and a
 free-form JSON value shows only its sampled shape. The handshake hello is not
 pinned. Its optional starter token is additive, skipped when absent, and

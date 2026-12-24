@@ -1278,6 +1278,7 @@ async fn live_original_session_blocks_receipt_reconciliation_even_after_commit()
         Mutation::State(vec![("settled".into(), "true".into())]),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -1665,6 +1666,7 @@ fn usage_branch_store(store: &MemoryStore) -> Result<MemoryStore> {
         shared: store.shared.clone(),
         pool,
         branch: usage_ledger::BRANCH.into(),
+        writes: None,
         logical_receipt: None,
         session_caller: None,
         public_transcript_proof: Default::default(),
@@ -2011,6 +2013,7 @@ async fn stopped_released_v1_store() -> MemoryStore {
         }),
         pool,
         branch: "main".into(),
+        writes: None,
         logical_receipt: None,
         session_caller: None,
         public_transcript_proof: Default::default(),
@@ -2108,6 +2111,7 @@ async fn exact_base_schema_branch(store: &MemoryStore) -> SchemaBranch {
             shared: store.shared.clone(),
             pool,
             branch,
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),
@@ -3417,6 +3421,7 @@ async fn isolated_schema_retry_keeps_main_clean_and_reconciles_lost_fast_forward
         pool: shared.server.pool("main").await.unwrap(),
         shared,
         branch: "main".into(),
+        writes: None,
         logical_receipt: None,
         session_caller: None,
         public_transcript_proof: Default::default(),
@@ -3581,6 +3586,7 @@ impl AckDropProxy {
             shared: store.shared.clone(),
             pool: Arc::new(MemoryPool::fixture(pool, &store.branch)),
             branch: store.branch.clone(),
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),

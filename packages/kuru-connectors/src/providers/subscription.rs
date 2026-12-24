@@ -67,6 +67,10 @@ impl SubscriptionSession {
 
 #[async_trait]
 impl Provider for SubscriptionSession {
+    fn reports_attempts(&self) -> bool {
+        true
+    }
+
     fn destination(&self) -> Option<ContextDestination> {
         self.0.try_read().ok()?.as_ref()?.destination()
     }

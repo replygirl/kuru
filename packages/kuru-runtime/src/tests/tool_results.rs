@@ -151,6 +151,27 @@ const SIDE_EFFECT: &str = "printf x >> effect; cat captured.txt";
 #[cfg(windows)]
 const SIDE_EFFECT: &str = "[IO.File]::AppendAllText('effect','x'); [Console]::Out.Write([IO.File]::ReadAllText('captured.txt'))";
 
+fn result_conditions() -> Result<kuru_core::ModeProfile> {
+    use kuru_core::declaration::{ModeDeclaration, Statement};
+    let mut source = ModeDeclaration::builtin(Mode::Freudian);
+    source.statements.insert("condition.level".into(),Statement::Value(json!({
+        "name":"access","minimum":0.0,"maximum":1.0,"initial":0.0,
+        "signals":{"access":{"source":"surroundings","at_zero":0.0,"at_one":1.0,"ambient":{"value":0.0,"confidence":1.0}}},
+        "zones":[{"name":"open","from":0.0},{"name":"closed","from":0.5,"withhold":["workspace","message"]}]
+    })));
+    Ok(source.resolve(16)?)
+}
+
+fn restrict(closed: bool) -> crate::ConditionInput {
+    crate::ConditionInput::Signal {
+        name: "access".into(),
+        sample: kuru_core::condition::Sample {
+            value: if closed { 1.0 } else { 0.0 },
+            confidence: 1.0,
+        },
+    }
+}
+
 #[tokio::test]
 async fn only_the_live_caller_reads_the_redacted_middle_without_another_effect() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -204,7 +225,7 @@ async fn only_the_live_caller_reads_the_redacted_middle_without_another_effect()
         std::fs::write(project.path().join("captured.txt"), format!(
             "{} {PRIVATE} api_key={SECRET} {}", "a".repeat(6500), "b".repeat(6500)
         ))?;
-        let mut harness = Harness::new(config, project.path(), MemoryStore::temporary().await?, provider.clone(), None).await?;
+        let mut harness = Harness::new_with_test_profile(config, project.path(), MemoryStore::temporary().await?, provider.clone(), None, result_conditions()?).await?;
         let owner = harness.topology.parts[0].id.clone();
         let peer = harness.topology.parts[1].id.clone();
         let session = harness.session.id.clone();
@@ -226,6 +247,12 @@ async fn only_the_live_caller_reads_the_redacted_middle_without_another_effect()
         ] {
             assert!(!data.contains(PRIVATE) && !data.contains(SECRET));
         }
+        let before = provider.requests.lock().unwrap().len();
+        harness.change_condition(restrict(true)).await?;
+        assert_eq!(harness.run_for("restricted", Some(&owner)).await?.text,"unavailable");
+        assert!(!serde_json::to_string(&provider.requests.lock().unwrap()[before..])?.contains(PRIVATE));
+        harness.change_condition(restrict(false)).await?;
+        assert_eq!(harness.run_for("restored", Some(&owner)).await?.text,"recovered");
         assert_eq!(harness.run_for("peer", Some(&peer)).await?.text, "unavailable");
         harness.new_session().await?;
         assert_eq!(harness.run_for("new session", Some(&owner)).await?.text, "unavailable");
@@ -234,7 +261,7 @@ async fn only_the_live_caller_reads_the_redacted_middle_without_another_effect()
         assert_eq!(std::fs::read_to_string(project.path().join("effect"))?, "x");
         let requests = provider.requests.lock().unwrap().clone();
         assert!(requests.iter().all(|request| !serde_json::to_string(request).unwrap().contains(SECRET)));
-        assert_eq!(requests.iter().filter(|request| serde_json::to_string(request).unwrap().contains(PRIVATE)).count(), 1);
+        assert_eq!(requests.iter().filter(|request| serde_json::to_string(request).unwrap().contains(PRIVATE)).count(), 2);
         harness.shutdown(false).await?;
         Ok(())
     }).await
@@ -408,7 +435,8 @@ async fn retained_consultation_requires_current_access_without_repeating_the_req
 {
     kuru_memory::test_support::closing(async {
         const SECRET: &str = "omitted-peer-sentinel";
-        let (config, profile) = consultation_policy();
+        let (config, mut profile) = consultation_policy();
+        profile.conditions = result_conditions()?.conditions;
         let ids = profile.roles.authored_order();
         let recipient = ids[1].clone();
         let reference = Mutex::new(None::<String>);
@@ -460,9 +488,20 @@ async fn retained_consultation_requires_current_access_without_repeating_the_req
         )
         .await?;
         for expected in ["retained", "unavailable", "unavailable", "recovered"] {
+            // Attribution and visibility.
             let outcome = harness.run_for("consult", Some(&ids[0])).await?;
             assert_eq!(outcome.text, expected);
         }
+        harness.change_condition(restrict(true)).await?;
+        assert_eq!(
+            harness.run_for("restricted", Some(&ids[0])).await?.text,
+            "unavailable"
+        );
+        harness.change_condition(restrict(false)).await?;
+        assert_eq!(
+            harness.run_for("restored", Some(&ids[0])).await?.text,
+            "recovered"
+        );
         assert_eq!(
             provider
                 .requests

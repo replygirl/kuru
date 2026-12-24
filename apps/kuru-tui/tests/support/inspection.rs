@@ -44,11 +44,15 @@ fn open(sandbox: &Sandbox, _label: &str) -> Result<Terminal> {
 }
 
 fn panel(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
+    overlay(terminal, words, &["Esc close", "Esc cancel"])
+}
+
+fn overlay(terminal: &mut Terminal, words: &[&str], exits: &[&str]) -> Result<()> {
     let label = format!("completed inspection frame containing {words:?}");
     let present = |t: &Terminal| {
         let frame = t.screen();
         words.iter().all(|word| frame.contains(word))
-            && (frame.contains("Esc close") || frame.contains("Esc cancel"))
+            && exits.iter().any(|exit| frame.contains(exit))
             && t.frame().hide_cursor()
     };
     #[cfg(unix)]
@@ -97,6 +101,58 @@ fn config() -> Config {
         dream_on_exit: false,
         ..Default::default()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_mode_picker_and_history_show_the_selected_generation() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let options = kuru_memory::test_support::warmed_open_options(
+            sandbox.data.clone(),
+            kuru_runtime::project_scope(&sandbox.project)?,
+        )
+        .await?;
+        let store = MemoryStore::open(options.clone()).await?;
+        let mut harness = Harness::new(
+            config(),
+            &sandbox.project,
+            store.clone(),
+            Arc::new(kuru_connectors::DemoProvider),
+            None,
+        )
+        .await?;
+        let receipt = store.revision().await?;
+        harness.shutdown(false).await?;
+        drop(harness);
+        store.close().await?;
+        let version = kuru_runtime::mode_version(&ModeProfile::builtin(Mode::Ifs));
+        let profile = &version.profile_sha256[..12];
+        let prompts = &version.prompts_sha256[..12];
+        let mut terminal = open(&sandbox, "versions")?;
+        ensure!(!terminal.screen().contains(profile));
+        terminal.send(b"/mode\r")?;
+        overlay(&mut terminal, &["Modes", profile, prompts], &["Esc back"])?;
+        terminal.send(b"\x1b")?;
+        composer(&mut terminal, "")?;
+        ensure!(!terminal.screen().contains(profile));
+        terminal.resize(36, 120)?;
+        terminal.send(format!("/memory-history {receipt}\r").as_bytes())?;
+        #[cfg(unix)]
+        terminal.wait_composer_frame(&["operation_id", "↵ send"], READY)?;
+        #[cfg(windows)]
+        terminal.frame_text(&["operation_id", "↵ send"], READY)?;
+        let visible = terminal.screen();
+        ensure!(
+            visible.contains(&receipt) && visible.contains(profile),
+            "revision frame {visible}"
+        );
+        quit(terminal)?;
+        memory::await_owner_exit(&options)?;
+        Ok(())
+    })
+    .await
 }
 
 struct Peer {

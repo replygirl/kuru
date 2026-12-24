@@ -2000,6 +2000,33 @@ fn an_unreadable_approval_record_reports_its_read_error_and_remedy() {
 }
 
 #[test]
+fn profile_requires_review_before_project_dispatch_and_preserves_inspection() {
+    let env = Sandbox::new();
+    let directory = env.project.join(".kuru/profiles");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        directory.join("sample.md"),
+        "---\nname: sample\ndescription: Brief\n---\nPRIVATE-REGISTER",
+    )
+    .unwrap();
+    let status = env.success(&["trust", "status"]);
+    assert!(status.contains("project conversation profiles"), "{status}");
+    assert!(!status.contains("PRIVATE-REGISTER"));
+    assert!(env.run(&["sessions"]).status.success());
+    let denied = env.run(&["run", "hello"]);
+    assert!(!denied.status.success());
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains("PRIVATE-REGISTER"));
+    assert!(!env.data.join("memory").exists());
+    let allowed = env.run(&["--trust-workspace-once", "run", "hello"]);
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert!(!env.run(&["run", "hello"]).status.success());
+}
+
+#[test]
 fn oversized_instruction_is_reported_before_usable_project_dispatch() {
     let env = Sandbox::new();
     std::fs::write(env.project.join("AGENTS.md"), "X".repeat(256 * 1024 + 1)).unwrap();
@@ -2308,7 +2335,28 @@ async fn separate_worktree_store_requires_a_name_and_survives_shared_conversatio
             exported.contains("EARLIER_PRIVATE_DIALOGUE") && !exported.contains("SHARED_DIALOGUE")
         );
         let history = env.success(&["memory", "--separate-store", "topic", "history"]);
-        ensure!(history.contains(named["revision"].as_str().context("missing old head")?));
+        let head = named["revision"].as_str().context("missing old head")?;
+        ensure!(history.contains(head));
+        let detail = env.success(&[
+            "memory",
+            "--separate-store",
+            "topic",
+            "history",
+            "--revision",
+            head,
+        ]);
+        ensure!(detail.contains(head) && !detail.contains("SHARED_DIALOGUE"));
+        let wording = selected(&[
+            "memory",
+            "--separate-store",
+            "topic",
+            "history",
+            "--check-wording",
+        ])?;
+        ensure!(
+            !wording.status.success()
+                && std::str::from_utf8(&wording.stderr)?.contains("--check-wording")
+        );
         let backup = env.root.path().join("earlier-backup");
         let backup = backup
             .to_str()
@@ -4414,6 +4462,18 @@ fn fresh_inspection_never_provisions_memory_and_history_is_read_only() {
         !env.data.exists(),
         "fresh notes inspection created memory state"
     );
+    for args in [
+        vec!["memory", "history", "--revision", "missing"],
+        vec!["memory", "history", "--check-wording"],
+    ] {
+        let output = env.run(&args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("no memory yet"));
+        assert!(
+            !env.data.exists(),
+            "fresh history inspection created memory state"
+        );
+    }
     let output = env.run(&["memory", "forget", "missing", "--note", "1"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no memory yet"));
@@ -4435,11 +4495,29 @@ fn fresh_inspection_never_provisions_memory_and_history_is_read_only() {
     let history: Value =
         serde_json::from_str(&env.success(&["memory", "history", "--limit", "2"])).unwrap();
     assert_eq!(history.as_array().unwrap().len(), 2);
-    assert!(
-        history[0]["hash"]
-            .as_str()
-            .is_some_and(|hash| !hash.is_empty())
-    );
+    let hash = history[0]["hash"].as_str().unwrap();
+    assert!(!hash.is_empty());
+    let detail: Value =
+        serde_json::from_str(&env.success(&["memory", "history", "--revision", hash])).unwrap();
+    let comparison: Value =
+        serde_json::from_str(&env.success(&["memory", "history", "--check-wording"])).unwrap();
+    assert_eq!(detail["hash"], hash);
+    assert_eq!(detail["provenance"], history[0]["provenance"]);
+    assert_eq!(detail["provenance"]["source"], "mode");
+    assert_eq!(detail["writes"]["version"], comparison["version"]);
+    assert!(detail["operation_id"].is_string() && detail.get("membership").is_none());
+    assert!(comparison["stored_pool"].as_bool().unwrap());
+    assert_eq!(comparison["changed_parts"], serde_json::json!([]));
+    for args in [
+        vec!["memory", "history", "--revision", "missing"],
+        vec!["memory", "history", "--revision", hash, "--check-wording"],
+        vec!["memory", "history", "--limit", "3", "--check-wording"],
+    ] {
+        assert!(
+            !env.run(&args).status.success(),
+            "unexpected success for {args:?}"
+        );
+    }
     assert_eq!(
         serde_json::from_str::<Value>(&env.success(&["memory", "status"])).unwrap(),
         status
@@ -4460,6 +4538,57 @@ fn fresh_inspection_never_provisions_memory_and_history_is_read_only() {
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("between 1 and 1000"));
     }
+}
+
+#[tokio::test]
+async fn history_compares_old_wording_without_launching_or_signing_in() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use anyhow::ensure;
+        use kuru_core::{Mode, ModeProfile};
+        use kuru_memory::MemoryStore;
+
+        let env = Sandbox::warmed().await;
+        let scope = kuru_runtime::project_scope(&env.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), scope.clone()).await?;
+        let memory = MemoryStore::open(options).await?;
+        let profile = ModeProfile::builtin(Mode::Jungian);
+        let key = profile.memory.state_keys(&scope, profile.mode).membership;
+        let mut parts = profile.roles.seeds();
+        parts[0].instruction = "PRIVATE old wording".into();
+        memory
+            .put(
+                &key,
+                &serde_json::json!({
+                    "record_format": "membership.v1", "parts": parts, "relationships": []
+                }),
+            )
+            .await?;
+        let head = memory.revision().await?;
+        memory.close().await?;
+
+        let output = env
+            .command_for("responses")
+            .env("OPENAI_API_KEY", "")
+            .args(["--mode", "jungian", "memory", "history", "--check-wording"])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let comparison: Value = serde_json::from_slice(&output.stdout)?;
+        ensure!(comparison["changed_parts"] == serde_json::json!([parts[0].id]));
+        ensure!(comparison["version"]["mode"] == "jungian");
+        ensure!(!comparison.to_string().contains("PRIVATE"));
+        let status: Value = serde_json::from_str(&env.success(&["memory", "status"]))?;
+        ensure!(status["revision"] == head);
+        ensure!(
+            serde_json::from_str::<Value>(&env.success(&["sessions"]))? == serde_json::json!([])
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

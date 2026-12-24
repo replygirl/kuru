@@ -531,8 +531,11 @@ mod tests {
                 project: "plain-project".into(),
                 motion: true,
                 runtime: RuntimeSnapshot {
+                    profile: "default".into(),
+                    exercise: None,
                     turns: 0,
                     mode: mode.to_string(),
+                    mode_version: None,
                     model: "demo".into(),
                     effort: "default".into(),
                     parts: framework
