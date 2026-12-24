@@ -17,9 +17,20 @@ The documentation site MUST publish only deliberately authored product documenta
 
 ### Requirement: Usable product reference
 
-The site SHALL document working installation, authentication, terminal controls, framework concepts, memory, dreaming, configuration precedence, workspace trust, tools, MCP, A2A, and bounded/redacted provider-failure behavior with examples matching the current implementation. It MUST explain exact-root full-manifest approval invalidation, command-specific noninteractive behavior, redacted review and diagnostic output, the non-persistent subset-only one-invocation grant, `config`'s saved-preferences omission, and that workspace trust does not provide process sandboxing or an atomic Unix cwd binding. It MUST state that provider failure text is classified from bounded input rather than treated as authoritative remote text. The memory reference MUST document selected-note sequence IDs and explicit forgetting as an active-view deletion that retains prior Dolt revisions and does not claim secure erasure, removal of other text, automatic expiry, or a restore command. It MUST explain the one-time informational memory notice, its actual-directory/control content, and that explicit project purge remains a separate confirmed managed-history operation with detailed retained-copy help.
+The site SHALL document working installation, authentication, terminal controls, framework concepts, memory, dreaming, configuration precedence, workspace trust, tools, MCP, A2A, and bounded/redacted provider-failure behavior with examples matching the current implementation.
 
-It MUST describe that catalog and completion retries are bounded by one operation deadline and finite attempts, apply only to selected rejected provider responses before a response is accepted, and do not promise replay after a stream, partial output, ambiguous transport outcome, or possibly dispatched credential refresh. It MUST document that `kuru memory export` produces one committed active-main snapshot of every application message and state record, identifies its revision and schema, preserves stored content including unknown fields, and does not erase or rewrite history. It MUST distinguish JSON as the interchange format from Markdown's equivalent rendering, explain stdout versus checked no-replacement file output, and state that uncommitted, candidate-only, prior-revision, and operational data are excluded. It MUST explain that, while memory opens, one plain sentence on standard error says what Kuru is doing at that moment and is removed when memory is ready, that it does not estimate completion or reduce integrity checks, that command output, including JSON, never receives it, that the only case in which it goes through standard output is an interactive session whose standard error is redirected, before the interface opens, and that library callers receive nothing, and that an unsafe legacy Unix data directory requires an owner-only permission repair before import.
+#### Scenario: Find guidance for a supported workflow
+- **WHEN** a person consults the published product documentation
+- **THEN** It MUST explain exact-root full-manifest approval invalidation, command-specific noninteractive behavior, redacted review and diagnostic output, the non-persistent subset-only one-invocation grant, `config`'s saved-preferences omission, and that workspace trust does not provide process sandboxing or an atomic Unix cwd binding.
+- **AND** It MUST state that provider failure text is classified from bounded input rather than treated as authoritative remote text. The memory reference MUST document selected-note sequence IDs and explicit forgetting as an active-view deletion that retains prior Dolt revisions and does not claim secure erasure, removal of other text, automatic expiry, or a restore command.
+- **AND** It MUST explain the one-time informational memory notice, its actual-directory/control content, and that explicit project purge remains a separate confirmed managed-history operation with detailed retained-copy help.
+
+#### Scenario: Explain connector recovery
+- **WHEN** the reference describes retries or credential rotation
+- **THEN** It MUST describe that catalog and completion retries are bounded by one operation deadline and finite attempts, apply only to selected rejected provider responses before a response is accepted, and do not promise replay after a stream, partial output, ambiguous transport outcome, or possibly dispatched credential refresh.
+- **AND** It MUST document that `kuru memory export` produces one committed active-main snapshot of every application message and state record, identifies its revision and schema, preserves stored content including unknown fields, and does not erase or rewrite history.
+- **AND** It MUST distinguish JSON as the interchange format from Markdown's equivalent rendering, explain stdout versus checked no-replacement file output, and state that uncommitted, candidate-only, prior-revision, and operational data are excluded.
+- **AND** It MUST explain that, while memory opens, one plain sentence on standard error says what Kuru is doing at that moment and is removed when memory is ready, that it does not estimate completion or reduce integrity checks, that command output, including JSON, never receives it, that the only case in which it goes through standard output is an interactive session whose standard error is redirected, before the interface opens, and that library callers receive nothing, and that an unsafe legacy Unix data directory requires an owner-only permission repair before import.
 
 #### Scenario: Selected-note retention disclosure
 - **WHEN** a visitor reads the memory command reference
@@ -75,12 +86,17 @@ The application SHALL build a static site for the `/kuru/` project path with cor
 The curated documentation SHALL describe recognizable-secret projection for
 successful and failed tool results, show the exact visible marker, enumerate the
 finite detector categories and local heuristic floors, and state the known
-false-positive and false-negative limits. It MUST explain that the projection
-does not inspect credential stores or enumerate environment values, does not
-modify tool inputs, writes or prior history, and is not a byte-exact backup or a
-guarantee that arbitrary secrets are private. The inventory MUST include the
-documented Slack and GitLab prefixes, JWT header-shape requirement, URL-userinfo
-form, and bare `token`/`secret` assignment forms.
+false-positive and false-negative limits.
+
+#### Scenario: Explain what reaches an actor
+- **WHEN** the tools reference describes returned content or diagnostics
+- **THEN** It MUST explain that the projection
+  does not inspect credential stores or enumerate environment values, does not
+  modify tool inputs, writes or prior history, and is not a byte-exact backup or a
+  guarantee that arbitrary secrets are private.
+- **AND** The inventory MUST include the
+  documented Slack and GitLab prefixes, JWT header-shape requirement, URL-userinfo
+  form, and bare `token`/`secret` assignment forms.
 
 #### Scenario: User interprets a projected result
 
@@ -102,12 +118,16 @@ form, and bare `token`/`secret` assignment forms.
 
 Maintainer documentation SHALL describe the same-run automated staged Windows
 gate, its relationship to documentation deployment and final public release
-promotion, and recovery by rerunning the existing Release workflow. It SHALL
-state that the loopback fixture consumes the exact staged Windows ZIP without
-claiming an actual public download, and distinguish the separately invokable
-published-package verifier. Curated installation documentation SHALL describe
-the compiler-free binary verification path without exposing repository-only
-evidence.
+promotion, and recovery by rerunning the existing Release workflow.
+
+#### Scenario: Explain independent release checks
+- **WHEN** a person follows the published release verification instructions
+- **THEN** It SHALL
+  state that the loopback fixture consumes the exact staged Windows ZIP without
+  claiming an actual public download, and distinguish the separately invokable
+  published-package verifier. Curated installation documentation SHALL describe
+  the compiler-free binary verification path without exposing repository-only
+  evidence.
 
 #### Scenario: Maintainer recovers post-publication verification
 - **WHEN** staged Windows acceptance, documentation build, or documentation deployment fails or is interrupted
@@ -119,7 +139,11 @@ evidence.
 
 ### Requirement: MCP degradation reference
 
-The curated documentation SHALL explain that MCP tools are discovered per configured server, failed servers are reported without hiding built-in or healthy-server tools, failed or ambiguously cancelled calls are not replayed, and recovery occurs only through a later explicit discovery. It MUST explain that bounded stdio stderr is recognizable-secret projected and terminal escaped for human diagnostics only, while runtime status is fixed metadata, and MUST retain the documented finite-detector, process-authority, and no-sandbox limitations.
+The curated documentation SHALL explain that MCP tools are discovered per configured server, failed servers are reported without hiding built-in or healthy-server tools, failed or ambiguously cancelled calls are not replayed, and recovery occurs only through a later explicit discovery.
+
+#### Scenario: Explain partial MCP availability
+- **WHEN** the user guide covers a server connection or discovery problem
+- **THEN** It MUST explain that bounded stdio stderr is recognizable-secret projected and terminal escaped for human diagnostics only, while runtime status is fixed metadata, and MUST retain the documented finite-detector, process-authority, and no-sandbox limitations.
 
 #### Scenario: User diagnoses one failed server
 
@@ -176,7 +200,12 @@ Public configuration and tools documentation SHALL describe server enabled state
 
 ### Requirement: MCP OAuth and native credential reference
 
-Curated configuration, tools and protocol documentation SHALL explain the MCP 2026-07-28 HTTP authorization contract as applied to Kuru's existing negotiated transport: OAuth discovery, configured/CIMD/deprecated-compatibility-DCR registration order, DCR native application type, PKCE, RFC 9207 issuer validation, authoritative initial and step-up scope selection, resource binding, browser and advertised device login, same-host or forwarded loopback requirements for no-browser use, refresh behavior, native credential-store prerequisites, per-alias status and logout. It MUST avoid claiming full MCP 2026 wire-protocol support; state that Kuru stores only its own MCP credentials, has no plaintext or session-only fallback, keeps OpenAI and static-authorization routes separate, limits non-authorization static headers to protected resource requests, does not replay ambiguous tool or rotating-refresh requests, and deletes local credentials while reporting advertised remote revocation separately and without promising it occurred when absent or failed.
+Kuru's configuration, tool and protocol references SHALL describe the negotiated MCP OAuth behavior and native credential requirements.
+
+#### Scenario: Describe sign-in and token storage
+- **WHEN** the documentation covers authorization for an HTTP MCP server
+- **THEN** Curated configuration, tools and protocol documentation SHALL explain the MCP 2026-07-28 HTTP authorization contract as applied to Kuru's existing negotiated transport: OAuth discovery, configured/CIMD/deprecated-compatibility-DCR registration order, DCR native application type, PKCE, RFC 9207 issuer validation, authoritative initial and step-up scope selection, resource binding, browser and advertised device login, same-host or forwarded loopback requirements for no-browser use, refresh behavior, native credential-store prerequisites, per-alias status and logout.
+- **AND** It MUST avoid claiming full MCP 2026 wire-protocol support; state that Kuru stores only its own MCP credentials, has no plaintext or session-only fallback, keeps OpenAI and static-authorization routes separate, limits non-authorization static headers to protected resource requests, does not replay ambiguous tool or rotating-refresh requests, and deletes local credentials while reporting advertised remote revocation separately and without promising it occurred when absent or failed.
 
 #### Scenario: User prepares a headless MCP login
 - **WHEN** a user reads the MCP authorization guide from a host without a usable local browser
@@ -188,7 +217,12 @@ Curated configuration, tools and protocol documentation SHALL explain the MCP 20
 
 ### Requirement: Accurate shell-support installation guidance
 
-Installation documentation SHALL name the supported completion shells, stable Unix `share/man/man1/kuru.1` location, direct-install versioned support directory, and stock-shell activation commands using the fixed installed executable's pure generator rather than a profile path pinned to one versioned support directory, without modifying a user's profile automatically. It SHALL show one-time MANPATH setup for ordinary `man kuru`, distinguish shipped assets from activated completions, say that a running shell needs a reload after a settled update, and avoid promising synchronized activation during an unresolved replacement. Older already-published updaters can upgrade the compatible core binary but cannot retroactively install a new support envelope; rerunning the current verified installer or using the new binary's pure output commands SHALL provide a concrete repair path. Homebrew tap/formula installation SHALL be documented only when the separate P24b integration is actually delivered.
+Installation documentation SHALL name the supported completion shells, stable Unix `share/man/man1/kuru.1` location, direct-install versioned support directory, and stock-shell activation commands using the fixed installed executable's pure generator rather than a profile path pinned to one versioned support directory, without modifying a user's profile automatically.
+
+#### Scenario: Choose shell support during installation
+- **WHEN** a person follows installation guidance for a supported shell
+- **THEN** It SHALL show one-time MANPATH setup for ordinary `man kuru`, distinguish shipped assets from activated completions, say that a running shell needs a reload after a settled update, and avoid promising synchronized activation during an unresolved replacement.
+- **AND** Older already-published updaters can upgrade the compatible core binary but cannot retroactively install a new support envelope; rerunning the current verified installer or using the new binary's pure output commands SHALL provide a concrete repair path. Homebrew tap/formula installation SHALL be documented only when the separate P24b integration is actually delivered.
 
 #### Scenario: Direct installer completed
 - **WHEN** a user has installed Kuru into an explicit directory
@@ -200,7 +234,11 @@ Installation documentation SHALL name the supported completion shells, stable Un
 
 ### Requirement: Lifecycle-hook documentation states authority and settlement limits
 
-User documentation SHALL describe every hook event, declaration order, typed input/output, supported decision, bound, trust requirement, permission revalidation, annotation visibility, failure and cancellation behavior, and platform support. It SHALL state that hook commands have process authority and are not an OS sandbox; pre hooks cannot override denies or roots; post hooks cannot change settled effects, answers, usage, or records; speaker hooks cannot substitute a peer; annotations may be omitted by context fitting; and no generic plugin runtime is provided.
+User documentation SHALL describe every hook event, declaration order, typed input/output, supported decision, bound, trust requirement, permission revalidation, annotation visibility, failure and cancellation behavior, and platform support.
+
+#### Scenario: Describe the lifetime of a hook
+- **WHEN** the reference explains how hooks run and what a response can change
+- **THEN** It SHALL state that hook commands have process authority and are not an OS sandbox; pre hooks cannot override denies or roots; post hooks cannot change settled effects, answers, usage, or records; speaker hooks cannot substitute a peer; annotations may be omitted by context fitting; and no generic plugin runtime is provided.
 
 #### Scenario: User evaluates a repository hook
 
@@ -209,7 +247,13 @@ User documentation SHALL describe every hook event, declaration order, typed inp
 
 ### Requirement: Doctor and local-data guidance
 
-Curated public documentation SHALL explain `kuru doctor`'s local scope, separate authentication routes, fixed report/exit meanings, and limits. It SHALL provide actionable troubleshooting, FAQ, data-location and privacy, bundled-download-size, and threat-model guidance matching current behavior. It MUST describe data as non-expiring unless explicitly removed, distinguish selected-note forgetting from project purge and secure erasure, identify the bundled engine as target-dependent and included in the application, and state that shell commands have process authority and are not an operating-system sandbox. It MUST NOT promise recovery commands or integrity guarantees the implementation does not provide.
+Curated public documentation SHALL explain `kuru doctor`'s local scope, separate authentication routes, fixed report/exit meanings, and limits.
+
+#### Scenario: Diagnose local state
+- **WHEN** a person uses the guide to inspect installation or storage health
+- **THEN** It SHALL provide actionable troubleshooting, FAQ, data-location and privacy, bundled-download-size, and threat-model guidance matching current behavior.
+- **AND** It MUST describe data as non-expiring unless explicitly removed, distinguish selected-note forgetting from project purge and secure erasure, identify the bundled engine as target-dependent and included in the application, and state that shell commands have process authority and are not an operating-system sandbox.
+- **AND** It MUST NOT promise recovery commands or integrity guarantees the implementation does not provide.
 
 #### Scenario: User interprets a doctor result
 - **WHEN** a user follows a doctor status or exit code to troubleshooting guidance

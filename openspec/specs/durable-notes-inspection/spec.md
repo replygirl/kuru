@@ -62,13 +62,18 @@ role.
 ### Requirement: Human notes commands preserve read-only inspection
 
 `kuru memory notes <IDENTITY> --limit N` SHALL accept only limits 1 through
-1000 and default to 100. It SHALL select mode through the existing explicit
-invocation and saved-preferences configuration rules, open only an existing
-project store through the existing read-only inspection path, and serialize the
-complete `NotesView`. It SHALL fail without creating state when the project has
-no memory. The TUI `/notes ID` command SHALL dispatch through the same runtime
-notes reader with requested limit 100. Existing `/memory ID` behavior SHALL
-remain peer-conversation inspection.
+1000 and default to 100.
+
+#### Scenario: Inspect notes from a user command
+- **WHEN** the person requests notes through a supported interface
+- **THEN** It SHALL select mode through the existing explicit
+  invocation and saved-preferences configuration rules, open only an existing
+  project store through the existing read-only inspection path, and serialize the
+  complete `NotesView`. It SHALL fail without creating state when the project has
+  no memory.
+- **AND** The TUI `/notes ID` command SHALL dispatch through the same runtime
+  notes reader with requested limit 100. Existing `/memory ID` behavior SHALL
+  remain peer-conversation inspection.
 
 #### Scenario: CLI reads an existing store without provider startup
 - **WHEN** an isolated existing project store has durable notes and the CLI is

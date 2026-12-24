@@ -31,24 +31,29 @@ The runtime SHALL validate protection, polarization and alliance relationships o
 
 The runtime SHALL offer explicit, periodic and session-end dreaming that can
 propose new peers and retire existing peers while preserving role coverage,
-configured size limits and recoverable prior topology. A newly accepted peer
-addition SHALL persist a canonical equal-peer instruction consisting exactly of
-`PEER_INSTRUCTION + "\n\nYour tendency: "` and the proposal's nonblank authored
-tendency. The core instruction constructor SHALL check the incoming
-instruction's existing 8,192-byte limit before canonicalization. Canonicalization
-SHALL remove only repeated exact copies of that complete leading canonical
-prefix and SHALL preserve the remaining tendency bytes; blank or prefix-only
-remainders SHALL be rejected. The bounded rule applies again to every new
-proposal, so an already-wrapped persisted instruction larger than 8,192 bytes
-is not thereby valid as new input. Builtin peer identities and instructions,
-existing persisted peers, reload, and historical branches SHALL not be
-rewritten by this construction.
+configured size limits and recoverable prior topology.
 
-The complete dream SHALL use an isolated candidate memory view and promote only
-from its recorded live base. Cancellation and storage failure MUST NOT expose
-partial active memories. Individual model/proposal errors SHALL remain report
-rejections. Undo SHALL add a compensating revision, retaining conversations and
-preferences written afterward.
+#### Scenario: Evaluate a dream candidate
+- **WHEN** the harness runs or reverses a dream operation
+- **THEN** A newly accepted peer
+  addition SHALL persist a canonical equal-peer instruction consisting exactly of
+  `PEER_INSTRUCTION + "\n\nYour tendency: "` and the proposal's nonblank authored
+  tendency. The core instruction constructor SHALL check the incoming
+  instruction's existing 8,192-byte limit before canonicalization.
+- **AND** Canonicalization
+  SHALL remove only repeated exact copies of that complete leading canonical
+  prefix and SHALL preserve the remaining tendency bytes; blank or prefix-only
+  remainders SHALL be rejected. The bounded rule applies again to every new
+  proposal, so an already-wrapped persisted instruction larger than 8,192 bytes
+  is not thereby valid as new input.
+- **AND** Builtin peer identities and instructions,
+  existing persisted peers, reload, and historical branches SHALL not be
+  rewritten by this construction.
+- **AND** The complete dream SHALL use an isolated candidate memory view and promote only
+  from its recorded live base. Cancellation and storage failure MUST NOT expose
+  partial active memories. Individual model/proposal errors SHALL remain report
+  rejections. Undo SHALL add a compensating revision, retaining conversations and
+  preferences written afterward.
 
 #### Scenario: Canonical accepted addition
 - **WHEN** a valid dream `Add` proposal supplies an unwrapped nonblank tendency
@@ -119,16 +124,24 @@ a live focus and automatic selection. The four original profiles SHALL prefer
 the caller target, then the live focus. In automatic selection they SHALL
 consider only successful deliberators. Current activation outranks an absent
 report even at zero. Tied maxima SHALL favor the previous completed speaker.
-With no current activation the built-ins SHALL use authored order. When a cold
-tie remains, it SHALL choose the first eligible identity in the built-in mode's
-authored part order: Self first for IFS, Connection for polyvagal, Desire for
-Freudian and Continuity for Jungian, then each mode's next authored identity.
-Only when no authored identity is an eligible tied candidate SHALL stable
-ascending ID order decide. Turn count MUST NOT change these tie-breaks. The last
-completed speaker SHALL persist with session state and old sessions without that
-value SHALL remain readable. Selection reasons SHALL identify the actual rule in
-the event trace without changing existing speaker-event meaning or peer
-authority.
+With no current activation the built-ins SHALL use authored order.
+
+#### Scenario: Resolve a tie without a previous speaker
+- **WHEN** a cold tie needs a deterministic choice
+- **THEN** When a cold
+  tie remains, it SHALL choose the first eligible identity in the built-in mode's
+  authored part order: Self first for IFS, Connection for polyvagal, Desire for
+  Freudian and Continuity for Jungian, then each mode's next authored identity.
+  Only when no authored identity is an eligible tied candidate SHALL stable
+  ascending ID order decide. Turn count MUST NOT change these tie-breaks.
+
+#### Scenario: Resume a session and explain the selection
+- **WHEN** a completed speaker may inform another choice
+- **THEN** The last
+  completed speaker SHALL persist with session state and old sessions without that
+  value SHALL remain readable. Selection reasons SHALL identify the actual rule in
+  the event trace without changing existing speaker-event meaning or peer
+  authority.
 
 #### Scenario: Equal activations across turns and resume
 - **WHEN** the same eligible peers share the highest activation across completed turns or after resuming the session
@@ -162,13 +175,17 @@ authority.
 
 Every semantic turn event MUST cross the shared bounded recognizable-secret
 projection before broadcast, returned `TurnOutput`, journal persistence or
-journal replay. Structured state, peer and relationship detail SHALL be
-projected as JSON before serialization into the existing event detail string so
-useful nonsecret fields remain. Text detail SHALL use the shared text projection.
-The response event MUST contain only a completion marker; `TurnOutput.text`
-remains the authoritative answer. Projection or structured parsing failure MUST
-produce a fixed withheld marker and MUST NOT fall back to raw data. This
-semantic event contract is separate from the operational JSONL trace.
+journal replay.
+
+#### Scenario: Render a semantic event
+- **WHEN** a turn emits information for a public consumer
+- **THEN** Structured state, peer and relationship detail SHALL be
+  projected as JSON before serialization into the existing event detail string so
+  useful nonsecret fields remain. Text detail SHALL use the shared text projection. The response event MUST contain only a completion marker; `TurnOutput.text`
+  remains the authoritative answer.
+- **AND** Projection or structured parsing failure MUST
+  produce a fixed withheld marker and MUST NOT fall back to raw data. This
+  semantic event contract is separate from the operational JSONL trace.
 
 #### Scenario: Structured secret-bearing event
 - **WHEN** state, peer or relationship detail contains recognizable credentials in keys or values
@@ -216,7 +233,13 @@ Each session SHALL retain its own configured `max_parallel` bound on actor provi
 
 ### Requirement: Screen final dream additions
 
-After any hook rewrite and before candidate promotion, the planner SHALL deterministically check each proposed peer name and tendency. It MUST reject reserved person and application voices, impersonation of a peer or relationship, concealed text, borrowed runtime framing, and documented claims of control over peers, tools, budgets, instructions, people or another peer's private memory. The report SHALL identify the failed rule without echoing the refused content. The rejection MUST affect only that proposal. Checks SHALL leave stored peers, summaries and accepted tendency bytes unchanged.
+After any hook rewrite and before candidate promotion, the planner SHALL deterministically check each proposed peer name and tendency. It MUST reject reserved person and application voices, impersonation of a peer or relationship, concealed text, borrowed runtime framing, and documented claims of control over peers, tools, budgets, instructions, people or another peer's private memory.
+
+#### Scenario: Rejection isolates the refused proposal
+
+- **WHEN** a peer addition fails screening
+- **THEN** the report SHALL identify the failed rule without echoing the refused content.
+- **AND** the rejection MUST affect only that proposal. Checks SHALL leave stored peers, summaries and accepted tendency bytes unchanged.
 
 #### Scenario: Mixed proposals
 - **WHEN** a dream proposes a disguised person label, a tool grant and an ordinary tendency describing a manager, judge or protector
@@ -238,9 +261,12 @@ and whether the speaker may pass. Earlier activation SHALL influence a choice
 only alongside current evidence for that identity from the same mode and
 session. Only a completed turn MAY publish evidence for later turns. A prior
 or missing report MUST NOT independently count as a current value.
-Every dispatched choice SHALL have one speaker selection event with its
-reason and applicable numeric evidence. The speaker-selected hook MAY stop
-each choice before publication and dispatch. It MUST NOT substitute a speaker.
+
+#### Scenario: Observe each choice before dispatch
+- **WHEN** a participant is chosen to speak
+- **THEN** Every dispatched choice SHALL have one speaker selection event with its
+  reason and applicable numeric evidence. The speaker-selected hook MAY stop
+  each choice before publication and dispatch. It MUST NOT substitute a speaker.
 
 #### Scenario: Stale and absent reports
 

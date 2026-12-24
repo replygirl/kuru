@@ -12,11 +12,19 @@ the harness broadcast, trace, completed `TurnOutput`, and TUI callback paths.
 Before an event enters any of those paths, one projection boundary SHALL redact
 and bound its actor and every payload field. The public adapter SHALL serialize
 every event as exactly `kind`, `actor`, and `detail`, preserving the existing
-known kind names. Speaker selection SHALL keep a plain reason when activation
-is absent and encode the reason and numeric activation together in the same
-detail string when present. The adapter MUST read prior plain reasons and
-withhold malformed structured selections. Other detail forms SHALL remain
-compatible, including `tool-observation` for settled tool observations. New known events SHALL NOT use the legacy escape variant.
+known kind names.
+
+#### Scenario: Carry structured selection evidence
+- **WHEN** the adapter exchanges a speaker selection
+- **THEN** Speaker selection SHALL keep a plain reason when activation
+  is absent and encode the reason and numeric activation together in the same
+  detail string when present. The adapter MUST read prior plain reasons and
+  withhold malformed structured selections.
+
+#### Scenario: Encode other event kinds
+- **WHEN** the adapter exchanges a different runtime event
+- **THEN** Other detail forms SHALL remain
+  compatible, including `tool-observation` for settled tool observations. New known events SHALL NOT use the legacy escape variant.
 
 #### Scenario: projected semantic event reaches all consumers
 - **WHEN** the runtime emits a peer, relationship, state, speaker, or response event containing a projected payload
@@ -35,12 +43,17 @@ compatible, including `tool-observation` for settled tool observations. New know
 
 The runtime SHALL emit exactly one `ToolSettled` observation for each admitted
 cognitive or external tool invocation, including successful, failed,
-policy-denied, budget-failed, and cancelled calls. Its call ID, name, and
-arguments SHALL be projected and bounded before measurement; its duration SHALL
-span admission through settlement. Argument bytes SHALL equal the UTF-8 length
-of serialized projected arguments. A result receipt SHALL contain only the
-UTF-8 byte count and lowercase SHA-256 of the serialized projected result;
-calls without a result SHALL record zero result bytes and no digest.
+policy-denied, budget-failed, and cancelled calls.
+
+#### Scenario: Settle an individual call
+- **WHEN** Kuru has a tool outcome to present to an observer
+- **THEN** Its call ID, name, and
+  arguments SHALL be projected and bounded before measurement; its duration SHALL
+  span admission through settlement. Argument bytes SHALL equal the UTF-8 length
+  of serialized projected arguments.
+- **AND** A result receipt SHALL contain only the
+  UTF-8 byte count and lowercase SHA-256 of the serialized projected result;
+  calls without a result SHALL record zero result bytes and no digest.
 
 #### Scenario: receipt describes the actor-visible result
 - **WHEN** a tool succeeds or returns a projected error receipt
@@ -53,13 +66,18 @@ calls without a result SHALL record zero result bytes and no digest.
 ### Requirement: Version-aware completed-turn replay
 
 New completed turn journals SHALL use format 2 and retain one output and one
-wire-event array. Replay SHALL inspect the enclosing journal format before
-normalizing events: v1 SHALL use the legacy reprojector, while v2 SHALL
-strictly reconstruct known semantic variants. A malformed v2 known payload
-SHALL normalize to a fixed withheld event; an unknown historical kind SHALL
-remain a projected `Legacy` event. Completed replay and exact retry SHALL return
-the stored final `TurnOutput` without provider or tool dispatch, a new settled
-observation, or historical rewrite.
+wire-event array.
+
+#### Scenario: Read events from a stored result
+- **WHEN** Kuru encounters a completed turn with a recorded event representation
+- **THEN** Replay SHALL inspect the enclosing journal format before
+  normalizing events: v1 SHALL use the legacy reprojector, while v2 SHALL
+  strictly reconstruct known semantic variants. A malformed v2 known payload
+  SHALL normalize to a fixed withheld event; an unknown historical kind SHALL
+  remain a projected `Legacy` event.
+- **AND** Completed replay and exact retry SHALL return
+  the stored final `TurnOutput` without provider or tool dispatch, a new settled
+  observation, or historical rewrite.
 
 #### Scenario: v2 checkpoint survives reopen
 - **WHEN** a completed v2 turn containing typed events is checkpointed, reopened, and replayed
@@ -92,7 +110,12 @@ Projected tool activity SHALL show every actually started call until that call s
 
 ### Requirement: Hook outcomes use bounded semantic projection
 
-The runtime SHALL project hook start and terminal outcomes through typed bounded data that identifies the event kind, configured hook identity, related turn or call identity, and outcome classification without raw command paths, arguments, stdin, stdout, stderr, rewritten payloads, settled result bodies, or annotation bodies. Valid annotations SHALL remain separately typed hook output subject to their receiving actor's visibility and context-fit policy. Post-turn hooks SHALL run only after the answer is settled and SHALL report their bounded outcomes separately to the initiating caller without changing the completed answer or journal. Completed replay MUST return the stored settled output and MUST NOT execute a hook again; it need not reconstruct later post-turn observations as part of that immutable output.
+The runtime SHALL project hook start and terminal outcomes through typed bounded data that identifies the event kind, configured hook identity, related turn or call identity, and outcome classification without raw command paths, arguments, stdin, stdout, stderr, rewritten payloads, settled result bodies, or annotation bodies.
+
+#### Scenario: Show a lifecycle hook outcome
+- **WHEN** a hook's decision or failure is exposed through turn activity
+- **THEN** Valid annotations SHALL remain separately typed hook output subject to their receiving actor's visibility and context-fit policy. Post-turn hooks SHALL run only after the answer is settled and SHALL report their bounded outcomes separately to the initiating caller without changing the completed answer or journal.
+- **AND** Completed replay MUST return the stored settled output and MUST NOT execute a hook again; it need not reconstruct later post-turn observations as part of that immutable output.
 
 #### Scenario: Hook failure is safe to render
 
