@@ -2296,6 +2296,17 @@ fn after_text() { expect("Open the item"); }
 fn adjacent() { expect("List all entries"); }
 #[test]
 fn keypress() { send(b"/list"); }
+fn navigate() { terminal.command("/open", None); }
+#[test]
+fn indirect_key() { navigate(); }
+fn check_display() { expect("Open the file"); }
+#[test]
+fn indirect_old() { check_display(); }
+#[test]
+fn nested_reader() {
+    fn submit() { send("/list"); }
+    submit();
+}
 #[test]
 fn other_label() { expect("Unrelated command"); }
 #[test]
@@ -2303,6 +2314,10 @@ fn partial() { expect("Open the"); }
 #[test]
 fn touched() { check(3); }
 "#;
+    repo.write(
+        "apps/kuru-tui/tests/other_menu.rs",
+        "fn navigate() { send(\"/close\"); }\n#[test]\nfn separate_menu() { navigate(); }\n",
+    );
     repo.write(consumer, catalog);
     let before = tree().await;
     let updated = catalog.replacen("Open the file", "Open the item", 1);
@@ -2316,7 +2331,7 @@ fn touched() { check(3); }
     assert_eq!(
         select_for(&before, &tree().await, task, "ok", 0).await,
         [format!(
-            "run {task} -- -- adjacent after_text before_text keypress touched"
+            "run {task} -- -- adjacent after_text before_text indirect_key indirect_old keypress nested_reader touched"
         )]
     );
 

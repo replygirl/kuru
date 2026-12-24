@@ -35,7 +35,7 @@ function reference(id, form,    symbol) {
     if (arm) edge(symbol, arm, form)
 }
 function edge(symbol, caller, form) {
-    if (counts && unit && caller in tests)
+    if (has_labels && unit && caller in tests)
         test_in_file[unit, symbol] = test_in_file[unit, symbol] " " caller
     if (symbol != caller && !seen[symbol, caller, form]++)
         callers[symbol] = callers[symbol] " " form caller
@@ -70,6 +70,12 @@ function matches_label(token,    keys, i, n) {
         if (keys[i] in affected) return 1
     return 0
 }
+# A test may submit a command or check a rendered field in a helper.
+# Never join helpers from different source files on their spelling alone.
+function label_reader() {
+    if (name in tests) uses_label[name] = 1
+    else if (unit) helper_reader[unit, name] = 1
+}
 function labels(line,    token, keys, i, n, choice, counted) {
     # A formatter may reorder fields while leaving status words unchanged.
     # Bare nouns such as "turn" are common elsewhere in Rust. An inline
@@ -89,18 +95,16 @@ function labels(line,    token, keys, i, n, choice, counted) {
                 counts = 1
                 token = SUBSEP token
             }
+            has_labels = 1
             if (!listed[token, name]++) tables[token] = tables[token] " " name
             if (choice) choices[token] = 1
         } else {
-            if ((data || name in tests) && matches_label(token)) uses_label[name] = 1
+            if (matches_label(token)) label_reader()
             if (!index(token, " ")) continue
             n = split(token, keys, / +[^[:alnum:]_ ]+ +/)
             for (i = 1; i <= n; ++i) {
-                if ((data || name in tests) && keys[i] in choices && matches_label(keys[i])) uses_label[name] = 1
-                if (counts && sub(/^[0-9]+ +/, "", keys[i]) && matches_label(SUBSEP keys[i])) {
-                    if (name in tests) uses_label[name] = 1
-                    else count_reader[unit, name] = 1
-                }
+                if (keys[i] in choices && matches_label(keys[i])) label_reader()
+                if (counts && sub(/^[0-9]+ +/, "", keys[i]) && matches_label(SUBSEP keys[i])) label_reader()
             }
         }
     }
@@ -212,7 +216,7 @@ function scan(line, edited,    id, token, rest, before, form) {
         if (data) labels(line)
         else if (diff) {
             if (name && !(name in tests) && (index(line, "=>") || index(line, "else"))) labels(line)
-        } else if (name in tests || (counts && name && line ~ /[0-9]+ +/)) labels(line)
+        } else if (has_labels && name) labels(line)
     }
     if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
     if (edited) wire_edit(line)
@@ -373,7 +377,7 @@ END {
             mark(symbol)
         }
         if (!workspace) for (symbol in uses_label) if (uses_label[symbol]) mark(symbol)
-        for (reader in count_reader) {
+        for (reader in helper_reader) {
             count = split(test_in_file[reader], refs, " ")
             for (j = 1; j <= count; ++j) mark(refs[j])
         }

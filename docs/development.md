@@ -138,8 +138,11 @@ For a literal match result such as `=> "busy"` or an inline choice like
 also recognizes whole status fields of four or more bytes. A test can
 expect `"busy · project"` or `"12 items"`. Punctuation surrounded by spaces
 separates fields. Inline alternatives only match after a decimal count.
-Direct calls to same-file helpers with these counts also qualify, even when
-other files reuse a helper name. Multiline choices and prose can escape detection.
+The same matches apply when a test calls a helper in its source file.
+For example, editing a menu entry can select a test that sends that
+command through a helper. Helpers in other files with the same name do
+not inherit those matches. Longer call chains, multiline choices and
+prose can escape detection.
 
 For JSON-RPC fixtures the selector compares quoted identifiers in added
 and removed Rust lines with literal `"method": "items/read"` fields in
