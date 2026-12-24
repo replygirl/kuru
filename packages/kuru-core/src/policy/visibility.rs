@@ -232,6 +232,7 @@ pub struct NamespaceGrant {
     mode: Mode,
     notes_namespace: String,
     personal_notes: bool,
+    digests: Option<Box<super::DigestPolicy>>,
     items: Option<Box<super::items::Selector>>,
     offers: Vec<super::items::Carried>,
     holds: Vec<super::items::Hold>,
@@ -429,6 +430,7 @@ impl ModeProfile {
             mode: self.mode,
             notes_namespace: locations.notes,
             personal_notes: self.personal_notes(actor),
+            digests: self.memory.digests().cloned().map(Box::new),
             items: None,
             offers: self
                 .memory
@@ -516,6 +518,9 @@ impl NamespaceGrant {
     }
     pub fn personal_notes(&self) -> bool {
         self.personal_notes
+    }
+    pub fn digests(&self) -> Option<&super::DigestPolicy> {
+        self.digests.as_deref().filter(|_| self.notes())
     }
     pub fn personal_store(&self, name: &str) -> bool {
         self.stores

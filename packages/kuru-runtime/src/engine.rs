@@ -15,7 +15,9 @@ mod inspection;
 mod interaction;
 mod items;
 mod joint;
+mod observation;
 mod transfer;
+mod trial;
 pub use inspection::{
     ActivityPage, OlderActivity, PartReview, PoolReview, RelationshipActivity, RelationshipContent,
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
@@ -686,6 +688,7 @@ enum TurnAdmission {
 }
 
 struct AskControl<'a> {
+    digest_only: bool,
     cancellation: &'a CancellationToken,
     progress: Option<ProgressDescriptor>,
     phase: ActorPhase,
@@ -711,6 +714,36 @@ pub struct ForgetNoteResult {
     pub identity: String,
     pub sequence: i64,
     pub history_retained: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining_digests: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+impl ForgetNoteResult {
+    pub fn digest_warning(ids: &[i64]) -> Option<String> {
+        if ids.is_empty() {
+            return None;
+        }
+        let names = ids
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let label = if ids.len() == 1 { "Digest" } else { "Digests" };
+        Some(format!("{label} {names} may still reflect it."))
+    }
+
+    fn retained(mode: Mode, identity: String, sequence: i64, remaining_digests: Vec<i64>) -> Self {
+        Self {
+            mode,
+            identity,
+            sequence,
+            history_retained: true,
+            warning: Self::digest_warning(&remaining_digests),
+            remaining_digests,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -3295,6 +3328,7 @@ impl Harness {
         card: Option<&ToolCardBinding>,
     ) -> (Message, Event, Receipt) {
         let context = self.tool_batches.result_context(actor, call);
+        let from_host = matches!(origin, ResultOrigin::ToolHost);
         let (message, stored) = self.tool_results.settle(context, call, result, origin);
         let outcome = match result {
             Ok(_)
@@ -3322,6 +3356,14 @@ impl Harness {
             Err(error) if is_permission_denied(error) => ToolOutcome::Denied,
             Err(_) => ToolOutcome::Error,
         };
+        self.observe_check(
+            actor,
+            &call.name,
+            outcome,
+            from_host,
+            &stored.output,
+            &message,
+        );
         self.tool_batches.record(actor, card, stored.message(call));
         let receipt = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Error)
             .then(|| Value::String(stored.output.clone()));
@@ -5177,6 +5219,7 @@ impl Harness {
             phase,
             tools,
             AskControl {
+                digest_only: false,
                 cancellation,
                 progress: None,
                 phase: phase_kind,
@@ -5212,6 +5255,7 @@ impl Harness {
             phase.0,
             tools,
             AskControl {
+                digest_only: false,
                 cancellation,
                 progress: Some(progress),
                 phase: phase.1,
@@ -5242,6 +5286,7 @@ impl Harness {
                 phase.0,
                 tools,
                 AskControl {
+                    digest_only: false,
                     cancellation,
                     progress: None,
                     phase: phase.1,
@@ -5276,6 +5321,7 @@ impl Harness {
             phase.0,
             tools,
             AskControl {
+                digest_only: false,
                 cancellation,
                 progress: None,
                 phase: phase.1,
@@ -5285,6 +5331,37 @@ impl Harness {
             },
         )
         .await
+    }
+
+    pub(crate) async fn ask_for_digest(
+        &self,
+        memory: &MemoryStore,
+        topology: &Topology,
+        id: &str,
+        input: Message,
+        cancellation: &CancellationToken,
+    ) -> Result<(String, kuru_memory::Writer)> {
+        let (reply, _, writer) = self
+            .ask_in_controlled_with_progress(
+                memory,
+                id,
+                None,
+                vec![input],
+                prompts::DIGEST_PHASE,
+                vec![],
+                AskControl {
+                    digest_only: true,
+                    cancellation,
+                    progress: None,
+                    phase: ActorPhase::Dream,
+                    operation_id: None,
+                    public_input_override: None,
+                    topology: Some(topology),
+                },
+            )
+            .await?;
+        ensure!(reply.calls().is_empty(), "a digest cannot use tools");
+        Ok((reply.text_projection(), writer))
     }
 
     /// Run one explicit, local compaction operation without admitting a prompt turn.
@@ -5340,6 +5417,7 @@ impl Harness {
                     prompts::COMPACT,
                     vec![],
                     AskControl {
+                        digest_only: false,
                         cancellation,
                         progress: None,
                         phase: ActorPhase::Compact,
@@ -5435,6 +5513,14 @@ impl Harness {
         }
         let grant = access.grant();
         let personal = self.personal_for(grant, control.topology.unwrap_or(&self.topology));
+        if control.digest_only {
+            ensure!(
+                control.phase == ActorPhase::Dream
+                    && grant.digests().is_some()
+                    && (!grant.personal_notes() || personal.is_some()),
+                "digest access changed before dispatch"
+            );
+        }
         let stores = grant
             .writable_stores()
             .filter(|name| personal.is_some() || !grant.personal_store(name))
@@ -5556,15 +5642,19 @@ impl Harness {
             instructions.insert_str(shared_instruction_prefix_bytes, &cue);
             shared_instruction_prefix_bytes += cue.len();
         }
-        let received = control
-            .cancellation
-            .wait(self.received_unit_notes(
-                memory,
-                &access,
-                control.topology.unwrap_or(&self.topology),
-            ))
-            .await?;
-        let recalled = if access.grant().items().is_some() {
+        let received = if control.digest_only {
+            Vec::new()
+        } else {
+            control
+                .cancellation
+                .wait(self.received_unit_notes(
+                    memory,
+                    &access,
+                    control.topology.unwrap_or(&self.topology),
+                ))
+                .await?
+        };
+        let recalled = if !control.digest_only && access.grant().items().is_some() {
             control
                 .cancellation
                 .wait(Box::pin(self.recalled_items(&access, control.phase)))
@@ -5572,7 +5662,8 @@ impl Harness {
         } else {
             None
         };
-        if !self.profile.peering.holds().is_empty()
+        if !control.digest_only
+            && !self.profile.peering.holds().is_empty()
             && !inputs.iter().any(|input| input.role == "tool")
         {
             control.cancellation.check()?;
@@ -5582,7 +5673,12 @@ impl Harness {
             control.cancellation.check()?;
         }
         let work = Work {
-            parents: self.inherited(access.grant()),
+            digest_only: control.digest_only,
+            parents: if control.digest_only {
+                None
+            } else {
+                self.inherited(access.grant())
+            },
             personal,
             received,
             recalled,
@@ -6378,6 +6474,10 @@ impl Harness {
                         cancellation,
                     )
                     .await?;
+                if !messages.is_empty() {
+                    self.activation.trials.clear();
+                    self.activation.task = None;
+                }
                 for id in recipients {
                     let inputs = batch.get_mut(&id).expect("checked input recipient");
                     inputs.extend_from_slice(&messages);
@@ -6405,7 +6505,7 @@ impl Harness {
                 )
             }))
             .await;
-            for ((id, _), result) in batch.into_iter().zip(results) {
+            for ((id, inputs), result) in batch.into_iter().zip(results) {
                 let (completion, invocation_id) = match result {
                     Ok(c) => c,
                     // A failed proposal write might already have applied. Stop
@@ -6434,6 +6534,7 @@ impl Harness {
                         continue;
                     }
                 };
+                self.see_check(&id, &inputs);
                 self.activation.failed_drafts.remove(&id);
                 actions.charge(&completion);
                 // A successful function-call-only response is still a viable
@@ -6467,7 +6568,8 @@ impl Harness {
         }
         // A mode may leave real mail for a later turn. Its deliberate
         // exclusion alone does not mean the shared round budget ran out.
-        if !actions.participation.available(self, &pending)?.is_empty() {
+        let (waiting_peers, _) = actions.participation.available(self, &pending)?;
+        if !waiting_peers.is_empty() {
             actions.limit_reasons.insert(TurnLimitReason::PeerRounds);
             self.emit_event(Event::Budget {
                 actor: "pool".into(),
@@ -6565,8 +6667,13 @@ impl Harness {
                         cancellation,
                     )
                     .await?;
+                if !messages.is_empty() {
+                    self.activation.trials.clear();
+                    self.activation.task = None;
+                }
                 inputs.extend(messages);
             }
+            self.see_check(&speaker, &inputs);
             let (completion, invocation_id, writer) = self
                 .ask_controlled_with_progress(
                     &speaker,
@@ -7743,15 +7850,15 @@ pub(crate) async fn forget_note_with_profile(
 ) -> Result<ForgetNoteResult> {
     let (identity, namespace, project) =
         resolve_notes_namespace_with_profile(memory, cwd, profile, identity).await?;
-    writers::note_edit(memory, project, profile)
+    let remaining = writers::note_edit(memory, project, profile)
         .forget_note(&namespace, sequence)
         .await?;
-    Ok(ForgetNoteResult {
-        mode: profile.mode,
+    Ok(ForgetNoteResult::retained(
+        profile.mode,
         identity,
         sequence,
-        history_retained: true,
-    })
+        remaining,
+    ))
 }
 
 pub async fn read_timeline(
@@ -7782,12 +7889,7 @@ pub async fn forget_report(
     writers::note_edit(memory, project, &profile)
         .forget_report(mode, &identity, sequence)
         .await?;
-    Ok(ForgetNoteResult {
-        mode,
-        identity,
-        sequence,
-        history_retained: true,
-    })
+    Ok(ForgetNoteResult::retained(mode, identity, sequence, vec![]))
 }
 
 async fn retained_identity(

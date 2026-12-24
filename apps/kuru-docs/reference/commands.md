@@ -189,7 +189,7 @@ Take back or discard a waiting message before Kuru starts recording it.
 Take-back puts it ahead of existing text. A command needs an empty composer.
 Queue controls pause during an instruction or permission review.
 
-- `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+- `/help`, `/auth`, `/clients`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
 - Use `/drivers`, `/face` and `/observe` while idle.
 - While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents`, `/personal` and
@@ -266,6 +266,7 @@ the session and select the saved text.
 | `/export PATH`                               | Export this public session as Markdown                                                                              |
 | `/theme [NAME]`                              | Preview colors or apply a named palette for this run                                                                |
 | `/copy`                                      | Send the selected public message or latest settled reply to the terminal clipboard                                  |
+| `/clients [allow\|revoke ID]`                | List the session ID, connections and queue. Allow or revoke one connection’s input and cancellation access.         |
 | `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                             |
 | `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                            |
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                                           |
@@ -307,7 +308,7 @@ the session and select the saved text.
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
 | `/memory-history [HASH]`                     | [Compare revisions and preview note reverts](/concepts/memory#compare-and-revert-notes) or inspect a writer         |
-| `/quit`                                      | End the session                                                                                                     |
+| `/quit`                                      | End a solo session or detach and let other clients continue                                                         |
 | `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                      |
 
 Use <kbd>F1</kbd> or `/theme` to preview the highlighted colors. Type to filter,
@@ -417,7 +418,7 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru memory candidates`                                       | List retained dream candidate refs; use `--limit` and the opaque `--after` cursor                                                                                                                                                                                                                                       |
 | `kuru memory candidate-status BRANCH`                          | Recheck one exact retained candidate ref                                                                                                                                                                                                                                                                                |
 | `kuru memory candidate-abandon BRANCH --base BASE --head HEAD` | Explicitly abandon the exact inspected candidate                                                                                                                                                                                                                                                                        |
-| `kuru memory notes ID`                                         | Read notes and episodes for one identity. Use `--limit` from 1–1000 (default 100) and `--cursor TOKEN` for earlier pages                                                                                                                                                                                                |
+| `kuru memory notes ID`                                         | Read notes, episodes and digests for one identity. Use `--limit` from 1–1000 (default 100) and `--cursor TOKEN` for earlier pages                                                                                                                                                                                       |
 | `kuru memory timeline ID [--limit N] [--cursor NEXT]`          | Read state reports from newest to oldest in pages of 1–1024 (default 50)                                                                                                                                                                                                                                                |
 | `kuru memory edit ID --note SEQUENCE --text TEXT`              | Replace the wording of one active note, preserving its sequence and earlier revisions                                                                                                                                                                                                                                   |
 | `kuru memory edits ID --note SEQUENCE`                         | Show earlier wording, editor and revision, newest first. Use `--limit` from 1 through 100 (default 20)                                                                                                                                                                                                                  |
@@ -432,8 +433,6 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru cancel-dream ID`                                         | Cancel one finishing exit dream using the ID in its closing notice and wait for cleanup                                                                                                                                                                                                                                 |
 | `kuru undo-dream`                                              | Restore prior membership, stages and learned values                                                                                                                                                                                                                                                                     |
 | `kuru tools`                                                   | Inspect filtered tools and disabled/live/stale/degraded MCP aliases                                                                                                                                                                                                                                                     |
-| `kuru control host`                                            | Accept JSON-RPC 2.0 over stdio. The original client can manage saved sessions while idle. Start with `control.hello` and `{"version":1}`. To review questions, choose `--review-tools once` or `--review-tools grants` and independently `--review-instructions`. Include the display limit in `review_bytes` at hello. |
-| `kuru control attach SESSION_ID`                               | Observe a local host. The original client can grant this connection input and cancellation with `client.drive`.                                                                                                                                                                                                         |
 | `kuru mcp serve`                                               | [Serve pool inspection, turns and outside mail](./mcp#serve-a-pool-over-stdio) to an MCP client over stdio                                                                                                                                                                                                              |
 | `kuru mcp login ALIAS`                                         | Sign in to one OAuth-enabled MCP alias with a loopback browser callback                                                                                                                                                                                                                                                 |
 | `kuru mcp login ALIAS --no-browser`                            | Print browser and same-host/forwarded-callback guidance                                                                                                                                                                                                                                                                 |
@@ -443,6 +442,8 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru tool NAME --args '{}'`                                   | Invoke a tool with JSON arguments                                                                                                                                                                                                                                                                                       |
 | `kuru serve`                                                   | Start authenticated loopback [A2A ingress](./a2a)                                                                                                                                                                                                                                                                       |
 | `kuru update`                                                  | [Install an explicit release or source checkout; Unix refuses manager-owned files](/guide/installation#update-deliberately)                                                                                                                                                                                             |
+| `kuru control host`                                            | Accept JSON-RPC 2.0 over stdio. The original client can manage saved sessions while idle. Start with `control.hello` and `{"version":1}`. To review questions, choose `--review-tools once` or `--review-tools grants` and independently `--review-instructions`. Include the display limit in `review_bytes` at hello. |
+| `kuru control attach SESSION_ID`                               | Watch a running terminal or control host from the same project and data directory. Use `/clients` in the terminal or `client.drive` on the host to grant input and cancellation to a specific connection.                                                                                                               |
 
 Supply `--resume SESSION_ID` with `dream` or `undo-dream` when targeting a saved conversation.
 
@@ -673,7 +674,10 @@ tool host, or conversation. Each note includes its stable `sequence` and stored
 role. For classified notes the terminal shows the kind and owner, and CLI
 output includes the `origin` recorded at creation. Episodes include `derived`
 with the owner, session, writing dream and first and last source rows and
-turns. Pass the previous page's `next` value as `--cursor TOKEN` to continue
+turns. For a [digest](../concepts/memory#dream-digests), `derived.direct`
+lists the source sequences and `derived.covered` includes earlier sources
+with proofs of their wording.
+Pass the previous page's `next` value as `--cursor TOKEN` to continue
 at the same revision until `next` is null. Changes in recall leave
 the note readable. `memory edit` replaces its text and retains the original
 in history.
@@ -681,7 +685,8 @@ Summaries, other dream notes and conversations remain unchanged and can still
 reflect the earlier wording. For private edits, use the terminal notes view
 to keep text out of shell history and command arguments. `memory forget`
 removes the selected sequence and its origin even if the wording has changed.
-It retains earlier revisions.
+It retains earlier revisions. When other digests may still reflect the
+removed record, the receipt includes `remaining_digests` and `warning`.
 
 A `transfer` row shows its source and status, including `origin.transfer`
 on the command line. Shared wording cannot be edited. Use `f` and F2 in

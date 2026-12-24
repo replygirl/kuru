@@ -568,6 +568,18 @@ pub enum ViewOperation {
         namespace: String,
         selector: Option<Box<kuru_core::items::Selector>>,
         limit: usize,
+        substitute: bool,
+    },
+    DigestWindow {
+        namespace: String,
+        above: u16,
+    },
+    Consolidate {
+        write: Box<crate::store::digests::Write>,
+    },
+    DigestDependents {
+        namespace: String,
+        sequence: i64,
     },
     EpisodeWindow {
         history: crate::MessageNamespace,
@@ -582,6 +594,7 @@ pub enum ViewOperation {
     ForgetNote {
         namespace: String,
         sequence: i64,
+        expected: Vec<i64>,
     },
     ForgetReport {
         mode: kuru_core::Mode,
@@ -695,7 +708,11 @@ impl ViewOperation {
             Self::ContextSummaryCursor { .. } => C::READ,
             Self::ContextSummaryWindow { .. } => C::READ,
             Self::Notes { .. } => C::READ,
-            Self::RecallNotes { .. } | Self::EpisodeWindow { .. } => C::READ,
+            Self::RecallNotes { .. }
+            | Self::EpisodeWindow { .. }
+            | Self::DigestWindow { .. }
+            | Self::DigestDependents { .. } => C::READ,
+            Self::Consolidate { .. } => C::write(Receipt::Unit("view.consolidate")),
             Self::Reflect { .. } => C::write(Receipt::Unit("view.reflect")),
             Self::WriteItem { .. } => C::write(Receipt::Unit("view.write_item")),
             Self::ForgetNote { .. } => C::write(Receipt::Unit("view.forget_note")),
@@ -854,6 +871,8 @@ pub enum ServiceValue {
     Notes(Vec<StoredNote>),
     Recalled(crate::store::items::Window),
     EpisodeWindow(Option<crate::store::episodes::Window>),
+    DigestWindow(Option<Box<crate::store::digests::Window>>),
+    DigestDependents(Vec<i64>),
     NoteEdits(crate::NoteEdits),
     StoredValue(Option<Value>),
     VersionedValue(Option<crate::VersionedValue>),
@@ -867,6 +886,7 @@ pub enum ServiceValue {
     RevisionComparison(Box<crate::RevisionComparison>),
     RecordOrigin(Box<crate::RecordOrigin>),
     RevertPreview(Box<crate::RevertPreview>),
+    RevertEvidence(crate::RevertEvidence),
     Status(ServiceStatus),
     CandidateStarted {
         handle: Uuid,
@@ -1999,6 +2019,23 @@ fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
             writes,
         } => match operation.as_ref() {
             ViewOperation::Revision | ViewOperation::Reconcile => Ok(()),
+            ViewOperation::DigestWindow { namespace, .. } => {
+                crate::personal::check_namespace(scope, namespace)
+            }
+            ViewOperation::Consolidate { write } => {
+                let origin = writes
+                    .as_deref()
+                    .context("missing personal digest writer")?;
+                ensure!(
+                    origin.project.is_some()
+                        && matches!(
+                            origin.writer,
+                            crate::Writer::Part { .. } | crate::Writer::Relationship { .. }
+                        ),
+                    "personal digest requires an attributed actor"
+                );
+                crate::personal::check_append(scope, &write.namespace, &write.session, Some(origin))
+            }
             ViewOperation::Reflect { write } => {
                 let origin = writes
                     .as_deref()
@@ -2049,6 +2086,14 @@ fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
                 namespace,
                 limit: 1..=16,
             }
+            | ViewOperation::DigestWindow { namespace, .. }
+            | ViewOperation::RecallNotes {
+                namespace,
+                limit: 1..=16,
+                selector: None,
+                ..
+            }
+            | ViewOperation::DigestDependents { namespace, .. }
             | ViewOperation::ForgetNote { namespace, .. } => {
                 crate::personal::check_namespace(scope, namespace)
             }
@@ -3788,7 +3833,25 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             namespace,
             selector,
             limit,
-        } => ServiceValue::Recalled(store.recall(&namespace, selector.as_deref(), limit).await?),
+            substitute,
+        } => ServiceValue::Recalled(
+            store
+                .recall(&namespace, selector.as_deref(), limit, substitute)
+                .await?,
+        ),
+        ViewOperation::DigestWindow { namespace, above } => ServiceValue::DigestWindow(
+            Box::pin(store.digest_window(&namespace, above))
+                .await?
+                .map(Box::new),
+        ),
+        ViewOperation::Consolidate { write } => {
+            store.write_digest(*write).await?;
+            ServiceValue::Unit
+        }
+        ViewOperation::DigestDependents {
+            namespace,
+            sequence,
+        } => ServiceValue::DigestDependents(store.digest_dependents(&namespace, sequence).await?),
         ViewOperation::EpisodeWindow { history, session } => {
             ServiceValue::EpisodeWindow(store.episode_window(&history, &session).await?)
         }
@@ -3803,8 +3866,9 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         ViewOperation::ForgetNote {
             namespace,
             sequence,
+            expected,
         } => {
-            store.forget_note(&namespace, sequence).await?;
+            store.forget_note_if(&namespace, sequence, expected).await?;
             ServiceValue::Unit
         }
         ViewOperation::ForgetReport {
@@ -3888,7 +3952,7 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             ServiceValue::Unit
         }
         ViewOperation::RevertRevision { request } => {
-            ServiceValue::Revision(store.revert_revision(&request).await?)
+            ServiceValue::RevertEvidence(Box::pin(store.revert_evidence(&request)).await?)
         }
         ViewOperation::Status => {
             let status = store.status().await?;

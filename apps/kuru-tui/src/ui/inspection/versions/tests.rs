@@ -14,9 +14,7 @@ async fn show(harness: &mut Harness, inspection: Option<Request>) -> Result<Box<
         harness,
         &[],
         "/memory-history",
-        &commands::Registry::default(),
         &CancellationToken::new(),
-        None,
         DispatchReviews {
             inspection,
             ..Default::default()

@@ -1493,6 +1493,16 @@ mod tests {
                 id: actor.into(),
                 instruction_sha256: "d".repeat(64),
             })?;
+        for text in ["source one", "source two"] {
+            author.note("note", text).await?;
+        }
+        let draft = author
+            .prepare_digest(None, None)
+            .await?
+            .context("captured sources")?;
+        author
+            .record_digest(draft, "captured-dream", "decision history", None)
+            .await?;
         ensure!(
             author
                 .record_reflection("captured-dream", "decision pending")
@@ -1544,6 +1554,10 @@ mod tests {
         };
         profile.memory = std::sync::Arc::new(DeclaredMemory {
             items: items.clone(),
+            digests: Some(kuru_core::DigestPolicy {
+                trigger: kuru_core::DigestTrigger::Count { above: 1 },
+                substitute: true,
+            }),
             ..Default::default()
         });
         Box::pin(prepare_episode(writer, scope, &profile, &author)).await?;
@@ -1638,6 +1652,11 @@ mod tests {
                 if content=="decision pending" && matches!(mark.as_ref(), crate::DerivedRecord::Episode {dream, span,..}
                     if dream=="captured-dream" && span.first == span.last && span.first.turn=="episode-turn")
         )), "export lost the episode");
+        ensure!(exported.records.iter().any(|record|matches!(record,
+            crate::StorageRecord::Message{content,derived:Some(mark),..}
+                if content=="decision history" && matches!(mark.as_ref(), crate::DerivedRecord::Digest {dream, direct, covered, ..}
+                    if dream=="captured-dream" && direct.len()==2 && covered.len()==2)
+        )), "export lost the digest and its two sources");
         ensure!(writer.notes(&prior.notes, 1).await?.is_empty());
         Ok((owner, locations))
     }
@@ -1827,6 +1846,14 @@ mod tests {
                     if history.history_scope == scope && session=="writer" && dream=="captured-dream"
                         && span.first == span.last && span.first.turn == "episode-turn"),
                     "remap changed the episode evidence");
+                let active = offline.recall(&owner_notes, None, 16, true).await?;
+                ensure!(active.total_rows == 2 && active.notes[0].message.plain_text() == Some("decision history"),
+                    "restore lost digest substitution");
+                let sources = offline.notes(&owner_notes, 4).await?;
+                ensure!(sources.len() == 4 && matches!(sources[2].derived.as_deref(),
+                    Some(crate::DerivedRecord::Digest { history, direct, .. })
+                        if history.history_scope == scope && direct == &[sources[0].sequence, sources[1].sequence]),
+                    "restore lost the digest address or original sources");
                 let timeline = offline.read_messages(
                     crate::store::reports::scope(offline.history_scope(), Mode::Ifs, &note_owner)?,
                     MessageRead::Page { direction: MessageDirection::Older, limit: 1,
@@ -2658,7 +2685,7 @@ mod tests {
                     .inspect(source, crate::store::test_supervisor()?, &cancelled)
                     .await?;
                 ensure!(
-                    inspected.schema_version == 13,
+                    inspected.schema_version == 14,
                     "copied main schema differs from capture"
                 );
                 let found = inspected

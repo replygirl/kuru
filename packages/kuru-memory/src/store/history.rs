@@ -9,8 +9,8 @@ pub use origin::{OriginWrite, Producer, RecordOrigin};
 mod revert;
 pub(super) use revert::Prepared;
 pub use revert::{
-    RevertAction, RevertChoices, RevertDecision, RevertOutcome, RevertPreview, RevertRecord,
-    RevertRequest,
+    RevertAction, RevertChoices, RevertDecision, RevertEvidence, RevertOutcome, RevertPreview,
+    RevertRecord, RevertRequest,
 };
 mod rows;
 mod state;

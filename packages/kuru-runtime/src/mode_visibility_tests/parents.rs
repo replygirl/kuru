@@ -63,7 +63,14 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
             let sibling = near.join("sibling");
             std::fs::create_dir_all(&child)?;
             std::fs::create_dir(&sibling)?;
-            let profile = ModeProfile::builtin(Mode::Ifs);
+            let mut profile = ModeProfile::builtin(Mode::Ifs);
+            profile.memory = Arc::new(kuru_core::DeclaredMemory {
+                digests: Some(kuru_core::DigestPolicy {
+                    trigger: kuru_core::DigestTrigger::Count { above: 1 },
+                    substitute: true,
+                }),
+                ..Default::default()
+            });
             let parts = profile.roles.seeds();
             let actor = &parts[0].id;
             let other = &parts[1].id;
@@ -103,20 +110,21 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
 
             let near_options = options(&near, state.path()).await?;
             let memory = MemoryStore::open(near_options.clone()).await?;
-            let mut parent = Harness::new(
+            let mut parent = Harness::new_with_test_profile(
                 config(),
                 &near,
                 memory.clone(),
                 Arc::new(DemoProvider),
                 None,
+                profile.clone(),
             )
             .await?;
             let near_actor = locations(&near, actor)?;
-            parent
+            let owner = parent
                 .actor_memory(&memory, actor, ActorPhase::Speak)
-                .await?
-                .note("note", "NEAR_NOTE")
                 .await?;
+            owner.note("note", "COVERED_PARENT_ONE").await?;
+            owner.note("note", "COVERED_PARENT_TWO").await?;
             memory
                 .append(&locations(&near, other)?.notes, "note", "OTHER_NEAR_NOTE")
                 .await?;
@@ -164,6 +172,14 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                     id: actor.clone(),
                     instruction_sha256: "b".repeat(64),
                 })?;
+            let draft = holder
+                .prepare_digest(None, None)
+                .await?
+                .context("parent digest selection")?;
+            holder
+                .record_digest(draft, "near-dream", "NEAR_DIGEST", None)
+                .await?;
+            holder.note("note", "NEAR_NOTE").await?;
             assert!(
                 holder
                     .record_reflection("near-dream", "NEAR_EPISODE")
@@ -184,12 +200,13 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
             settings.assumed_context_window_tokens = Some(8_192);
             settings.context_output_reserve_tokens = Some(300);
             let local = MemoryStore::open(options(&child, state.path()).await?).await?;
-            let mut active = Harness::new(
+            let mut active = Harness::new_with_test_profile(
                 settings.clone(),
                 &child,
                 local.clone(),
                 provider.clone(),
                 None,
+                profile.clone(),
             )
             .await?;
             let tree = ParentDirectories::for_test(
@@ -270,6 +287,7 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                     for present in [
                         "parent-origin",
                         "NEAR_NOTE",
+                        "NEAR_DIGEST",
                         "NEAR_EPISODE",
                         "NEAR_SUMMARY",
                         "LOCAL_NOTE",
@@ -281,6 +299,8 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                     }
                 }
                 for private in [
+                    "COVERED_PARENT_ONE",
+                    "COVERED_PARENT_TWO",
                     "PARENT_PRIVATE_SOURCE",
                     "FAR_RAW",
                     "FAR_PRIVATE",
@@ -355,8 +375,15 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                 optimistic_preflight: true,
                 ..Default::default()
             });
-            let mut retry =
-                Harness::new(settings, &child, local.clone(), late.clone(), None).await?;
+            let mut retry = Harness::new_with_test_profile(
+                settings,
+                &child,
+                local.clone(),
+                late.clone(),
+                None,
+                profile.clone(),
+            )
+            .await?;
             // Reopening the same path acquires a new workspace authority.
             // A stale tree cannot bind even while the original root is live.
             assert!(retry.bind_parent_memory(tree, Arc::new(Offline)).is_err());
@@ -377,6 +404,7 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                 assert!(accepted.context.ensure_fits().is_ok());
                 for omitted in [
                     "NEAR_NOTE",
+                    "NEAR_DIGEST",
                     "NEAR_EPISODE",
                     "SECOND_PARENT_NOTE",
                     "DISTANT-LARGE-NOTE",
@@ -387,7 +415,7 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
             let result = retry.subscribe_context().borrow().latest.clone().unwrap();
             assert_eq!(
                 (result.omitted_note_rows, result.omitted_summary_rows),
-                (4, 2)
+                (5, 2)
             );
             retry.shutdown(false).await?;
             local.close().await?;

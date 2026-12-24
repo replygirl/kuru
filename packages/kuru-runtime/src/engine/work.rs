@@ -202,6 +202,7 @@ impl Harness {
 
                 let generation = turn.instruction_generation;
                 let allowed = turn.used < self.config.max_tool_calls;
+                self.see_check(actor, &inputs);
                 let (completion, invocation_id) = self
                     .ask_controlled_with_invocation(
                         actor,

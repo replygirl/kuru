@@ -263,6 +263,28 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                 resting,
             ))
         }),
+        ("agreement", {
+            use crate::{
+                condition::Scope,
+                interaction::{Check, Conflict, ConflictRule, Ending, Terms, TermsKind},
+            };
+            let rule = ConflictRule {
+                matter: "alternative".into(),
+                scope: Scope::Session,
+                endings: [Ending::Agreement].into(),
+                terms: Some(TermsKind::TestedAlternative),
+            };
+            let terms = Terms::TestedAlternative {
+                alternative: "Save".into(),
+                check: "Read".into(),
+            };
+            let mut current = Conflict::open(&rule, &relation, "b")?;
+            current.endorse(&rule, "b", terms.clone(), None)?;
+            current.endorse(&rule, "a", terms.clone(), None)?;
+            let open = current.clone();
+            current.endorse(&rule, "b", terms, Some(Check::FileRead))?;
+            digest((open, current))
+        }),
         ("joint", {
             use crate::edges::{JointBid, PublicVoice};
             let offer = |level| JointBid {
@@ -281,6 +303,22 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                 rule.agreement(&relation, &bids),
             ))
         }),
+        ("task_cues", {
+            use crate::opening::{Observation, Opening};
+            let rule: Opening = serde_json::from_value(serde_json::json!({"cues":[
+                {"phrases":["slow down"],"invite":["a"],"weights":{"b":25}},
+                {"observed":"blocked","invite":["b"]}
+            ]}))?;
+            let cause = rule.plan("Please slow down.", false, false).1;
+            digest((
+                cause,
+                rule.after(Observation::Blocked),
+                rule.after(Observation::Checked),
+                rule.cues[0].weighted_bid("b", 0.8),
+                rule.cues[0].weighted_bid("a", 1.0),
+                Observation::Checked.max(Observation::Blocked),
+            ))
+        }),
         ("opening", {
             let rule = crate::opening::Opening {
                 direct_address: true,
@@ -289,6 +327,8 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                     phrases: vec!["act".into()],
                     invite: vec!["b".into()],
                     direct: true,
+                    observed: None,
+                    weights: BTreeMap::new(),
                 }],
             };
             let initial = rule.invite("fact", false, true);

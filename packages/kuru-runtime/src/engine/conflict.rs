@@ -4,8 +4,8 @@
 use super::*;
 use crate::InteractionNotice;
 use kuru_core::{
-    condition::Scope,
-    interaction::{Conflict, ConflictRule, Ending},
+    condition::{Ability, Scope},
+    interaction::{Conflict, ConflictRule, Ending, Terms, TermsKind},
 };
 
 #[derive(Deserialize)]
@@ -13,6 +13,7 @@ use kuru_core::{
 struct Position {
     relationship: String,
     ending: Ending,
+    terms: Option<Terms>,
 }
 
 impl Harness {
@@ -89,6 +90,8 @@ impl Harness {
                 let state = checked(row.value, edge, rule)?;
                 if state.ending().is_none() {
                     self.interaction(&edge.id, status(&state, None));
+                }
+                if state.ending().is_none() || state.settlement().is_some() {
                     self.activation.conflicts.insert(edge.id.clone(), state);
                 }
             }
@@ -109,11 +112,26 @@ impl Harness {
             let Some(conflict) = &rule.conflict else {
                 continue;
             };
-            let summary = json!({
+            let mut summary = json!({
                 "relationship":relation.id, "matter":state.matter,
                 "first":state.first, "members":relation.members, "ended":state.ending(),
                 "allowed":conflict.endings,
             });
+            if let Some(kind) = conflict.terms {
+                summary["terms"] = json!(kind);
+                if let Some(final_record) = state.settlement() {
+                    // Revisit a settled matter only under current focus and a
+                    // current attributed route for every sharing member.
+                    if !self
+                        .effective_focus()
+                        .is_some_and(|f| f.id == relation.id && f.remaining > 0)
+                        || self.check_terms_audience(relation).is_err()
+                    {
+                        continue;
+                    }
+                    summary["settlement"] = json!(final_record);
+                }
+            }
             let line = format!("Recorded interaction (data): {summary}\n");
             if line.len() > remaining {
                 instructions.push_str("Additional interaction records omitted by size.\n");
@@ -147,10 +165,24 @@ impl Harness {
         }
     }
 
+    fn check_terms_audience(&self, relation: &Relationship) -> Result<()> {
+        ensure!(
+            !self.withheld(Ability::Message) && !self.withheld(Ability::Relate),
+            "agreement delivery is withheld"
+        );
+        let live = self.available_actors();
+        for member in &relation.members {
+            self.check_member_route(member, relation, &live)?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn end_conflict(&mut self, sender: &str, arguments: Value) -> Result<String> {
+        ensure!(arguments.is_object(), "conflict action needs named fields");
         let Position {
             relationship,
             ending,
+            terms,
         } = serde_json::from_value(arguments)
             .map_err(|_| anyhow::anyhow!("conflict action needs a relationship and ending"))?;
         let state = self
@@ -169,7 +201,19 @@ impl Harness {
             .as_ref()
             .context("no conflict rule")?;
         let mut next = state.clone();
-        next.act(rule, sender, ending)?;
+        if let Some(terms) = &terms {
+            ensure!(ending == Ending::Agreement, "terms apply only to agreement");
+            let observed = self
+                .activation
+                .trials
+                .get(sender)
+                .filter(|trial| trial.relationship == relationship && trial.terms == *terms)
+                .and_then(trial::Trial::observed);
+            next.endorse(rule, sender, terms.clone(), observed)?;
+            self.check_terms_audience(relation)?;
+        } else {
+            next.act(rule, sender, ending)?;
+        }
         let key = self.conflict_key(&relationship, rule);
         let stored = self
             .memory
@@ -214,7 +258,25 @@ impl Harness {
         {
             self.resolve_cognitive_write(error).await?;
         }
-        let result = json!({"recorded":ending,"ended":next.ending()});
+        let mut result = json!({"recorded":ending,"ended":next.ending()});
+        if let Some(terms) = terms
+            && terms.kind() == TermsKind::TestedAlternative
+        {
+            if next.ending().is_some() {
+                self.activation.trials.remove(sender);
+            } else {
+                let trials = &mut self.activation.trials;
+                if !trials
+                    .get(sender)
+                    .is_some_and(|trial| trial.relationship == relationship && trial.terms == terms)
+                {
+                    trials.insert(sender.into(), trial::Trial::new(relationship, terms));
+                }
+                result["pending"] = json!(
+                    "An alternative needs matching offers and an endorsement after an observed permitted check."
+                );
+            }
+        }
         self.record_conflict(next, sender, Some(ending));
         Ok(result.to_string())
     }

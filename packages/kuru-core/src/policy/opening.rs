@@ -22,11 +22,37 @@ pub struct Opening {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cue {
+    #[serde(default)]
     pub phrases: Vec<String>,
+    #[serde(default)]
     pub invite: Vec<String>,
+    /// A settled check can replace the current request cue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<Observation>,
+    /// Percentage of a fresh bid used for public selection this turn.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub weights: BTreeMap<String, u8>,
     /// A one-voice route without a round of drafts.
     #[serde(default)]
     pub direct: bool,
+}
+
+pub const MAX_CUES: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Observation {
+    Checked,
+    // A blocked check takes priority in a batch regardless of finish order.
+    Blocked,
+}
+
+impl Cue {
+    pub fn weighted_bid(&self, id: &str, bid: f64) -> f64 {
+        self.weights
+            .get(id)
+            .map_or(bid, |percent| bid * (f64::from(*percent) / 100.0))
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -69,10 +95,27 @@ impl Opening {
             Ok::<_, anyhow::Error>(())
         };
         check(&self.first)?;
-        ensure!(self.cues.len() <= 16, "use up to 16 ordered opening cues");
+        ensure!(
+            self.cues.len() <= MAX_CUES,
+            "use up to 16 ordered opening cues"
+        );
         let mut seen = BTreeSet::new();
+        let mut results = BTreeSet::new();
         for cue in &self.cues {
             check(&cue.invite)?;
+            ensure!(cue.weights.iter().all(|(id,p)| (1..=100).contains(p)
+                && peers.iter().any(|peer|peer.id==*id)), "use weights of 1–100 percent for voiced seeds");
+            if let Some(outcome) = cue.observed {
+                ensure!(
+                    results.insert(outcome)
+                        && cue.phrases.is_empty()
+                        && !cue.direct
+                        && cue.invite.len() <= 1
+                        && !(cue.weights.is_empty() && cue.invite.is_empty()),
+                    "use a distinct check result with weights or a single invitation"
+                );
+                continue;
+            }
             ensure!(
                 !cue.invite.is_empty() && (!cue.direct || cue.invite.len() == 1),
                 "a cue needs participants and a direct cue needs exactly one"
@@ -96,21 +139,39 @@ impl Opening {
         Ok(())
     }
 
+    pub fn after(&self, result: Observation) -> Option<usize> {
+        self.cues
+            .iter()
+            .position(|cue| cue.observed == Some(result))
+    }
+
+    pub fn invite(&self, request: &str, addressed: bool, first: bool) -> Invitation<'_> {
+        self.plan(request, addressed, first).0
+    }
+
     /// Match literal whole phrases on the reviewed request only. Ignore ASCII
     /// case without splitting UTF-8 or matching e.g. "act" inside "fact".
-    pub fn invite(&self, request: &str, addressed: bool, first: bool) -> Invitation<'_> {
+    pub fn plan(
+        &self,
+        request: &str,
+        addressed: bool,
+        first: bool,
+    ) -> (Invitation<'_>, Option<usize>) {
         if addressed {
-            return Invitation {
-                preferred: &[],
-                direct: self.direct_address,
-            };
+            return (
+                Invitation {
+                    preferred: &[],
+                    direct: self.direct_address,
+                },
+                None,
+            );
         }
         // Long source material must not turn matching into repeated scans
         // of a pasted file. Such requests use the ordinary shortlist.
         if !self.cues.is_empty() && request.len() <= 4096 {
             let input = request.to_ascii_lowercase();
             let word = |ch: char| ch.is_alphanumeric() || ch == '_';
-            for cue in &self.cues {
+            for (index, cue) in self.cues.iter().enumerate() {
                 if cue.phrases.iter().any(|phrase| {
                     if cue.direct {
                         // A mention of a short command in a longer request
@@ -124,16 +185,22 @@ impl Opening {
                                 && !input[at + part.len()..].chars().next().is_some_and(word)
                         })
                 }) {
-                    return Invitation {
-                        preferred: &cue.invite,
-                        direct: cue.direct,
-                    };
+                    return (
+                        Invitation {
+                            preferred: &cue.invite,
+                            direct: cue.direct,
+                        },
+                        (!cue.weights.is_empty()).then_some(index),
+                    );
                 }
             }
         }
-        Invitation {
-            preferred: if first { &self.first } else { &[] },
-            direct: false,
-        }
+        (
+            Invitation {
+                preferred: if first { &self.first } else { &[] },
+                direct: false,
+            },
+            None,
+        )
     }
 }

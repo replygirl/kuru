@@ -110,6 +110,7 @@ pub fn public_status(event: &Event) -> Option<Value> {
         Event::Condition { actor, notice } => {
             use crate::ConditionNotice;
             let change = match notice {
+                ConditionNotice::Task { .. } => "task",
                 ConditionNotice::Signal { .. } => "signal",
                 ConditionNotice::Zone { .. } => "zone",
                 ConditionNotice::Frame { .. } => "frame",

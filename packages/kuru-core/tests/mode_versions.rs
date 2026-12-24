@@ -64,6 +64,10 @@ fn same_label_cannot_mask_changed_wording_or_selection() -> Result<()> {
         ("roles.seeds", json!(seeds)),
         ("peering.relationships", json!(edges)),
         ("memory.consolidation", json!(plan)),
+        (
+            "memory.digests",
+            json!({"trigger":{"kind":"count","above":16},"substitute":true}),
+        ),
         ("memory.personal", json!({"parts":[ids[0]]})),
         ("memory.timeline", json!([ids[0]])),
         (

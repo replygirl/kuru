@@ -35,6 +35,15 @@ pub enum Derived {
         recorded_at_unix_ms: u64,
         span: Span,
     },
+    Digest {
+        history: MessageNamespace,
+        session: String,
+        dream: String,
+        recorded_at_unix_ms: u64,
+        source_revision: String,
+        direct: Vec<i64>,
+        covered: Vec<(i64, String)>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -87,42 +96,55 @@ fn key(history: &MessageNamespace, session: &str) -> Result<String> {
 
 impl Derived {
     fn check(&self, namespace: &str, role: &str) -> Result<()> {
-        match self {
+        let (history, session, dream) = match self {
             Self::Episode {
                 history,
                 session,
                 dream,
-                span,
                 ..
-            } => {
-                let (mode, owner) = source(history)?;
-                if namespace.starts_with("personal/") {
-                    let (scope, suffix) = namespace
-                        .split_once("/notes/")
-                        .context("invalid personal episode location")?;
-                    ensure!(
-                        scope.ends_with(&format!("/{mode}")) && suffix == owner,
-                        "personal episode owner mismatch"
-                    );
-                    let person = scope
-                        .rsplit_once('/')
-                        .context("invalid personal address")?
-                        .0;
-                    crate::personal::check_namespace(person, namespace)?;
-                } else {
-                    ensure!(
-                        layout::private_owner(namespace)
-                            == Some((&history.history_scope, mode, owner)),
-                        "episode history mismatch"
-                    );
-                }
-                session_identity("episode session", session, 128)?;
-                session_identity("writing dream", dream, 128)?;
+            }
+            | Self::Digest {
+                history,
+                session,
+                dream,
+                ..
+            } => (history, session, dream),
+        };
+        let (mode, owner) = source(history)?;
+        if namespace.starts_with("personal/") {
+            let (scope, suffix) = namespace
+                .split_once("/notes/")
+                .context("invalid personal episode location")?;
+            ensure!(
+                scope.ends_with(&format!("/{mode}")) && suffix == owner,
+                "personal episode owner mismatch"
+            );
+            let person = scope
+                .rsplit_once('/')
+                .context("invalid personal address")?
+                .0;
+            crate::personal::check_namespace(person, namespace)?;
+        } else {
+            ensure!(
+                layout::private_owner(namespace) == Some((&history.history_scope, mode, owner)),
+                "episode history mismatch"
+            );
+        }
+        session_identity("derived record session", session, 128)?;
+        session_identity("writing dream", dream, 128)?;
+        ensure!(role == "dream", "unexpected derived record role");
+        match self {
+            Self::Digest {
+                source_revision,
+                direct,
+                covered,
+                ..
+            } => digests::check(source_revision, direct, covered)?,
+            Self::Episode { span, .. } => {
                 session_identity("first source turn", &span.first.turn, 128)?;
                 session_identity("last source turn", &span.last.turn, 128)?;
                 ensure!(
-                    role == "dream"
-                        && span.first.sequence <= span.last.sequence
+                    span.first.sequence <= span.last.sequence
                         && (span.first.sequence != span.last.sequence
                             || span.first.turn == span.last.turn),
                     "invalid episode source span"
@@ -162,7 +184,9 @@ pub(super) fn row_mark(
         return Ok(None);
     }
     let mark = decode(namespace, role, row.try_get("derived")?)?;
-    if let Some(Derived::Episode { session, .. }) = mark.as_deref() {
+    if let Some(Derived::Episode { session, .. } | Derived::Digest { session, .. }) =
+        mark.as_deref()
+    {
         ensure!(
             row.try_get::<Option<Vec<u8>>, _>("session_id")?.as_deref() == Some(session.as_bytes()),
             "episode session differs from its row"
@@ -218,7 +242,7 @@ impl MemoryStore {
         }
     }
 
-    fn check_source(&self, history: &MessageNamespace, session: &str) -> Result<()> {
+    pub(super) fn check_source(&self, history: &MessageNamespace, session: &str) -> Result<()> {
         let writes = self.writes.as_deref().context("missing episode writer")?;
         let (mode, owner) = source(history)?;
         ensure!(

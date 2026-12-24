@@ -69,6 +69,13 @@ pub struct RevertDecision {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RevertEvidence {
+    pub revision: String,
+    pub remaining_digests: BTreeMap<i64, Vec<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevertRequest {
     pub owner: HistoryOwner,
     pub target: String,
@@ -441,6 +448,20 @@ impl Prepared {
                             .execute(Observed(tx)).await?
                     };
                     ensure!(result.rows_affected() == 1, HistoryRefusal::StalePreview);
+                    if outcome == Restored
+                        && let Some(mark) =
+                            episodes::decode(&self.location, &row.role, row.derived.clone())?
+                    {
+                        digests::install(tx, &self.location, sequence, &mark).await?;
+                    }
+                    let message = decode_message(row.role.clone(), &row.format, &row.content)?;
+                    digests::changed(
+                        tx,
+                        &self.location,
+                        sequence,
+                        message.plain_text().ok_or(HistoryRefusal::Ineligible)?,
+                    )
+                    .await?;
                 }
             }
         }
@@ -485,6 +506,44 @@ impl MemoryStore {
 
     /// Resolve the exact compensating child even after another session has
     /// advanced main or an accepted RPC lost its reply.
+    /// Only the committed revision tells which dependent summaries survived
+    /// a selective revert that removed or restored several rows at once.
+    pub(crate) async fn revert_evidence(&self, request: &RevertRequest) -> Result<RevertEvidence> {
+        let revision = self.revert_revision(request).await?;
+        let mut remaining_digests: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+        let removed = request
+            .decisions
+            .iter()
+            .filter(|row| row.outcome == RevertOutcome::Forgotten)
+            .collect::<Vec<_>>();
+        if !removed.is_empty() {
+            crate::pool::within(QUERY_TIMEOUT, async {
+                let hash = migrations::commit_hash(&revision)?;
+                if migrations::version_as_of(&self.pool, hash).await? >= migrations::DIGEST_VERSION {
+                    let mut query = QueryBuilder::<MySql>::new(format!(
+                        "SELECT source_sequence, digest_sequence FROM digest_sources AS OF '{hash}' WHERE source_sequence IN ("
+                    ));
+                    let mut ids = query.separated(", ");
+                    for row in &removed {
+                        ids.push_bind(row.sequence);
+                    }
+                    query.push(") ORDER BY source_sequence, digest_sequence LIMIT ")
+                        .push_bind(i64::try_from(removed.len() * digests::MAX_DEPENDENTS + 1)?);
+                    for row in query.build().fetch_all(self.pool.as_ref()).await? {
+                        let ids = remaining_digests.entry(row.try_get("source_sequence")?).or_default();
+                        ensure!(ids.len() < digests::MAX_DEPENDENTS, "digest receipt exceeds bound");
+                        ids.push(row.try_get("digest_sequence")?);
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            }).await.context("revert dependency read stalled")??;
+        }
+        Ok(RevertEvidence {
+            revision,
+            remaining_digests,
+        })
+    }
+
     pub(crate) async fn revert_revision(&self, request: &RevertRequest) -> Result<String> {
         self.readable()?;
         ensure!(self.branch == "main", HistoryRefusal::Unavailable);

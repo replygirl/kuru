@@ -65,6 +65,35 @@ impl Selection {
     }
 }
 
+/// A local picker can offer a new workspace review. An attached client
+/// never receives the checked origin from this result.
+pub enum Outcome {
+    Page(Value),
+    Selected(String),
+    Workspace(Box<kuru_memory::SessionCatalogRecord>),
+    Changed(kuru_memory::SessionLifecycleOutcome),
+}
+
+/// Keep a local operation exclusive across its checked lookup, dispatch and
+/// UI refresh. A session selection may replace the whole host with this held.
+pub struct LocalOperation(Host);
+
+impl Drop for LocalOperation {
+    fn drop(&mut self) {
+        self.0.state().managing = false;
+    }
+}
+
+impl Client {
+    pub fn local_operation(&self, selection: bool) -> Result<LocalOperation> {
+        let mut state = self.host.state();
+        self.check_idle(&state, selection)?;
+        ensure!(state.terminal == Some(self.id), "terminal access required");
+        state.managing = true;
+        Ok(LocalOperation(self.host.clone()))
+    }
+}
+
 impl Operation {
     fn changes_selection(&self) -> bool {
         matches!(
@@ -74,6 +103,23 @@ impl Operation {
     }
 
     async fn execute(self, harness: &mut Harness) -> Result<Value> {
+        match self.apply(harness).await? {
+            Outcome::Page(value) => Ok(value),
+            Outcome::Selected(session) => Ok(json!({"session":session})),
+            Outcome::Workspace(_) => anyhow::bail!("session requires a separate workspace review"),
+            Outcome::Changed(change) => {
+                Ok(json!({"session":change.session_id,"state":change.lifecycle_state}))
+            }
+        }
+    }
+
+    pub async fn apply(self, harness: &mut Harness) -> Result<Outcome> {
+        // Each local command arm otherwise retains a full session transition
+        // on its debug poll stack, even for unrelated commands like /dream.
+        Box::pin(self.apply_inner(harness)).await
+    }
+
+    async fn apply_inner(self, harness: &mut Harness) -> Result<Outcome> {
         match self {
             Self::List { after } => {
                 // Restrict both row count and fields. Do not forward private
@@ -97,35 +143,33 @@ impl Operation {
                 let next = page
                     .next
                     .map(|cursor| json!({"revision":page.revision,"cursor":cursor}));
-                Ok(json!({"sessions":sessions,"next":next,"total":page.total_rows}))
+                Ok(Outcome::Page(
+                    json!({"sessions":sessions,"next":next,"total":page.total_rows}),
+                ))
             }
-            Self::Create {} => {
-                let session = harness.new_session().await?;
-                Ok(json!({"session":session}))
-            }
-            Self::Resume { session } => {
-                harness.resume_session(&session).await?;
-                Ok(json!({"session":session}))
-            }
+            Self::Create {} => Ok(Outcome::Selected(harness.new_session().await?)),
+            Self::Resume { session } => match harness.resume_or_redirect(&session).await? {
+                Some(record) => Ok(Outcome::Workspace(Box::new(record))),
+                None => Ok(Outcome::Selected(session)),
+            },
             Self::Fork {
                 session,
                 node,
                 label,
-            } => {
-                let child = harness.fork_session(&session, &node, &label).await?;
-                Ok(json!({"session":child}))
+            } => Ok(Outcome::Selected(
+                harness.fork_session(&session, &node, &label).await?,
+            )),
+            Self::Rename { session, label } => Ok(Outcome::Changed(
+                harness.rename_session(&session, &label).await?,
+            )),
+            Self::Remove { session } => {
+                Ok(Outcome::Changed(harness.remove_session(&session).await?))
             }
-            Self::Rename { session, label } => {
-                Ok(outcome(harness.rename_session(&session, &label).await?))
+            Self::Restore { session } => {
+                Ok(Outcome::Changed(harness.restore_session(&session).await?))
             }
-            Self::Remove { session } => Ok(outcome(harness.remove_session(&session).await?)),
-            Self::Restore { session } => Ok(outcome(harness.restore_session(&session).await?)),
         }
     }
-}
-
-fn outcome(change: kuru_memory::SessionLifecycleOutcome) -> Value {
-    json!({"session":change.session_id, "state":change.lifecycle_state})
 }
 
 impl Request {
@@ -134,7 +178,7 @@ impl Request {
         host: &Host,
         harness: &mut Harness,
     ) -> Result<Option<Selection>> {
-        let result = Box::pin(self.operation.execute(harness)).await;
+        let result = self.operation.execute(harness).await;
         let mut state = host.state();
         if harness.session.id != host.session() {
             // Even a late error cannot reopen the previous projection
@@ -158,7 +202,7 @@ impl Client {
         self.initial
     }
 
-    fn check_idle(&self, state: &State, alone: bool) -> Result<()> {
+    pub(super) fn check_idle(&self, state: &State, alone: bool) -> Result<()> {
         ensure!(
             self.initial
                 && !state.closed

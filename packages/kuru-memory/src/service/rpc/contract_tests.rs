@@ -258,6 +258,14 @@ fn message_reads() -> [MessageRead; 2] {
     ]
 }
 
+fn digest_selection() -> crate::store::digests::Selection {
+    crate::store::digests::Selection {
+        revision: "a".repeat(32),
+        direct: vec![1, 2],
+        covered: vec![(1, "c".repeat(64)), (2, "d".repeat(64))],
+    }
+}
+
 fn episode() -> crate::store::episodes::Reflection {
     use crate::store::episodes::{Endpoint, Reflection, Span, Window};
     Reflection {
@@ -530,6 +538,27 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             namespace: "notes".into(),
             selector: Some(Box::new(item_selector())),
             limit: 16,
+            substitute: true,
+        },
+        ViewOperation::DigestWindow {
+            namespace: "notes".into(),
+            above: 16,
+        },
+        ViewOperation::Consolidate {
+            write: Box::new(crate::store::digests::Write {
+                namespace: "notes".into(),
+                history: episode().history,
+                session: "session".into(),
+                dream: "dream".into(),
+                recorded_at_unix_ms: 7,
+                above: 16,
+                selection: digest_selection(),
+                text: "digest".into(),
+            }),
+        },
+        ViewOperation::DigestDependents {
+            namespace: "notes".into(),
+            sequence: 1,
         },
         ViewOperation::EpisodeWindow {
             history: message_scope().namespace,
@@ -554,6 +583,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
         ViewOperation::ForgetNote {
             namespace: "actor".into(),
             sequence: 1,
+            expected: vec![2],
         },
         ViewOperation::ForgetReport {
             mode: Mode::Ifs,
@@ -1017,6 +1047,9 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.context_summary_window", false, None),
     ("view.notes", false, None),
     ("view.recall_notes", false, None),
+    ("view.digest_window", false, None),
+    ("view.consolidate", true, Some("view.consolidate")),
+    ("view.digest_dependents", false, None),
     ("view.episode_window", false, None),
     ("view.reflect", true, Some("view.reflect")),
     ("view.write_item", true, Some("view.write_item")),
@@ -2085,6 +2118,20 @@ fn wire_surface() -> Result<String> {
         "reply episode {}",
         shape(&serde_json::to_value(&derived)?)
     ));
+    let selected = digest_selection();
+    let digest = crate::DerivedRecord::Digest {
+        history: episode().history,
+        session: "session".into(),
+        dream: "dream".into(),
+        recorded_at_unix_ms: 7,
+        source_revision: selected.revision,
+        direct: selected.direct,
+        covered: selected.covered,
+    };
+    lines.push(format!(
+        "reply digest {}",
+        shape(&serde_json::to_value(&digest)?)
+    ));
     let notes = vec![
         crate::StoredNote {
             sequence: 14,
@@ -2115,6 +2162,21 @@ fn wire_surface() -> Result<String> {
     lines.push(format!(
         "reply notes {}",
         shape(&serde_json::to_value(ServiceValue::Notes(notes))?)
+    ));
+    lines.push(format!(
+        "reply digest_window {}",
+        shape(&serde_json::to_value(ServiceValue::DigestWindow(Some(
+            Box::new(crate::store::digests::Window {
+                selection: digest_selection(),
+                records: vec![(1, "one".into()), (2, "two".into())],
+            })
+        )))?)
+    ));
+    lines.push(format!(
+        "reply digest_dependents {}",
+        shape(&serde_json::to_value(ServiceValue::DigestDependents(
+            vec![2]
+        ))?)
     ));
     lines.push(format!(
         "reply episode_window {}",
@@ -2227,6 +2289,15 @@ fn wire_surface() -> Result<String> {
         text: "note".into(),
         truncated: true,
     };
+    lines.push(format!(
+        "reply revert_evidence {}",
+        shape(&serde_json::to_value(ServiceValue::RevertEvidence(
+            crate::RevertEvidence {
+                revision: "a".repeat(32),
+                remaining_digests: [(1, vec![2])].into_iter().collect(),
+            }
+        ))?)
+    ));
     let preview = crate::RevertPreview {
         owner: origin.owner.clone(),
         target: "a".repeat(32),
@@ -2327,7 +2398,7 @@ fn wire_surface() -> Result<String> {
         "projection backup_result {}",
         shape(&serde_json::to_value(crate::BackupResult {
             dataset_root: "a".repeat(32),
-            schema_version: 13,
+            schema_version: 14,
             refs: 1,
         })?)
     ));

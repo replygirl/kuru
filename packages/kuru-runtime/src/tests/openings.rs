@@ -1,5 +1,7 @@
 //! Use the same three peers across policy changes. Draft text, tool
 //! receipts and mail exercise the actual actor and durable history paths.
+mod checks;
+
 use super::{fixture_mode::*, *};
 use crate::{Event, ParticipationNotice, TurnOutput};
 use kuru_core::participation::Shape;

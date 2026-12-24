@@ -24,6 +24,7 @@ use uuid::Uuid;
 pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 pub(crate) mod composer;
+pub(crate) mod digests;
 pub(crate) mod episodes;
 pub(crate) mod history;
 pub(crate) mod items;
@@ -3839,9 +3840,20 @@ impl MemoryStore {
             .map(|row| items::decode(namespace, row, version))
             .collect()
     }
-    /// Remove exactly one current row from an already-authorized notes namespace.
-    /// Historical Dolt revisions remain intact.
+    #[cfg(test)]
     pub async fn forget_note(&self, namespace: &str, sequence: i64) -> Result<()> {
+        let expected = self.digest_dependents(namespace, sequence).await?;
+        self.forget_note_if(namespace, sequence, expected).await
+    }
+
+    /// Bind the receipt to the same exact dependents as the removal.
+    /// Historical Dolt revisions remain intact.
+    pub(crate) async fn forget_note_if(
+        &self,
+        namespace: &str,
+        sequence: i64,
+        expected: Vec<i64>,
+    ) -> Result<()> {
         identifier("namespace", namespace, 1024)?;
         if self.shared.project_scope.starts_with("personal/") {
             crate::personal::check_namespace(&self.shared.project_scope, namespace)?;
@@ -3858,6 +3870,7 @@ impl MemoryStore {
             Mutation::ForgetNote {
                 namespace: namespace.into(),
                 sequence,
+                expected,
             },
         )
         .await
@@ -4089,6 +4102,9 @@ impl MemoryStore {
         // only a fresh request, under the same guard as its publication.
         if let Mutation::Reflect(write) = &mutation {
             self.check_reflection(write).await?;
+        }
+        if let Mutation::Digest(write) = &mutation {
+            Box::pin(self.check_digest(write)).await?;
         }
         let store = self.clone();
         let label = label.to_owned();
@@ -5183,9 +5199,11 @@ enum Mutation {
     ForgetReport(reports::Removal),
     WriteItem(Box<items::Write>),
     Reflect(Box<episodes::Write>),
+    Digest(Box<digests::Write>),
     ForgetNote {
         namespace: String,
         sequence: i64,
+        expected: Vec<i64>,
     },
     ContextSummary {
         record: Box<ContextSummaryRecord>,
@@ -5292,6 +5310,12 @@ async fn forget_selected(
     sequence: i64,
 ) -> Result<()> {
     items::transfer::clear_selected(tx, namespace, sequence).await?;
+    // Only outgoing coverage expires. Younger summaries still name a
+    // forgotten source even when it was itself a digest.
+    sqlx::query("DELETE FROM digest_sources WHERE digest_sequence = ?")
+        .bind(sequence)
+        .execute(Observed(tx))
+        .await?;
     let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
         .bind(namespace.as_bytes())
         .bind(sequence)
@@ -5322,6 +5346,7 @@ async fn apply(
         .await?;
     match mutation {
         Mutation::Reflect(write) => write.apply(&mut transaction).await?,
+        Mutation::Digest(write) => Box::pin(write.apply(&mut transaction)).await?,
         Mutation::WriteItem(write) => Box::pin(write.apply(&mut transaction)).await?,
         Mutation::Append {
             namespace,
@@ -5458,6 +5483,10 @@ async fn apply(
             .await?;
         }
         Mutation::Clear(namespace) => {
+            sqlx::query("DELETE FROM digest_sources WHERE digest_sequence IN (SELECT sequence FROM messages WHERE namespace = ?)")
+                .bind(namespace.as_bytes())
+                .execute(Observed(&mut transaction))
+                .await?;
             sqlx::query("DELETE FROM messages WHERE namespace = ?")
                 .bind(namespace.as_bytes())
                 .execute(Observed(&mut transaction))
@@ -5472,8 +5501,13 @@ async fn apply(
         Mutation::ForgetNote {
             namespace,
             sequence,
+            expected,
         } => {
             layout::check_notes(&mut transaction, &namespace).await?;
+            ensure!(
+                digests::dependents(&mut transaction, &namespace, sequence).await? == expected,
+                "digest dependents changed before removal"
+            );
             forget_selected(&mut transaction, &namespace, sequence).await?;
         }
         Mutation::ContextSummary {

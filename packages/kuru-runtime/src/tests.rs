@@ -37,11 +37,13 @@ type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 
 mod a2a_lifetime;
 mod activation;
+mod agreements;
 mod arrangement;
 mod attention;
 mod batch_outcomes;
 mod conditions;
 mod conversation;
+mod digests;
 mod episodes;
 mod experience;
 mod expression;

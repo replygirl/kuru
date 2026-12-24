@@ -20,6 +20,7 @@ pub(crate) struct Panel {
     pub(super) index: usize,
     pub(super) action: Action,
     pub(super) status: String,
+    pub(super) warning: Option<String>,
     pub(super) offset: usize,
 }
 
@@ -30,7 +31,45 @@ impl Panel {
             data,
             action: Action::Read,
             status: String::new(),
+            warning: None,
             offset: 0,
+        }
+    }
+
+    pub(super) fn reading(&self) -> std::borrow::Cow<'_, str> {
+        let selected = self.data.notes.get(self.index);
+        let text = selected.map_or("", |row| row.content.as_str());
+        let mut prefix = String::new();
+        if let Some(warning) = &self.warning {
+            prefix.push_str(warning);
+            prefix.push_str("\n\n");
+        }
+        if let Some(kuru_memory::DerivedRecord::Digest {
+            direct, covered, ..
+        }) = selected.and_then(|row| row.derived.as_deref())
+        {
+            let list = |ids: &[i64]| {
+                ids.iter()
+                    .map(|id| format!("#{id}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            prefix.push_str(&format!("Sources · {}\n", list(direct)));
+            if covered.len() > direct.len() {
+                let older = covered
+                    .iter()
+                    .map(|pair| pair.0)
+                    .filter(|id| !direct.contains(id))
+                    .collect::<Vec<_>>();
+                prefix.push_str(&format!("Earlier sources · {}\n", list(&older)));
+            }
+            prefix.push('\n');
+        }
+        if prefix.is_empty() {
+            text.into()
+        } else {
+            prefix.push_str(text);
+            prefix.into()
         }
     }
 
@@ -71,6 +110,7 @@ impl Panel {
                     .await?;
                 self.data.notes.remove(self.index);
                 self.index = self.index.min(self.data.notes.len().saturating_sub(1));
+                self.warning = result.warning;
                 format!(
                     "Forgot {} {} note #{}. History retained.",
                     result.mode, result.identity, result.sequence
@@ -95,6 +135,19 @@ impl View {
             }
             return None;
         }
+        if matches!(panel.action, Action::Read)
+            && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+        {
+            // Continue from the rendered viewport, including a long forget
+            // receipt that mentions digests outside the current page.
+            let offset = self.targets.scroll.min(panel.offset);
+            panel.offset = if key.code == KeyCode::PageUp {
+                offset.saturating_sub(5)
+            } else {
+                offset.saturating_add(5)
+            };
+            return None;
+        }
         let note = panel.data.notes.get(panel.index)?;
         if key.code == KeyCode::F(2) && key.modifiers.is_empty() && key.kind == KeyEventKind::Press
         {
@@ -117,18 +170,10 @@ impl View {
                     };
                     panel.offset = 0;
                     panel.status.clear();
-                }
-                KeyCode::PageUp | KeyCode::PageDown => {
-                    // Continue from the rendered viewport even after repeated
-                    // PageDown at the end of a long note or a resize.
-                    let offset = self.targets.scroll.min(panel.offset);
-                    panel.offset = if key.code == KeyCode::PageUp {
-                        offset.saturating_sub(5)
-                    } else {
-                        offset.saturating_add(5)
-                    };
+                    panel.warning = None;
                 }
                 KeyCode::Char('e') if key.modifiers.is_empty() => {
+                    panel.warning = None;
                     if note.role == "transfer" {
                         panel.status =
                             "Shared wording cannot be edited. Use f to forget this copy.".into();
@@ -148,6 +193,7 @@ impl View {
                     };
                 }
                 KeyCode::Char('f') if key.modifiers.is_empty() => {
+                    panel.warning = None;
                     panel.status = if note.role == "transfer" {
                         "Forget this copy and cancel any pending delivery? History and messages already received stay intact.".into()
                     } else {
@@ -316,6 +362,43 @@ mod tests {
         key(&mut view, KeyCode::Esc);
         let frame = screen(&view, 80, 24);
         assert!(!frame.contains("episode") && !frame.contains("Original summary"));
+    }
+
+    #[test]
+    fn digest_sources_and_surviving_records_are_readable_without_editing_private_links() {
+        let mut view = open();
+        let panel = view.notes.as_mut().unwrap();
+        panel.data.notes[1].derived = Some(Box::new(kuru_memory::DerivedRecord::Digest {
+            history: kuru_memory::MessageNamespace {
+                history_scope: "project/fixture".into(),
+                stream: kuru_memory::MessageStream::History {
+                    mode: Mode::Ifs,
+                    owner: "witness".into(),
+                },
+            },
+            session: "private-session".into(),
+            dream: "dream-2".into(),
+            recorded_at_unix_ms: 2,
+            source_revision: "a".repeat(32),
+            direct: vec![3, 4],
+            covered: (1..=4).map(|id| (id, "c".repeat(64))).collect(),
+        }));
+        for (w, h) in [(80, 24), (120, 36)] {
+            let frame = screen(&view, w, h);
+            assert!(frame.contains("Note #5 · digest") && frame.contains("Sources · #3, #4"));
+            assert!(frame.contains("Earlier sources · #1, #2") && !frame.contains("private-"));
+        }
+        key(&mut view, KeyCode::Char('e'));
+        assert!(
+            matches!(&view.notes.as_ref().unwrap().action, Action::Edit { text, .. } if text == "Text 猫")
+        );
+        key(&mut view, KeyCode::Esc);
+        let panel = view.notes.as_mut().unwrap();
+        panel.data.notes.clear();
+        panel.warning = kuru_runtime::ForgetNoteResult::digest_warning(&[9, 11]);
+        assert!(screen(&view, 80, 24).contains("Digests #9, #11 may still reflect it."));
+        key(&mut view, KeyCode::PageDown);
+        assert_eq!(view.notes.as_ref().unwrap().offset, 5);
     }
 
     #[test]

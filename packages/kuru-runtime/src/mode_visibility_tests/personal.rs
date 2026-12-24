@@ -28,6 +28,7 @@ struct Recorder {
     changed: ContextDestination,
     approved: AtomicBool,
     replace: AtomicBool,
+    reroute_digest: AtomicBool,
     action: Mutex<Option<Action>>,
     captured: Mutex<Vec<CompletionRequest>>,
 }
@@ -44,6 +45,7 @@ impl Recorder {
             changed: recipient("https://changed.test/")?,
             approved: AtomicBool::new(true),
             replace: AtomicBool::new(false),
+            reroute_digest: AtomicBool::new(false),
             action: Mutex::default(),
             captured: Mutex::default(),
         })
@@ -95,6 +97,17 @@ impl Provider for Recorder {
             .iter()
             .any(|tool| tool.name == "dream_suggest");
         let personal = dreaming && request.instructions.contains("PERSONAL-OWNER");
+        // Undo archives the first addition. The second change must use a
+        // different name to remain independently reversible.
+        let proposed = if request.instructions.contains("PERSONAL-DREAM") {
+            "Mapper"
+        } else {
+            "Observer"
+        };
+        let digest = request.instructions.contains("Phase: dream digest");
+        if digest && self.reroute_digest.swap(false, Ordering::AcqRel) {
+            self.replace.store(true, Ordering::Release);
+        }
         let action = if speaking(&request) {
             self.action.lock().unwrap().take()
         } else {
@@ -136,7 +149,7 @@ impl Provider for Recorder {
                 name: "dream_suggest".into(),
                 arguments: json!({
                     "action": "add",
-                    "name": "Observer",
+                    "name": proposed,
                     "role": profile().roles.seeds()[0].role,
                     "instruction": "Observe choices"
                 }),
@@ -144,7 +157,9 @@ impl Provider for Recorder {
             None => Vec::new(),
         };
         sink.emit(ProviderEvent::Completed(Completion::from_legacy(
-            if personal {
+            if digest {
+                "PERSONAL-DIGEST"
+            } else if personal {
                 "PERSONAL-DREAM"
             } else if !dreaming && !calls.is_empty() {
                 "PERSONAL-COMPANION"
@@ -166,9 +181,17 @@ fn speaking(request: &CompletionRequest) -> bool {
 }
 
 fn profile() -> ModeProfile {
+    digest_profile(false)
+}
+
+fn digest_profile(substitute: bool) -> ModeProfile {
     let mut profile = ModeProfile::builtin(Mode::Ifs);
     let parts = profile.roles.seeds();
     profile.memory = Arc::new(DeclaredMemory {
+        digests: Some(kuru_core::DigestPolicy {
+            trigger: kuru_core::DigestTrigger::Count { above: 1 },
+            substitute,
+        }),
         stores: vec![SharedStore {
             name: "habits".into(),
             readers: [parts[1].id.clone()].into(),
@@ -326,10 +349,12 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                 let project = memory
                     .history_window(access.grant().namespace(), 128)
                     .await?;
-                assert!(
-                    !serde_json::to_string(&project.messages)?.contains("PERSONAL-DREAM"),
-                    "personal dream text leaked into project conversation history"
-                );
+                for private in ["PERSONAL-DREAM", "PERSONAL-DIGEST"] {
+                    assert!(
+                        !serde_json::to_string(&project.messages)?.contains(private),
+                        "private consolidation leaked into project conversation history"
+                    );
+                }
                 tree.set_personal(Some(on.clone()), PersonalChoice::Off)
                     .await?;
                 withheld(&asks(&mut active, &provider, owner, "switch off after dreaming").await?);
@@ -517,5 +542,59 @@ async fn reviewed_dreams(
     assert_eq!(inspection.revision().await?, published);
     assert_eq!(after.messages, undone.messages);
     assert!(provider.take().is_empty());
+    // Only the original note and its first episode now qualify, with no
+    // new private rows from which another episode could be fabricated.
+    provider.reroute_digest.store(true, Ordering::Release);
+    assert!(Box::pin(active.dream()).await.is_err());
+    assert!(provider.replace.swap(false, Ordering::AcqRel));
+    provider.take();
+    active.reconcile().await?;
+    assert_eq!(inspection.revision().await?, published);
+    let digest = Box::pin(stage(active, None)).await?;
+    assert!(digest.proposed.as_ref().unwrap().includes_personal);
+    let requests = provider.take();
+    let request = requests
+        .iter()
+        .find(|r| r.instructions.contains("Phase: dream digest"))
+        .context("personal digest")?;
+    assert_eq!(request.messages.len(), 1);
+    let input = request.messages[0].text_projection();
+    assert!(
+        request.tools.is_empty()
+            && input.contains("PERSONAL-OWNER")
+            && input.contains("PERSONAL-DREAM")
+    );
+    assert!(!input.contains("PERSONAL-HABITS") && !input.contains("PROJECT-DREAM"));
+    assert_eq!(inspection.revision().await?, published);
+    assert_eq!(
+        Box::pin(active.decide_dream(DreamDecision::Accept(digest), &token)).await?,
+        DreamOutcome::Accepted
+    );
+    let latest = active.dream_history(None, 1).await?.dreams.remove(0);
+    assert!(latest.undo_available && active.resolve("Mapper").is_ok());
+    assert_eq!(
+        owner.personal_window(&observer, None, 16).await?.total_rows,
+        3
+    );
+    let projected = active
+        .memory
+        .for_actor(digest_profile(true).grant(owner.grant().request())?.into())?;
+    let window = projected.personal_window(&observer, None, 16).await?;
+    assert_eq!(window.total_rows, 1);
+    assert_eq!(window.messages[0].plain_text(), Some("PERSONAL-DIGEST"));
+    let page = inspection.latest(owner.grant().mode(), location, 3).await?;
+    assert!(page.rows.iter().any(|row| matches!(row.derived.as_deref(),
+        Some(kuru_memory::DerivedRecord::Digest { direct, .. }) if direct.len() == 2)));
+    assert_eq!(
+        Box::pin(active.decide_dream(DreamDecision::Undo(latest), &token)).await?,
+        DreamOutcome::Undone
+    );
+    assert_eq!(
+        projected
+            .personal_window(&observer, None, 16)
+            .await?
+            .messages,
+        window.messages
+    );
     observer.close().await
 }

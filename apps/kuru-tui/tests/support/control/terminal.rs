@@ -1,0 +1,176 @@
+//! A real terminal and a separate stdio process against the same driver.
+use super::*;
+use crate::terminal::{READY_TIMEOUT, Terminal};
+
+async fn attach(env: &Sandbox) -> Result<(Terminal, Surface, String)> {
+    let mut seed = Surface::start(env, &["control", "host"]).await?;
+    let (hello, _) = seed.hello().await?;
+    let session = hello["session"].as_str().context("session ID")?.to_owned();
+    seed.detach().await?.finish(Ok(())).await?;
+    let mut command = env.command();
+    command
+        .args(["--resume", &session])
+        .env("KURU_REDUCED_MOTION", "1");
+    let mut tty = Terminal::spawn(command, 36, 112)?;
+    tty.wait_idle()?;
+    let mut other = Surface::start(env, &["control", "attach", &session]).await?;
+    let (hello, snapshot) = other.hello().await?;
+    ensure!(
+        hello["submit"] == false && snapshot["session"] == session,
+        "{hello}"
+    );
+    let rejected = other
+        .call("turn.submit", json!({"prompt":"cannot do this yet"}))
+        .await?;
+    ensure!(rejected["error"]["code"] == -32003, "{rejected}");
+    tty.submit("/clients")?;
+    let id = hello["client"].as_str().context("client ID")?;
+    tty.wait_composer_frame(&[id, "watching only"], READY_TIMEOUT)?;
+    tty.submit(&format!("/clients allow {}", &id[..8]))?;
+    let grant = other
+        .expect("control.event", |event| event["kind"] == "access")
+        .await?;
+    ensure!(
+        grant["detail"]["client"] == id && grant["detail"]["submit"] == true,
+        "{grant}"
+    );
+    tty.wait_composer_frame(&["can submit, add and cancel"], READY_TIMEOUT)?;
+    Ok((tty, other, session))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_control_keeps_one_order_and_returns_only_its_own_draft() -> Result<()> {
+    let env = Sandbox::warmed().await;
+    timeout(Duration::from_secs(210), async {
+        let listener = blocked(&env).await?;
+        let (mut terminal, mut editor, _) = attach(&env).await?;
+        // A transport prompt never reaches the local command registry.
+        let turn = editor.submit("/quit", false).await?;
+        let held = reached(&listener).await?;
+        terminal.wait_composer_frame(&["/quit", "F9 queue"], READY_TIMEOUT)?;
+        let other = editor.submit("PRIVATE_EDITOR_DRAFT", true).await?;
+        terminal.send(b"LOCAL_DRAFT\x1b[20~")?;
+        terminal.wait_composer_frame(&["Queue", "2 you"], READY_TIMEOUT)?;
+        let state = editor.call("session.snapshot", json!({})).await?;
+        let order = &state["result"]["queue"];
+        ensure!(
+            order[0]["id"] == other
+                && order[1]["id"].is_string()
+                && order[0]["client"] != order[1]["client"]
+                && !state.to_string().contains("LOCAL_DRAFT"),
+            "{state}"
+        );
+        ensure!(
+            editor.call("turn.cancel", json!({"turn":turn})).await?["result"]["requested"] == true
+        );
+        ensure!(editor.terminal(&turn).await?["status"] == "cancelled");
+        drop(held);
+        editor.receipt(&other, "returned").await?;
+        terminal.wait_composer_frame(&["LOCAL_DRAFT", "↵ send"], READY_TIMEOUT)?;
+        ensure!(!terminal.screen().contains("PRIVATE_EDITOR_DRAFT"));
+        terminal.send(b"\r")?;
+        let admitted = editor
+            .expect("control.event", |p| {
+                p["kind"] == "started" && p["turn"] != turn
+            })
+            .await?;
+        reached(&listener).await?.write_all(b"ok\n").await?;
+        let result = editor.terminal(&admitted["turn"]).await?;
+        ensure!(result["status"] == "completed", "{result}");
+        terminal.wait_idle()?;
+        editor.detach().await?.finish(Ok(())).await?;
+        terminal.submit("/quit")?;
+        terminal.wait_exit(READY_TIMEOUT)?;
+        terminal.assert_restored()
+    })
+    .await
+    .context("terminal and editor order")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_control_detaches_without_cancelling_the_accepted_turn() -> Result<()> {
+    let env = Sandbox::warmed().await;
+    timeout(Duration::from_secs(210), async {
+        let listener = blocked(&env).await?;
+        let (mut terminal, mut editor, session) = attach(&env).await?;
+        terminal.submit("finish this even when I leave")?;
+        let mut held = reached(&listener).await?;
+        let event = editor
+            .expect("control.event", |e| e["kind"] == "started")
+            .await?;
+        terminal.wait_composer_frame(&["F9 queue"], READY_TIMEOUT)?;
+        let previous = terminal.output.len();
+        terminal.send(b"/quit\r")?;
+        terminal.wait(
+            "terminal released before settlement",
+            READY_TIMEOUT,
+            |tty| {
+                Ok(tty.output[previous..]
+                    .windows(8)
+                    .any(|v| v == b"\x1b[?1049l"))
+            },
+        )?;
+        held.write_all(b"ok\n").await?;
+        let result = editor.terminal(&event["turn"]).await?;
+        ensure!(result["status"] == "completed", "{result}");
+        editor.detach().await?.finish(Ok(())).await?;
+        terminal.wait_exit(READY_TIMEOUT)?;
+        terminal.assert_restored()?;
+        let mut next = Surface::start(&env, &["control", "host", "--resume", &session]).await?;
+        let (_, snapshot) = next.hello().await?;
+        ensure!(snapshot["answer"] == result["answer"], "{snapshot}");
+        next.detach().await?.finish(Ok(())).await?;
+        Ok(())
+    })
+    .await
+    .context("terminal departure")?
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_control_changes_session_only_after_detach_and_rotates_the_endpoint() -> Result<()>
+{
+    let env = Sandbox::warmed().await;
+    timeout(Duration::from_secs(210), async {
+        let (mut terminal, mut editor, first) = attach(&env).await?;
+        terminal.submit("/new")?;
+        terminal.wait_composer_frame(
+            &["Detach other clients before changing sessions", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+        let before = editor.call("session.snapshot", json!({})).await?;
+        ensure!(before["result"]["session"] == first);
+        editor.detach().await?.finish(Ok(())).await?;
+        terminal.submit("/new")?;
+        terminal.wait_composer_frame(&["Created session", "↵ send"], READY_TIMEOUT)?;
+        terminal.submit("/clients")?;
+        terminal.wait_composer_frame(
+            &["this terminal", "/clients revoke ID", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+        let screen = terminal.screen();
+        let next = screen
+            .lines()
+            .find_map(|line| {
+                line.split_once("Session ")
+                    .and_then(|(_, tail)| tail.split_whitespace().next())
+                    .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            })
+            .with_context(|| format!("new session missing from the terminal: {screen}"))?
+            .to_string();
+        ensure!(next != first);
+        ensure!(!env.run(&["control", "attach", &first]).status.success());
+        let mut observer = Surface::start(&env, &["control", "attach", &next]).await?;
+        let (hello, snapshot) = observer.hello().await?;
+        ensure!(
+            hello["submit"] == false
+                && snapshot["session"] == next
+                && snapshot["generation"] != before["result"]["generation"]
+        );
+        observer.detach().await?.finish(Ok(())).await?;
+        terminal.submit("/quit")?;
+        terminal.wait_exit(READY_TIMEOUT)?;
+        terminal.assert_restored()
+    })
+    .await
+    .context("rotate the shared terminal session")?
+}

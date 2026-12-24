@@ -18,16 +18,20 @@ const ROWS_PER_SOURCE: usize = 16;
 
 #[derive(PartialOrd, Ord, PartialEq, Eq)]
 enum Source {
-    Notes(String),
+    Notes(String, bool),
     Summaries(String),
     Shared(String),
 }
 
 fn sources(grant: &NamespaceGrant) -> impl Iterator<Item = Source> + '_ {
     let actor = grant.request().actor;
-    grant
-        .notes()
-        .then(|| Source::Notes(actor.into()))
+    (grant.notes() && !grant.personal_notes())
+        .then(|| {
+            Source::Notes(
+                actor.into(),
+                grant.digests().is_some_and(|policy| policy.substitute),
+            )
+        })
         .into_iter()
         .chain(
             grant
@@ -37,6 +41,7 @@ fn sources(grant: &NamespaceGrant) -> impl Iterator<Item = Source> + '_ {
         .chain(
             grant
                 .readable_stores()
+                .filter(|name| !grant.personal_store(name))
                 .map(|name| Source::Shared(name.into())),
         )
 }
@@ -145,16 +150,17 @@ impl ParentDirectory {
             let published = PublishedLayout::decode(descriptor)?;
             for source in admitted.iter().flat_map(sources).collect::<BTreeSet<_>>() {
                 let window = match &source {
-                    Source::Notes(actor) => {
+                    Source::Notes(actor, substitute) => {
                         let locations = published.layout.resolve(scope, mode, actor)?;
-                        self.notes(store, &locations.notes, "your note").await?
+                        self.notes(store, &locations.notes, "your note", *substitute)
+                            .await?
                     }
                     Source::Shared(name) => {
                         if !published.stores.contains(name) {
                             continue;
                         }
                         let namespace = format!("{scope}/{mode}/stores/{name}");
-                        self.notes(store, &namespace, &format!("declared store {name}"))
+                        self.notes(store, &namespace, &format!("declared store {name}"), false)
                             .await?
                     }
                     Source::Summaries(actor) => {
@@ -177,8 +183,14 @@ impl ParentDirectory {
         store: &MemoryStore,
         namespace: &str,
         label: &str,
+        substitute: bool,
     ) -> Result<HistoryWindow> {
-        let mut window = store.history_window(namespace, ROWS_PER_SOURCE).await?;
+        // Awareness, holder and delivery state belong to the parent. Select
+        // ordinary rows before decoding or applying the inherited window.
+        let mut window: HistoryWindow = store
+            .recall_notes(namespace, None, ROWS_PER_SOURCE, substitute)
+            .await?
+            .into();
         for message in &mut window.messages {
             // Apply the same role boundary as human inspection before
             // relabeling an inherited row as shared context.

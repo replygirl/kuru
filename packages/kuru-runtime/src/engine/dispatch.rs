@@ -62,7 +62,16 @@ impl Harness {
     ) -> Result<Vec<Message>> {
         // Keep the full hook, tool and receipt state out of each calling
         // phase. A turn that proposes no tools never needs this allocation.
-        Box::pin(self.dispatch_batch(turn, identity, calls, proposed_at, pending)).await
+        let result =
+            Box::pin(self.dispatch_batch(turn, identity, calls, proposed_at, pending)).await;
+        // Parallel reads settle in completion order. Use one decision for
+        // this actor's whole batch, after hooks and receipts have finished.
+        if let Some(check) = self.activation.batch.take()
+            && result.is_ok()
+        {
+            self.after_check(identity.0, check);
+        }
+        result
     }
 
     async fn dispatch_batch(
@@ -421,6 +430,9 @@ impl Harness {
                             if let Some(instructions) = outcome.instructions {
                                 self.instructions = instructions;
                                 self.withdraw_joint_bids();
+                                self.activation.trials.clear();
+                                self.activation.batch = None;
+                                self.activation.task = None;
                                 turn.instruction_generation += 1;
                                 instructions_refreshed = true;
                             }

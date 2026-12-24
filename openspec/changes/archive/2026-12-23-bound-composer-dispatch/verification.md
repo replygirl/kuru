@@ -1,0 +1,6 @@
+# Verification
+
+## 1. Bound the queue regression [critical]
+
+- [x] 1.1 @regression (agent) run queue_stops_when_real_session_selection_or_a_picker_settles on the default test stack -> The isolated test on 5188d6ca aborted on the standard macOS test stack. Moving the catalog pin reduced local reservations in the debug dispatch poll from 884,512 to 688,832 bytes (ARM64 disassembly). Its original session-switch and picker assertions then passed. The test-only driver startup pin brought the longer slash-command poll under 210 KiB. All three previously failing tests passed together, with no stack override.
+- [x] 1.2 @e2e (agent) exercise terminal queue and completion through isolated memory -> On macOS four native control checks passed, including real PTY ownership, draining order, session rotation and private endpoint turnover. The three focused default-stack regressions passed together and 16 of 17 checks in the broader runtime slice had completed. An unrelated EOF fixture was still waiting for its intentionally stalled provider at archive time and is tracked separately. TUI and runtime host and Windows-target lint, locked typechecks, format and diff checks passed. Native Windows, Linux and coverage remain with CI.

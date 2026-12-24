@@ -19,9 +19,7 @@ async fn review(
         harness,
         &[],
         command,
-        &commands::Registry::default(),
         &CancellationToken::new(),
-        None,
         DispatchReviews {
             inspection,
             ..Default::default()

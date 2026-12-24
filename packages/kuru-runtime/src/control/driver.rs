@@ -1,0 +1,105 @@
+//! The checked owner can execute one admitted turn at a time. The terminal
+//! receives its typed result while wire clients see the same public projection.
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+/// Created only by taking the driver's pending work. A disconnected client
+/// cannot reclaim or cancel this value by withdrawing its drafts.
+pub struct Admitted {
+    pub(super) host: Host,
+    pub(super) work: Work,
+    pub(super) local: bool,
+    pub(super) active: queue::Active,
+}
+
+impl Admitted {
+    pub fn id(&self) -> Uuid {
+        self.work.turn
+    }
+    pub fn sender(&self) -> Uuid {
+        self.work.client
+    }
+    pub fn text(&self) -> &str {
+        &self.work.prompt
+    }
+    pub fn cancellation(&self) -> CancellationToken {
+        self.active.stop.clone()
+    }
+
+    pub async fn run(
+        self,
+        harness: &mut Harness,
+        expanded: Option<&str>,
+    ) -> Result<ControlledTurnOutput> {
+        let result = Box::pin(self.execute(harness, expanded)).await;
+        self.host.settle(&result);
+        result
+    }
+
+    async fn execute(
+        &self,
+        harness: &mut Harness,
+        expanded: Option<&str>,
+    ) -> Result<ControlledTurnOutput> {
+        ensure!(
+            harness.session.id == self.host.session(),
+            "session changed before dispatch"
+        );
+        let prompt = if self.local {
+            use anyhow::Context;
+            harness
+                .memory()
+                .append_composer_prompt(self.host.session(), self.text())
+                .await
+                .context("save the submitted project prompt")?;
+            expanded.unwrap_or(self.text())
+        } else {
+            // Text from a relay never invokes a native command or custom prompt.
+            self.text()
+        };
+        let id = self.id().to_string();
+        let host = &self.host;
+        let active = &self.active;
+        let mut events = harness.subscribe();
+        let mut progress = harness.subscribe_progress();
+        let (approvals, mut tools) = mpsc::channel(1);
+        let (manifests, mut instructions) = mpsc::channel(1);
+        let mut task = Box::pin(harness.run_interactive(
+            prompt,
+            &active.inbox,
+            &active.stop,
+            kuru_connectors::ApprovalSender::new(approvals),
+            kuru_connectors::InstructionReviewSender::new(manifests),
+        ));
+        let result = loop {
+            tokio::select! {
+                result=&mut task=>break result,
+                Some(request)=tools.recv()=>host.review(review::Request::Tool(request)),
+                Some(request)=instructions.recv()=>host.review(review::Request::Instructions(request)),
+                event=events.recv()=>match event {
+                    Ok(event)=>host.event(event),
+                    Err(broadcast::error::RecvError::Lagged(n))=>host.emit(&mut host.state(),"gap",json!({"broadcast_omitted":n})),
+                    Err(broadcast::error::RecvError::Closed)=>break task.await,
+                },
+                Ok(())=progress.changed()=>host.progress(progress.borrow_and_update().clone(),&id),
+            }
+        };
+        loop {
+            match events.try_recv() {
+                Ok(event) => host.event(event),
+                Err(broadcast::error::TryRecvError::Lagged(n)) => {
+                    host.emit(&mut host.state(), "gap", json!({"broadcast_omitted":n}))
+                }
+                Err(_) => break,
+            }
+        }
+        if progress.has_changed().unwrap_or(false) {
+            host.progress(progress.borrow_and_update().clone(), &id);
+        }
+        host.input_outcomes();
+
+        result
+    }
+}

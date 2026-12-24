@@ -10,7 +10,7 @@ use kuru_memory::{MemoryStore, SessionDriverTarget};
 use serde_json::json;
 use std::path::Path;
 
-pub async fn seed(store: &MemoryStore, scope: &str, project: &Path) -> Result<()> {
+pub async fn seed(store: &MemoryStore, scope: &str, project: &Path) -> Result<(String, i64, i64)> {
     let mode = Mode::Ifs;
     let peers = ModeProfile::builtin(mode).roles.seeds();
     let mut declaration = ModeDeclaration::empty(mode);
@@ -63,5 +63,7 @@ pub async fn seed(store: &MemoryStore, scope: &str, project: &Path) -> Result<()
     actor(&peers[0].id)?
         .hold_mail(&actor(&peers[1].id)?, "WAITING-WORDING")
         .await?;
-    driver.close().await
+    let result = crate::digest::seed(&writer, scope, "held-seed").await;
+    driver.close().await?;
+    result
 }

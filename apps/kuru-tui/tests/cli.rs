@@ -11,6 +11,8 @@ use std::{
 
 #[path = "support/control.rs"]
 mod control;
+#[path = "support/digest.rs"]
+mod digest;
 #[path = "support/exit_dream.rs"]
 mod exit_dream;
 #[cfg(windows)]
@@ -5530,9 +5532,10 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
             )
             .await
             .unwrap();
-        held_note::seed(&memory, &scope, &env.project)
-            .await
-            .unwrap();
+        let (digest_owner, first_digest, later_digest) =
+            held_note::seed(&memory, &scope, &env.project)
+                .await
+                .unwrap();
         memory.close().await.unwrap();
 
         let mut saved_command = env.command_for("responses");
@@ -5572,6 +5575,35 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
             );
             serde_json::from_slice::<Value>(&output.stdout).unwrap()
         };
+        let digests = without_provider(&[
+            "--mode",
+            "ifs",
+            "memory",
+            "notes",
+            &digest_owner,
+            "--limit",
+            "1",
+        ]);
+        assert_eq!(digests["notes"][0]["sequence"], later_digest);
+        assert_eq!(digests["notes"][0]["derived"]["kind"], "digest");
+        assert_eq!(digests["notes"][0]["derived"]["direct"][0], first_digest);
+        let removed = without_provider(&[
+            "--mode",
+            "ifs",
+            "memory",
+            "forget",
+            &digest_owner,
+            "--note",
+            &first_digest.to_string(),
+        ]);
+        assert_eq!(
+            removed["remaining_digests"],
+            serde_json::json!([later_digest])
+        );
+        assert_eq!(
+            removed["warning"],
+            format!("Digest #{later_digest} may still reflect it.")
+        );
         let page = without_provider(&["memory", "notes", &freudian_id, "--limit", "1"]);
         assert_eq!(page["notes"][0]["sequence"], dream_sequence);
         assert_eq!(page["truncated"], true);

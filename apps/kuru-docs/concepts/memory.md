@@ -47,6 +47,24 @@ Undoing a membership change keeps the summary. To remove an episode, use
 the same forget control as for another note. Earlier revisions retain it,
 and another dream cannot reuse the removed episode's interval.
 
+## Dream digests
+
+A mode can ask a part to condense its own older notes and episodes
+when the collection grows or the part records a particular observation.
+This optional pass uses one extra request with only the selected records
+as memory. The digest appears when the dream is accepted.
+
+In `/notes ID`, a digest lists its sources by number. A later digest can
+summarize an earlier one, so the panel also lists earlier sources. All
+originals stay readable. The mode decides whether a digest stands in for
+the covered wording in ordinary recall. New wording after a correction
+is eligible again. Normal visibility and context limits still apply.
+
+Undoing membership changes keeps the digest. To remove it, select it in
+the notes panel, press **f** and confirm with **F2**. Any surviving
+digest that may still reflect it appears in the receipt. A source becomes
+eligible for recall again when no remaining digest stands in for it.
+
 ## State timelines
 
 Select a part in `/parts` or a relationship in `/relationships` and press **t**.
@@ -214,8 +232,10 @@ project directory in the main checkout.
 
 In a child directory, a part or relationship can use its own notes and
 summaries from the same mode in a parent. It can also use shared stores
-declared in both places if the mode lets it read them. Transcripts, private
-histories, reports, membership and preferences stay where they were written.
+declared in both places if the mode lets it read them. A personal location
+never falls back to a parent's project records. Classified notes, carried
+records, waiting messages, transcripts, private histories, reports,
+membership and preferences stay where they were written.
 Each inherited record names its directory. When space is short, Kuru keeps
 local context first and then favors nearer parents.
 
@@ -664,7 +684,7 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 13.
+start at schema 14.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,
@@ -699,6 +719,9 @@ origin alongside each classified message.
 Schema 13 records turns for attributable private history and sources for
 new episodes. Existing rows keep their wording and sequence without any
 guessed attribution. Exports and backups retain the new evidence.
+
+Schema 14 stores links between digests and the records they summarize.
+Earlier notes keep their original content and sequence.
 
 Use `kuru memory backup PATH` to capture a restorable native image while other
 sessions continue writing, and `kuru memory verify PATH` to check it through an

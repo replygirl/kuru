@@ -515,6 +515,16 @@ directory binds the project, session and random server instance. Peers
 verify separate per-host secrets before the relay forwards your first
 frame. Keep this record private.
 
+An interactive `kuru` session already hosts the same endpoint. Type
+`/clients` for the session ID and current connections. The terminal is
+the original client and handles complete tool and instruction reviews.
+`/clients allow ID` and `/clients revoke ID` change one relay's drive
+permission like `client.drive`. An attached client can never enter terminal
+commands by sending a prompt. A session switch requires other clients
+to detach and creates a fresh endpoint. Drive grants end on disconnect.
+[Terminal controls](usage.md#attach-to-a-running-session) describe quitting
+and draft ownership.
+
 Use JSON-RPC 2.0, one UTF-8 object and a newline per message, at most 512 KiB
 including the newline. Use an integer or a string up to 128 bytes for
 `id`. Parameters are objects. Send the hello within ten seconds of

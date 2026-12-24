@@ -13,9 +13,14 @@ use kuru_memory::{MemoryStore, test_support};
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
-struct Scripted {
-    presentation: bool,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Example {
+    Exercise,
+    Public,
+    Task,
 }
+
+struct Scripted(Example);
 
 #[async_trait::async_trait]
 impl Provider for Scripted {
@@ -24,7 +29,44 @@ impl Provider for Scripted {
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
-        if self.presentation {
+        if self.0 == Example::Task {
+            let actor = request.actor.rsplit('/').next().unwrap_or_default();
+            let speaking = request.instructions.contains("Phase: speak and act");
+            let opening = request
+                .messages
+                .iter()
+                .rev()
+                .take(request.current_message_count.unwrap_or_default())
+                .any(|m| m.plain_text() == Some("Check status"));
+            if actor != "north" {
+                ensure!(!serde_json::to_string(&request)?.contains("CHECK-ONLY-NORTH"));
+            }
+            let calls = match (actor, opening) {
+                ("north", true) => vec![kuru_core::ToolCall {
+                    id: "read1".into(),
+                    name: "file_read".into(),
+                    arguments: json!({"path":"CHECK-ONLY-NORTH"}),
+                }],
+                ("south", true) => vec![kuru_core::ToolCall {
+                    id: "bid1".into(),
+                    name: "state_report".into(),
+                    arguments: json!({"activation":0.8,"note":"Offer another way"}),
+                }],
+                _ => vec![],
+            };
+            let answer = if speaking {
+                ensure!(actor == "south", "unexpected speaker {actor}");
+                "South answered"
+            } else {
+                "draft"
+            };
+            return sink
+                .emit(ProviderEvent::Completed(Completion::from_legacy(
+                    answer, calls, 2, 1,
+                )))
+                .await;
+        }
+        if self.0 == Example::Public {
             let text = if request.actor == "observer" {
                 ensure!(request.tools.is_empty());
                 "A process observation"
@@ -96,8 +138,38 @@ impl Provider for Scripted {
     }
 }
 
-fn test_declaration(mode: Mode, presentation: bool) -> ModeDeclaration {
-    if presentation {
+fn test_declaration(mode: Mode, example: Example) -> ModeDeclaration {
+    if example == Example::Task {
+        let mut declaration = ModeDeclaration::empty(mode);
+        let parts = ["north", "east", "south"].map(|id| kuru_core::Part {
+            id: id.into(),
+            name: id.into(),
+            role: id.into(),
+            active: true,
+            instruction: kuru_core::canonical_peer_instruction("Follow the request").unwrap(),
+        });
+        for (key, value) in [
+            ("roles.seeds", json!(parts)),
+            (
+                "flow.participation",
+                json!({"shape":{"shortlist":{"k":2,"scope":"initial","returns":{"after":1},"joins":"all"}}}),
+            ),
+            (
+                "flow.opening",
+                json!({"cues":[
+                    {"phrases":["check status"],"invite":["north","east"]},
+                    {"observed":"blocked","invite":["south"]}
+                ]}),
+            ),
+            ("facing.source", json!("bid")),
+        ] {
+            declaration
+                .statements
+                .insert(key.into(), Statement::Value(value));
+        }
+        return declaration;
+    }
+    if example == Example::Public {
         let mut declaration = ModeDeclaration::empty(mode);
         let parts = ["north", "east", "south", "west", "centre"].map(|id| kuru_core::Part {
             id: id.into(),
@@ -196,8 +268,12 @@ fn exercise_terminal_child() -> Result<()> {
             )
             .await?;
             let mode = Mode::Freudian;
-            let presentation = std::env::var("KURU_TEST_PUBLIC_FORMS").is_ok_and(|v| v == "1");
-            let declaration = test_declaration(mode, presentation);
+            let example = match std::env::var("KURU_TEST_PUBLIC_FORMS").as_deref() {
+                Ok("1") => Example::Public,
+                Ok("task") => Example::Task,
+                _ => Example::Exercise,
+            };
+            let declaration = test_declaration(mode, example);
             let profile = declaration.resolve(32)?;
             let snapshot = ConfigSnapshot::parse_with_sources(
                 None,
@@ -221,7 +297,7 @@ fn exercise_terminal_child() -> Result<()> {
                 config,
                 &project,
                 memory.clone(),
-                Arc::new(Scripted { presentation }),
+                Arc::new(Scripted(example)),
                 None,
                 profile,
             )
@@ -232,8 +308,12 @@ fn exercise_terminal_child() -> Result<()> {
         }))
 }
 
-fn launch(sandbox: &Sandbox, cache: &std::path::Path, presentation: bool) -> Result<Terminal> {
-    let public = if presentation { "1" } else { "0" };
+fn launch(sandbox: &Sandbox, cache: &std::path::Path, example: Example) -> Result<Terminal> {
+    let public = match example {
+        Example::Public => "1",
+        Example::Task => "task",
+        Example::Exercise => "0",
+    };
     let args = [
         "--exact",
         "queue::conversation::exercise_terminal_child",
@@ -293,7 +373,7 @@ fn launch(sandbox: &Sandbox, cache: &std::path::Path, presentation: bool) -> Res
 }
 
 fn start(sandbox: &Sandbox, cache: &std::path::Path) -> Result<Terminal> {
-    let mut terminal = launch(sandbox, cache, false)?;
+    let mut terminal = launch(sandbox, cache, Example::Exercise)?;
     terminal.send(b"/profile brief\r")?;
     frame(&mut terminal, &["Profile brief", "↵ send"])?;
     terminal.send(b"/condition\r")?;
@@ -441,7 +521,7 @@ async fn native_public_forms_name_every_speaker_and_keep_the_persons_view_separa
         let _serial = SERIAL.lock().await;
         let cache = test_support::warmed_cache_dir().await?;
         let sandbox = Sandbox::with_cache(&cache)?;
-        let mut terminal = launch(&sandbox, &cache, true)?;
+        let mut terminal = launch(&sandbox, &cache, Example::Public)?;
         for (id, form) in [
             ("north", "north · as the whole"),
             ("east", "east · as self"),
@@ -487,6 +567,45 @@ async fn native_public_forms_name_every_speaker_and_keep_the_persons_view_separa
                 "↵ send",
             ],
         )?;
+        terminal.send(b"/quit\r")?;
+        finish(&mut terminal)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn native_task_check_names_the_invitation_and_keeps_the_result_private() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let cache = test_support::warmed_cache_dir().await?;
+        let sandbox = Sandbox::with_cache(&cache)?;
+        let mut terminal = launch(&sandbox, &cache, Example::Task)?;
+        terminal.resize(56, 128)?;
+        frame(&mut terminal, &["3 parts", "↵ send"])?;
+        terminal.send(b"Check status\r")?;
+        frame(
+            &mut terminal,
+            &[
+                "South answered",
+                "joined by task check",
+                "Task cue 2",
+                "↵ send",
+            ],
+        )?;
+        for (rows, cols) in [(56, 128), (24, 80)] {
+            if cols == 80 {
+                terminal.resize(rows, cols)?;
+                frame(&mut terminal, &["South answered", "↵ send"])?;
+            }
+            if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(
+                    PathBuf::from(dir).join(format!("task-check-{cols}.txt")),
+                    terminal.screen(),
+                )?;
+            }
+        }
         terminal.send(b"/quit\r")?;
         finish(&mut terminal)
     })

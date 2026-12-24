@@ -810,7 +810,13 @@ async fn selective_restore_recovers_private_classification_and_rejects_reclassif
     )?;
     memory.apply_revert(&request).await?;
     assert_eq!(memory.notes(&notes, 3).await?, saved[..2]);
-    assert!(memory.recall(&notes, None, 16).await?.notes.is_empty());
+    assert!(
+        memory
+            .recall(&notes, None, 16, false)
+            .await?
+            .notes
+            .is_empty()
+    );
 
     // Same bytes and holder but a changed marker must still appear in the diff.
     let selected = main(&memory).await?;

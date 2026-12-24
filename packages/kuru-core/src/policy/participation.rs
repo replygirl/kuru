@@ -57,6 +57,8 @@ pub enum Joins {
     Mail,
     Relationship,
     Both,
+    /// Mail, relationships and an expressly declared task check.
+    All,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -134,7 +136,7 @@ impl Shape {
             self,
             Self::All
                 | Self::Shortlist {
-                    joins: Joins::Mail | Joins::Both,
+                    joins: Joins::Mail | Joins::Both | Joins::All,
                     ..
                 }
         )
@@ -144,7 +146,17 @@ impl Shape {
         matches!(
             self,
             Self::Shortlist {
-                joins: Joins::Relationship | Joins::Both,
+                joins: Joins::Relationship | Joins::Both | Joins::All,
+                ..
+            }
+        )
+    }
+
+    pub fn admits_observation(self) -> bool {
+        matches!(
+            self,
+            Self::Shortlist {
+                joins: Joins::All,
                 ..
             }
         )

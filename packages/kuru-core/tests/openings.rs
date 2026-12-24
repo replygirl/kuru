@@ -223,3 +223,62 @@ fn focus_can_break_only_a_tie_at_the_fresh_maximum() {
         );
     }
 }
+
+#[test]
+fn a_request_or_observation_can_weight_a_current_bid_but_never_supply_it() -> Result<()> {
+    use kuru_core::{opening::Observation, participation::Shape};
+    let mut mode = ModeDeclaration::reference(Mode::Freudian);
+    let ids = mode.resolve(16)?.roles.authored_order();
+    let (a, b, c) = (&ids[0], &ids[1], &ids[2]);
+    set(
+        &mut mode,
+        "flow.opening",
+        json!({"cues":[
+            {"phrases":["slow down"],"invite":[a,c],"weights":{b:25}},
+            {"observed":"blocked","invite":[c],"weights":{a:75}},
+            {"observed":"checked","weights":{c:10}}
+        ]}),
+    );
+    let profile = mode.resolve(16)?;
+    let rule = profile.flow.opening().unwrap();
+    let again =
+        serde_json::from_slice::<ModeDeclaration>(&serde_json::to_vec(&mode)?)?.resolve(16)?;
+    assert_eq!(again.flow.opening(), Some(rule));
+    assert_eq!(rule.plan("slow down", true, false).1, None);
+    assert_eq!(rule.plan("Please slow down.", false, false).1, Some(0));
+    assert_eq!(rule.after(Observation::Blocked), Some(1));
+    assert_eq!(rule.after(Observation::Checked), Some(2));
+    assert_eq!(rule.cues[0].weighted_bid(b, 0.8), 0.2);
+    assert_eq!(rule.cues[1].weighted_bid(a, 0.0), 0.0);
+    assert_eq!(rule.cues[2].weighted_bid(a, 0.9), 0.9);
+    for joins in ["none", "mail", "relationship", "both", "all"] {
+        let shape: Shape = serde_json::from_value(
+            json!({"shortlist":{"k":2,"scope":"initial","returns":"addressed","joins":joins}}),
+        )?;
+        assert_eq!(shape.admits_observation(), joins == "all");
+        assert_eq!(
+            shape.admits_mail(),
+            matches!(joins, "mail" | "both" | "all")
+        );
+        assert_eq!(
+            shape.admits_relationship(),
+            matches!(joins, "relationship" | "both" | "all")
+        );
+    }
+    for cues in [
+        json!([{"observed":"blocked","weights":{a:0}}]),
+        json!([{"observed":"blocked","weights":{a:101}}]),
+        json!([{"observed":"blocked","weights":{"outsider":1}}]),
+        json!([{"observed":"blocked","weights":{b:0.5}}]),
+        json!([{"observed":"blocked","invite":[a,b]}]),
+        json!([{"observed":"blocked"}]),
+        json!([{"observed":"blocked","direct":true,"invite":[a]}]),
+        json!([{"observed":"blocked","phrases":["fail"],"invite":[a]}]),
+        json!([{"observed":"checked","invite":[a]},{"observed":"checked","invite":[b]}]),
+        json!([{"observed":"predicted","invite":[a]}]),
+    ] {
+        set(&mut mode, "flow.opening", json!({"cues":cues}));
+        assert!(mode.resolve(16).is_err(), "{cues}");
+    }
+    Ok(())
+}

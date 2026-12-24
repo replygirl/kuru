@@ -43,6 +43,8 @@ mod accounts;
 mod batch_wave;
 #[path = "support/composer_shell.rs"]
 mod composer_shell;
+#[path = "support/digest.rs"]
+mod digest;
 #[path = "support/editing.rs"]
 mod editing;
 #[path = "support/exit_dream.rs"]

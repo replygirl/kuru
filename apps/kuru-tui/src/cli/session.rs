@@ -128,6 +128,7 @@ pub(crate) struct Ready {
 }
 
 pub(crate) struct Controls {
+    pub local: Option<crate::control::Local>,
     pub models: Vec<ModelInfo>,
     pub registry: commands::Registry,
     pub projection: Option<kuru_core::ConfigDisplayProjection>,
@@ -329,6 +330,10 @@ impl Workspace {
             }
             let controls = if interactive {
                 Some(Controls {
+                    local: Some(crate::control::Local {
+                        data: data.clone(),
+                        root: root.clone(),
+                    }),
                     models: Vec::new(),
                     accounts,
                     notice,

@@ -143,10 +143,15 @@ async fn inspect(
             note: Some(note),
             report: None,
         } => {
-            memory
+            let remaining = memory
                 .forget(mode, location(identity, &layout), *note)
                 .await?;
-            json(serde_json::json!({"scope": person.scope(), "mode": mode, "identity": identity, "removed": note})).await
+            let mut receipt = serde_json::json!({"scope": person.scope(), "mode": mode, "identity": identity, "removed": note});
+            if let Some(warning) = kuru_runtime::ForgetNoteResult::digest_warning(&remaining) {
+                receipt["warning"] = warning.into();
+                receipt["remaining_digests"] = remaining.into();
+            }
+            json(receipt).await
         }
         MemoryCommand::Export { format, output } => {
             let target = if let Some(output) = output {

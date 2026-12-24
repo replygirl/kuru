@@ -20,6 +20,8 @@ use std::{
 mod accounts;
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
+#[path = "support/digest.rs"]
+mod digest;
 #[path = "support/highlight.rs"]
 mod highlight;
 #[path = "support/inspection.rs"]

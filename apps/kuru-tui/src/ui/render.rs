@@ -249,7 +249,7 @@ fn dock_control_rows(view: &View, width: u16) -> u16 {
     } else {
         3
     };
-    chips + 2 + u16::from(view.queue.len() > 0)
+    chips + 2 + u16::from(view.queue.has_rows())
 }
 
 /// Draw from presentation state only; no timers, random values or runtime work.
@@ -1368,6 +1368,12 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 fn queue_line(view: &View, width: u16) -> Line<'static> {
     let theme = &view.theme;
+    if let Some(order) = view.queue.shared_order() {
+        return Line::styled(
+            clipped(&format!("Queue · {order}"), usize::from(width)),
+            bold(theme, BLUE),
+        );
+    }
     let waiting = view.queue.waiting();
     let queued = view.queue.len() - waiting;
     let label = match (waiting, queued) {
@@ -1456,7 +1462,7 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     } else {
         vec![Line::from(model), Line::from(effort), Line::from(mode)]
     };
-    if view.queue.len() > 0 {
+    if view.queue.has_rows() {
         rows.insert(0, queue_line(view, width));
     }
     rows.push(Line::from(Span::styled(
@@ -2282,7 +2288,9 @@ fn draw_notes(
     let width = usize::from(inner.width);
     let height =
         |text: &str| (text.width().div_ceil(width) + 1).min(usize::from(inner.height) / 2) as u16;
-    let help = if notes.data.notes.is_empty() {
+    let help = if notes.data.notes.is_empty() && notes.warning.is_some() {
+        "PgUp/PgDn read · Esc close"
+    } else if notes.data.notes.is_empty() {
         "Esc close"
     } else {
         help
@@ -2309,6 +2317,8 @@ fn draw_notes(
                         "episode · rows {}–{}",
                         span.first.sequence, span.last.sequence
                     ),
+                    Some(kuru_memory::DerivedRecord::Digest { covered, .. }) =>
+                        format!("digest · {} linked records", covered.len()),
                     None => safe_preview_line(&note.role),
                 },
                 notes.index + 1,
@@ -2339,21 +2349,25 @@ fn draw_notes(
             .style(style(theme, MUTED)),
         rows[3],
     );
-    let Some(note) = selected else { return };
+    if selected.is_none() && notes.warning.is_none() {
+        return;
+    }
     let mut body = rows[1];
     if body.is_empty() {
         return;
     }
     if body.height > 1
-        && let Some(label) = note.origin.as_ref().and_then(|origin| {
-            origin.annotation_with(|id| {
-                if view.parts.iter().any(|(part, _)| part == id) {
-                    view.actor_name(id)
-                } else {
-                    id.into()
-                }
+        && let Some(label) = selected
+            .and_then(|note| note.origin.as_ref())
+            .and_then(|origin| {
+                origin.annotation_with(|id| {
+                    if view.parts.iter().any(|(part, _)| part == id) {
+                        view.actor_name(id)
+                    } else {
+                        id.into()
+                    }
+                })
             })
-        })
     {
         let label = safe_preview_line(&label);
         let lines = if label.width() <= width {
@@ -2399,13 +2413,15 @@ fn draw_notes(
         body.height -= list.height + 1;
     }
     let height = usize::from(body.height);
+    let reading;
     let (text, cursor) = match &notes.action {
-        Action::Edit { text, cursor } => (text, *cursor),
+        Action::Edit { text, cursor } => (text.as_str(), *cursor),
         _ => {
-            let cursor = super::editor_cells(&note.content, width)
+            reading = notes.reading();
+            let cursor = super::editor_cells(&reading, width)
                 .find(|cell| cell.y + 1 >= notes.offset.saturating_add(height))
-                .map_or(note.content.len(), |cell| cell.index);
-            (&note.content, cursor)
+                .map_or(reading.len(), |cell| cell.index);
+            (reading.as_ref(), cursor)
         }
     };
     let (lines, x, y, scroll) = super::editor_rows(text, cursor, width, height, None, false);

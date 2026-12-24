@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+mod digest;
 mod personal;
 pub(crate) mod review;
 pub(crate) use personal::Companion;
@@ -165,6 +166,13 @@ impl Harness {
                     Err(error) => report.rejected.push(format!("{id}: {error:#}")),
                     Ok((reply, invocation_id, writer)) => {
                         let access = self.actor_memory(&memory, &id, ActorPhase::Dream).await?;
+                        // Capture only older records. This dream's reflection
+                        // and proposals cannot become their own evidence.
+                        if access.grant().digests().is_some()
+                            && Box::pin(self.digest_notes(&access, &candidate, &snapshot.topology, cancellation)).await?
+                        {
+                            report.summaries += 1;
+                        }
                         let summary = reply.text_projection();
                         if !summary.trim().is_empty() {
                             cancellation.check()?;

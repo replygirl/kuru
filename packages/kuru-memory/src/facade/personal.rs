@@ -197,7 +197,11 @@ impl PersonalStore {
         self.store.history_window(&namespace, limit).await
     }
 
-    async fn namespace(&self, mode: Mode, location: DurableLocation<'_>) -> Result<String> {
+    pub(super) async fn namespace(
+        &self,
+        mode: Mode,
+        location: DurableLocation<'_>,
+    ) -> Result<String> {
         let namespace = MemoryScope::parse(self.scope())?.namespace(mode, location)?;
         self.identity.revalidate_async().await?;
         Ok(namespace)
@@ -296,7 +300,7 @@ impl PersonalStore {
         mode: Mode,
         location: DurableLocation<'_>,
         sequence: i64,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let namespace = self.namespace(mode, location).await?;
         self.store.forget_note(&namespace, sequence).await
     }

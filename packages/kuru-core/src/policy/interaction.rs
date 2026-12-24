@@ -1,6 +1,9 @@
 //! Mode-specific interactions narrow the ordinary routing and visibility
 //! rules. No participant may speak for someone else or settle an open matter
 //! outside the evidence the mode requires.
+mod agreement;
+pub use agreement::{Check, Settlement, Terms, TermsKind};
+
 use super::{condition::Scope, visibility::identifier};
 use crate::{Part, Relationship};
 use anyhow::{Result, ensure};
@@ -89,6 +92,8 @@ pub struct ConflictRule {
     pub matter: String,
     pub scope: Scope,
     pub endings: BTreeSet<Ending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<TermsKind>,
 }
 
 /// The first side is fixed when this matter opens. Later changes of speaking
@@ -102,6 +107,8 @@ pub struct Conflict {
     pub scope: Scope,
     actions: Vec<(String, Ending)>,
     ended: Option<Ending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    votes: Option<Box<agreement::Votes>>,
 }
 
 impl Conflict {
@@ -110,7 +117,9 @@ impl Conflict {
             relationship.members.iter().any(|id| id == first),
             "conflict side is not a member"
         );
+        rule.check_terms()?;
         Ok(Self {
+            votes: rule.terms.map(agreement::Votes::empty),
             relationship: relationship.clone(),
             first: first.into(),
             matter: rule.matter.clone(),
@@ -130,6 +139,11 @@ impl Conflict {
             "too many conflict actions"
         );
         let mut expected = Self::open(rule, relationship, &self.first)?;
+        if let Some(votes) = &self.votes {
+            votes.validate(rule, relationship)?;
+            expected.votes.clone_from(&self.votes);
+            expected.ended = self.settlement().map(|_| Ending::Agreement);
+        }
         for (actor, ending) in &self.actions {
             expected.act(rule, actor, *ending)?;
         }
@@ -144,6 +158,10 @@ impl Conflict {
     /// evidence. A limit and a distinct third voice require one action each.
     pub fn act(&mut self, rule: &ConflictRule, actor: &str, ending: Ending) -> Result<()> {
         ensure!(self.ended.is_none(), "conflict already ended");
+        ensure!(
+            self.votes.is_none() && rule.terms.is_none(),
+            "offer the declared agreement terms"
+        );
         ensure!(
             self.scope == rule.scope
                 && self.matter == rule.matter

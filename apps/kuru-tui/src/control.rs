@@ -37,12 +37,60 @@ async fn accept(endpoint: &mut Endpoint, host: &Host) -> Result<()> {
     }
 }
 
+/// Retained startup authority is reused when the original client selects
+/// another session. Neither an attachment nor its arguments choose a path.
+#[derive(Clone)]
+pub(crate) struct Local {
+    pub(crate) data: Arc<Directory>,
+    pub(crate) root: Arc<Directory>,
+}
+
+impl Local {
+    async fn bind(&self, host: &Host) -> Result<Endpoint> {
+        let session = host.session().to_owned();
+        let (root, data) = (self.root.clone(), self.data.clone());
+        tokio::task::spawn_blocking(move || {
+            root.revalidate()?;
+            Endpoint::bind(&data, &kuru_runtime::project_scope(root.path())?, &session)
+        })
+        .await
+        .context("start local session endpoint")?
+    }
+
+    pub(crate) async fn listen(&self, host: Host) -> Result<Listener> {
+        let mut endpoint = self.bind(&host).await?;
+        let (stop, done) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = tokio::select! {
+                stopped=accept(&mut endpoint,&host)=>stopped,
+                _=done=>Ok(()),
+            };
+            let cleanup = tokio::task::spawn_blocking(move || endpoint.retire()).await?;
+            result.and(cleanup)
+        });
+        Ok(Listener { stop, task })
+    }
+}
+
+pub(crate) struct Listener {
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<()>>,
+}
+
+impl Listener {
+    pub(crate) async fn close(self) -> Result<()> {
+        let _ = self.stop.send(());
+        self.task.await.context("session listener")?
+    }
+}
+
 pub(crate) async fn host(
     harness: &mut Harness,
     data: Arc<Directory>,
     root: Arc<Directory>,
     authority: ReviewAuthority,
 ) -> Result<()> {
+    let local = Local { data, root };
     let (mut host, client) = Host::new(harness).await?;
     let (input, output) = io::stdio()?;
     let mut initial = Box::pin(protocol::serve(
@@ -53,14 +101,7 @@ pub(crate) async fn host(
     let mut pending: Option<(Selection, Client)> = None;
     let mut outcome = None;
     loop {
-        let session = host.session().to_owned();
-        let (root, data) = (root.clone(), data.clone());
-        let mut endpoint = tokio::task::spawn_blocking(move || {
-            root.revalidate()?;
-            Endpoint::bind(&data, &kuru_runtime::project_scope(root.path())?, &session)
-        })
-        .await
-        .context("start local session endpoint")??;
+        let mut endpoint = local.bind(&host).await?;
         if let Some((selection, client)) = pending.take() {
             selection.published(client);
         }

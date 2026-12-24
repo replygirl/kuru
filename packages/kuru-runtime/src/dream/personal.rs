@@ -12,6 +12,21 @@ pub(crate) enum Companion {
 }
 
 impl Harness {
+    pub(super) async fn companion_for(
+        &mut self,
+        active: &Active,
+        candidate: &Candidate,
+    ) -> Result<&mut PersonalCandidate> {
+        if self.companion.is_none() {
+            let branch = active.access.begin_dream(candidate).await?;
+            self.companion = Some(Box::new(Companion::Writing(branch)));
+        }
+        let Some(Companion::Writing(branch)) = self.companion.as_deref_mut() else {
+            anyhow::bail!("personal dream already sealed")
+        };
+        Ok(branch)
+    }
+
     pub(super) async fn dream_summary(
         &mut self,
         actor: &ActorMemory,
@@ -33,13 +48,7 @@ impl Harness {
         let Some(reflection) = actor.record_reflection(&self.operation_id, summary).await? else {
             return Ok(false);
         };
-        if self.companion.is_none() {
-            let branch = active.access.begin_dream(candidate).await?;
-            self.companion = Some(Box::new(Companion::Writing(branch)));
-        }
-        let Some(Companion::Writing(branch)) = self.companion.as_deref_mut() else {
-            anyhow::bail!("personal dream already sealed")
-        };
+        let branch = self.companion_for(&active, candidate).await?;
         actor
             .consolidate_personal(&active.access, branch, reflection)
             .await?;
