@@ -41,7 +41,12 @@ The workflow SHALL create signed version commits using an expected main head, va
 
 ### Requirement: Complete recoverable publication
 
-The workflow SHALL verify one expected native archive and checksum sidecar for every target in the authoritative release catalog, generate the complete `SHA256SUMS` manifest and release notes, and assemble them into one attempt-scoped candidate artifact without making a remote release write. It SHALL publish only from the sole promotion job after native acceptance of every target, native Homebrew acceptance on its supported targets, and documentation build and deployment have succeeded. Final publication SHALL revalidate the candidate, preserve complete-draft digest checks, and reuse a complete matching published release without replacing its notes, tag, or assets. Post-publication checks and tap updates SHALL retain their separate failure and recovery outcomes.
+The workflow SHALL verify one expected native archive and checksum sidecar for every target in the authoritative release catalog, generate the complete `SHA256SUMS` manifest and release notes, and assemble them into one attempt-scoped candidate artifact without making a remote release write.
+
+#### Scenario: Publish or resume a release
+- **WHEN** the release workflow processes a dispatch or retries a previous run
+- **THEN** It SHALL publish only from the sole promotion job after native acceptance of every target, native Homebrew acceptance on its supported targets, and documentation build and deployment have succeeded.
+- **AND** Final publication SHALL revalidate the candidate, preserve complete-draft digest checks, and reuse a complete matching published release without replacing its notes, tag, or assets. Post-publication checks and tap updates SHALL retain their separate failure and recovery outcomes.
 
 #### Scenario: Incomplete or corrupted artifacts
 - **WHEN** an expected archive, checksum sidecar, checksum-manifest entry, or notes file is missing, unexpected, malformed, or invalid
@@ -93,7 +98,12 @@ The Release workflow SHALL verify the exact staged Windows ZIP from the selected
 
 ### Requirement: Complete immutable shell-support release inventory
 
-Release candidate assembly SHALL require one versioned support envelope paired with each existing native executable archive, with exactly one checksum-manifest entry per sidecar and no unexpected assets. It SHALL verify one core archive and one paired decoded support inventory for every target in the release catalog, and each sidecar's generated content against its paired target build, before final publication. The staged and published-download verifiers SHALL check the exact immutable support assets selected for the release without weakening the existing executable archive member inventory or native offline-runtime gates.
+Release candidate assembly SHALL require one versioned support envelope paired with each existing native executable archive, with exactly one checksum-manifest entry per sidecar and no unexpected assets.
+
+#### Scenario: Assemble the shell support assets
+- **WHEN** the release process collects the required shell integrations
+- **THEN** It SHALL verify one core archive and one paired decoded support inventory for every target in the release catalog, and each sidecar's generated content against its paired target build, before final publication.
+- **AND** The staged and published-download verifiers SHALL check the exact immutable support assets selected for the release without weakening the existing executable archive member inventory or native offline-runtime gates.
 
 #### Scenario: Incomplete candidate
 - **WHEN** any target's paired support envelope, checksum entry or expected generated file is missing or inconsistent with that target's executable

@@ -11,12 +11,15 @@ lifetimes.
 
 The repository SHALL provide `packages/kuru-platform` as an independently
 buildable Rust library owning native filesystem, process and local IPC mechanics.
-It MUST NOT depend on application, database, embedded engine, archive or updater
-policy. Safe APIs SHALL contain any necessary audited Windows-only FFI while
-consumer crates retain their unsafe-code prohibition.
-Filesystem APIs SHALL have native Unix and Windows implementations. New process
-and IPC APIs MAY be Windows-only modules; existing Unix consumer process/IPC
-behavior MUST remain unchanged by this foundation.
+
+#### Scenario: Use platform-specific facilities
+- **WHEN** a package needs a native operating-system primitive
+- **THEN** It MUST NOT depend on application, database, embedded engine, archive or updater
+  policy. Safe APIs SHALL contain any necessary audited Windows-only FFI while
+  consumer crates retain their unsafe-code prohibition. Filesystem APIs SHALL have native Unix and Windows implementations.
+- **AND** New process
+  and IPC APIs MAY be Windows-only modules; existing Unix consumer process/IPC
+  behavior MUST remain unchanged by this foundation.
 
 #### Scenario: Package-only native build
 - **WHEN** package checks run with no Dolt, bundle input or application build
@@ -46,16 +49,22 @@ validated private chain. Existing unsafe objects MUST fail without silent repair
 ### Requirement: Explicit native publication outcomes
 
 Publication SHALL provide new-only and checked-regular replacement semantics
-using validated same-volume native operations with required flushing. Windows
-checked replacement MUST retain the validated source, destination parent and
-existing destination identities through one handle-relative native replacement;
-an existing destination handle MUST remain bound to its replaced object while
-later opens of the destination name resolve to the published source. Publication
-MUST NOT copy/delete across volumes, overwrite an unchecked destination or
-silently omit platform durability steps. Pre-publication rejection MUST preserve
-old bytes. Possible post-move errors MUST expose uncertainty for caller identity
-and receipt reconciliation rather than imply no mutation occurred. Domain
-receipts and recovery policy SHALL remain with callers.
+using validated same-volume native operations with required flushing.
+
+#### Scenario: Report a publication attempt
+- **WHEN** a native file operation attempts to publish new bytes
+- **THEN** Windows
+  checked replacement MUST retain the validated source, destination parent and
+  existing destination identities through one handle-relative native replacement;
+  an existing destination handle MUST remain bound to its replaced object while
+  later opens of the destination name resolve to the published source.
+- **AND** Publication
+  MUST NOT copy/delete across volumes, overwrite an unchecked destination or
+  silently omit platform durability steps. Pre-publication rejection MUST preserve
+  old bytes. Possible post-move errors MUST expose uncertainty for caller identity
+  and receipt reconciliation rather than imply no mutation occurred.
+- **AND** Domain
+  receipts and recovery policy SHALL remain with callers.
 
 #### Scenario: Occupied or unsafe target
 - **WHEN** a new-only target exists or a replacement target fails validation before the move
@@ -88,36 +97,42 @@ code, supplying Job and inherited-handle attributes atomically at creation
 without a spawn-then-assign interval. Job ownership MUST enforce cleanup when
 its owner dies.
 
-The platform MAY provide a narrow Unix fresh-process-group owner for the
-built-in shell, but it MUST own spawn, the standard child, root identity,
-signal-before-reap transition, reaping, and absence observation together. It
-MUST NOT expose a child or numeric identity that a safe caller can independently
-reap and later signal. It MUST observe ownership immediately before signalling,
-retry a bounded `EINTR` without consuming authority, permanently disarm on
-`ECHILD` or another ownership-invalidating error, and signal the original group
-and root only while the exact root is unreaped. The immediate initial transition
-MUST remain one-shot. A nonblocking pre-reap step MAY repeat an ordered sweep
-only after a fresh exact-root ownership observation and before the caller's
-existing absolute deadline. It MUST retain at most one read-only membership
-worker, launch no listing for a running root, exclude only the retained root
-from listed group membership, and keep descendant zombies or unavailable
-listings pending. Snapshot admission MUST use bounded spawn-lock acquisition
-and the absolute inspection deadline. Worker cancellation/expiry MUST retain
-helper cleanup ownership; late results MUST NOT cause signals. After reap or
-disarm, only read-only group observation is permitted.
-Completion waiting MUST retain its receiver across caller cancellation and use
-the caller's existing poll/deadline; it MUST NOT join an unfinished worker or
-replace the pre-reap step's result classification and fresh signal authority.
-
-The Unix boundary MUST NOT claim that a process group provides atomic
-owner-death containment or controls processes that deliberately escape it.
-Windows cancellation and close MUST observe root reaping and actual owned-tree
-quiescence before reporting completion. A Unix ordinary shell result MUST
-observe root reap and group absence; a bounded cleanup failure MAY return an
-unconfirmed result only while an independent owner retains the child and
-associated capability until later confirmation. Stale PIDs MUST NOT authorize
-termination on any platform. Pre-reap readiness MUST NOT replace the final
-post-reap absence and output gates or allocate another cleanup allowance.
+#### Scenario: Manage an owned child
+- **WHEN** Kuru starts, observes or stops a process tree it owns
+- **THEN** The platform MAY provide a narrow Unix fresh-process-group owner for the
+  built-in shell, but it MUST own spawn, the standard child, root identity,
+  signal-before-reap transition, reaping, and absence observation together. It
+  MUST NOT expose a child or numeric identity that a safe caller can independently
+  reap and later signal.
+- **AND** It MUST observe ownership immediately before signalling,
+  retry a bounded `EINTR` without consuming authority, permanently disarm on
+  `ECHILD` or another ownership-invalidating error, and signal the original group
+  and root only while the exact root is unreaped. The immediate initial transition
+  MUST remain one-shot.
+- **AND** A nonblocking pre-reap step MAY repeat an ordered sweep
+  only after a fresh exact-root ownership observation and before the caller's
+  existing absolute deadline.
+- **AND** It MUST retain at most one read-only membership
+  worker, launch no listing for a running root, exclude only the retained root
+  from listed group membership, and keep descendant zombies or unavailable
+  listings pending. Snapshot admission MUST use bounded spawn-lock acquisition
+  and the absolute inspection deadline.
+- **AND** Worker cancellation/expiry MUST retain
+  helper cleanup ownership; late results MUST NOT cause signals. After reap or
+  disarm, only read-only group observation is permitted.
+- **AND** Completion waiting MUST retain its receiver across caller cancellation and use
+  the caller's existing poll/deadline; it MUST NOT join an unfinished worker or
+  replace the pre-reap step's result classification and fresh signal authority.
+- **AND** The Unix boundary MUST NOT claim that a process group provides atomic
+  owner-death containment or controls processes that deliberately escape it. Windows cancellation and close MUST observe root reaping and actual owned-tree
+  quiescence before reporting completion.
+- **AND** A Unix ordinary shell result MUST
+  observe root reap and group absence; a bounded cleanup failure MAY return an
+  unconfirmed result only while an independent owner retains the child and
+  associated capability until later confirmation. Stale PIDs MUST NOT authorize
+  termination on any platform.
+- **AND** Pre-reap readiness MUST NOT replace the final
+  post-reap absence and output gates or allocate another cleanup allowance.
 
 #### Scenario: Owner disappears during startup
 - **WHEN** a fixture owner using the owner-loss contract exits at a creation or startup handshake boundary
@@ -203,11 +218,14 @@ The retained Unix fresh-process-group owner SHALL accept the caller's declared
 policy for standard input, output, and error (pipe, null, or inherit) and SHALL
 itself create every declared pipe; it MUST NOT reconstruct stdio intent through
 `Command` introspection, and std MUST NOT create a stdio pipe for an owned
-spawn. The owner SHALL permit a safe caller to take each declared pipe exactly
-once without exposing the standard child or its numeric process identity.
-Taking pipes MUST NOT transfer root observation, signal, reap, or post-reap
-authority away from that owner. The child's ends MUST be closed in the parent
-before spawn returns.
+spawn.
+
+#### Scenario: Transfer a child's standard streams
+- **WHEN** Kuru invokes a Unix child with one-shot input or output
+- **THEN** The owner SHALL permit a safe caller to take each declared pipe exactly
+  once without exposing the standard child or its numeric process identity. Taking pipes MUST NOT transfer root observation, signal, reap, or post-reap
+  authority away from that owner. The child's ends MUST be closed in the parent
+  before spawn returns.
 
 #### Scenario: Session takes all configured pipes
 
@@ -242,7 +260,12 @@ remain with the caller.
 
 ### Requirement: Private successive-client service IPC
 
-The native platform package SHALL provide a local listener that accepts successive independent clients on Unix and Windows without granting service, database or process authority to the transport. Unix socket creation and connection MUST require a checked owner-private directory and an owner-private socket of the expected type; a listener MUST NOT adopt or remove an occupied name. Windows named-pipe instances MUST retain a private local-only DACL, and cancelling an accept MUST preserve the pending native operation so a later accept can complete safely. Releasing a listener SHALL remove only its own checked Unix socket name. The consuming service MUST separately authenticate every connection; native permissions do not isolate processes running as the same OS user.
+The native platform package SHALL provide a local listener that accepts successive independent clients on Unix and Windows without granting service, database or process authority to the transport.
+
+#### Scenario: Serve successive local connections
+- **WHEN** a private service endpoint accepts native client connections
+- **THEN** Unix socket creation and connection MUST require a checked owner-private directory and an owner-private socket of the expected type; a listener MUST NOT adopt or remove an occupied name. Windows named-pipe instances MUST retain a private local-only DACL, and cancelling an accept MUST preserve the pending native operation so a later accept can complete safely.
+- **AND** Releasing a listener SHALL remove only its own checked Unix socket name. The consuming service MUST separately authenticate every connection; native permissions do not isolate processes running as the same OS user.
 
 #### Scenario: Successive independent clients
 - **WHEN** two clients connect to one native listener in succession
@@ -266,17 +289,22 @@ The fresh-process-group owner SHALL create its stdio pipes close-on-exec and
 start the child under one process-wide platform spawn lock, and the bounded
 process snapshot SHALL start its child under the same lock, so its std pipes
 are created under the lock; no other platform spawn can then copy a
-descriptor table that holds a pipe end without close-on-exec. Where the OS
-creates pipes close-on-exec atomically the owner MUST use that call. The lock
-MUST be private to the platform and, in product builds, held only across pipe
-creation and child creation, never across caller code, waiting, or I/O on the
-child; only test builds may run their own seams under it.
-The platform MUST NOT claim isolation from spawns or descriptor creation that
-bypass it: an unrelated legacy spawn can still inherit an owned pipe end in its
-own window, and an owned child can still inherit descriptors that other code
-creates without atomic close-on-exec. On std's fork path a legacy spawn that
-inherits an owned spawn's exec-error pipe stalls that spawn, and with it every
-later platform spawn, until the legacy child exits.
+descriptor table that holds a pipe end without close-on-exec.
+
+#### Scenario: Protect descriptors during concurrent launches
+- **WHEN** Kuru creates pipes or spawns a child on Unix
+- **THEN** Where the OS
+  creates pipes close-on-exec atomically the owner MUST use that call. The lock
+  MUST be private to the platform and, in product builds, held only across pipe
+  creation and child creation, never across caller code, waiting, or I/O on the
+  child; only test builds may run their own seams under it.
+- **AND** The platform MUST NOT claim isolation from spawns or descriptor creation that
+  bypass it: an unrelated legacy spawn can still inherit an owned pipe end in its
+  own window, and an owned child can still inherit descriptors that other code
+  creates without atomic close-on-exec.
+- **AND** On std's fork path a legacy spawn that
+  inherits an owned spawn's exec-error pipe stalls that spawn, and with it every
+  later platform spawn, until the legacy child exits.
 
 #### Scenario: Concurrent owned children reach end of file independently
 
