@@ -133,7 +133,11 @@ for matching double-quoted strings from the expanded declaration,
 including deleted labels and neighboring entries that can change search
 results. It compares whole, unescaped strings of at least five bytes
 containing a space or slash. Constructed strings can escape this check.
-Shared labels can match more than one test.
+For a literal match result such as `=> "busy"` in an edited function,
+the selector also accepts whole status fields of four or more bytes. For
+example, a test expecting `"busy · project"` can observe a change to the
+row layout. Punctuation surrounded by spaces separates fields. Shared
+labels can match more than one test.
 
 For JSON-RPC fixtures the selector compares quoted identifiers in added
 and removed Rust lines with literal `"method": "items/read"` fields in

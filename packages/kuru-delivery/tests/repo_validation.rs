@@ -1835,12 +1835,16 @@ esac
 "#,
     );
     fs::set_permissions(stub, fs::Permissions::from_mode(0o755)).unwrap();
-    let tree = || async {
-        git.git(root, &["add", "-A"]).await;
-        String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
+    // Keep Git's output buffers off this test's stack across the many
+    // checked revisions, as in the companion planning fixture.
+    let tree = || {
+        Box::pin(async {
+            git.git(root, &["add", "-A"]).await;
+            String::from_utf8(git.git(root, &["write-tree"]).await.stdout)
+                .unwrap()
+                .trim()
+                .to_owned()
+        })
     };
     let select_for = async |base: &str, head: &str, task: &str, outcome: &str, expected: i32| {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-tests.sh");
@@ -2313,6 +2317,48 @@ fn touched() { check(3); }
         select_for(&before, &tree().await, task, "ok", 0).await,
         [format!(
             "run {task} -- -- adjacent after_text before_text keypress touched"
+        )]
+    );
+
+    // A native test sees only the assembled status line. The same label
+    // can move or disappear without changing any Rust references.
+    let captions = r#"fn caption(running: bool, path: &str) -> String {
+    let label = match running {
+        true => "open",
+        false => "dormant",
+    };
+    format!("{label} - {path}")
+}
+#[test]
+fn left() { assert_row("open · task"); }
+#[test]
+fn center() { assert_row("another | open | task"); }
+#[test]
+fn old_word() { assert_row("dormant"); }
+#[test]
+fn new_word() { assert_row("closed"); }
+#[test]
+fn substring() { assert_row("reopen · task"); }
+#[test]
+fn phrase() { assert_row("open file"); }
+#[test]
+fn touched() { check(3); }
+"#;
+    repo.write(consumer, captions);
+    let before = tree().await;
+    let update = captions
+        .replace("{label} - {path}", "{path} | {label}")
+        .replace("=> \"dormant\"", "=> \"closed\"");
+    repo.write(consumer, &update);
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &update.replace("check(3)", "check(4)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!(
+            "run {task} -- -- center left new_word old_word touched"
         )]
     );
 

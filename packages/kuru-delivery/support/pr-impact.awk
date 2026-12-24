@@ -61,17 +61,34 @@ function command_scope(line,    width, token, words) {
 # An integration test may only see the text displayed by the binary.
 # Keep old and new labels from the expanded declaration. All entries
 # can affect the order or number of matches, including unchanged ones.
-function labels(line,    token, keys, i, n) {
+function matches_label(token,    keys, i, n) {
+    if (!(token in tables)) return 0
+    n = split(tables[token], keys, " ")
+    for (i = 1; i <= n; ++i)
+        if (keys[i] in affected) return 1
+    return 0
+}
+function labels(line,    token, keys, i, n, choice) {
+    # A formatter may reorder fields while leaving status words unchanged.
+    # Limit short labels to literal match results in the edited function.
+    choice = diff && !data
+    if (choice) {
+        if (!match(line, /=> *"[^"\\]+"/)) return
+        line = substr(line, RSTART, RLENGTH)
+    }
     while (match(line, /"[^"\\]+"/)) {
         token = substr(line, RSTART + 1, RLENGTH - 2)
         line = substr(line, RSTART + RLENGTH)
-        if (length(token) < 5 || token !~ /[ \/]/) continue
         if (diff) {
+            if (choice ? length(token) < 4 : (length(token) < 5 || token !~ /[ \/]/)) continue
             if (!listed[token, name]++) tables[token] = tables[token] " " name
-        } else if (token in tables) {
-            n = split(tables[token], keys, " ")
+            if (choice) choices[token] = 1
+        } else {
+            if (matches_label(token)) uses_label[name] = 1
+            if (!index(token, " ")) continue
+            n = split(token, keys, / +[^[:alnum:]_ ]+ +/)
             for (i = 1; i <= n; ++i)
-                if (keys[i] in affected) uses_label[name] = 1
+                if (keys[i] in choices && matches_label(keys[i])) uses_label[name] = 1
         }
     }
 }
@@ -178,7 +195,8 @@ function scan(line, edited,    id, token, rest, before, form) {
             data = 1
         }
     }
-    if (!workspace && (data || (!diff && name in tests)) && index(line, "\"")) labels(line)
+    if (!workspace && index(line, "\"") &&
+        (data || (diff ? name && !(name in tests) && index(line, "=>") : name in tests))) labels(line)
     if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
     if (edited) wire_edit(line)
     if (name && edited) mark_edit()
@@ -259,7 +277,7 @@ manifest {
         removed = 0
     }
     wire_edit(substr($0, 2))
-    if (!workspace && data) labels(substr($0, 2))
+    if (!workspace && name && !(name in tests)) labels(substr($0, 2))
     if (name) mark_edit()
     next
 }
