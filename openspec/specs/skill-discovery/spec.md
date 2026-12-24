@@ -7,7 +7,12 @@ Define bounded Agent Skills metadata discovery and the reviewed, on-demand discl
 
 ### Requirement: Bounded progressive skill catalog
 
-Kuru SHALL discover Agent Skills from documented user and project directories by reading only bounded YAML `name` and `description` frontmatter at startup. It SHALL validate the name against its directory, keep deterministic project-over-user precedence, capture checked project metadata provenance in the base authority manifest, and show only effective approved metadata to actors. It MUST NOT read or inject a skill's Markdown body or references during catalog discovery. Unsupported, malformed, ambiguous or over-limit entries MUST be omitted with bounded actionable notices rather than silently broadening discovery.
+Kuru SHALL discover Agent Skills from documented user and project directories by reading only bounded YAML `name` and `description` frontmatter at startup.
+
+#### Scenario: Discover available skills
+- **WHEN** Kuru builds the catalog before any skill body is selected
+- **THEN** It SHALL validate the name against its directory, keep deterministic project-over-user precedence, capture checked project metadata provenance in the base authority manifest, and show only effective approved metadata to actors. It MUST NOT read or inject a skill's Markdown body or references during catalog discovery.
+- **AND** Unsupported, malformed, ambiguous or over-limit entries MUST be omitted with bounded actionable notices rather than silently broadening discovery.
 
 #### Scenario: Metadata without body
 - **WHEN** a project skill has valid frontmatter and a distinctive body secret, and the actor has not selected it
@@ -19,7 +24,14 @@ Kuru SHALL discover Agent Skills from documented user and project directories by
 
 ### Requirement: Selected skill material has exact scoped authority
 
-Kuru SHALL expose a fixed actor `skill_load` selection with a catalog name and optional direct `references/<file>.md` path. It SHALL checked-read the selected full `SKILL.md` body and requested reference only on selection, subject to per-file, aggregate and source-count bounds. Project material SHALL join a complete supplemental authority manifest with exact captured bytes, source and directory/file identities, and a canonical sorted path set; Kuru MUST obtain existing exact-root once/persist approval before promoting new project material into instructions. It SHALL revalidate the retained root, captured directories and trust generation after a foreground wait, publish only the reviewed immutable bytes, and settle the original tool call before the next inference. A missing, changed, denied, unsafe or oversized source MUST NOT yield partial instructions or a side effect. User-config skills use caller authority but retain checked capture and bounds.
+Kuru SHALL expose a fixed actor `skill_load` selection with a catalog name and optional direct `references/<file>.md` path.
+
+#### Scenario: Expose material from a selected skill
+- **WHEN** an actor requests a skill body or referenced file
+- **THEN** It SHALL checked-read the selected full `SKILL.md` body and requested reference only on selection, subject to per-file, aggregate and source-count bounds.
+- **AND** Project material SHALL join a complete supplemental authority manifest with exact captured bytes, source and directory/file identities, and a canonical sorted path set; Kuru MUST obtain existing exact-root once/persist approval before promoting new project material into instructions.
+- **AND** It SHALL revalidate the retained root, captured directories and trust generation after a foreground wait, publish only the reviewed immutable bytes, and settle the original tool call before the next inference. A missing, changed, denied, unsafe or oversized source MUST NOT yield partial instructions or a side effect.
+- **AND** User-config skills use caller authority but retain checked capture and bounds.
 
 #### Scenario: Body and reference are selected separately
 - **WHEN** an actor selects a project skill and later requests one of its references

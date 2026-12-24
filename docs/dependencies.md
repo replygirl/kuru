@@ -94,7 +94,7 @@ URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 | Tool | Stable pin |
 | --- | --- |
 | `rust` | `1.99.0` |
-| `github:aligned-team/cospec` | `0.8.3` |
+| `github:aligned-team/cospec` | `1.0.0` |
 | `aqua:jdx/hk` | `2.5.0` |
 | `aqua:tamasfe/taplo` | `0.10.0` |
 | `aqua:koalaman/shellcheck` | `0.11.0` |
@@ -130,7 +130,7 @@ quality, native-tests and release workflows; `WORKFLOW_MISE_VERSION` in
 documented refresh; and the minimum mise version stated in development and
 installation docs.
 
-Cospec is `0.8.3`, confirmed by its [GitHub release](https://github.com/aligned-team/cospec/releases/tag/v0.8.3). Its standalone executable embeds its supported OpenSpec version, 1.13.1 for this release. No project OpenSpec, Bun or Python dependency is required. The obsolete compatibility preload is removed after the standalone contract passed without it; see [development](development.md).
+The [cospec 1.0.0 release](https://github.com/aligned-team/cospec/releases/tag/v1.0.0) embeds OpenSpec 1.17.0 in its standalone executable and supplies native archives for all five maintainer targets, including Windows Arm64. See [development](development.md#change-workflow) for the pinned workflow and strict scenario checks.
 
 `cargo-audit` is scoped to delivery's advisory quality tasks. It scans only the
 current workspace root `Cargo.lock` against an explicitly refreshed RustSec database;

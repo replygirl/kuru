@@ -54,11 +54,39 @@ artifacts:
       add a domain level to a flat layout), and a modified capability reuses its
       existing path verbatim rather than moving or renaming it.
 
+      Write the spec files one at a time, so the user sees progress and an
+      interrupted run keeps the files it already wrote. Before writing anything,
+      compare the capabilities the proposal lists with the
+      specs/<capability-path>/spec.md files that already exist, and start with the
+      first capability that has no file; do not rewrite an existing file unless the
+      user asks. Before each file, say in one line which capability you are
+      writing, and write it as soon as you have drafted it — do not plan every
+      file before writing the first. Stop when every capability the proposal lists
+      has its file.
+
       Delta operations use ## ADDED/MODIFIED/REMOVED/RENAMED Requirements headers.
       Each requirement: `### Requirement: <name>` with SHALL/MUST normative text.
       Each scenario: `#### Scenario: <name>` — EXACTLY four hashtags (`cospec
       validate` rejects three) — with WHEN/THEN bullets. MODIFIED must carry the
       full updated requirement content.
+
+      Every scenario MUST have a WHEN/GIVEN step (its trigger) and a THEN step (its
+      outcome). A scenario with only AND lines or plain prose still counts as a
+      scenario, but `cospec validate` flags it as a warning: normal validation still
+      passes, but `cospec validate --strict` fails on it.
+
+      Keep each requirement's description (the text between `### Requirement:` and
+      its first scenario) to 500 characters or fewer: `cospec validate --strict`
+      fails on a longer one in an ADDED requirement or the living spec. Write a new
+      requirement as one behavior — move examples and edge cases into scenarios,
+      and split a requirement that covers several behaviors into separate
+      `### Requirement:` blocks, each with its own scenarios. Under MODIFIED, keep
+      the existing requirement block whole; never split, trim, or rewrite existing
+      text just to meet the length. Split an existing long requirement only when
+      the user asks, in a change made for that purpose: under MODIFIED keep its
+      header and every scenario and cut its description to one behavior without
+      changing its meaning, then add each behavior you removed as its own ADDED
+      requirement with its own scenarios.
 
       MODIFIED/RENAMED/REMOVED may only target requirements that exist in the
       living spec at <planningHome.root>/openspec/specs/<capability-path>/spec.md —
@@ -86,8 +114,18 @@ artifacts:
     description: Implementation checklist tracked during apply
     template: tasks.md
     instruction: |
-      One group: revert the change, then verify (tests/build green). Use `## N.
-      Group` and `- [ ] N.M task` exactly — the checkbox format is parsed.
+      One group: revert the change and verify tests/build green in that same task.
+      Use `## N. Group` and `- [ ] N.M task` exactly — the checkbox format is
+      parsed.
+      Every task states how its own completion is verified inside its checkbox
+      description. Reserve a separate verification task for integration or system
+      behavior that spans several implementation tasks, not for checking one task
+      you just wrote.
+      Archiving is not a task: `cospec archive` validates the change and moves it, and a task
+      describing it can only be completed by the step that refuses it while the change is open.
+      End the list at the last implementation or documentation task. Where the repo's flow lands
+      the archive as a commit after the last task, end that task's description with "The archive
+      commit follows this one" so it can be ticked before the archive.
     requires: [proposal]
 apply:
   requires: [proposal, blocking-changes, tasks]

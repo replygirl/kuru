@@ -16,9 +16,9 @@ transitives. The [dependency audit](dependencies.md) records latest stable
 versions and the exact upstream constraints on transitive updates. mise.lock contains platform-specific tool URLs and checksums.
 Cospec is a standalone executable with embedded OpenSpec. Its validate/apply
 JSON and managed-file checks run without a project OpenSpec dependency. The
-pinned 0.8.3 release fixes duplicate execution of its embedded OpenSpec 1.13.1
-entrypoint. The standalone clear, hard-blocked, soft-blocked and missing-artifact
-contract passes without the former compatibility preload.
+pinned 1.0.0 release embeds OpenSpec 1.17.0. The delivery package's standalone
+contract test checks the clear, hard-blocked, soft-blocked and missing-artifact
+cases on the installed binary.
 
 The architecture follows this order: apps/ and packages/ ownership, mise
 monorepo tasks, Rust, then other tools. Every app/package owns a mise.toml;
@@ -360,6 +360,10 @@ counts once there, so it reads higher than the gate metric. Because each
 partition exports its own coverage, merging on Ubuntu needs no macOS or Windows
 runner and no instrumented objects.
 
+Native workspace partitions allow 55 minutes per job, including the
+10-minute evidence reserve. The separate Linux arm64 memory partitions
+allow 45 minutes. Setup and cold builds consume part of the same wall time.
+
 The partition runner stops test executables at a deadline derived from the job's
 `timeout-minutes`, less a fixed evidence reserve, and checks it before every
 invocation. Every bounded wait before the tests derives from that one deadline:
@@ -568,7 +572,13 @@ refreshed. Every matrix job that runs a partition task (`coverage:shard` or
 `bundle-inputs` job fetched and verified once for the run
 ([import](#bundled-engine-build-inputs)).
 
-The release workflow is held to the same rule; no job is exempt. PR CI cannot
+On Linux, PR jobs that need the native secret store use the same Ubuntu
+archive and retry limits as full CI and release tests. They select Ubuntu's
+official HTTPS archive for the runner's mirror list, keep signature checks
+and try the update and install sequence at most twice. A second failure
+stops the job before the tests.
+
+The release workflow is held to the same rule. No job is exempt. PR CI cannot
 run it, so the delivery package's `release_workflow` tests stand in for its
 `notes` and `build-docs` jobs. For each job they derive the tools its steps
 need from the workflow text and the mise task graph those steps reach: each
@@ -2152,9 +2162,12 @@ only partition 1 saves. Their instrumented (or, for arm64 memory,
 uninstrumented) target directories live at one fixed path in
 `${{ runner.temp }}` and are created fresh by the orchestrator; a target is
 never restored from a cache. Instead, a separate dependency seed per OS and mode
-is restored under `${{ runner.temp }}`, and the orchestrator imports from it,
-after creating the fresh target and before the first build, only
-allow-listed outputs of non-workspace dependencies. It never imports workspace
+is restored under `${{ runner.temp }}`. Its key includes the workspace and
+member Cargo manifests, Cargo lockfile, Rust toolchain and root mise
+configuration and lockfile. Profile or feature edits can therefore publish
+a fresh seed even when Cargo.lock stays unchanged. The OS and mode prefix
+still allows partial reuse. Before the first build the orchestrator imports
+only allow-listed outputs of non-workspace dependencies. It never imports workspace
 crate artifacts, raw profiles, shard state, supervisor snapshots, links or any
 other entry, and Cargo's own fingerprints rebuild anything stale. On `main`,
 partition 1 exports the seed with the same allow-list after its receipt is
@@ -2411,7 +2424,7 @@ mise run cospec -- new feat example-change
 mise run cospec -- instructions proposal --change example-change
 # Author the indicated artifacts and acceptance ledger.
 mise run cospec -- validate example-change --strict
-mise run cospec -- apply example-change
+mise run cospec -- apply example-change --json
 # Implement, test, and record actual evidence with the full local gate.
 mise run format:code ::: lint:rust ::: lint:windows ::: typecheck ::: coverage ::: lint:tooling ::: cospec:validate ::: cospec:managed:check ::: docs:check
 mise run cospec -- archive example-change
@@ -2423,6 +2436,11 @@ once tasks and evidence are complete, before the final change commit. Generated
 schemas and harness instructions are updated by cospec, not edited manually.
 After archival, replace any generated purpose placeholders in new durable specs
 with their capability purpose and rerun `mise run cospec:validate`.
+
+Keep the requirement text before its first scenario within 500 characters.
+Give each scenario a concrete `WHEN` or `GIVEN` step and a checkable `THEN`.
+Put edge cases there. When modifying a requirement, include all of its
+scenarios in the replacement, including those that still apply unchanged.
 
 hk validates formatting, tooling, specs and conventional commit titles.
 Before a push it matches pushed paths against the format, package lint,
@@ -2799,13 +2817,10 @@ mise -C apps/kuru-docs lock --platform linux-x64,linux-arm64,macos-arm64,windows
 mise -C packages/kuru-delivery lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64,windows-arm64
 ```
 
-Root `mise.toml` pins the standalone `github:aligned-team/cospec` tool in
-table form with `[tools."github:aligned-team/cospec".platforms.windows-arm64]
-asset_pattern = "cospec-*-windows-x64.zip"`: cospec publishes no
-`windows-arm64` release asset, so this pins the lock's `windows-arm64` entry to
-the existing `windows-x64` asset (`asset_pattern` replaces mise's asset
-autodetection for that platform). Every other tool listed here resolves its
-own `windows-arm64` entry without a pin. Three of those entries are x64
+The root `github:aligned-team/cospec` pin resolves a native
+`cospec-1.0.0-windows-arm64.zip` archive. Check the URL, checksum and
+provenance for each of the five hosts after refreshing the lock.
+Three other Windows Arm64 entries are x64
 executables run under emulation. `aqua:cocogitto/cocogitto` and
 `aqua:taiki-e/cargo-llvm-cov` fall back to their `windows-x64` assets through
 the aqua registry's own `windows_arm_emulation` flag. For cargo-llvm-cov this
@@ -2821,24 +2836,12 @@ its project's own naming (for example `hk-aarch64-pc-windows-msvc.zip`,
 `actionlint_1.7.12_windows_arm64.zip`, `taplo-windows-aarch64.zip` and
 `node-v26.10.0-win-arm64.zip`).
 
-A pattern that matches no asset does not make `mise lock` fail: it reports the
-platform as skipped, exits successfully and writes no `windows-arm64` entry for
-cospec, and only a later `MISE_LOCKED=1` installation fails.
-
-Mise records a per-platform option as a second
-`[[tools."github:aligned-team/cospec"]]` lock element carrying
-`options.asset_pattern`, its own `specifiers` and the `windows-arm64` row (see
-mise's [lockfile format](https://mise.jdx.dev/dev-tools/mise-lock.html), where
-one version can have several entries distinguished by `options`). Unlocked
-installs (including a reinstall of an installed tool) and `mise exec` or
-`mise run` auto-installs rewrite each per-project lockfile from the host's
-resolved toolset. They drop that element's `specifiers`, add rows for other
-host variants (`macos-x64` rows on an Arm64 Mac), and, when the GitHub API refuses the
-query, may omit the `windows-arm64` row. Only `mise lock` restores it. This
-behavior is the same in mise 2026.9.4, 2026.9.13 and 2026.9.18. Repository
-tasks that install tools therefore install with `--locked`: the docs app's
-`setup:tools` (`mise install --locked node npm`, which `format:check`,
-`docs:*` and the hk hooks reach) and the delivery package's cargo-audit setup.
+If a tool needs platform-specific options, check each corresponding
+[lockfile element](https://mise.jdx.dev/dev-tools/mise-lock.html). An asset
+pattern with no matches can make `mise lock` skip a platform and exit
+successfully. An unlocked install can also drop a platform or its specifiers.
+Use `--locked` for routine tool installation, as the docs app's
+`setup:tools` and delivery's cargo-audit setup do.
 The hk hooks run without `MISE_LOCKED=1`. Run ad hoc installs or `mise exec`
 outside an intentional lock refresh with `MISE_LOCKED=1`, which stops
 automatic lockfile updates and fails on a missing entry instead of resolving it
