@@ -1,0 +1,205 @@
+//! A flow can select among live peers without reading any actor's text.
+//! The runtime owns admission, delivery, turn budgets and the resulting record.
+use crate::{ActivationPolicy, ModelPreference, PriorActivation, TurnOrder};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::{NonZeroU16, NonZeroU64},
+};
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Participation {
+    pub shape: Shape,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    AfterInvocations { count: NonZeroU64, shape: Shape },
+    SavedPreference { pair: ModelPreference, shape: Shape },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Shape {
+    All,
+    Shortlist {
+        k: NonZeroU16,
+        scope: Scope,
+        returns: ReturnRule,
+        joins: Joins,
+    },
+    FacingOnly,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Initial,
+    Turn,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnRule {
+    Addressed,
+    After(NonZeroU16),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Joins {
+    None,
+    Mail,
+    Relationship,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    WorkOrder,
+    Declared,
+    SessionUsage,
+    SavedPreference,
+}
+
+impl Participation {
+    pub fn validate(&self, order: TurnOrder) -> Result<()> {
+        let alternate = match &self.change {
+            Some(Change::AfterInvocations { shape, .. }) => *shape,
+            Some(Change::SavedPreference { pair, shape }) => {
+                pair.validate()?;
+                *shape
+            }
+            None => self.shape,
+        };
+        ensure!(
+            order != TurnOrder::Direct
+                || (self.shape == Shape::FacingOnly && alternate == Shape::FacingOnly),
+            "direct work forbids preliminary deliberation"
+        );
+        Ok(())
+    }
+
+    /// Only the declared input is supplied. A missing saved pair never matches.
+    pub fn resolve(&self, invocations: u64, saved: Option<&ModelPreference>) -> (Shape, Reason) {
+        match &self.change {
+            Some(Change::AfterInvocations { count, shape }) if invocations >= count.get() => {
+                (*shape, Reason::SessionUsage)
+            }
+            Some(Change::SavedPreference { pair, shape }) if Some(pair) == saved => {
+                (*shape, Reason::SavedPreference)
+            }
+            _ => (self.shape, Reason::Declared),
+        }
+    }
+}
+
+/// Selection sees only live candidates and the authorized history of their
+/// reported activation. A prior value never supplies fresh speaking evidence.
+pub struct Selection<'a> {
+    pub target: Option<&'a str>,
+    pub focus: Option<&'a str>,
+    pub focused_members: &'a [String],
+    pub previous: Option<&'a str>,
+    pub authored_order: &'a [String],
+    pub missed: &'a BTreeMap<String, u32>,
+    pub activation: ActivationPolicy,
+    pub history: &'a BTreeMap<String, PriorActivation>,
+    pub completed_turns: usize,
+    /// When ordinary facing needs a successful draft, reserve one eligible
+    /// candidate if the initial flow supplied one.
+    pub speakers: Option<&'a BTreeSet<String>>,
+}
+
+impl Shape {
+    pub fn limit(self) -> Option<usize> {
+        match self {
+            Self::Shortlist {
+                k,
+                scope: Scope::Turn,
+                ..
+            } => Some(k.get().into()),
+            _ => None,
+        }
+    }
+
+    pub fn admits_mail(self) -> bool {
+        matches!(
+            self,
+            Self::All
+                | Self::Shortlist {
+                    joins: Joins::Mail | Joins::Both,
+                    ..
+                }
+        )
+    }
+
+    pub fn admits_relationship(self) -> bool {
+        matches!(
+            self,
+            Self::Shortlist {
+                joins: Joins::Relationship | Joins::Both,
+                ..
+            }
+        )
+    }
+
+    /// Caller direction is already constrained to a single verified target.
+    /// Preserve the order of unconstrained flows, including custom profiles.
+    pub fn select(self, candidates: &mut Vec<String>, input: Selection<'_>) {
+        let Self::Shortlist { k, returns, .. } = self else {
+            return;
+        };
+        if input.target.is_some() {
+            return;
+        }
+        let focus = |id: &String| {
+            input.focus == Some(id)
+                || (self.admits_relationship() && input.focused_members.contains(id))
+        };
+        let missed = |id: &String| input.missed.get(id).copied().unwrap_or_default();
+        candidates.retain(|id| focus(id) || missed(id) == 0
+            || matches!(returns, ReturnRule::After(turns) if missed(id) >= u32::from(turns.get())));
+        let activation = |id: &String| {
+            input.history.get(id).copied().map_or(0.0, |prior| {
+                let weight = input.activation.prior_weight(prior, input.completed_turns);
+                if weight > 0.0 {
+                    weight * prior.value
+                } else {
+                    0.0
+                }
+            })
+        };
+        let authored = input
+            .authored_order
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect::<BTreeMap<_, _>>();
+        let order = |id: &String| authored.get(id).copied().unwrap_or(usize::MAX);
+        let previous = |id: &String| input.previous == Some(id);
+        candidates.sort_unstable_by(|a, b| {
+            focus(b)
+                .cmp(&focus(a))
+                .then_with(|| missed(b).cmp(&missed(a)))
+                .then_with(|| activation(b).total_cmp(&activation(a)))
+                .then_with(|| previous(b).cmp(&previous(a)))
+                .then_with(|| order(a).cmp(&order(b)))
+                .then_with(|| a.cmp(b))
+        });
+        let places = usize::from(k.get());
+        if let Some(speakers) = input.speakers
+            && let Some(index) = candidates.iter().position(|id| speakers.contains(id))
+            && index >= places
+        {
+            candidates.swap(places - 1, index);
+        }
+        candidates.truncate(places);
+    }
+}

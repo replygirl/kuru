@@ -40,8 +40,10 @@ mod activation;
 mod batch_outcomes;
 mod facing;
 mod metrics;
+mod participation;
 mod relationships;
 mod tool_results;
+mod units;
 mod work;
 
 /// Releases every caller when a gated fixture unwinds. A failed assertion must

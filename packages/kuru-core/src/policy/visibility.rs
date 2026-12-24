@@ -241,6 +241,11 @@ impl ModeProfile {
         request: Request<'_>,
         stages: &super::development::Stages,
     ) -> Result<NamespaceGrant> {
+        ensure!(
+            self.units.voiced(request.actor),
+            "unit '{}' has no private actor memory",
+            request.actor
+        );
         super::development::validate_stages(self.memory.development(), stages)?;
         let Request {
             scope,

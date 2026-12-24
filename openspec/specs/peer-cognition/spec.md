@@ -339,3 +339,36 @@ The runtime SHALL project current membership, role, availability, focus and each
 
 - **WHEN** one relationship retains private inputs, drafts, reasoning, tool records, a public answer and a note
 - **THEN** the answer and note are readable without disclosing private bodies, member notes or instructions, generating another prompt or writing memory.
+
+### Requirement: Only declared voices participate as actors
+
+The runtime SHALL include a silent unit in the roster and report its degree and declared influence while omitting it from provider actors, private memory, speaker candidates, worker and dream dispatch. A directed request for it MUST identify the silent unit in the refusal. Direct access to inner members SHALL respect the declared boundary in addition to ordinary delivery and visibility checks.
+
+#### Scenario: Silent drive
+
+- **WHEN** a drive has a degree and no peer voice
+- **THEN** the degree is visible in turn evidence and influences the normal choice without an invocation or a private history for the drive.
+
+#### Scenario: Inner reach
+
+- **WHEN** an outside peer addresses a protected inner member
+- **THEN** the sender receives the ordinary refusal unless the enclosing rule admits that contact and all other checks agree.
+
+### Requirement: Reversible live changes keep identities and private histories separate
+A live unit event SHALL preserve existing identities across attribute changes, retain dormant, excluded and archived units with their private memories and assign fresh identities on formation, division or succession. Only a contribution deliberately offered by each origin for the event MAY reach its new peer.
+
+#### Scenario: Publish a reversible change
+- **WHEN** the live roster changes
+- **THEN** The runtime SHALL validate and durably record the cause and all changes together before publishing them, preserve role coverage and limits, and permit reversal without erasing later independent work.
+
+#### Scenario: Division before a compensating revision
+- **WHEN** a person divides a part after a dream and then undoes that dream
+- **THEN** the new identity remains and its private memory includes only the selected contribution and its own later work.
+
+#### Scenario: Two peers give way together
+- **WHEN** both origins have chosen their contributions and the person applies a permitted succession
+- **THEN** both become archived and exactly one fresh peer joins, or all three changes are refused together.
+
+#### Scenario: A succession is reversed
+- **WHEN** the person reverses a still-current succession
+- **THEN** both origins return with their previous identities and memories and the successor is archived.

@@ -28,12 +28,13 @@ pub use engine::{
     PartModel, PartReview, PoolReview, RelationshipActivity, RelationshipContent, RelationshipPage,
     RelationshipProposer, RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome,
     Session, SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
-    UserShellEvidence, WorkspaceStatus, edit_note, forget_note, project_scope, read_note_edits,
-    read_notes, turn_was_cancelled,
+    UnitChange, UserShellEvidence, WorkspaceStatus, edit_note, forget_note, project_scope,
+    read_note_edits, read_notes, turn_was_cancelled,
 };
 pub use event::{
-    ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, StateReport,
-    ToolObservation, ToolOutcome, TurnLimitReason, WorkMovement, WorkRoute,
+    ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, JoinCause,
+    ParticipationNotice, StateReport, ToolObservation, ToolOutcome, TurnLimitReason, UnitDegree,
+    WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
 pub use parents::{ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState};

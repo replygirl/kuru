@@ -55,6 +55,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/mcp logout ALIAS` | Delete the local credential and report remote revocation separately |
 | `/parts` or Ctrl+P | Inspect roles, activity and last modeled reports, including archived parts |
 | `/relationships [ID]` | Inspect relationship members, activations, history and notes |
+| `/units` | Inspect standing and manage membership changes |
 | `/mode ifs` | Change the current framework |
 | `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
@@ -103,6 +104,21 @@ A refused message returns an explanation to its sender.
 Use `/parts` to find unambiguous identities; roles containing multiple members
 need a unique name or ID. The human user can inspect private memories; parts
 receive only the memory available to their own identity.
+
+When idle, use `/units` to see public names, roles, stable IDs and standing. For example,
+`/units archive Planner` removes Planner from active work if another part
+still covers the role. `/units restore Planner` brings the same part back.
+Dormant and excluded parts also keep their IDs and private memory.
+
+A mode can list named events under `/units`. Run `/units apply EVENT` to
+request all the changes in one event. A division requires the origin to
+choose its contribution. A succession requires both origins. Each can
+choose an empty contribution. The new peer starts with a fresh ID and
+receives only those contributions. Both originals retire on succession.
+
+Use `/units undo ID` with one affected ID to reverse the full event.
+Kuru keeps the new identities archived. A later change to any participant
+can prevent reversal. Unrelated changes and conversations remain intact.
 
 Cancelling active work signals the runtime and waits for the operation to settle.
 The submitted prompt remains in the conversation. If the answer checkpoint won
@@ -166,6 +182,19 @@ Escape cancels active work.
 session still has its stored history. `/status` reports the current local view,
 including a `Memory:` line with the project's escaped memory directory; it does
 not ask the provider for an update.
+
+On a wide terminal, Activity shows how the mode starts a turn. **All**
+asks the active pool unless you target one part. **Shortlist** asks up to
+the mode's limit. **Facing only** goes straight to a speaker. The four
+reference modes start with all. A skipped part receives no draft request.
+It keeps its identity, private memory and messages. When the mode allows,
+a message, a new relationship or a peer task can bring it in later.
+The activity entry names the cause and leaves the private text out.
+
+When a mode declares a state, process or drive, the activity view shows its
+modeled degree from 0 to 1. An external centre appears under the name of its
+set. A `unit-degree` event in the full trace preserves the value. Choosing a
+silent unit to speak returns an error naming that unit.
 
 Speaker activity identifies the selection dynamic, rule, any fallback
 and the measured activation when available. A completed turn's JSON
@@ -330,6 +359,12 @@ choice can differ from the one that incurred a cost. Provider time adds each
 send attempt, including retries, and excludes permit waits, context preparation
 and retry delays. Parallel calls can add up to more than elapsed wall time.
 Older calls without timing leave an unknown or incomplete total.
+
+If configured, the [draft tier](configuration.md#codex-deliberation-tier)
+appears above the part rows. A row marked `project` uses this tier for
+deliberation and the project model for the reply. Each invocation uses its
+own recorded price. A separate model or effort also separates cache keys,
+so check the cached input and total estimates together.
 
 Missing reports and prices are shown as unknown or incomplete. An incomplete
 estimate names the priced terms it left out, such as a long-context tier or a

@@ -1079,3 +1079,59 @@ fn model_locks_survive_snapshot_finalization_and_automatic_discovery() {
         .check_part(Mode::Jungian, "id", Some("builder"), &choice)
         .unwrap();
 }
+
+#[test]
+fn codex_deliberation_pairs_match_the_schema_and_retained_model_constraints() {
+    let validator = schema();
+    for (source, accepted) in [
+        (
+            "[codex_deliberation]\nmodel='future'\neffort='unseen'",
+            true,
+        ),
+        ("codex_deliberation={model='fast'}", true),
+        ("codex_deliberation=['fast','low']", false),
+        ("[codex_deliberation]\nprovider='x'\nmodel='fast'", false),
+        ("[codex_deliberation]\neffort='low'", false),
+        ("[codex_deliberation]\nmodel=' '", false),
+        ("[codex_deliberation]\nmodel='fast'\neffort=''", false),
+    ] {
+        assert_eq!(
+            validator.is_valid(&json_from_toml(source)),
+            accepted,
+            "{source}"
+        );
+        assert_eq!(parse_config(source).is_ok(), accepted, "{source}");
+    }
+    assert!(Config::default().deliberation_tier().is_none());
+    let root = TempDir::new().unwrap();
+    let managed = root.path().join("managed.toml");
+    let project = root.path().join("project");
+    let raw = "[defaults]\nmodel='large'\n[constraints]\nmodel='large'";
+    assert!(managed_schema().is_valid(&json_from_toml(raw)));
+    write(&managed, raw);
+    for provider in ["codex", "responses", "demo"] {
+        write(
+            project.join(".kuru/config.toml"),
+            &format!("provider='{provider}'\n[codex_deliberation]\nmodel='small'"),
+        );
+        let config = ConfigSnapshot::parse_with_layers(
+            None,
+            &project,
+            None,
+            None,
+            Some(&managed),
+            InvocationOverrides::default(),
+        )
+        .and_then(|snapshot| snapshot.finalize(&Default::default()));
+        if provider == "codex" {
+            assert!(
+                config
+                    .unwrap_err()
+                    .to_string()
+                    .contains("managed constraint")
+            );
+        } else {
+            assert!(config.unwrap().deliberation_tier().is_none());
+        }
+    }
+}

@@ -65,7 +65,9 @@ impl Harness {
         recipient: &str,
         live: &BTreeSet<String>,
     ) -> bool {
-        if !self.profile.peering.allows_direct(sender, recipient, live) {
+        if !self.profile.units.reachable(sender, recipient)
+            || !self.profile.peering.allows_direct(sender, recipient, live)
+        {
             return false;
         }
         let Some(focus) = self.effective_focus().filter(|f| f.remaining > 0) else {

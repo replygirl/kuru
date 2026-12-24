@@ -189,6 +189,7 @@ enum FlowChange {
     PausePending,
     NoConsultation,
     ForgedContribution,
+    ForgedSender,
     OmitContributions,
     AddFirst,
     AddLast,
@@ -202,6 +203,13 @@ struct AlternateFlow {
 }
 
 impl FlowPolicy for AlternateFlow {
+    fn contribution_senders(&self, eligible: &BTreeSet<String>) -> Vec<String> {
+        match self.change {
+            FlowChange::ForgedSender => vec!["invented".into()],
+            _ => self.base.contribution_senders(eligible),
+        }
+    }
+
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String> {
         match self.change {
             FlowChange::FirstSecond if target.is_none() => vec![active_parts[1].clone()],
@@ -778,6 +786,7 @@ async fn invalid_flow_and_facing_outputs_stop_before_unrelated_provider_dispatch
             FlowChange::InactiveFirst,
             FlowChange::NonpendingNext,
             FlowChange::ForgedContribution,
+            FlowChange::ForgedSender,
         ] {
             let project = tempfile::tempdir().unwrap();
             let memory = MemoryStore::temporary().await.unwrap();
@@ -787,6 +796,9 @@ async fn invalid_flow_and_facing_outputs_stop_before_unrelated_provider_dispatch
                 base: profile.flow.clone(),
                 change: flow_change,
             });
+            if matches!(flow_change, FlowChange::ForgedSender) {
+                profile.work.speaker_inputs = kuru_core::SpeakerInputs::AllContributions;
+            }
             let script = if matches!(flow_change, FlowChange::NonpendingNext) {
                 Script::DeliberatePeer
             } else {
@@ -806,7 +818,9 @@ async fn invalid_flow_and_facing_outputs_stop_before_unrelated_provider_dispatch
             let before = harness.topology.clone();
             let result = if matches!(
                 flow_change,
-                FlowChange::InactiveFirst | FlowChange::ForgedContribution
+                FlowChange::InactiveFirst
+                    | FlowChange::ForgedContribution
+                    | FlowChange::ForgedSender
             ) {
                 harness.run("invalid policy output").await
             } else {
@@ -817,7 +831,10 @@ async fn invalid_flow_and_facing_outputs_stop_before_unrelated_provider_dispatch
             assert!(result.is_err(), "invalid Flow result was accepted");
             assert_eq!(harness.topology.parts, before.parts);
             let requests = provider.requests();
-            if matches!(flow_change, FlowChange::ForgedContribution) {
+            if matches!(
+                flow_change,
+                FlowChange::ForgedContribution | FlowChange::ForgedSender
+            ) {
                 assert!(
                     requests
                         .iter()

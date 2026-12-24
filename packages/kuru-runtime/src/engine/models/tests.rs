@@ -361,6 +361,9 @@ async fn locks_apply_before_admission_and_to_effective_choices_between_turns() -
             let saved = snapshot.finalize(&preferences)?;
             assert!(admission.check_model_choices(&saved).await.is_err());
             let mut configured = defaults.clone();
+            let mut tier = defaults.clone();
+            tier.codex_deliberation = Some(refused.clone());
+            assert!(admission.check_model_choices(&tier).await.is_err());
             configured.codex_parts.entry(Mode::Freudian).or_default().insert("Desire".into(), refused);
             assert!(admission.check_model_choices(&configured).await.is_err());
         }
@@ -504,9 +507,9 @@ async fn choices_survive_mode_and_membership_changes_without_following_retired_n
                     .model,
                 "pool"
             );
-            assert!(target(&collision, &uppercase).is_err());
+            assert!(target(&collision, &harness.profile, &uppercase).is_err());
         }
-        assert_eq!(target(&collision, &other)?, other);
+        assert_eq!(target(&collision, &harness.profile, &other)?, other);
         assert_eq!(harness.part_model(&relation.id)?.choice.model, "pool");
         harness
             .set_part_model(&relation.id, Some(pair("relation", "future")))
@@ -564,6 +567,7 @@ async fn launch_notices_are_advisory_and_codex_overrides_never_change_other_rout
             .or_default()
             .insert(seeds[1].id.clone(), pair("large", "also-withdrawn"));
         settings.model_settings.load_remembered(&prefs)?;
+        settings.codex_deliberation = Some(pair("small", "future"));
         for route in ["codex", "responses", "demo"] {
             settings.provider = route.into();
             let mut harness = Harness::new_with_test_profile(
@@ -614,6 +618,161 @@ async fn launch_notices_are_advisory_and_codex_overrides_never_change_other_rout
             harness.shutdown(false).await?;
         }
         Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_tier_fits_its_own_request_but_pays_for_compaction_and_speaking_on_the_project_pair()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let memory = MemoryStore::temporary().await?;
+        let settings = Config {
+            model: "large".into(),
+            effort: Some("deep".into()),
+            codex_deliberation: Some(pair("small", "future")),
+            ..config()
+        };
+        let mut h = Harness::new(
+            settings,
+            root.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+        )
+        .await?;
+        let actor = h.resolve("Desire")?;
+        // Only the tier's smaller window crosses its compaction threshold.
+        memory
+            .append_session_message(
+                &h.namespace(&actor),
+                &h.session.id,
+                &Message::text("user", "a".repeat(52_000)),
+            )
+            .await?;
+        h.run_for("compact before drafting", Some(&actor)).await?;
+        let requests = provider.take();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0].actor, format!("{actor}#compact"));
+        assert!(requests[1].instructions.contains("Phase: deliberate"));
+        assert!(requests[2].instructions.contains("Phase: speak and act"));
+        for (r, (model, effort, window, reserve)) in requests.iter().zip([
+            ("large", "deep", 96000, 1024),
+            ("small", "future", 32000, 2048),
+            ("large", "deep", 96000, 4096),
+        ]) {
+            assert_eq!(r.model, model);
+            assert_eq!(r.effort.as_deref(), Some(effort));
+            let budget = r.context_budget.as_ref().unwrap();
+            assert_eq!(
+                (budget.window.value, budget.output_reserve_tokens),
+                (window, reserve)
+            );
+        }
+        let totals = h.usage_breakdown().await?;
+        assert_eq!(totals.session, h.session_usage().await?);
+        assert_eq!(totals.session.invocation_count, 3);
+        assert_eq!(
+            totals.session.api_equivalent.known_usd.as_deref(),
+            Some("0.001000")
+        );
+        assert_eq!(
+            totals.actors[&actor].totals.api_equivalent,
+            totals.session.api_equivalent
+        );
+        assert_eq!(totals.session.known_usage.input_tokens, Some(300));
+        assert_eq!(totals.session.known_usage.output_tokens, Some(300));
+
+        *provider.peer.lock().unwrap() = Some(h.resolve("Reality")?);
+        h.run_for("consult and delegate", Some(&actor)).await?;
+        h.dream().await?;
+        let calls = provider.take();
+        for phase in [
+            "deliberate",
+            "speak and act:",
+            "peer work:",
+            "peer consultation:",
+            "dream:",
+        ] {
+            assert!(
+                calls
+                    .iter()
+                    .any(|r| r.instructions.contains(&format!("Phase: {phase}"))),
+                "{phase}"
+            );
+        }
+        for r in calls {
+            let deliberation = r.instructions.contains("Phase: deliberate")
+                || r.instructions.contains("Phase: peer work:");
+            assert_eq!(r.model, if deliberation { "small" } else { "large" });
+        }
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn removing_part_choices_exposes_the_tier_only_during_deliberation() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let mut profile = ModeProfile::builtin(Mode::Freudian);
+        let actor = profile.roles.seeds()[0].id.clone();
+        profile
+            .codex_parts
+            .insert(actor.clone(), pair("mode", "medium"));
+        let mut settings = config();
+        settings.codex_deliberation = Some(pair("small", "low"));
+        let mut h = Harness::new_with_test_profile(
+            settings,
+            root.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await?;
+        h.set_part_model(&actor, Some(pair("large", "deep")))
+            .await?;
+        for (index, (draft, spoken)) in [
+            (("large", "deep"), ("large", "deep")),
+            (("mode", "medium"), ("mode", "medium")),
+            (("small", "low"), ("pool", "standard")),
+            (("pool", "standard"), ("pool", "standard")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match index {
+                1 => {
+                    h.set_part_model(&actor, None).await?;
+                }
+                2 => h.profile.codex_parts.clear(),
+                3 => h.config.codex_deliberation = None,
+                _ => {}
+            }
+            h.run_for("precedence", Some(&actor)).await?;
+            let calls = provider.take();
+            assert_eq!(calls.len(), 2);
+            for (call, (model, effort)) in calls.iter().zip([draft, spoken]) {
+                assert_eq!(call.model, model);
+                assert_eq!(call.effort.as_deref(), Some(effort));
+            }
+        }
+        h.config.codex_deliberation = Some(pair("large", "withdrawn"));
+        assert!(
+            h.model_notices(&catalog())?
+                .iter()
+                .any(|notice| notice.contains("codex_deliberation"))
+        );
+        h.config.codex_deliberation = Some(pair("refused", "future"));
+        let refusal = h.run_for("refuse", Some(&actor)).await.unwrap_err();
+        assert!(format!("{refusal:#}").contains("codex_deliberation"));
+        assert_eq!(provider.take().len(), 1);
+        h.shutdown(false).await
     })
     .await
 }

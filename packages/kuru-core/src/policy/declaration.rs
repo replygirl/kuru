@@ -205,9 +205,33 @@ impl Reader<'_> {
                 {
                     return decoded;
                 }
+                if key == "units.roster"
+                    && let Some(events) = value.get("events").and_then(serde_json::Value::as_object)
+                    && let Some((cause, _)) = events.iter().find(|(_, changes)| {
+                        changes.as_array().is_some_and(|items| {
+                            items.iter().any(|action| {
+                                action.get("join_histories").is_some()
+                                    || action.get("action").and_then(serde_json::Value::as_str)
+                                        == Some("join_histories")
+                            })
+                        })
+                    })
+                {
+                    self.errors.push(Refusal::new(
+                        key,
+                        "runtime.isolation",
+                        &format!("{cause}: private histories are never combined"),
+                    ));
+                    return default;
+                }
                 self.errors.push(Refusal::new(
                     key,
-                    "declaration.value",
+                    match key {
+                        "units.roster" => "runtime.membership",
+                        "units.kinds" => "runtime.unit_kind",
+                        "units.centre" | "units.inside" => "runtime.equal_peers",
+                        _ => "declaration.value",
+                    },
                     "unsupported statement value",
                 ));
             }
@@ -315,7 +339,13 @@ impl Reader<'_> {
 
     fn check_claims(&mut self) {
         for key in self.declaration.statements.keys() {
-            if !self.known.contains(key.as_str()) {
+            if key == "memory.join_histories" {
+                self.errors.push(Refusal::new(
+                    key,
+                    "runtime.isolation",
+                    "private histories are never combined",
+                ));
+            } else if !self.known.contains(key.as_str()) {
                 self.errors.push(Refusal::new(
                     key,
                     "declaration.known",
@@ -365,6 +395,9 @@ fn departure_applies(key: &str, rule: &str) -> bool {
             "runtime.equal_peers" | "runtime.part_limit" | "runtime.identity"
         ),
         "roles.required" => rule == "runtime.role_coverage",
+        "units.kinds" => rule == "runtime.unit_kind",
+        "units.roster" => rule == "runtime.membership",
+        "units.centre" | "units.inside" => rule == "runtime.equal_peers",
         "roles.order" => rule == "runtime.order",
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
@@ -372,6 +405,8 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "memory.development" => rule == "runtime.development",
         "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
         "models.codex_parts" => rule == "runtime.model_selection",
+        "flow.participation" => rule == "runtime.participation",
+        "flow.contributors" => rule == "runtime.isolation",
         "work.handoffs" => rule == "runtime.available_workers",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" => rule == "runtime.consolidation",
@@ -462,9 +497,63 @@ impl ModeDeclaration {
                 .collect::<BTreeSet<_>>(),
             None,
         );
+        let units = units::Units {
+            roster: reader.choice(
+                "units.roster",
+                "known_roles",
+                units::Roster::default(),
+                Some(units::Roster {
+                    set: units::Set::Closed,
+                    ..Default::default()
+                }),
+            ),
+            kinds: reader.choice(
+                "units.kinds",
+                "ordinary_peers",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+            centre: reader.choice(
+                "units.centre",
+                "no_centre",
+                units::Centre::default(),
+                Some(units::Centre::default()),
+            ),
+            inside: reader.choice(
+                "units.inside",
+                "flat",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+        };
+        if let Err(error) = units.validate_roster(&seeds, max_parts) {
+            reader.errors.push(Refusal::new(
+                "units.roster",
+                "runtime.membership",
+                &format!("{error:#}"),
+            ));
+        }
+        if let Err(error) = units.validate_kinds(&seeds) {
+            reader.errors.push(Refusal::new(
+                "units.kinds",
+                "runtime.unit_kind",
+                &error.to_string(),
+            ));
+        }
+        for (key, result) in [
+            ("units.centre", units.validate_centre(&seeds)),
+            ("units.inside", units.validate_contents(&seeds)),
+        ] {
+            if let Err(error) = result {
+                reader
+                    .errors
+                    .push(Refusal::new(key, "runtime.equal_peers", &error.to_string()));
+            }
+        }
+        let peers = units.peers(&seeds);
         reader
             .errors
-            .extend(role_faults(&seeds, &order, &required, max_parts));
+            .extend(role_faults(&seeds, &order, &required, &units, max_parts));
         let direct = reader.choice("peering.direct", "active_peers", true, Some(false));
         let edges = reader.choice(
             "peering.relationships",
@@ -552,6 +641,38 @@ impl ModeDeclaration {
             ));
         }
         let work = reader.work_policy();
+        let participation = reader.choice::<Option<participation::Participation>>(
+            "flow.participation",
+            "work_order",
+            None,
+            Some(None),
+        );
+        if let Some(rule) = &participation
+            && let Err(error) = rule.validate(work.order)
+        {
+            reader.errors.push(Refusal::new(
+                "flow.participation",
+                "runtime.participation",
+                &error.to_string(),
+            ));
+        }
+        let contributors = reader.choice::<Option<Vec<String>>>(
+            "flow.contributors",
+            "eligible_senders",
+            None,
+            Some(None),
+        );
+        if let Some(ids) = &contributors
+            && (ids.is_empty()
+                || work.speaker_inputs != crate::SpeakerInputs::AllContributions
+                || validate_recipients(ids, &seeds.iter().map(|p| p.id.clone()).collect()).is_err())
+        {
+            reader.errors.push(Refusal::new(
+                "flow.contributors",
+                "runtime.isolation",
+                "specify distinct seed identities with all_contributions",
+            ));
+        }
         if !contributions && work.speaker_inputs == crate::SpeakerInputs::AllContributions {
             reader.errors.push(Refusal::new(
                 "work.speaker_inputs",
@@ -572,10 +693,10 @@ impl ModeDeclaration {
             Some(facing::FacingDynamic::Peers),
         );
         for (key, result) in [
-            ("facing.eligible", eligible.validate(&seeds)),
+            ("facing.eligible", eligible.validate(&peers)),
             (
                 "facing.dynamic",
-                facing::validate_policy(&dynamic, &seeds, &eligible),
+                facing::validate_policy(&dynamic, &peers, &eligible),
             ),
         ] {
             if let Err(error) = result {
@@ -586,14 +707,14 @@ impl ModeDeclaration {
                 ));
             }
         }
-        let memory = reader.scoped_memory(&seeds);
+        let memory = reader.scoped_memory(&peers);
         let withhold: Vec<VisibilityRule> = reader.choice(
             "visibility.withhold",
             "no_withdrawals",
             vec![],
             Some(vec![]),
         );
-        let actors = seeds.iter().map(|part| part.id.as_str()).collect();
+        let actors = peers.iter().map(|part| part.id.as_str()).collect();
         let names = visibility::store_names(&memory.stores, &actors).unwrap_or_else(|error| {
             reader.errors.push(Refusal::new(
                 "memory.stores",
@@ -635,8 +756,13 @@ impl ModeDeclaration {
                 order,
                 required,
             }),
+            units,
             peering: Arc::new(ReferencePeering { direct, edges }),
-            flow: Arc::new(ReferenceFlow { contributions }),
+            flow: Arc::new(ReferenceFlow {
+                contributions,
+                contributors,
+                participation,
+            }),
             facing: Arc::new(dynamic),
             eligible,
             codex_parts,
@@ -682,6 +808,7 @@ pub(super) fn role_faults(
     seeds: &[Part],
     authored: &[String],
     required: &BTreeSet<String>,
+    units: &units::Units,
     max_parts: usize,
 ) -> Vec<Refusal> {
     let mut errors = Vec::new();
@@ -723,9 +850,12 @@ pub(super) fn role_faults(
             || part.name.trim().is_empty()
             || part.name.contains('\0')
             || part.role.trim().is_empty()
-            || part.instruction.trim().is_empty()
-            || !crate::canonical_peer_instruction(&part.instruction)
-                .is_ok_and(|wrapped| wrapped == part.instruction)
+            || if units.voiced(&part.id) {
+                !crate::canonical_peer_instruction(&part.instruction)
+                    .is_ok_and(|wrapped| wrapped == part.instruction)
+            } else {
+                !part.instruction.is_empty()
+            }
         {
             errors.push(Refusal::new(
                 &key,

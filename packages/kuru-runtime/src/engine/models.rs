@@ -42,11 +42,14 @@ fn active_name<'a>(topology: &'a Topology, id: &str) -> Option<&'a str> {
     (!ambiguous).then_some(name)
 }
 
-fn active_ids(topology: &Topology) -> impl Iterator<Item = &str> {
+fn active_ids<'a>(
+    topology: &'a Topology,
+    profile: &'a ModeProfile,
+) -> impl Iterator<Item = &'a str> {
     topology
         .parts
         .iter()
-        .filter(|part| part.active)
+        .filter(|part| part.active && profile.units.voiced(&part.id))
         .map(|part| part.id.as_str())
         .chain(
             topology
@@ -57,7 +60,7 @@ fn active_ids(topology: &Topology) -> impl Iterator<Item = &str> {
                         topology
                             .parts
                             .iter()
-                            .any(|part| part.active && part.id == *id)
+                            .any(|part| part.active && part.id == *id && profile.units.voiced(id))
                     })
                 })
                 .map(|relation| relation.id.as_str()),
@@ -66,8 +69,8 @@ fn active_ids(topology: &Topology) -> impl Iterator<Item = &str> {
 
 /// A stale picker must never save by a former role or resolve an archived
 /// ID against a different part. Use the file selector rules for names too.
-fn target(topology: &Topology, selector: &str) -> Result<String> {
-    active_ids(topology)
+fn target(topology: &Topology, profile: &ModeProfile, selector: &str) -> Result<String> {
+    active_ids(topology, profile)
         .find(|id| {
             *id == selector
                 || active_name(topology, id).is_some_and(|name| name.eq_ignore_ascii_case(selector))
@@ -80,11 +83,21 @@ fn target(topology: &Topology, selector: &str) -> Result<String> {
 
 /// All provider-bound paths, including candidate dreams and compaction, use
 /// this same pair before looking up context bounds or frozen prices.
-pub(super) fn resolve(
+fn resolve(
     config: &Config,
     profile: &ModeProfile,
     topology: &Topology,
     id: &str,
+) -> Result<PartModel> {
+    resolve_for_phase(config, profile, topology, id, ActorPhase::Speak)
+}
+
+pub(super) fn resolve_for_phase(
+    config: &Config,
+    profile: &ModeProfile,
+    topology: &Topology,
+    id: &str,
+    phase: ActorPhase,
 ) -> Result<PartModel> {
     let mode = profile.mode;
     let name = active_name(topology, id);
@@ -93,7 +106,12 @@ pub(super) fn resolve(
         .then(|| config.personal_model(mode, id, name))
         .flatten();
     let declared = codex.then(|| profile.codex_parts.get(id)).flatten();
-    let (choice, origin) = match personal.or_else(|| declared.map(|pair| (pair, ModelOrigin::Mode)))
+    let tier = config
+        .deliberation_tier()
+        .filter(|_| phase == ActorPhase::Deliberate);
+    let (choice, origin) = match personal
+        .or_else(|| declared.map(|pair| (pair, ModelOrigin::Mode)))
+        .or_else(|| tier.map(|pair| (pair, ModelOrigin::Deliberation)))
     {
         Some((choice, origin)) => (choice.clone(), origin),
         None => (
@@ -126,8 +144,11 @@ pub(super) fn resolve(
 
 pub(super) fn validate(config: &Config, profile: &ModeProfile, topology: &Topology) -> Result<()> {
     if config.provider == "codex" && config.model_settings.constrained() {
-        for id in active_ids(topology) {
-            resolve(config, profile, topology, id)?;
+        for id in active_ids(topology, profile) {
+            let ordinary = resolve(config, profile, topology, id)?;
+            if ordinary.origin == ModelOrigin::Project && config.deliberation_tier().is_some() {
+                resolve_for_phase(config, profile, topology, id, ActorPhase::Deliberate)?;
+            }
         }
     }
     Ok(())
@@ -160,12 +181,12 @@ impl Harness {
     }
 
     pub fn part_model(&self, identity: &str) -> Result<PartModel> {
-        let id = target(&self.topology, identity)?;
+        let id = target(&self.topology, &self.profile, identity)?;
         resolve(&self.config, &self.profile, &self.topology, &id)
     }
 
     pub fn part_models(&self) -> Result<Vec<PartModel>> {
-        active_ids(&self.topology)
+        active_ids(&self.topology, &self.profile)
             .map(|id| resolve(&self.config, &self.profile, &self.topology, id))
             .collect()
     }
@@ -173,6 +194,13 @@ impl Harness {
     pub fn model_notices(&self, models: &[ModelInfo]) -> Result<Vec<String>> {
         let mut notices = Vec::new();
         let mode = self.profile.mode;
+        if let Some(tier) = self.config.deliberation_tier()
+            && let Err(error) = tier.validate_effort(models)
+        {
+            notices.push(format!(
+                "Deliberation tier · {error}. Edit codex_deliberation."
+            ));
+        }
         if self.config.provider != "codex"
             || (self.profile.codex_parts.is_empty()
                 && !self.config.codex_parts.contains_key(&mode)
@@ -245,10 +273,10 @@ impl Harness {
             "finish the current turn before changing models"
         );
         self.reconcile_with_refresh(false).await?;
-        let id = target(&self.topology, identity)?;
+        let id = target(&self.topology, &self.profile, identity)?;
         self.refresh_topology_for_turn().await?;
         ensure!(
-            active_ids(&self.topology).any(|active| active == id),
+            active_ids(&self.topology, &self.profile).any(|active| active == id),
             "that part is no longer active"
         );
         let mode = self.profile.mode;

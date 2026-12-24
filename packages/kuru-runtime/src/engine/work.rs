@@ -113,6 +113,8 @@ impl Harness {
             self.admit_flow(sender, &actor, Flow::Mail)
                 .context("mode denied peer visibility")?;
         }
+        turn.participation
+            .join(self, &actor, crate::JoinCause::Work)?;
         let index = turn.used;
         turn.jobs.push(Assignment {
             sender: sender.into(),

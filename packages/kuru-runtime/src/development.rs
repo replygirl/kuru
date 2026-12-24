@@ -128,7 +128,7 @@ impl Harness {
         let active = topology
             .parts
             .iter()
-            .filter(|part| part.active)
+            .filter(|part| part.active && self.profile.units.voiced(&part.id))
             .map(|part| part.id.clone())
             .collect::<Vec<_>>();
         let default = self.profile.memory.consolidation_plan(&active);

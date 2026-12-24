@@ -26,7 +26,7 @@ fn label_key(text: &str) -> String {
         .collect()
 }
 
-fn check_name(name: &str, parts: &[Part]) -> Result<()> {
+pub(crate) fn screen_part_name(name: &str, parts: &[Part], except: Option<&str>) -> Result<()> {
     ensure!(
         name.len() <= 128 && !name.trim().is_empty(),
         "dream name length: expected a nonblank name of at most 128 bytes"
@@ -63,14 +63,17 @@ fn check_name(name: &str, parts: &[Part]) -> Result<()> {
         "relationship label: reserved speaker format"
     );
     ensure!(
-        !parts.iter().any(|part| {
-            let existing = compare(&part.name);
-            if key.is_empty() {
-                normalized == existing
-            } else {
-                key == label_key(&existing)
-            }
-        }),
+        !parts
+            .iter()
+            .filter(|part| Some(part.id.as_str()) != except)
+            .any(|part| {
+                let existing = compare(&part.name);
+                if key.is_empty() {
+                    normalized == existing
+                } else {
+                    key == label_key(&existing)
+                }
+            }),
         "peer label: existing part name"
     );
     check_claims(&normalized)
@@ -156,7 +159,7 @@ fn check_claims(normalized: &str) -> Result<()> {
 /// Check the final proposed addition against the candidate roster. Return its
 /// canonical instruction, preserving the original tendency byte for byte.
 pub fn screen_dream_addition(name: &str, instruction: &str, parts: &[Part]) -> Result<String> {
-    check_name(name, parts)?;
+    screen_part_name(name, parts, None)?;
     let tendency = authored_tendency(instruction)?;
     ensure!(
         !HIDDEN.is_match(tendency)

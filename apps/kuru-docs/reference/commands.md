@@ -269,6 +269,10 @@ the session and select the saved text.
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                                           |
 | `/parts` or Ctrl+P                           | Inspect roles, activity and last modeled states, including archived parts                                           |
 | `/relationships [ID]`                        | Inspect a relationship's members, activity, retained history and notes                                              |
+| `/units`                                     | Inspect [unit standing and changes](../concepts/frameworks#when-membership-changes)                                 |
+| `/units apply EVENT`                         | Apply a declared event                                                                                              |
+| `/units archive ID`, `/units restore ID`     | Change active membership while retaining memory                                                                     |
+| `/units undo ID`                             | Reverse the latest eligible change for this identity                                                                |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
 | `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                               |
@@ -356,6 +360,10 @@ Choose **Clear saved choice** or type `/model @Reality clear` to remove a saved 
 Kuru accepts a new effort unless the selected model advertises a nonempty list without it. Contradictions at startup trigger a notice. A provider refusal identifies the part and choice. Kuru keeps the requested pair and lets other parts continue when possible.
 
 ## Session and part costs
+
+On wide terminals, Activity shows how a turn starts. **All** asks the pool unless you target one part. **Shortlist** asks up to a declared limit. **Facing only** starts directly with a speaker. The four reference modes use all. Skipped parts keep their messages, private memory and identities. Activity marks any later join without showing the private draft.
+
+`/cost` lists the optional [draft tier](./configuration#codex-deliberation-tier) separately from current part choices. It applies only to project choices during deliberation. A change in model or effort also changes the cache key. Compare cached input and the total estimate together.
 
 `/cost` shows session totals first. Page down for each part and relationship, including archived IDs. The model and effort shown are current. Token counts and estimates come from actual invocation records, including reported usage from compaction and interrupted work. Subscription prices are comparisons to API pricing. They do not indicate a bill or quota.
 
@@ -523,6 +531,11 @@ and, when applicable, a `fallback` cause of `unavailable` or
 `required-draft-failed`. Private keys map to stable UUIDs. Labels are at
 most 48 ASCII bytes. Old turns without this evidence return `null`.
 Reasons, activation scores and notes stay out of the stream.
+
+A `unit-degree` status carries the public `actor` UUID, `kind` and `level`
+from 0 to 1. The `external` kind identifies a centre outside its set. The
+full JSON turn trace includes each modeled effect and target. The public
+stream omits targets and may combine status updates.
 
 Worker crashes, stalls, replacements and exhausted counts appear on stderr.
 A live `actor-lifecycle` status includes the actor ID, action, reason,

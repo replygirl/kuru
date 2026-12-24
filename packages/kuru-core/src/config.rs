@@ -798,6 +798,9 @@ pub struct Config {
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub codex_parts: CodexPartModels,
+    /// Only for deliberation without a more specific actor choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_deliberation: Option<ModelPreference>,
     #[serde(skip)]
     pub model_settings: ModelSettings,
     /// Used only when neither live discovery nor the offline catalog supplies a
@@ -840,6 +843,7 @@ impl Default for Config {
             model: "auto".into(),
             effort: None,
             codex_parts: CodexPartModels::default(),
+            codex_deliberation: None,
             model_settings: ModelSettings::default(),
             assumed_context_window_tokens: None,
             context_output_reserve_tokens: None,
@@ -2005,6 +2009,7 @@ impl ConfigSnapshot {
             .validate()
             .map_err(|_| config_error("validation", self.workspace()))?;
         self.check_constraints(&config, true)?;
+        self.model_settings.check_tier(&config)?;
         config.model_settings.clone_from(&self.model_settings);
         config.model_settings.load_remembered(preferences)?;
         Ok(config)
@@ -2197,6 +2202,10 @@ impl Config {
         );
         self.model_settings
             .check(&self.model, self.effort.as_deref())?;
+        if let Some(choice) = &self.codex_deliberation {
+            choice.validate()?;
+            self.model_settings.check_tier(self)?;
+        }
         for choices in self.codex_parts.values() {
             selection::validate_parts(choices)?;
         }

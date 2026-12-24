@@ -17,6 +17,8 @@ const REPORT_FORMAT: &str = "state_report.v1";
 pub(crate) struct MembershipRecord {
     #[serde(default)]
     pub record_format: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes: BTreeMap<String, crate::UnitChange>,
     pub parts: Vec<Part>,
     pub relationships: Vec<Relationship>,
 }
@@ -25,6 +27,7 @@ impl MembershipRecord {
     pub fn from_topology(topology: &Topology) -> Self {
         Self {
             record_format: MEMBERSHIP_FORMAT.into(),
+            changes: topology.changes.clone(),
             parts: topology.parts.clone(),
             relationships: topology.relationships.clone(),
         }
@@ -106,6 +109,7 @@ impl TopologySnapshot {
             .map(|row| MembershipRecord::decode(row.value, false))
             .transpose()?
             .unwrap_or_else(|| MembershipRecord {
+                changes: Default::default(),
                 record_format: MEMBERSHIP_FORMAT.into(),
                 parts: profile.roles.seeds(),
                 relationships: vec![],
@@ -127,6 +131,7 @@ impl TopologySnapshot {
             inventory.report_keys.insert(key);
         }
         let mut topology = Topology {
+            changes: members.changes,
             parts: members.parts,
             relationships: members.relationships,
             states,
@@ -231,6 +236,7 @@ pub(crate) async fn load(
                 .map(|row| serde_json::from_value(row.value))
                 .transpose()?
                 .unwrap_or_else(|| Topology {
+                    changes: Default::default(),
                     parts: profile.roles.seeds(),
                     relationships: vec![],
                     states: BTreeMap::new(),

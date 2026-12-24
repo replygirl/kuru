@@ -1126,6 +1126,7 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
             match phase {
                 "active" if view.busy => (spinner(view), "thinking", AMBER),
                 "tool" if view.busy => (spinner(view), "tool", BLUE),
+                "skipped" if view.busy => ("○", "skipped", MUTED),
                 "error" => ("!", "error", ROSE),
                 _ => ("○", "ready", MUTED),
             }

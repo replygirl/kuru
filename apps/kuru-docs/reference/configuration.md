@@ -140,7 +140,21 @@ Use an exact ID from `/parts` or a unique active name within this mode. Quote TO
 
 The normal layer order applies to these pairs. An exact ID wins a tie with a name. A [saved pair](./commands#codex-part-settings) overrides a shared project file. A local or explicit override takes priority over a saved pair. Managed locks apply to the final choice for each part.
 
-Your pair takes precedence over a mode declaration. Otherwise the project setting applies. The four built-in modes declare no pairs. These settings apply only to `codex`. Choosing different models or efforts for two parts also separates their prompt cache keys.
+Your pair takes precedence over a mode declaration. The four built-in modes declare no pairs. Otherwise the project choice applies, with one optional exception for drafts. These settings apply only to `codex`.
+
+## Codex deliberation tier
+
+To try a less expensive pair for drafts and peer tasks, choose a model and optional effort from `kuru models`.
+
+```toml
+[codex_deliberation]
+model = "draft-model-id"
+effort = "low"
+```
+
+Only parts that would use the project choice use this tier. Managed locks still apply. Speaking, advisory consultation, dreaming and compaction keep the ordinary pair. Removing this table restores the ordinary choice for drafts too.
+
+The mode still decides who drafts. A different model or effort separates prompt cache keys. A smaller context window may require extra compaction. Check the [recorded costs and cached input](./commands#session-and-part-costs) to see the effect.
 
 ## Defaults
 

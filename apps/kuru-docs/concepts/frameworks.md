@@ -16,6 +16,35 @@ Sources and explanations of disputed claims stay out of the parts' prompts.
 
 <FrameworkPortrait />
 
+## States and centres
+
+A mode can represent a state, process or drive as a number between 0 and 1.
+For example, a state at 0.8 can raise a peer's activation to at least 0.8.
+A silent state receives no model request and keeps no private history.
+The activity view shows its degree. The number describes the mode's own state.
+
+A mode can name a member as its centre, describe a centre outside the
+group by degree, or have no centre. Members can also form inner groups
+that limit direct messages from outside. Neither the centre nor the
+holder of an inner group can supervise the others.
+
+## When membership changes
+
+Use `/units` to see public names, roles, stable IDs and standing. For example,
+`/units archive Planner` removes Planner from active work if another part
+still covers the role. `/units restore Planner` brings the same part back.
+Dormant and excluded parts also keep their IDs and private memory.
+
+A mode can list named events under `/units`. Run `/units apply EVENT` to
+request all the changes in one event. A division requires the origin to
+choose its contribution. A succession requires both origins. Each can
+choose an empty contribution. The new peer starts with a fresh ID and
+receives only those contributions. Both originals retire on succession.
+
+Use `/units undo ID` with one affected ID to reverse the full event.
+Kuru keeps the new identities archived. A later change to any participant
+can prevent reversal. Unrelated changes and conversations remain intact.
+
 ## Who can see what
 
 Each part has private history and notes. A relationship has its own memory.

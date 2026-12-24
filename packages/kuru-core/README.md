@@ -114,13 +114,19 @@ effect in the table below. A required value refuses none.
 
 | Statement | Value and default | Effect of none |
 | --- | --- | --- |
-| `roles.seeds` | Full ordered parts with canonical equal-peer instructions, using the framework seeds by default | Required |
+| `roles.seeds` | Ordered parts with canonical instructions for voiced peers and empty instructions for silent units, using framework seeds by default | Required |
+| `units.kinds` | Map of seed IDs to modeled states, processes or drives. Other IDs are ordinary peers | Only ordinary peers |
+| `units.centre` | An absent, external or member centre. Absent by default | No centre |
+| `units.inside` | Map of holder IDs to inner sets, empty by default | Flat membership |
+| `units.roster` | Named events and set bounds, known roles by default | Closed membership |
 | `roles.order` | Permutation of seed IDs, in seed order by default | Required |
 | `roles.required` | Roles that must stay covered, initially all seed roles | Required |
 | `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
 | `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
+| `flow.participation` | Initial `shape` and optional `change`. Defaults to the work order | Follow the work order |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
-| `models.codex_parts` | Map stable IDs to a Codex `model` and optional `effort`. Personal selections take priority | Inherit the project pair |
+| `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
+| `models.codex_parts` | Map stable IDs to a Codex `model` and optional `effort`. Personal selections take priority over the mode, then the optional draft tier, then project settings | Inherit the phase's ordinary choice |
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
 | `work.handoffs` | `parts` by default, or `none`. Worker declarations require an available worker pool | No handoffs |
@@ -140,6 +146,91 @@ effect in the table below. A required value refuses none.
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
 | `memory.development` | Named tracks and validated stage conditions with optional plans, default empty | No stage changes |
+
+The flow's `shape` can be `"all"`, `"facing_only"` or a shortlist. A direct
+work order permits only facing-only. This `flow.participation` value asks
+up to two peers across the turn. After fifty session invocations it goes
+straight to speaking.
+
+```json
+{
+  "shape": {
+    "shortlist": {
+      "k": 2,
+      "scope": "turn",
+      "returns": { "after": 3 },
+      "joins": "both"
+    }
+  },
+  "change": { "after_invocations": { "count": 50, "shape": "facing_only" } }
+}
+```
+
+Declare `scope` as `initial` for an opening limit or `turn` for all distinct
+deliberating parts, including peer jobs. A skipped part stays held under
+`"addressed"` or becomes eligible again after the positive number of
+shortlist misses in `{"after": N}`. A target or active focus takes priority.
+Choose `none`, `mail`, `relationship` or `both` for later invitations.
+Advisory consultations share the turn's action budget without taking a
+shortlist place. To switch on a saved pair in place of an invocation count,
+set `change` to, for example,
+`{"saved_preference":{"pair":{"model":"model-id","effort":"low"},"shape":"all"}}`.
+Without `change` the flow reads neither input.
+
+A `units.kinds` entry such as
+`{"kind":"state","degree":0.8,"effect":{"raise":"part-b"}}`
+sets a floor on part-b's current activation. A `dampen` effect reduces the
+current signal by the stated fraction. Raises apply before dampening. A
+dampener cannot create a signal. Degrees lie between zero and one inclusive.
+An entry is silent unless it opts into `"voice":"peer"`, which requires the
+same instruction and private memory boundary as any other voiced peer.
+
+A centre is `{"kind":"absent"}`, `{"kind":"member","id":"part-b"}` or
+`{"kind":"external","degree":0.5}`. An external centre has a degree and no
+membership record. A holder declares `members`, an optional `centre` from
+that set or outside it, and a `direct` flag that defaults to false.
+Each member belongs to at most one inner set. Cycles are invalid. Every
+enclosing set must allow an outside sender's direct contact. The holder
+and its members still need ordinary routing and visibility permission.
+The centre and holder have no supervisory power.
+
+### Changing the set in a live session
+
+`units.roster` accepts a `set` of `closed`, `known_roles` (the default) or
+`open`, and up to 64 `events`. Closed sets refuse additions and retirements,
+including dream proposals. Known roles come from the seeds. Open sets can
+introduce a screened new role. The original required roles must stay covered.
+
+```json
+{
+  "set": "open",
+  "events": {
+    "branch": [
+      {"action": "divide", "from": "peer-a", "peer": {
+        "name": "Observer", "role": "investigator",
+        "instruction": "Identify which observations would change the plan."
+      }},
+      {"action": "revise", "id": "peer-b", "standing": "dormant"}
+    ]
+  }
+}
+```
+
+Use the actual stable seed IDs for `from` and `id`. A `form` action takes
+the same `peer` object and no origin. A `succeed` action takes two distinct
+IDs in `from` and archives both. `revise` accepts any combination of
+`name`, `role` and `standing` (`active`, `dormant`, `excluded` or `archived`).
+Use a short ASCII event name with letters, digits, hyphens or underscores.
+One event may affect a given origin or revised unit only once.
+
+The runtime offers each eligible origin a `share_for` argument on
+`remember`. It accepts the event name with up to 1024 bytes of selected
+text, including an empty choice. It excludes `store`. The actor can update
+its offer until application. Membership and consumption of the selected
+versions commit together. Only the fresh actor can read the contribution
+and only with its own notes grant. Public records omit the text.
+
+### Relationship rules
 
 A `peering.relationships` value lists only admitted kinds. A rule inherits
 the reference values for omitted fields. This example admits pairs and lets

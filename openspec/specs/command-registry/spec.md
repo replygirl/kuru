@@ -169,6 +169,13 @@ The interactive command registry SHALL expose `/config` with no arguments in hel
 - **WHEN** a user submits `/config unexpected`
 - **THEN** the TUI explains that `/config` takes no arguments without dispatching a provider request or changing session state
 
+### Requirement: Session membership controls
+The terminal SHALL let a person inspect public standing and causes, apply a declared event and reverse an eligible change without disclosing contributions or private history.
+
+#### Scenario: A person changes the set
+- **WHEN** a person applies an available event and inspects the resulting units
+- **THEN** the terminal names the affected identities, standing and cause and provides a way to reverse the change.
+
 ### Requirement: Public copy is an interactive local command
 
 The registry SHALL include `/copy` in help, completion and interactive dispatch.

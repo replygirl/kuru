@@ -67,6 +67,7 @@ pub struct Framework {
 
 mod dream;
 pub use dream::screen_dream_addition;
+pub(crate) use dream::screen_part_name;
 
 const PEER_INSTRUCTION: &str = "You are one equal, persistent peer in Kuru's computational framework. \
     Work competently on the user's actual request using available tools. You may address any peer \

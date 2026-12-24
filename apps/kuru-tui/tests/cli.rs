@@ -4993,12 +4993,14 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
                 .unwrap();
         let memory = MemoryStore::open(options).await.unwrap();
         let freudian = Topology {
+            changes: Default::default(),
             parts: Framework::builtin(Mode::Freudian).parts,
             relationships: vec![],
             states: Default::default(),
             focus: None,
         };
         let ifs = Topology {
+            changes: Default::default(),
             parts: Framework::builtin(Mode::Ifs).parts,
             relationships: vec![],
             states: Default::default(),
