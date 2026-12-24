@@ -3,6 +3,7 @@
 # changes through workspace callers and return pairs of package and test.
 # With --cargo, return full-suite owners of dependency additions. Empty
 # output tells the caller to use all owners of a shared Cargo change.
+# "none" indicates an edit to root manifest comments or blank lines only.
 set -euo pipefail
 export LC_ALL=C
 base=${1:?expected base}

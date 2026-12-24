@@ -1675,6 +1675,43 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         }
     })
     .await;
+    repo.write("Cargo.toml", &format!("# Pinned versions\n\n{manifest}"));
+    let annotated = tree().await;
+    for selection in [
+        plan(&locked, &annotated).await,
+        plan(&annotated, &locked).await,
+    ] {
+        assert_eq!(batches(&selection), [""], "{selection}");
+        assert!(selection.contains("\nshared=false\n"), "{selection}");
+    }
+
+    // A line that begins with '#' inside a multiline value is actual data.
+    let metadata = format!("{manifest}\n[workspace.metadata]\nmessage = '''\n# text\n'''\n");
+    repo.write("Cargo.toml", &metadata);
+    let multiline = tree().await;
+    repo.write("Cargo.toml", &metadata.replace("# text", "# changed"));
+    assert!(
+        plan(&multiline, &tree().await)
+            .await
+            .contains("\nshared=true\n")
+    );
+    repo.write("Cargo.toml", manifest);
+
+    let qualify = |edge: &str| lock.replace(" \"dep-one\",", &format!(" \"{edge}\","));
+    repo.write("Cargo.lock", &qualify("dep-one 1.0.0"));
+    let qualified = tree().await;
+    assert_eq!(
+        batches(&plan(&locked, &qualified).await),
+        ["//packages/independent:test"]
+    );
+    repo.write("Cargo.lock", &qualify("different 1.0.0"));
+    for selection in [
+        plan(&locked, &tree().await).await,
+        plan(&qualified, &locked).await,
+    ] {
+        assert!(selection.contains("\nshared=true\n"), "{selection}");
+    }
+    repo.write("Cargo.lock", &lock);
     // A member can change its default features without touching Cargo.lock.
     let core_path = "packages/kuru-core/Cargo.toml";
     let original = fs::read_to_string(root.join(core_path)).unwrap();
@@ -1725,6 +1762,26 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     repo.write("Cargo.lock", &updated);
     let core = tree().await;
     let result = plan(&locked, &core).await;
+    let with_features = root_addition.replace(
+        "false }",
+        "false, features = [\n  \"std\",\n  \"read\",\n] }",
+    );
+    repo.write("Cargo.toml", &with_features);
+    let features = tree().await;
+    assert_eq!(batches(&plan(&locked, &features).await), batches(&result));
+    repo.write("Cargo.toml", &with_features.replace("  \"read\",\n", ""));
+    let partial = tree().await;
+    assert!(plan(&partial, &features).await.contains("\nshared=true\n"));
+    repo.write(
+        "Cargo.toml",
+        &with_features.replace("  \"read\",", "  \"read\", # new"),
+    );
+    assert!(
+        plan(&locked, &tree().await)
+            .await
+            .contains("\nshared=true\n")
+    );
+    repo.write("Cargo.toml", &root_addition);
     assert_eq!(
         batches(&result),
         ["//apps/kuru-tui:test //packages/kuru-core:test //packages/kuru-runtime:test"],
