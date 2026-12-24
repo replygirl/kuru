@@ -73,7 +73,13 @@ impl Drop for Active {
 ///
 /// Use it as the whole body of an async test:
 /// `kuru_memory::test_support::closing(async { ... }).await`.
-pub async fn closing<T>(body: impl Future<Output = T>) -> T {
+pub fn closing<T>(body: impl Future<Output = T>) -> impl Future<Output = T> {
+    // Pin before constructing the teardown future. Otherwise that future
+    // carries the entire test, including any overlapping harness lifetimes.
+    close_after(Box::pin(body))
+}
+
+async fn close_after<T>(body: impl Future<Output = T>) -> T {
     let active = Active::enter();
     // The body, and every handle it holds, is dropped before the close.
     let outcome = AssertUnwindSafe(body).catch_unwind().await;
@@ -205,6 +211,18 @@ mod tests {
             .cloned()
             .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_large_body_does_not_enlarge_the_closing_future() {
+        use std::{future::ready, mem::size_of_val};
+
+        let large = ready([0_u8; 32 * 1024]).map(|_| ());
+        assert!(size_of_val(&large) >= 32 * 1024);
+        assert_eq!(
+            size_of_val(&closing(large)),
+            size_of_val(&closing(ready(())))
+        );
     }
 
     #[tokio::test]

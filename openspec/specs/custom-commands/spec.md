@@ -7,7 +7,12 @@ Define how checked project and user prompt commands enter the terminal registry,
 
 ### Requirement: Explicit prompt-command sources and precedence
 
-Kuru SHALL discover only documented user and project custom-command Markdown entries with valid bounded metadata and nonempty prompt bodies. It SHALL capture project command bytes and source identities in the base immutable trust manifest before showing their names, help or completions. Built-in command names SHALL win all collisions; effective project commands SHALL win equal-named user commands. Shadowed or invalid project entries MUST NOT add effective prompt authority. Discovery and omissions SHALL be deterministic and bounded.
+Kuru SHALL discover only documented user and project custom-command Markdown entries with valid bounded metadata and nonempty prompt bodies.
+
+#### Scenario: Resolve a custom command
+- **WHEN** the command registry reads prompt sources from applicable scopes
+- **THEN** It SHALL capture project command bytes and source identities in the base immutable trust manifest before showing their names, help or completions. Built-in command names SHALL win all collisions; effective project commands SHALL win equal-named user commands. Shadowed or invalid project entries MUST NOT add effective prompt authority.
+- **AND** Discovery and omissions SHALL be deterministic and bounded.
 
 #### Scenario: Built-in and project collision
 - **WHEN** a project command file names an existing built-in command

@@ -7,7 +7,12 @@ Define Kuru's permission-gated public HTTP(S) fetch capability, including connec
 
 ### Requirement: Connection-validated public HTTP(S) fetch
 
-The application SHALL expose a permission-gated `web_fetch` operation only for absolute HTTP(S) URLs with no embedded credentials. It MUST validate each destination at actual connection time and each redirect target before use, rejecting loopback, private, link-local, multicast, unspecified, and IPv4-mapped IPv6 addresses. A DNS answer observed during URL parsing or preflight SHALL NOT authorize a later resolver result or connection. Redirects MUST remain HTTP(S), be revalidated independently, and stop at a fixed bounded hop count. Internal-network access is unavailable unless an explicit future permission-bound policy specifies it.
+The application SHALL expose a permission-gated `web_fetch` operation only for absolute HTTP(S) URLs with no embedded credentials.
+
+#### Scenario: Connect to an HTTP destination
+- **WHEN** the fetch tool resolves a target or follows a redirect
+- **THEN** It MUST validate each destination at actual connection time and each redirect target before use, rejecting loopback, private, link-local, multicast, unspecified, and IPv4-mapped IPv6 addresses. A DNS answer observed during URL parsing or preflight SHALL NOT authorize a later resolver result or connection.
+- **AND** Redirects MUST remain HTTP(S), be revalidated independently, and stop at a fixed bounded hop count. Internal-network access is unavailable unless an explicit future permission-bound policy specifies it.
 
 #### Scenario: Redirect changes address class
 - **WHEN** a public HTTPS origin redirects to a loopback, private, link-local, multicast, unspecified, or IPv4-mapped IPv6 destination
