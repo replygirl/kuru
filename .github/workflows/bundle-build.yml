@@ -170,10 +170,10 @@ jobs:
       # locked version of each name. bundle_build.rs recomputes the closure
       # from Cargo.lock and requires exactly this list.
       ENGINE_ARCHIVE_CRATES: >-
-        adler2 allocator-api2 anyhow bitflags bumpalo cfg-if cfg_aliases
+        adler2 allocator-api2 anyhow autocfg bitflags bumpalo cfg-if cfg_aliases
         constant_time_eq crc32fast equivalent flate2 foldhash futures-channel
         futures-core futures-io futures-macro futures-sink futures-task
-        futures-util getrandom hashbrown indexmap js-sys libc memchr miniz_oxide
+        futures-util getrandom hashbrown indexmap js-sys libc memchr memoffset miniz_oxide
         nix once_cell pin-project-lite proc-macro2 quote r-efi rand_core
         rustversion serde serde_core serde_derive simd-adler32 slab syn typed-path
         unicode-ident wasm-bindgen wasm-bindgen-macro wasm-bindgen-macro-support

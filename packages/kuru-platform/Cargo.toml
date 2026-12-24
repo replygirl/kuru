@@ -10,6 +10,8 @@ description = "Checked native filesystem plus owned Windows and Unix process pri
 [features]
 default = []
 test-support = ["dep:serde_json"]
+# Plain test-support is also selected by the installer and update tooling.
+linux-proof = ["test-support", "dep:landlock", "dep:seccompy", "nix/net", "rustix/net"]
 
 [[bin]]
 name = "kuru-platform-process-fixture"
@@ -63,6 +65,10 @@ keyring = { workspace = true, features = ["v1", "apple-native-keyring-store"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { workspace = true, features = ["v1", "zbus-secret-service-keyring-store"] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+landlock = { workspace = true, optional = true }
+seccompy = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

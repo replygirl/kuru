@@ -1,0 +1,18 @@
+## 1. Native policy [critical]
+
+- [x] 1.1 @integration (agent) Build the Linux package and fixture for each target -> Both supported Linux targets check with exact dependency pins.
+- [~] 1.2 @integration (agent) Run the ordinary-user Linux x86-64 package fixture -> defer: requires native Linux x86-64 PR runner. Check path, listener, setup failure and cleanup outcomes under the ordinary user.
+- [~] 1.3 @integration (agent) Run the same fixture on Linux Arm64 -> defer: requires a native Linux Arm64 runner with the same fixtures. No native application support claim is made.
+- [x] 1.4 @regression (agent) Check the host and Windows builds and repository gates -> Both package lint tasks passed with warnings denied. The new feature remains absent from ordinary builds. The cache inventory and negative mutation fixtures passed.
+
+## Observed locally
+
+- On macOS Arm64, `mise exec -- cargo clippy --locked -p kuru-platform --all-features --all-targets --target x86_64-unknown-linux-gnu --target aarch64-unknown-linux-gnu -- -D warnings` passed. The first pass caught an import that was only used on x86-64. Both architectures now compile with warnings denied.
+- `mise exec -- cargo tree -p kuru-platform --locked --target x86_64-unknown-linux-gnu --edges normal` with `--features test-support` contains neither landlock nor seccompy. Selecting `--features linux-proof` includes landlock 0.4.8 and seccompy 0.1.1. `mise run //packages/kuru-platform:format:check` passed.
+- This host cannot run the Linux fixtures. Compilation checks neither the ordinary user's notification rights nor actual file, listener and process outcomes. Both native results are pending. The proof is test-only.
+
+### Other hosts and repository checks
+
+- `mise run //packages/kuru-platform:lint` and `mise run //packages/kuru-platform:lint:windows` passed with all features and all targets. No Windows or Linux execution is inferred from these checks.
+- `mise exec -- cargo test --locked -p kuru-delivery --all-features --test bundle_build -- engine_input_cache_key_covers_exactly_the_build_inputs an_unkeyed_build_input_or_a_non_input_in_the_key_is_rejected --test-threads=1` passed both cases. The release inventory contains exactly the two additional crate names required by the changed shared dependency graph.
+- `mise run format:toml`, `mise run lint:workflows`, `mise run cospec:managed:check`, strict validation and `git diff --check` passed. The application command, public documentation, installed packages and release workflow were unchanged.

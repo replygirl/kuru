@@ -2582,8 +2582,10 @@ name = "kuru-platform"
 version = "0.12.0"
 dependencies = [
  "keyring",
+ "landlock",
  "nix 0.31.3",
  "rustix",
+ "seccompy",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2613,6 +2615,17 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2822,6 +2835,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -3905,6 +3919,15 @@ dependencies = [
  "precomputed-hash",
  "selectors",
  "tendril",
+]
+
+[[package]]
+name = "seccompy"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df6be536b3fff5440154425f9a67615b3bb7b22803f0a87fcb5e31c82393e7f0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

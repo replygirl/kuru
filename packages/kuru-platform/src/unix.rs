@@ -43,6 +43,12 @@ use std::{
 
 mod attached;
 pub use attached::run_attached;
+#[cfg(all(
+    feature = "linux-proof",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub mod linux_proof;
 pub mod snapshot;
 
 /// Orders every platform spawn's descriptor creation against every other
