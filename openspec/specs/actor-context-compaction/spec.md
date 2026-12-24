@@ -7,7 +7,12 @@ Define how Kuru compacts each actor's admitted private context into durable, bou
 
 ### Requirement: Actor compaction preserves exact private source boundaries
 
-Kuru SHALL compact each part or relationship independently from the raw-history source admitted by its effective visibility and memory policies. The source MUST bind the actor namespace, session identity, pinned live or candidate view, captured revision, exclusive prior cursor and inclusive last sequence. It MUST exclude another actor's raw history, another session's raw history, unattributed legacy rows, public transcript material the policy omitted, and provider-supplied P08 reasoning summaries. Original source rows SHALL remain stored without expiry or rewriting.
+Kuru SHALL compact each part or relationship independently from the raw-history source admitted by its effective visibility and memory policies.
+
+#### Scenario: Select the raw rows for a summary
+- **WHEN** Kuru prepares to compact one part or relationship
+- **THEN** The source MUST bind the actor namespace, session identity, pinned live or candidate view, captured revision, exclusive prior cursor and inclusive last sequence. It MUST exclude another actor's raw history, another session's raw history, unattributed legacy rows, public transcript material the policy omitted, and provider-supplied P08 reasoning summaries.
+- **AND** Original source rows SHALL remain stored without expiry or rewriting.
 
 #### Scenario: Simultaneous sessions compact one actor
 - **WHEN** two sessions compact the same actor while each contains a distinct sentinel and one unattributed legacy row exists
@@ -19,7 +24,15 @@ Kuru SHALL compact each part or relationship independently from the raw-history 
 
 ### Requirement: Compaction publishes one rolling summary and cursor atomically
 
-For one actor/session/source, Kuru SHALL combine the prior cursor-selected compaction summary, when present, with the next bounded sequenced raw-source prefix and request one bounded replacement summary. It MUST publish the strict operation-attributed context record and advance the source cursor through the P29 conditional checkpoint only after the provider invocation has settled successfully. The record MUST retain actor, session, source and summary namespaces, source view and historically verifiable revision, exclusive and inclusive sequence bounds, and real producer-actor, operation and invocation identities without fabricating a conversation turn. Publication MUST atomically verify that the exact consumed row contents/order/count and selected prior cursor/summary still match the recorded revision on the pinned view; an unrelated peer's project revision advance MUST NOT make an unchanged source stale. Any settled producer-private reasoning returned by that accepted Compact invocation MUST commit in the same checkpoint and MUST NOT enter later compaction or replay context. A failed, cancelled, invalid, stale, conflicting or uncertain attempt MUST NOT make a new summary, cursor or sidecar usable; reconciliation of an accepted lost reply MUST settle the same atomic mutation without a second provider invocation. A provider invocation that settled before a stale publication result MUST remain charged once without provider replay.
+For one actor/session/source, Kuru SHALL combine the prior cursor-selected compaction summary, when present, with the next bounded sequenced raw-source prefix and request one bounded replacement summary.
+
+#### Scenario: Commit the new summary
+- **WHEN** a compaction reaches its publication step
+- **THEN** It MUST publish the strict operation-attributed context record and advance the source cursor through the P29 conditional checkpoint only after the provider invocation has settled successfully.
+- **AND** The record MUST retain actor, session, source and summary namespaces, source view and historically verifiable revision, exclusive and inclusive sequence bounds, and real producer-actor, operation and invocation identities without fabricating a conversation turn.
+- **AND** Publication MUST atomically verify that the exact consumed row contents/order/count and selected prior cursor/summary still match the recorded revision on the pinned view; an unrelated peer's project revision advance MUST NOT make an unchanged source stale.
+- **AND** Any settled producer-private reasoning returned by that accepted Compact invocation MUST commit in the same checkpoint and MUST NOT enter later compaction or replay context.
+- **AND** A failed, cancelled, invalid, stale, conflicting or uncertain attempt MUST NOT make a new summary, cursor or sidecar usable; reconciliation of an accepted lost reply MUST settle the same atomic mutation without a second provider invocation. A provider invocation that settled before a stale publication result MUST remain charged once without provider replay.
 
 #### Scenario: Relevant source changes during summarization
 - **WHEN** a sibling changes a consumed row or selected prior cursor/summary before the summary checkpoint
@@ -35,7 +48,14 @@ For one actor/session/source, Kuru SHALL combine the prior cursor-selected compa
 
 ### Requirement: Automatic compaction is bounded and non-recursive
 
-Kuru SHALL expose a documented bounded `context_compaction_threshold_percent` and `context_compaction_output_reserve_tokens`. Before P7 omits optional history for an ordinary actor request, it SHALL compare the exact full policy-admitted candidate request estimate to the selected model window and automatically compact only that actor when the configured fraction is reached. Ordinary request omission MUST NOT hide a reached threshold. The compaction request MUST retain its instruction, prior usable summary, selected whole source rows, output reserve and accounting envelope, and MUST choose the largest oldest source prefix that fits without splitting a row. A compaction invocation MUST NOT recursively trigger compaction. At most one automatic compaction attempt per actor request is allowed; afterward Kuru SHALL rebuild the ordinary request, and if its mandatory input, active tool chain, native continuation, retained summary and reserve still exceed the hard window it MUST refuse before dispatch rather than drop mandatory material. P7 MAY still omit remaining optional whole rows from the rebuilt ordinary request under its existing contract.
+Kuru SHALL expose a documented bounded `context_compaction_threshold_percent` and `context_compaction_output_reserve_tokens`.
+
+#### Scenario: Decide whether an actor needs compaction
+- **WHEN** the runtime evaluates a request for automatic compaction
+- **THEN** Before P7 omits optional history for an ordinary actor request, it SHALL compare the exact full policy-admitted candidate request estimate to the selected model window and automatically compact only that actor when the configured fraction is reached. Ordinary request omission MUST NOT hide a reached threshold.
+- **AND** The compaction request MUST retain its instruction, prior usable summary, selected whole source rows, output reserve and accounting envelope, and MUST choose the largest oldest source prefix that fits without splitting a row. A compaction invocation MUST NOT recursively trigger compaction.
+- **AND** At most one automatic compaction attempt per actor request is allowed; afterward Kuru SHALL rebuild the ordinary request, and if its mandatory input, active tool chain, native continuation, retained summary and reserve still exceed the hard window it MUST refuse before dispatch rather than drop mandatory material.
+- **AND** P7 MAY still omit remaining optional whole rows from the rebuilt ordinary request under its existing contract.
 
 #### Scenario: Threshold compaction makes room
 - **WHEN** optional raw history brings one actor's effective request to the configured fraction and a bounded source prefix fits the compaction request
@@ -47,7 +67,12 @@ Kuru SHALL expose a documented bounded `context_compaction_threshold_percent` an
 
 ### Requirement: Compaction continuity is policy-selected and current
 
-Later actor requests SHALL use current-session raw rows after the durable cursor plus the latest cursor-selected summary for that actor/session/source. Cross-session compaction summaries MAY enter context only through the active mode's explicit visibility and memory-policy selection, using the bounded P29 cursor-selected summary projection; superseded historical summaries MUST NOT enter ordinary context. Candidate work SHALL read and publish only on its pinned candidate view. A summary is context maintenance and MUST NOT be represented as a belief, note, public transcript message or provider reasoning block.
+Later actor requests SHALL use current-session raw rows after the durable cursor plus the latest cursor-selected summary for that actor/session/source.
+
+#### Scenario: Assemble context after compaction
+- **WHEN** an actor with compacted history prepares another provider request
+- **THEN** Cross-session compaction summaries MAY enter context only through the active mode's explicit visibility and memory-policy selection, using the bounded P29 cursor-selected summary projection; superseded historical summaries MUST NOT enter ordinary context. Candidate work SHALL read and publish only on its pinned candidate view.
+- **AND** A summary is context maintenance and MUST NOT be represented as a belief, note, public transcript message or provider reasoning block.
 
 #### Scenario: Policy admits one cross-session summary
 - **WHEN** the effective mode admits settled summary continuity for an actor but does not admit its other session's raw history
@@ -59,7 +84,12 @@ Later actor requests SHALL use current-session raw rows after the durable cursor
 
 ### Requirement: Manual compaction reports retained-source truth
 
-The working `/compact [ID]` command SHALL run through the shared command registry without becoming an ordinary provider turn. With an identity it SHALL compact only that live part or relationship; without one it SHALL visit the stable ordered active identities independently. It SHALL report, per attempted identity, the exact summarized source range or an actionable no-op/refusal, the resulting summary identity when settled, and that original records remain stored. Cancellation MUST drain the current owned request and leave later identities unstarted.
+The working `/compact [ID]` command SHALL run through the shared command registry without becoming an ordinary provider turn.
+
+#### Scenario: Report the result of a manual request
+- **WHEN** the person runs the compact command
+- **THEN** With an identity it SHALL compact only that live part or relationship; without one it SHALL visit the stable ordered active identities independently. It SHALL report, per attempted identity, the exact summarized source range or an actionable no-op/refusal, the resulting summary identity when settled, and that original records remain stored.
+- **AND** Cancellation MUST drain the current owned request and leave later identities unstarted.
 
 #### Scenario: Manual compaction completes
 - **WHEN** a user runs `/compact` with eligible histories for two active identities
@@ -71,7 +101,12 @@ The working `/compact [ID]` command SHALL run through the shared command registr
 
 ### Requirement: Confirmed compaction has a reliable private-safe notice
 
-Each confirmed successful automatic or manual per-actor compaction SHALL produce a visible metadata-only notice identifying its actor, exclusive/inclusive covered source sequence bounds, summary identity and retained original records. A candidate checkpoint SHALL be labeled as candidate work without implying live promotion. The notice MUST NOT disclose summary text, private source rows or private reasoning sidecars, and MUST NOT turn a summary into a public transcript message or belief. Automatic and manual notices SHALL describe the same accepted checkpoint truth; manual no-op/refusal behavior and stable identity order SHALL remain intact.
+Each confirmed successful automatic or manual per-actor compaction SHALL produce a visible metadata-only notice identifying its actor, exclusive/inclusive covered source sequence bounds, summary identity and retained original records.
+
+#### Scenario: Announce a completed compaction
+- **WHEN** the runtime obtains evidence that a compaction was committed
+- **THEN** A candidate checkpoint SHALL be labeled as candidate work without implying live promotion. The notice MUST NOT disclose summary text, private source rows or private reasoning sidecars, and MUST NOT turn a summary into a public transcript message or belief.
+- **AND** Automatic and manual notices SHALL describe the same accepted checkpoint truth; manual no-op/refusal behavior and stable identity order SHALL remain intact.
 
 #### Scenario: Automatic checkpoint succeeds before ordinary completion
 - **WHEN** threshold compaction commits for a part or relationship before its ordinary request settles
@@ -83,7 +118,12 @@ Each confirmed successful automatic or manual per-actor compaction SHALL produce
 
 ### Requirement: Notice acceptance and delivery survive operation settlement
 
-Kuru SHALL retain only the current Harness's compaction attempt and notice metadata until its acceptance and presentation are resolved. An acknowledged checkpoint MUST be registered before a later cancellation check can discard its outcome. An aborted or uncertain attempt MUST be confirmed by its exact stored summary identity on the selected view after existing exact write-fence recovery; a generic reconciliation boolean MUST NOT be treated as proof for a particular compaction. Refused, empty, stale, failed or definitely absent attempts MUST NOT emit successful notices. Existing typed events and operation-settlement drains SHALL deliver confirmed notices once even if live activity delivery lagged or the turn failed/cancelled. This MUST NOT add a durable notice outbox, alter checkpoint/receipt/journal/TurnOutput schemas, or replay inference.
+Kuru SHALL retain only the current Harness's compaction attempt and notice metadata until its acceptance and presentation are resolved.
+
+#### Scenario: Hand off a notice at completion
+- **WHEN** the runtime reconciles notices as an operation settles
+- **THEN** An acknowledged checkpoint MUST be registered before a later cancellation check can discard its outcome. An aborted or uncertain attempt MUST be confirmed by its exact stored summary identity on the selected view after existing exact write-fence recovery; a generic reconciliation boolean MUST NOT be treated as proof for a particular compaction.
+- **AND** Refused, empty, stale, failed or definitely absent attempts MUST NOT emit successful notices. Existing typed events and operation-settlement drains SHALL deliver confirmed notices once even if live activity delivery lagged or the turn failed/cancelled. This MUST NOT add a durable notice outbox, alter checkpoint/receipt/journal/TurnOutput schemas, or replay inference.
 
 #### Scenario: Cancellation follows accepted checkpoint
 - **WHEN** cancellation is observed after the compaction checkpoint was accepted

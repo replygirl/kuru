@@ -9,7 +9,13 @@ layered configuration and responsive cancellation.
 
 ### Requirement: Conventional interactive and scripted chat
 
-The application SHALL provide a terminal chat interface with model, effort and mode controls, status, visible parts and relationships, input, cancellation, and a scripted run command with JSON output. After actual writable project memory is available, a pending first-run memory notice SHALL be written and flushed to stderr before headless runtime work, or shown as a status-line indicator in the first successful completed TUI draw and recorded only after that draw and before input admission. The interactive indicator MUST NOT be a transcript entry, MUST NOT expire on the transient-notice timer, and SHALL clear on the first key or paste. Both forms MUST use the escaped actual managed directory, state that memory is kept until removed, and point to `kuru memory --help`, whose long help lists the notes, export, selected-forget, and purge-help controls. The interactive `/status` output SHALL always include the escaped managed memory directory. The notice MUST remain outside model prompts, peer histories, `TurnOutput`, and machine stdout. Help, inspection, configuration, authentication, models, tools, sessions, and missing-store paths MUST NOT open memory merely to show or record it.
+The application SHALL provide a terminal chat interface with model, effort and mode controls, status, visible parts and relationships, input, cancellation, and a scripted run command with JSON output.
+
+#### Scenario: Start a chat from the command line
+- **WHEN** a person launches Kuru interactively or from a script
+- **THEN** After actual writable project memory is available, a pending first-run memory notice SHALL be written and flushed to stderr before headless runtime work, or shown as a status-line indicator in the first successful completed TUI draw and recorded only after that draw and before input admission.
+- **AND** The interactive indicator MUST NOT be a transcript entry, MUST NOT expire on the transient-notice timer, and SHALL clear on the first key or paste. Both forms MUST use the escaped actual managed directory, state that memory is kept until removed, and point to `kuru memory --help`, whose long help lists the notes, export, selected-forget, and purge-help controls.
+- **AND** The interactive `/status` output SHALL always include the escaped managed memory directory. The notice MUST remain outside model prompts, peer histories, `TurnOutput`, and machine stdout. Help, inspection, configuration, authentication, models, tools, sessions, and missing-store paths MUST NOT open memory merely to show or record it.
 
 #### Scenario: Offline first run
 - **WHEN** a user starts a demo conversation without provider credentials
@@ -34,20 +40,27 @@ The application SHALL provide a terminal chat interface with model, effort and m
 ### Requirement: Layered configuration and project instructions
 
 The application SHALL merge user, ancestor project and explicit local
-configuration in that order and reject unknown or invalid options. It SHALL
-capture every automatically discovered ancestor `AGENTS.md`, including the
-project root, in outermost-to-most-local order and load only the captured bytes
-into prompts after the applicable workspace approval. It SHALL retain the
-canonical workspace and a one-shot, side-effect-free configuration and
-instruction snapshot with field-level provenance before activating
-automatic-ancestor authority. The snapshot SHALL capture every CLI override,
-including `allow_write`, `allow_shell`, and `no_dream`, before manifest
-derivation and review; no post-snapshot mutation may add or alter authority or
-prompt instructions. Explicit configuration and CLI inputs authorize only
-their own effective leaves; saved preferences remain limited to mode, model and
-effort and cannot add authority. Ordinary model auto-resolution and runtime
-preference application MAY occur after the final snapshot without rereading or
-changing authority configuration or instruction sources.
+configuration in that order and reject unknown or invalid options.
+
+#### Scenario: Resolve the active project configuration
+- **WHEN** Kuru assembles configuration and project instructions for an invocation
+- **THEN** It SHALL
+  capture every automatically discovered ancestor `AGENTS.md`, including the
+  project root, in outermost-to-most-local order and load only the captured bytes
+  into prompts after the applicable workspace approval.
+- **AND** It SHALL retain the
+  canonical workspace and a one-shot, side-effect-free configuration and
+  instruction snapshot with field-level provenance before activating
+  automatic-ancestor authority.
+- **AND** The snapshot SHALL capture every CLI override,
+  including `allow_write`, `allow_shell`, and `no_dream`, before manifest
+  derivation and review; no post-snapshot mutation may add or alter authority or
+  prompt instructions.
+- **AND** Explicit configuration and CLI inputs authorize only
+  their own effective leaves; saved preferences remain limited to mode, model and
+  effort and cannot add authority. Ordinary model auto-resolution and runtime
+  preference application MAY occur after the final snapshot without rereading or
+  changing authority configuration or instruction sources.
 
 #### Scenario: Local override
 - **WHEN** a project config changes the user default mode and explicit local config changes it again
@@ -74,7 +87,11 @@ changing authority configuration or instruction sources.
 
 ### Requirement: Durable session continuity
 
-The application SHALL persist a versioned session catalog, settled public transcript identity and session state in the private data directory and SHALL expose exact inspection, resume, deterministic continue and reversible lifecycle operations. A fresh process MUST reconstruct the selected session's stable public history and mode while resetting session-only grants. A removed session MUST remain retained but unavailable to ordinary resume/continue until restored, and P11 MUST retain the existing single conversation-driver boundary until the separate live-session admission change lands.
+The application SHALL persist a versioned session catalog, settled public transcript identity and session state in the private data directory and SHALL expose exact inspection, resume, deterministic continue and reversible lifecycle operations.
+
+#### Scenario: Open a durable conversation
+- **WHEN** the runtime creates or resumes a session
+- **THEN** A fresh process MUST reconstruct the selected session's stable public history and mode while resetting session-only grants. A removed session MUST remain retained but unavailable to ordinary resume/continue until restored, and P11 MUST retain the existing single conversation-driver boundary until the separate live-session admission change lands.
 
 #### Scenario: Restart
 - **WHEN** a process exits and a new process resumes the same ordinary session
@@ -96,15 +113,20 @@ The application SHALL persist a versioned session catalog, settled public transc
 
 The terminal interface SHALL provide a coherent visual identity with distinct
 framework scenes, readable conversation and a unified composer pairing model,
-effort and framework values with their selector shortcuts. It SHALL avoid redundant
-panel labels, preserve editing/cancellation on narrow screens, and distinguish
-decorative geometry from factual actor activity and relationship membership.
-The standing composer controls SHALL also carry, in the same frame, the last
-prepared request's labelled context-use estimate with its window provenance and a
-labelled session cost estimate, beside the permission-grant counts. Those figures
-SHALL be the ones `/cost` and `/permissions` report. An unknown price SHALL read
-as unknown, never as a zero charge, an invoice or a quota. A width too narrow for
-the full row SHALL abbreviate its values rather than drop a control.
+effort and framework values with their selector shortcuts.
+
+#### Scenario: Render the conversation and controls
+- **WHEN** the terminal lays out the active framework and conversation
+- **THEN** It SHALL avoid redundant
+  panel labels, preserve editing/cancellation on narrow screens, and distinguish
+  decorative geometry from factual actor activity and relationship membership.
+- **AND** The standing composer controls SHALL also carry, in the same frame, the last
+  prepared request's labelled context-use estimate with its window provenance and a
+  labelled session cost estimate, beside the permission-grant counts. Those figures
+  SHALL be the ones `/cost` and `/permissions` report.
+- **AND** An unknown price SHALL read
+  as unknown, never as a zero charge, an invoice or a quota. A width too narrow for
+  the full row SHALL abbreviate its values rather than drop a control.
 
 #### Scenario: Changing frameworks
 - **WHEN** a user previews or selects IFS, polyvagal, Freudian or Jungian mode
@@ -163,11 +185,15 @@ state labels. Ambient decoration SHALL NOT invent actor activity.
 
 Interactive mode and provider-specific model/effort choices SHALL persist outside
 tool roots for the canonical project directory and survive a fresh process launch.
-Remembered interactive choices SHALL override user/ancestor project defaults;
-explicit local configuration and CLI flags SHALL override those choices for that
-invocation without silently replacing them. Model/effort choices SHALL remain a
-consistent provider-specific pair, including an explicitly cleared effort. Preference
-writes SHALL be atomic and report failure without partially changing live state.
+
+#### Scenario: Resolve the saved project selection
+- **WHEN** an interactive invocation reads or changes a project preference
+- **THEN** Remembered interactive choices SHALL override user/ancestor project defaults;
+  explicit local configuration and CLI flags SHALL override those choices for that
+  invocation without silently replacing them. Model/effort choices SHALL remain a
+  consistent provider-specific pair, including an explicitly cleared effort.
+- **AND** Preference
+  writes SHALL be atomic and report failure without partially changing live state.
 
 #### Scenario: Quit and relaunch
 - **WHEN** a user changes mode, model or effort, quits and launches again in the same
@@ -189,23 +215,29 @@ writes SHALL be atomic and report failure without partially changing live state.
 
 The interactive TUI SHALL consume native terminal input through one asynchronous
 event stream and MUST NOT combine that stream with synchronous terminal polling
-or reads. Terminal input, typed dispatch completion, bounded runtime activity and
-the animation deadline SHALL wake the loop independently and receive bounded fair
-service. Native resize and terminal input that become ready together MUST both be
-consumed without requiring a later unrelated terminal event. Runtime activity MAY
-decorate presentation but MUST NOT complete a turn, replace a typed result, or
-indefinitely extend the activity drain performed before typed completion.
+or reads.
 
-Normal explicit cancellation MUST signal the active operation, await its typed
-settled result, apply an authoritative completed answer when that answer won, and
-only then fence the old generation. Terminal input EOF, terminal read failure and
-rendering failure MUST terminate through one cleanup boundary that signals and
-awaits a TUI-owned dispatch job when its cancellation token is available, or
-aborts and awaits the job when no such token remains. That boundary MUST stop
-nested runtime actor/provider work before native terminal state is restored and
-MUST NOT request exit dreaming. Activity-channel closure SHALL only disable
-activity reception and MUST NOT complete work, terminate the session or create a
-busy loop.
+#### Scenario: Schedule a terminal update
+- **WHEN** the terminal is awaiting input or asynchronous work
+- **THEN** Terminal input, typed dispatch completion, bounded runtime activity and
+  the animation deadline SHALL wake the loop independently and receive bounded fair
+  service. Native resize and terminal input that become ready together MUST both be
+  consumed without requiring a later unrelated terminal event.
+- **AND** Runtime activity MAY
+  decorate presentation but MUST NOT complete a turn, replace a typed result, or
+  indefinitely extend the activity drain performed before typed completion.
+- **AND** Normal explicit cancellation MUST signal the active operation, await its typed
+  settled result, apply an authoritative completed answer when that answer won, and
+  only then fence the old generation.
+- **AND** Terminal input EOF, terminal read failure and
+  rendering failure MUST terminate through one cleanup boundary that signals and
+  awaits a TUI-owned dispatch job when its cancellation token is available, or
+  aborts and awaits the job when no such token remains.
+- **AND** That boundary MUST stop
+  nested runtime actor/provider work before native terminal state is restored and
+  MUST NOT request exit dreaming. Activity-channel closure SHALL only disable
+  activity reception and MUST NOT complete work, terminate the session or create a
+  busy loop.
 
 #### Scenario: Typed completion wakes an idle terminal
 
@@ -239,7 +271,12 @@ busy loop.
 
 ### Requirement: Durable idempotent turn lifecycle
 
-The harness SHALL offer a controlled turn entrypoint with a bounded caller-supplied turn ID and an explicit cancellation token while retaining convenience entrypoints that create fresh IDs and tokens. Turn identity SHALL be scoped to the canonical project and session. Within that scope the harness MUST compare the exact prompt and raw target before reusing an ID. A completed matching ID MUST return its stored authoritative `TurnOutput` without another provider, tool, cognitive, or A2A dispatch; mismatched reuse and a possibly dispatched incomplete turn MUST fail explicitly rather than replay. The same ID MAY identify an independent turn in another session.
+The harness SHALL offer a controlled turn entrypoint with a bounded caller-supplied turn ID and an explicit cancellation token while retaining convenience entrypoints that create fresh IDs and tokens.
+
+#### Scenario: Track a turn by identity
+- **WHEN** Kuru receives a request to run or resume a turn
+- **THEN** Turn identity SHALL be scoped to the canonical project and session. Within that scope the harness MUST compare the exact prompt and raw target before reusing an ID.
+- **AND** A completed matching ID MUST return its stored authoritative `TurnOutput` without another provider, tool, cognitive, or A2A dispatch; mismatched reuse and a possibly dispatched incomplete turn MUST fail explicitly rather than replay. The same ID MAY identify an independent turn in another session.
 
 #### Scenario: Completed retry
 - **WHEN** a caller repeats a completed turn ID with the same session, prompt, and target
@@ -255,7 +292,12 @@ The harness SHALL offer a controlled turn entrypoint with a bounded caller-suppl
 
 ### Requirement: Explicit cancellation and answer boundary
 
-The runtime SHALL propagate one cancellation signal through turn admission, actor queue and semaphore waits, provider asks, built-in and MCP tools, cognitive calls, A2A, and dreaming. Once a memory mutation is accepted, it MUST finish or reconcile before another mutation; owned subprocess cleanup MUST remain independent of the cancelled caller. A turn SHALL become complete at its durable ended checkpoint before response publication and periodic dreaming. Cancellation after that boundary MUST preserve and return the completed answer. `TurnOutput` SHALL retain its existing JSON shape, with its event trace frozen at the answer boundary; later dream events are maintenance activity.
+The runtime SHALL propagate one cancellation signal through turn admission, actor queue and semaphore waits, provider asks, built-in and MCP tools, cognitive calls, A2A, and dreaming.
+
+#### Scenario: Resolve cancellation against settlement
+- **WHEN** a turn can still receive a cancellation while work is pending
+- **THEN** Once a memory mutation is accepted, it MUST finish or reconcile before another mutation; owned subprocess cleanup MUST remain independent of the cancelled caller. A turn SHALL become complete at its durable ended checkpoint before response publication and periodic dreaming. Cancellation after that boundary MUST preserve and return the completed answer.
+- **AND** `TurnOutput` SHALL retain its existing JSON shape, with its event trace frozen at the answer boundary; later dream events are maintenance activity.
 
 #### Scenario: Cancellation loses or wins the completion race
 - **WHEN** interactive cancellation settles before the ended checkpoint
@@ -283,11 +325,15 @@ An eligible exit dream SHALL continue while progressing, without an aggregate de
 
 Dream failure or cancellation SHALL settle accepted candidate writes before it
 explicitly abandons the candidate, and abandonment cleanup SHALL continue in an
-owned worker if its caller stops waiting. Process loss or abnormal termination
-without a completed explicit transition MUST leave the ordinary candidate
-recoverable. A confirmed fast-forward SHALL remain the authoritative promoted
-outcome even if later candidate-ref cleanup is incomplete, so cleanup failure
-MUST NOT suppress live runtime publication.
+owned worker if its caller stops waiting.
+
+#### Scenario: Resolve a pending dream
+- **WHEN** a dream creates or encounters a candidate revision
+- **THEN** Process loss or abnormal termination
+  without a completed explicit transition MUST leave the ordinary candidate
+  recoverable. A confirmed fast-forward SHALL remain the authoritative promoted
+  outcome even if later candidate-ref cleanup is incomplete, so cleanup failure
+  MUST NOT suppress live runtime publication.
 
 #### Scenario: Settled dream is abandoned
 
@@ -308,21 +354,26 @@ MUST NOT suppress live runtime publication.
 
 The scripted `run` command SHALL accept an optional bounded caller turn ID, and
 the TUI SHALL offer `/retry` only for its single last durably retained local
-submission. A new local submission MUST atomically retain its exact ID, prompt
-and raw target with the started journal and sole user transcript row; retry MUST
-reuse that tuple without replacing it. A completed retry MUST perform no new
-provider/tool work and MUST NOT duplicate the displayed or durable user/answer
-pair. A possibly dispatched incomplete turn MUST refuse retry without side
-effects. A2A message-ID idempotency SHALL remain separate and MUST NOT replace
-the local TUI reference.
+submission.
 
-When an admitted turn settles without a completed output, one fixed nonsecret
-interruption marker MUST be committed through the journal/transcript path and
-remain visible after later turns and resume. The marker MUST NOT claim that
-external work was absent or rolled back and MUST be excluded from provider
-conversation context. Repeated settlement MUST NOT duplicate it. If the ended
-answer checkpoint wins a race, the authoritative answer SHALL be shown and no
-interruption marker added.
+#### Scenario: Inspect an interrupted turn and retry
+- **WHEN** the interface encounters a turn with an existing journal record
+- **THEN** A new local submission MUST atomically retain its exact ID, prompt
+  and raw target with the started journal and sole user transcript row; retry MUST
+  reuse that tuple without replacing it. A completed retry MUST perform no new
+  provider/tool work and MUST NOT duplicate the displayed or durable user/answer
+  pair.
+- **AND** A possibly dispatched incomplete turn MUST refuse retry without side
+  effects. A2A message-ID idempotency SHALL remain separate and MUST NOT replace
+  the local TUI reference.
+- **AND** When an admitted turn settles without a completed output, one fixed nonsecret
+  interruption marker MUST be committed through the journal/transcript path and
+  remain visible after later turns and resume. The marker MUST NOT claim that
+  external work was absent or rolled back and MUST be excluded from provider
+  conversation context. Repeated settlement MUST NOT duplicate it.
+- **AND** If the ended
+  answer checkpoint wins a race, the authoritative answer SHALL be shown and no
+  interruption marker added.
 
 #### Scenario: Completed last-turn retry
 - **WHEN** `/retry` or `run --turn-id` exactly repeats a completed local submission in its original session
@@ -348,12 +399,17 @@ interruption marker added.
 
 The runtime SHALL expose bounded replaceable text and visible-summary snapshots
 only for the selected outward-facing speaking invocation, including a selected
-relationship speaker. Deliberation, consultations, dreams, raw reasoning and tool
-fragments MUST NOT appear in that preview. Each speaking request round SHALL
-replace prior provisional content. The TUI SHALL show a partial-line tail and a
-separate visible-summary or truthful activity region without adding either to the
-saved transcript. Coalescing preview updates MUST preserve responsive input,
-cancellation and terminal-result handling.
+relationship speaker.
+
+#### Scenario: Display an answer in progress
+- **WHEN** the active speaker begins a provider request
+- **THEN** Deliberation, consultations, dreams, raw reasoning and tool
+  fragments MUST NOT appear in that preview. Each speaking request round SHALL
+  replace prior provisional content. The TUI SHALL show a partial-line tail and a
+  separate visible-summary or truthful activity region without adding either to the
+  saved transcript.
+- **AND** Coalescing preview updates MUST preserve responsive input,
+  cancellation and terminal-result handling.
 
 #### Scenario: Delayed outward reply
 
@@ -373,12 +429,16 @@ cancellation and terminal-result handling.
 
 Preview identity SHALL include admitted turn, speaking request round and
 monotonic sequence; the TUI SHALL additionally fence updates by its active
-operation generation. Cancellation, quit, a new operation and final completion
-SHALL clear provisional state and reject late snapshots. Only the authoritative
-completed turn SHALL enter the transcript and existing final-only CLI output.
-An interrupted preview MUST NOT be journaled, replayed on resume or returned as
-a completed exact retry. Existing completed-checkpoint precedence over a racing
-cancellation and possible-dispatch retry refusal MUST be preserved.
+operation generation.
+
+#### Scenario: Reconcile the draft with the active operation
+- **WHEN** the terminal receives a preview or a settlement for a turn
+- **THEN** Cancellation, quit, a new operation and final completion
+  SHALL clear provisional state and reject late snapshots. Only the authoritative
+  completed turn SHALL enter the transcript and existing final-only CLI output. An interrupted preview MUST NOT be journaled, replayed on resume or returned as
+  a completed exact retry.
+- **AND** Existing completed-checkpoint precedence over a racing
+  cancellation and possible-dispatch retry refusal MUST be preserved.
 
 #### Scenario: Tool-loop preview replacement
 
@@ -401,7 +461,12 @@ cancellation and possible-dispatch retry refusal MUST be preserved.
 
 ### Requirement: Foreground tool approval and permission review
 
-The attached interactive terminal SHALL offer bounded, redacted inline once/session/always/deny choices for an ask decision, showing the exact scope that a session or always grant would cover. The default file grant scope SHALL be the validated exact project-relative target; shell, MCP and outbound A2A SHALL show their whole-tool identity. The terminal SHALL expose current permission state through a dock chip and `/permissions` inspection with session/always revocation. A prompt MUST NOT hold a memory transaction or UI lock, and cancellation, quit, a closed approval channel or a newer operation MUST fence a late decision. Headless/scripted output SHALL remain final-only and shall not present an interactive approval prompt.
+The attached interactive terminal SHALL offer bounded, redacted inline once/session/always/deny choices for an ask decision, showing the exact scope that a session or always grant would cover.
+
+#### Scenario: Review foreground tool access
+- **WHEN** the user inspects permissions or a foreground tool requires approval
+- **THEN** The default file grant scope SHALL be the validated exact project-relative target; shell, MCP and outbound A2A SHALL show their whole-tool identity. The terminal SHALL expose current permission state through a dock chip and `/permissions` inspection with session/always revocation.
+- **AND** A prompt MUST NOT hold a memory transaction or UI lock, and cancellation, quit, a closed approval channel or a newer operation MUST fence a late decision. Headless/scripted output SHALL remain final-only and shall not present an interactive approval prompt.
 
 #### Scenario: Exact-file approval and revocation
 - **WHEN** a user approves an asked file operation for this session and later revokes its displayed exact-file scope through `/permissions`
@@ -417,7 +482,12 @@ The attached interactive terminal SHALL offer bounded, redacted inline once/sess
 
 ### Requirement: Inspectable session cost and request fit
 
-The TUI SHALL provide `/cost` and an estimated context indicator for the relevant active request, alongside existing model, effort, mode and permission state. It SHALL distinguish actual reported token counts from incomplete components, unknown prices, assumed model windows and subscription API-equivalent estimates; it MUST NOT present an estimate as a bill, remaining subscription quota or known zero. When optional history is omitted for fit, the user SHALL see its actual count without a false claim that persisted history was deleted. Headless output SHALL keep its existing machine format and may expose these facts only through an explicit compatible structured field or command output.
+The TUI SHALL provide `/cost` and an estimated context indicator for the relevant active request, alongside existing model, effort, mode and permission state.
+
+#### Scenario: Present usage at the point of interaction
+- **WHEN** the terminal displays the session totals or an estimate for a request
+- **THEN** It SHALL distinguish actual reported token counts from incomplete components, unknown prices, assumed model windows and subscription API-equivalent estimates; it MUST NOT present an estimate as a bill, remaining subscription quota or known zero.
+- **AND** When optional history is omitted for fit, the user SHALL see its actual count without a false claim that persisted history was deleted. Headless output SHALL keep its existing machine format and may expose these facts only through an explicit compatible structured field or command output.
 
 #### Scenario: Partial ledger and assumed window
 - **WHEN** `/cost` inspects a resumed pre-ledger session using a model without a verified window or complete price
@@ -429,7 +499,11 @@ The TUI SHALL provide `/cost` and an estimated context indicator for the relevan
 
 ### Requirement: Layered managed and local invocation behavior
 
-Kuru SHALL resolve configuration in the order built-in defaults, managed ordinary defaults, existing user file, outer-to-inner ancestor project files, saved mode/model/effort preferences, discovered project-local file, explicit `--config` file, repeatable `-c` values, and dedicated CLI flags. It SHALL enforce managed constraints on memory and other preflight values before activation, then check saved mode/model/effort against their locks after reading those preferences and before provider, tool or prompt dispatch. `kuru config` SHALL inspect the resolved values without opening memory and SHALL redact MCP environment values from every layer.
+Kuru SHALL resolve configuration in the order built-in defaults, managed ordinary defaults, existing user file, outer-to-inner ancestor project files, saved mode/model/effort preferences, discovered project-local file, explicit `--config` file, repeatable `-c` values, and dedicated CLI flags.
+
+#### Scenario: Combine managed and local choices
+- **WHEN** Kuru resolves an invocation under the applicable configuration layers
+- **THEN** It SHALL enforce managed constraints on memory and other preflight values before activation, then check saved mode/model/effort against their locks after reading those preferences and before provider, tool or prompt dispatch. `kuru config` SHALL inspect the resolved values without opening memory and SHALL redact MCP environment values from every layer.
 
 #### Scenario: Precedence across local and CLI
 - **WHEN** a user file, project file, untracked project-local file and `-c` each select a different mode
@@ -449,7 +523,15 @@ The chat harness SHALL receive the immutable composed instruction projection cap
 
 ### Requirement: Plain memory-open activity
 
-While a command opens project memory, the application SHALL show one plain sentence naming Kuru's current activity, from a fixed set of five, without a title, label, stage name, jargon, elapsed counter or estimate. The five sentences are `Opening this project's memory…`, `Getting Kuru's memory ready on this computer…`, `Creating this project's memory…`, `Upgrading this project's memory…` and `Waiting for another copy of Kuru to finish with this project's memory…`; each SHALL end with U+2026, be defined once as one constant in one module, and appear with no `Memory:` prefix and no ready line. A sentence other than the opening sentence SHALL appear only after an observed stage begins that activity, and SHALL be replaced when a later observed stage begins different work; stages that begin no new activity, and unknown stages, SHALL NOT change it. A wait shorter than one 100 ms tick MAY never be shown. On a terminal the sentence SHALL be rewritten in place, shortened to the terminal width while keeping its trailing ellipsis, measured so that ambiguous-width characters cannot cause wrapping or an incomplete erase, and erased when memory is ready or the open fails; otherwise each new sentence SHALL be written once on its own line, never repeating the previous line, and nothing SHALL be written at ready. The sentence SHALL be written to standard error; it MUST NOT reach machine standard output: it is written to standard output only for an interactive session whose standard error is not a terminal and whose standard output is a terminal, before the interface takes the screen, and `--json` output MUST be unchanged. An output failure SHALL stop further sentences without affecting the open. The notices about leftover engine setup files SHALL follow a successful open on their own line and name the configured cache folder when `memory.cache_dir` is set.
+While a command opens project memory, the application SHALL show one plain sentence naming Kuru's current activity, from a fixed set of five, without a title, label, stage name, jargon, elapsed counter or estimate.
+
+#### Scenario: Open memory outside the full-screen interface
+- **WHEN** a command uses the plain progress display to open memory
+- **THEN** The five sentences are `Opening this project's memory…`, `Getting Kuru's memory ready on this computer…`, `Creating this project's memory…`, `Upgrading this project's memory…` and `Waiting for another copy of Kuru to finish with this project's memory…`; each SHALL end with U+2026, be defined once as one constant in one module, and appear with no `Memory:` prefix and no ready line.
+- **AND** A sentence other than the opening sentence SHALL appear only after an observed stage begins that activity, and SHALL be replaced when a later observed stage begins different work; stages that begin no new activity, and unknown stages, SHALL NOT change it. A wait shorter than one 100 ms tick MAY never be shown.
+- **AND** On a terminal the sentence SHALL be rewritten in place, shortened to the terminal width while keeping its trailing ellipsis, measured so that ambiguous-width characters cannot cause wrapping or an incomplete erase, and erased when memory is ready or the open fails; otherwise each new sentence SHALL be written once on its own line, never repeating the previous line, and nothing SHALL be written at ready.
+- **AND** The sentence SHALL be written to standard error; it MUST NOT reach machine standard output: it is written to standard output only for an interactive session whose standard error is not a terminal and whose standard output is a terminal, before the interface takes the screen, and `--json` output MUST be unchanged.
+- **AND** An output failure SHALL stop further sentences without affecting the open. The notices about leftover engine setup files SHALL follow a successful open on their own line and name the configured cache folder when `memory.cache_dir` is set.
 
 #### Scenario: First launch on a terminal
 - **WHEN** interactive Kuru first opens a new project's memory on a terminal
@@ -487,7 +569,13 @@ While a command opens project memory, the application SHALL show one plain sente
 
 ### Requirement: Open marker lines
 
-Only when the environment variable `KURU_OPEN_MARKERS` is exactly `1`, the release binary SHALL write to standard error, whether or not standard error is a terminal, one ASCII line per event, flushed after each line and carrying nothing else: `kuru-open-marker v1 <event> <monotonic_ns>`. The events SHALL be `open-start`, before the client's first attach attempt; `waiting-ownership`, once and only when a project-ownership wait happens (is observed), even if a later stage replaces the waiting sentence before it is drawn; and `ready`, where memory becomes ready, including an attach to a running owner, and not on failure. `<monotonic_ns>` SHALL be an unsigned decimal taken from one monotonic clock anchor per process. On a terminal a marker line MUST NOT corrupt the in-place sentence: the sentence is erased, the marker written, and the sentence redrawn. A marker write failure MUST NOT stop sentences or affect the open. With the variable unset, nothing SHALL change. The variable MUST be documented only in the developer documentation.
+Only when the environment variable `KURU_OPEN_MARKERS` is exactly `1`, the release binary SHALL write to standard error, whether or not standard error is a terminal, one ASCII line per event, flushed after each line and carrying nothing else: `kuru-open-marker v1 <event> <monotonic_ns>`.
+
+#### Scenario: Emit progress markers for a memory open
+- **WHEN** the process presents a memory-open stage to the terminal
+- **THEN** The events SHALL be `open-start`, before the client's first attach attempt; `waiting-ownership`, once and only when a project-ownership wait happens (is observed), even if a later stage replaces the waiting sentence before it is drawn; and `ready`, where memory becomes ready, including an attach to a running owner, and not on failure.
+- **AND** `<monotonic_ns>` SHALL be an unsigned decimal taken from one monotonic clock anchor per process. On a terminal a marker line MUST NOT corrupt the in-place sentence: the sentence is erased, the marker written, and the sentence redrawn. A marker write failure MUST NOT stop sentences or affect the open. With the variable unset, nothing SHALL change.
+- **AND** The variable MUST be documented only in the developer documentation.
 
 #### Scenario: Markers off
 - **WHEN** `KURU_OPEN_MARKERS` is unset or not `1`
