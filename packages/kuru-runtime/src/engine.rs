@@ -8756,6 +8756,7 @@ mod publication_tests {
 
     #[tokio::test]
     async fn user_shell_evidence_reaches_first_prompt_and_forks_without_actor_work() -> Result<()> {
+        kuru_connectors::shell_warmup::warm_up_stock_powershell_engine().await?;
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir()?;
             let memory = MemoryStore::temporary().await?;
