@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn port_collision_requires_an_exact_local_endpoint() {
+    let collision = |log| reports_port_collision(log, 45821);
+    assert!(collision("Port 45821 already in use."));
+    assert!(collision(
+        "Starting server\r\nPort 127.0.0.1:45821 already in use.\r\n"
+    ));
+    for message in [
+        "Port 127.0.0.1:45820 already in use.",
+        "Port 127.0.0.2:45821 already in use.",
+        "Port 0.0.0.0:45821 already in use.",
+        "Port 458210 already in use.",
+        "Port 127.0.0.1:45821 already in use",
+        "Earlier error: Port 45821 already in use.",
+        "Port 45821 already in use. More details",
+    ] {
+        assert!(!collision(message), "{message}");
+    }
+}
+
 fn legacy_startup_request() -> Request {
     serde_json::from_value(serde_json::json!({
         "binary": "unused",
