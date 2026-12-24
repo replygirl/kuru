@@ -9,6 +9,8 @@ use std::{
     sync::atomic::Ordering,
 };
 
+#[path = "support/control.rs"]
+mod control;
 #[path = "support/exit_dream.rs"]
 mod exit_dream;
 #[cfg(windows)]
@@ -20,6 +22,8 @@ mod held_note;
 mod memory;
 #[path = "support/personal_memory.rs"]
 mod personal_memory;
+#[path = "support/rpc.rs"]
+mod rpc;
 
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
@@ -5547,6 +5551,10 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         assert_eq!(saved["requested_limit"], 100);
         assert_eq!(saved["notes"][0]["content"], "FREUDIAN-NOTE");
         assert_eq!(saved["notes"][1]["role"], "dream");
+        assert!(
+            saved["notes"][1].get("derived").is_none(),
+            "a preexisting dream acquired an episode"
+        );
         let dream_sequence = saved["notes"][1]["sequence"].as_i64().unwrap();
 
         let sequence = saved["notes"][0]["sequence"].as_i64().unwrap();
@@ -5564,6 +5572,20 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
             );
             serde_json::from_slice::<Value>(&output.stdout).unwrap()
         };
+        let page = without_provider(&["memory", "notes", &freudian_id, "--limit", "1"]);
+        assert_eq!(page["notes"][0]["sequence"], dream_sequence);
+        assert_eq!(page["truncated"], true);
+        let cursor = page["next"].as_str().unwrap();
+        let refusal = env
+            .command_for("responses")
+            .env_remove("OPENAI_API_KEY")
+            .args([
+                "--mode", "ifs", "memory", "notes", &ifs_id, "--cursor", cursor,
+            ])
+            .output()
+            .unwrap();
+        assert!(!refusal.status.success());
+        assert!(!String::from_utf8_lossy(&refusal.stdout).contains("FREUDIAN-NOTE"));
         let id = sequence.to_string();
         let edited = without_provider(&[
             "memory",
@@ -5578,6 +5600,11 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
         assert_eq!(edited["identity"], freudian_id);
         assert_eq!(edited["sequence"], sequence);
         assert_eq!(edited["history_retained"], true);
+        let older = without_provider(&["memory", "notes", &freudian_id, "--cursor", cursor]);
+        assert_eq!(older["notes"][0]["content"], "FREUDIAN-NOTE");
+        assert_eq!(older["snapshot"]["historical"], true);
+        assert_eq!(older["snapshot"]["revision"], page["snapshot"]["revision"]);
+        assert!(older["next"].is_null());
         let receipt = edited["receipt"].as_str().unwrap();
         for message in [
             "Original wording retained in history",

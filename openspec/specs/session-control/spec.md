@@ -1,0 +1,101 @@
+# session-control Specification
+
+## Purpose
+Let authorized local surfaces follow and control one running conversation while the original session driver retains admission, private memory and cleanup.
+
+## Requirements
+
+### Requirement: One local conversation host
+
+A session host SHALL retain the ordinary exclusive driver, workspace preflight and native lease through all admitted work and cleanup. It MUST release the session as soon as the last client has gone and admitted work has settled. The host SHALL expose only a same-user private endpoint authenticated to the project, session and current host generation.
+
+#### Scenario: Attach a local relay
+- **WHEN** a client connects through a relay
+- **THEN** A relay MUST NOT open memory, claim a driver, start a provider or disclose the endpoint secret in public output. A versioned JSON-RPC handshake SHALL precede further calls and lines MUST be bounded.
+
+#### Scenario: Second surface
+- **WHEN** a relay attaches by session identity to a live host and later detaches
+- **THEN** the relay observes the selected session and the original driver retains its claim.
+
+#### Scenario: Unrecognized client
+- **WHEN** a client uses an incompatible protocol, stale endpoint or invalid secret
+- **THEN** no session snapshot or activity is disclosed.
+
+#### Scenario: Last client leaves
+- **WHEN** the last client disconnects while a turn is admitted
+- **THEN** the host settles that turn through the ordinary runtime path and releases ownership promptly.
+
+### Requirement: Recoverable public observations
+
+A host SHALL expose the same ordered public activity and committed answer to attached clients. It MUST provide bounded snapshots and signal missing events on reconnect or lag. A stalled observer MUST NOT block turn progress, settlement or cleanup. Private inputs, unredacted tool arguments, internal reasoning and authorization data MUST remain outside the observer projection. Observation alone MUST NOT grant mutation or approval privileges.
+
+#### Scenario: Slow or returning client
+- **WHEN** an observer misses events or reconnects during a turn
+- **THEN** an explicit gap and a current snapshot allow recovery, including the last public committed answer when available.
+
+#### Scenario: Public stream
+- **WHEN** a host client admits a normal turn with tools and answer progress
+- **THEN** observers see ordered public activity and settlement, with no access to the tool inputs or private actor conversation.
+
+### Requirement: Coordinated surface input
+
+The host SHALL admit at most one turn and order later prompts in one bounded queue. The original surface MAY grant or revoke drive access for an exact connected client. Attached observers MUST NOT self-authorize. Public snapshots MUST identify queued submissions and their origin without revealing draft text. Admission SHALL transfer ownership to the driver until settlement, even on last disconnect. Cancellation MUST name the active turn and MUST preserve an authoritative completed result.
+
+#### Scenario: More than one writer
+- **WHEN** two authorized surfaces submit during one running turn
+- **THEN** they observe the same order and accepted turns run once in that order.
+
+#### Scenario: Cancellation or failure
+- **WHEN** the active turn is interrupted or fails
+- **THEN** only each sender receives disposition of its own unsent prompts and a late cancellation cannot interrupt a successor.
+
+#### Scenario: Departure
+- **WHEN** an attached writer detaches or loses drive access
+- **THEN** its waiting entries leave the queue and an admitted turn continues.
+
+#### Scenario: Added input
+- **WHEN** an authorized client names the active turn and adds input
+- **THEN** the runtime applies the existing checked request boundary, promoting unconsumed input ahead of the ordinary queue on success and returning it on interruption.
+
+### Requirement: Authorized session reviews
+
+The host SHALL route a tool question or instruction review only to connections authorized for its kind that can display the complete review scope. Drive access and human-presence claims MUST NOT confer review authority. A connection MAY receive single-use authority for one named tool request without access to remembered grants or instruction decisions.
+
+#### Scenario: Settle an offered question
+- **WHEN** a review is pending or a reviewer disconnects
+- **THEN** The host MUST forward only the first valid answer for each request to its original evaluator channel and tell offered clients it has settled. Absent, incomplete or disconnected review surfaces MUST NOT create a grant or bypass the ordinary permission or trust checks.
+
+#### Scenario: One delegated question
+- **WHEN** the original tool reviewer delegates one question to an attached connection
+- **THEN** that connection may permit the call once or deny it and cannot grant session or persistent authority, answer a different question or approve a manifest.
+
+#### Scenario: Several answers
+- **WHEN** two eligible clients answer the same question
+- **THEN** the first valid answer settles it, and both reviewers learn the question has closed without a second effect.
+
+#### Scenario: No reviewer
+- **WHEN** no authorized surface can present the complete scope or the last eligible connection leaves
+- **THEN** the evaluator reports permission or trust required without granting the request.
+
+#### Scenario: Separate manifest
+- **WHEN** a new nested instruction needs trust
+- **THEN** only the designated workspace reviewer receives the manifest, with persistence offered only when supported by that review.
+
+### Requirement: Hosted session lifecycle
+The host SHALL let its original client list bounded catalog pages and create, resume, rename, remove, restore, fork and close sessions through ordinary runtime authority. A drive grant alone MUST NOT expose catalog contents or permit these changes. Management SHALL refuse to race active work. Selection SHALL retain the project's existing driver, workspace and settled source checks.
+
+#### Scenario: Switch the host to a new conversation
+- **WHEN** the original client changes sessions
+- **THEN** A session change MUST begin a fresh private attachment generation and public projection. A different client MUST NOT follow the original into another conversation.
+
+#### Scenario: Manage a saved session
+- **WHEN** the original client lists sessions, renames an entry, selects another session, removes the previous entry and restores it
+- **THEN** the paged catalog reflects the ordinary lifecycle, the restored entry can be resumed and closing preserves it.
+
+#### Scenario: Change the conversation
+- **WHEN** the original client creates, resumes or forks to another session while alone
+- **THEN** only the newly selected session can be attached through the new endpoint and the client receives its current public snapshot, without carrying prior events or answers.
+
+#### Scenario: Refused management
+- **WHEN** an observer or delegated driver attempts a catalog operation, a turn is active, another client is attached during a switch, or the target is unavailable
+- **THEN** the host refuses the operation and keeps the current selection and accepted work intact.

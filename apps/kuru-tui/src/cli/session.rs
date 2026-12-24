@@ -313,7 +313,14 @@ impl Workspace {
             if served
                 || matches!(
                     cli.command,
-                    Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+                    Some(
+                        Command::Run { .. }
+                            | Command::Dream
+                            | Command::Serve { .. }
+                            | Command::Control {
+                                command: ControlCommand::Host { .. }
+                            }
+                    )
                 )
             {
                 for message in notice.iter().chain(&separate) {

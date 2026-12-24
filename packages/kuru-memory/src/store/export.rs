@@ -39,6 +39,10 @@ pub enum StorageRecord {
         content: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item_origin: Option<Box<kuru_core::items::Origin>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_turn: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        derived: Option<Box<crate::DerivedRecord>>,
     },
     State {
         key: String,
@@ -343,9 +347,12 @@ async fn messages(
     let current = schema_version >= 3;
     let session_provenance = schema_version >= 5;
     let carries_items = schema_version >= migrations::ITEM_VERSION;
+    let carries_episodes = schema_version >= migrations::EPISODE_VERSION;
     let rows = match after {
         Some(after) => {
-            let query = if carries_items {
+            let query = if carries_episodes {
+                "SELECT sequence, namespace, session_id, role, content_format, content, item_origin, origin_turn, derived FROM messages WHERE sequence > ? ORDER BY sequence LIMIT ?"
+            } else if carries_items {
                 "SELECT sequence, namespace, session_id, role, content_format, content, item_origin FROM messages WHERE sequence > ? ORDER BY sequence LIMIT ?"
             } else if session_provenance {
                 "SELECT sequence, namespace, session_id, role, content_format, content FROM messages WHERE sequence > ? ORDER BY sequence LIMIT ?"
@@ -364,7 +371,9 @@ async fn messages(
             .await
         }
         None => {
-            let query = if carries_items {
+            let query = if carries_episodes {
+                "SELECT sequence, namespace, session_id, role, content_format, content, item_origin, origin_turn, derived FROM messages ORDER BY sequence LIMIT ?"
+            } else if carries_items {
                 "SELECT sequence, namespace, session_id, role, content_format, content, item_origin FROM messages ORDER BY sequence LIMIT ?"
             } else if session_provenance {
                 "SELECT sequence, namespace, session_id, role, content_format, content FROM messages ORDER BY sequence LIMIT ?"
@@ -401,6 +410,8 @@ async fn messages(
             let item_origin =
                 super::items::row_origin(&namespace, &role, &row, schema_version)?.map(Box::new);
             Ok(StorageRecord::Message {
+                origin_turn: super::episodes::row_turn(&row, schema_version)?,
+                derived: super::episodes::row_mark(&namespace, &role, &row, schema_version)?,
                 sequence,
                 namespace,
                 item_origin,

@@ -569,6 +569,13 @@ pub enum ViewOperation {
         selector: Option<Box<kuru_core::items::Selector>>,
         limit: usize,
     },
+    EpisodeWindow {
+        history: crate::MessageNamespace,
+        session: String,
+    },
+    Reflect {
+        write: Box<crate::store::episodes::Write>,
+    },
     WriteItem {
         write: Box<crate::store::items::Write>,
     },
@@ -688,7 +695,8 @@ impl ViewOperation {
             Self::ContextSummaryCursor { .. } => C::READ,
             Self::ContextSummaryWindow { .. } => C::READ,
             Self::Notes { .. } => C::READ,
-            Self::RecallNotes { .. } => C::READ,
+            Self::RecallNotes { .. } | Self::EpisodeWindow { .. } => C::READ,
+            Self::Reflect { .. } => C::write(Receipt::Unit("view.reflect")),
             Self::WriteItem { .. } => C::write(Receipt::Unit("view.write_item")),
             Self::ForgetNote { .. } => C::write(Receipt::Unit("view.forget_note")),
             Self::ForgetReport { .. } => C::write(Receipt::Unit("view.forget_report")),
@@ -845,6 +853,7 @@ pub enum ServiceValue {
     ContextSummaryWindow(crate::ContextSummaryWindow),
     Notes(Vec<StoredNote>),
     Recalled(crate::store::items::Window),
+    EpisodeWindow(Option<crate::store::episodes::Window>),
     NoteEdits(crate::NoteEdits),
     StoredValue(Option<Value>),
     VersionedValue(Option<crate::VersionedValue>),
@@ -1990,25 +1999,25 @@ fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
             writes,
         } => match operation.as_ref() {
             ViewOperation::Revision | ViewOperation::Reconcile => Ok(()),
-            ViewOperation::AppendSessionMessage {
-                namespace,
-                message,
-                session_id,
-            } => {
+            ViewOperation::Reflect { write } => {
                 let origin = writes
                     .as_deref()
                     .context("a personal dream requires writer evidence")?;
                 ensure!(
-                    message.role == "dream"
-                        && message.plain_text().is_some()
-                        && origin.project.is_some()
+                    origin.project.is_some()
                         && matches!(
                             origin.writer,
                             crate::Writer::Part { .. } | crate::Writer::Relationship { .. }
                         ),
                     "personal consolidation requires an attributed actor summary"
                 );
-                crate::personal::check_append(scope, namespace, session_id, Some(origin))
+                let (namespace, _) = write.note.as_ref().context("missing personal summary")?;
+                crate::personal::check_append(
+                    scope,
+                    namespace,
+                    &write.reflection.session,
+                    Some(origin),
+                )
             }
             _ => bail!("operation is unavailable on a personal candidate"),
         },
@@ -3780,6 +3789,13 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             selector,
             limit,
         } => ServiceValue::Recalled(store.recall(&namespace, selector.as_deref(), limit).await?),
+        ViewOperation::EpisodeWindow { history, session } => {
+            ServiceValue::EpisodeWindow(store.episode_window(&history, &session).await?)
+        }
+        ViewOperation::Reflect { write } => {
+            store.write_reflection(*write).await?;
+            ServiceValue::Unit
+        }
         ViewOperation::WriteItem { write } => {
             store.write_item(*write).await?;
             ServiceValue::Unit

@@ -6487,6 +6487,7 @@ mod tests {
         view.refresh_tool_cards((vec![Arc::new(settled), second], 0));
         let late = kuru_connectors::ShellPreviewSnapshot {
             sequence: 4,
+            mcp: None,
             stdout: None,
             stderr: None,
             omitted: 0,

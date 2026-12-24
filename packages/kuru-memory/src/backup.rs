@@ -1428,6 +1428,84 @@ mod tests {
         }).await
     }
 
+    async fn prepare_episode(
+        writer: &crate::MemoryStore,
+        scope: &str,
+        profile: &kuru_core::ModeProfile,
+        actor: &str,
+    ) -> Result<()> {
+        use crate::{PublicTurnSettlement, SessionTurnCheckpoint as Turn};
+        use kuru_core::{ActorPhase, Message, visibility::Request};
+        const SESSION: &str = "writer";
+        const TURN: &str = "episode-turn";
+        let namespace = format!("{scope}/transcript/{SESSION}");
+        let history = profile.locations(scope, actor)?.history;
+        let mut writes =
+            crate::WriteProvenance::runtime(profile.version([8; 32]), Some(SESSION.into()));
+        writes.project = Some(scope.into());
+        writes.turn_id = Some(TURN.into());
+        let running = writer.with_provenance(writes.clone());
+        running
+            .checkpoint_session_turn(
+                &namespace,
+                SESSION,
+                &[Message::text("user", "one question")],
+                &[],
+                &Turn::Admit {
+                    expected_generation: 0,
+                    turn_id: TURN.into(),
+                    label: None,
+                    expected_transcript_rows: None,
+                },
+            )
+            .await?;
+        running
+            .append_session_message(&history, SESSION, &Message::text("user", "private input"))
+            .await?;
+        running
+            .checkpoint_session_turn(
+                &namespace,
+                SESSION,
+                &[Message::text("assistant", "one answer")],
+                &[],
+                &Turn::Settle {
+                    expected_generation: 0,
+                    turn_id: TURN.into(),
+                    settlement: PublicTurnSettlement::Completed,
+                    speaker_id: actor.into(),
+                },
+            )
+            .await?;
+        writes.turn_id = None;
+        let candidate = writer.begin_candidate("dream").await?;
+        let view = candidate.view().with_provenance(writes);
+        let grant = profile.grant(Request {
+            scope,
+            session: SESSION,
+            actor,
+            phase: ActorPhase::Dream,
+            completed_turns: 1,
+            view: view.selected_view_name(),
+        })?;
+        let author = view
+            .for_actor(grant.into())?
+            .authored(&crate::Writer::Part {
+                id: actor.into(),
+                instruction_sha256: "d".repeat(64),
+            })?;
+        ensure!(
+            author
+                .record_reflection("captured-dream", "decision pending")
+                .await?
+                .is_some()
+        );
+        let notes = profile.locations(scope, actor)?.notes;
+        ensure!(writer.notes(&notes, 1).await?.is_empty());
+        ensure!(view.notes(&notes, 1).await?[0].derived.is_some());
+        candidate.promote().await?;
+        Ok(())
+    }
+
     async fn prepare_alternate_memory(
         writer: &crate::MemoryStore,
         scope: &str,
@@ -1439,6 +1517,7 @@ mod tests {
         let mut profile = ModeProfile::builtin(Mode::Ifs);
         let parts = profile.roles.seeds();
         let owner = parts[0].id.clone();
+        let author = parts[1].id.clone();
         let key = profile.memory.state_keys(scope, profile.mode).membership;
         writer.put(&key, &serde_json::json!({"record_format":"membership.v1","parts":parts,"relationships":[]})).await?;
         let version = writer
@@ -1467,6 +1546,7 @@ mod tests {
             items: items.clone(),
             ..Default::default()
         });
+        Box::pin(prepare_episode(writer, scope, &profile, &author)).await?;
         let initial = profile.grant_in(request, &Default::default(), Default::default())?;
         let actor = writer.for_actor(initial.into())?;
         actor.note_item("occasion", "before move").await?;
@@ -1545,6 +1625,19 @@ mod tests {
                    && role=="note" && content=="captured revised wording"
                    && stamp.owner==owner && stamp.kind=="occasion"
         )), "export lost the stable item and its provenance");
+        let moved_history = profile.locations(scope, &author)?.history;
+        ensure!(
+            exported.records.iter().any(|record| matches!(record,
+                crate::StorageRecord::Message{namespace,origin_turn: Some(turn),..}
+                    if namespace == &moved_history && turn == "episode-turn"
+            )),
+            "export lost the source turn"
+        );
+        ensure!(exported.records.iter().any(|record|matches!(record,
+            crate::StorageRecord::Message{content,derived:Some(mark),..}
+                if content=="decision pending" && matches!(mark.as_ref(), crate::DerivedRecord::Episode {dream, span,..}
+                    if dream=="captured-dream" && span.first == span.last && span.first.turn=="episode-turn")
+        )), "export lost the episode");
         ensure!(writer.notes(&prior.notes, 1).await?.is_empty());
         Ok((owner, locations))
     }
@@ -1727,6 +1820,13 @@ mod tests {
                 let retained = offline.notes(&checked_location.notes, 1).await?.remove(0);
                 ensure!(retained.content == "captured revised wording");
                 ensure!(retained.origin.is_some_and(|o|o.kind=="occasion" && o.owner == note_owner), "remapped restore lost the item origin");
+                let author = kuru_core::ModeProfile::builtin(Mode::Ifs).roles.seeds()[1].id.clone();
+                let owner_notes = published.layout.resolve(offline.history_scope(), Mode::Ifs, &author)?.notes;
+                let prior = offline.notes(&owner_notes, 1).await?.remove(0);
+                ensure!(matches!(prior.derived.as_deref(), Some(crate::DerivedRecord::Episode {history, session, dream, span, ..})
+                    if history.history_scope == scope && session=="writer" && dream=="captured-dream"
+                        && span.first == span.last && span.first.turn == "episode-turn"),
+                    "remap changed the episode evidence");
                 let timeline = offline.read_messages(
                     crate::store::reports::scope(offline.history_scope(), Mode::Ifs, &note_owner)?,
                     MessageRead::Page { direction: MessageDirection::Older, limit: 1,
@@ -1758,6 +1858,12 @@ mod tests {
                     let lifecycle = store.image_runtime().lifecycle_root;
                     store.close().await?;
                     test_support::await_store_quiescence(&directory, lifecycle.as_deref()).await?;
+                }
+                if outcome.is_ok() {
+                    // The original store now includes a timeline, episode,
+                    // classified notes, source rows and two active histories.
+                    let purged = crate::store::MemoryStore::purge(options.clone()).await?;
+                    ensure!(purged.removed_trees == 1 && !MemoryStore::exists(&options.data_dir, &scope)?);
                 }
                 Ok::<_, anyhow::Error>(())
             }.await;
@@ -2552,7 +2658,7 @@ mod tests {
                     .inspect(source, crate::store::test_supervisor()?, &cancelled)
                     .await?;
                 ensure!(
-                    inspected.schema_version == 12,
+                    inspected.schema_version == 13,
                     "copied main schema differs from capture"
                 );
                 let found = inspected

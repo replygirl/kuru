@@ -258,6 +258,28 @@ fn message_reads() -> [MessageRead; 2] {
     ]
 }
 
+fn episode() -> crate::store::episodes::Reflection {
+    use crate::store::episodes::{Endpoint, Reflection, Span, Window};
+    Reflection {
+        history: message_scope().namespace,
+        session: "session".into(),
+        dream: "dream-1".into(),
+        recorded_at_unix_ms: 1,
+        window: Window {
+            revision: "a".repeat(32),
+            span: Some(Span {
+                first: Endpoint {
+                    sequence: 1,
+                    turn: "one".into(),
+                },
+                last: Endpoint {
+                    sequence: 2,
+                    turn: "two".into(),
+                },
+            }),
+        },
+    }
+}
 fn item_selector() -> kuru_core::items::Selector {
     use kuru_core::items::{
         Account, Carried, Disposition, Kind, Link, Rule, Standing, State, Subject, Tie, When,
@@ -508,6 +530,16 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             namespace: "notes".into(),
             selector: Some(Box::new(item_selector())),
             limit: 16,
+        },
+        ViewOperation::EpisodeWindow {
+            history: message_scope().namespace,
+            session: "session".into(),
+        },
+        ViewOperation::Reflect {
+            write: Box::new(crate::store::episodes::Write {
+                reflection: episode(),
+                note: Some(("notes".into(), "wording".into())),
+            }),
         },
         ViewOperation::WriteItem {
             write: Box::new(crate::store::items::Write {
@@ -985,6 +1017,8 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.context_summary_window", false, None),
     ("view.notes", false, None),
     ("view.recall_notes", false, None),
+    ("view.episode_window", false, None),
+    ("view.reflect", true, Some("view.reflect")),
     ("view.write_item", true, Some("view.write_item")),
     ("view.forget_note", true, Some("view.forget_note")),
     ("view.forget_report", true, Some("view.forget_report")),
@@ -1993,6 +2027,9 @@ fn wire_surface() -> Result<String> {
             id: message_id(),
             session_id: Some("session".into()),
             message: message(),
+            origin_turn: Some("one".into()),
+            origin: None,
+            derived: None,
         }],
         next: Some(message_cursor()),
     };
@@ -2029,22 +2066,38 @@ fn wire_surface() -> Result<String> {
                     content_format: "text-v1".into(),
                     content: "wording".into(),
                     item_origin: Some(Box::new(origin.clone())),
+                    origin_turn: None,
+                    derived: None,
                 }],
                 next: None
             }
         ))?)
+    ));
+    let record = episode();
+    let derived = crate::DerivedRecord::Episode {
+        history: record.history,
+        session: record.session,
+        dream: record.dream,
+        recorded_at_unix_ms: record.recorded_at_unix_ms,
+        span: record.window.span.unwrap(),
+    };
+    lines.push(format!(
+        "reply episode {}",
+        shape(&serde_json::to_value(&derived)?)
     ));
     let notes = vec![
         crate::StoredNote {
             sequence: 14,
             role: "note".into(),
             content: "wording".into(),
+            derived: None,
             origin: Some(origin),
         },
         crate::StoredNote {
             sequence: 15,
             role: "transfer".into(),
             content: "offered".into(),
+            derived: None,
             origin: Some(kuru_core::items::Origin {
                 owner: "peer".into(),
                 kind: "request".into(),
@@ -2062,6 +2115,12 @@ fn wire_surface() -> Result<String> {
     lines.push(format!(
         "reply notes {}",
         shape(&serde_json::to_value(ServiceValue::Notes(notes))?)
+    ));
+    lines.push(format!(
+        "reply episode_window {}",
+        shape(&serde_json::to_value(ServiceValue::EpisodeWindow(Some(
+            episode().window
+        )))?)
     ));
     lines.push(format!(
         "reply recalled {}",
@@ -2268,7 +2327,7 @@ fn wire_surface() -> Result<String> {
         "projection backup_result {}",
         shape(&serde_json::to_value(crate::BackupResult {
             dataset_root: "a".repeat(32),
-            schema_version: 12,
+            schema_version: 13,
             refs: 1,
         })?)
     ));

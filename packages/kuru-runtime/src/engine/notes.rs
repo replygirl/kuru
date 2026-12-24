@@ -21,6 +21,80 @@ pub struct NoteEditHistory {
     pub edits: kuru_memory::NoteEdits,
 }
 
+/// Each page resolves the same logical owner at the first page's revision.
+pub async fn read_notes_page(
+    memory: &MemoryStore,
+    cwd: &Path,
+    mode: Mode,
+    identity: &str,
+    cursor: Option<kuru_memory::MessageCursor>,
+    limit: usize,
+) -> Result<(
+    NotesView,
+    kuru_memory::MessageSnapshot,
+    Option<kuru_memory::MessageCursor>,
+)> {
+    use kuru_memory::{
+        MessageDirection, MessageNamespace, MessageScope, MessageStart, MessageStream,
+    };
+    ensure!(
+        (1..=1000).contains(&limit),
+        "notes limit must be between 1 and 1000"
+    );
+    let (identity, project) =
+        retained_identity(memory, cwd, &ModeProfile::builtin(mode), identity).await?;
+    let scope = MessageScope {
+        namespace: MessageNamespace {
+            history_scope: memory.history_scope(&project)?.into(),
+            stream: MessageStream::Notes {
+                mode,
+                owner: identity.clone(),
+            },
+        },
+        session_id: None,
+    };
+    let start = match cursor {
+        Some(cursor) => MessageStart::Continue { cursor },
+        None => MessageStart::From {
+            id: None,
+            revision: None,
+        },
+    };
+    let page = memory
+        .message_page(&scope, MessageDirection::Older, start, limit)
+        .await?;
+    let notes = page
+        .rows
+        .into_iter()
+        .rev()
+        .map(|row| -> Result<StoredNote> {
+            let content = row
+                .message
+                .plain_text()
+                .context("stored note contains structured content")?
+                .to_owned();
+            Ok(StoredNote {
+                sequence: row.id.sequence,
+                role: row.message.role,
+                content,
+                origin: row.origin,
+                derived: row.derived,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((
+        NotesView {
+            mode,
+            identity,
+            notes,
+            requested_limit: limit,
+            truncated: page.next.is_some(),
+        },
+        page.snapshot,
+        page.next,
+    ))
+}
+
 pub async fn read_note_edits(
     memory: &MemoryStore,
     cwd: &Path,

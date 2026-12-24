@@ -24,6 +24,29 @@ notes plus its requested limit and `truncated` flag, so it does not imply a full
 export. The human user can inspect private memory; the separation governs what
 the actors receive.
 
+## Episodes
+
+A successful dream can leave a part a summary of what happened and what
+remains unresolved. With new settled history, the summary becomes an
+episode. Select it in `/notes ID` to see the private rows it covers.
+`kuru memory notes ID` gives the source session and turns, owner, mode,
+recording time and dream under `derived`. Older summaries keep their original
+text. A first summary without a known source stays a plain dream note.
+
+Each episode picks up after the previous one for that owner and session.
+A blank reply or a rejected dream leaves the interval available. Kuru
+keeps the original messages. The summaries used to fit a long conversation
+into the model's context are separate.
+
+For earlier notes, copy the `next` value into
+`kuru memory notes ID --cursor TOKEN`. The page stays on the first revision,
+even after new writes. The personal form is
+`kuru memory --personal notes ID --cursor TOKEN`.
+
+Undoing a membership change keeps the summary. To remove an episode, use
+the same forget control as for another note. Earlier revisions retain it,
+and another dream cannot reuse the removed episode's interval.
+
 ## State timelines
 
 Select a part in `/parts` or a relationship in `/relationships` and press **t**.
@@ -641,7 +664,7 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 12.
+start at schema 13.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,
@@ -672,6 +695,10 @@ Workspace records grant no permission to run tools.
 Schema 12 adds optional origin data for classified notes and transfers. Existing
 notes keep their sequence and wording. A full memory export preserves the
 origin alongside each classified message.
+
+Schema 13 records turns for attributable private history and sources for
+new episodes. Existing rows keep their wording and sequence without any
+guessed attribution. Exports and backups retain the new evidence.
 
 Use `kuru memory backup PATH` to capture a restorable native image while other
 sessions continue writing, and `kuru memory verify PATH` to check it through an

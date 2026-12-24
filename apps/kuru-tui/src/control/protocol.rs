@@ -1,0 +1,318 @@
+//! Session control JSON-RPC. Version negotiation is independent of memory,
+//! MCP, A2A, and any model's declared capabilities.
+use anyhow::Result;
+use kuru_runtime::control::{
+    Client, Host, Observation,
+    catalog::Operation,
+    review::{Decision, ReviewAuthority, ReviewEvent},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::io::{Input, Output};
+
+const VERSION: u32 = 1;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    jsonrpc: String,
+    id: Value,
+    method: String,
+    #[serde(default = "empty")]
+    params: Value,
+}
+
+fn empty() -> Value {
+    json!({})
+}
+
+impl Request {
+    fn parse(value: Value) -> Option<Self> {
+        let r: Self = serde_json::from_value(value).ok()?;
+        (r.jsonrpc == "2.0"
+            && r.params.is_object()
+            && (r.id.is_i64() || r.id.is_u64() || r.id.as_str().is_some_and(|id| id.len() <= 128)))
+        .then_some(r)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    version: u32,
+    #[serde(default)]
+    after: Option<u64>,
+    #[serde(default)]
+    generation: Option<uuid::Uuid>,
+    #[serde(default, rename = "human_present")]
+    _human_present: bool,
+    #[serde(default)]
+    review_bytes: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delegate {
+    request: uuid::Uuid,
+    client: uuid::Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    request: uuid::Uuid,
+    decision: Decision,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submit {
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Drive {
+    client: uuid::Uuid,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    turn: uuid::Uuid,
+    prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    turn: uuid::Uuid,
+}
+
+fn success(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+fn error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+fn notice(method: &str, params: &Value) -> Value {
+    json!({"jsonrpc":"2.0","method":method,"params":params})
+}
+
+pub(super) enum Access {
+    Initial(Client, ReviewAuthority),
+    Local(Host),
+}
+
+async fn call(client: &mut Client, request: Request) -> (Value, bool) {
+    let Request {
+        method, id, params, ..
+    } = request;
+    let no_args = params.as_object().is_some_and(|obj| obj.is_empty());
+    let result = match method.as_str() {
+        "session.detach" if no_args => {
+            let unsent = client.withdraw_waiting();
+            return (success(&id, json!({"detached":true,"unsent":unsent})), true);
+        }
+        "session.snapshot" if no_args => success(&id, client.snapshot()),
+        "session.close" if no_args => {
+            if client.close().is_ok() {
+                return (success(&id, json!({"closed":true})), true);
+            }
+            error(
+                &id,
+                -32003,
+                "closing requires the original client alone and idle",
+            )
+        }
+        "session.list" | "session.create" | "session.resume" | "session.rename"
+        | "session.remove" | "session.restore" | "session.fork" => {
+            if !client.original() {
+                error(&id, -32003, "original surface required")
+            } else {
+                let key = method.trim_start_matches("session.");
+                match serde_json::from_value::<Operation>(json!({(key):params})) {
+                    Ok(operation) => match client.manage(operation).await {
+                        Ok(result) => success(&id, result),
+                        Err(_) => error(&id, -32004, "session operation unavailable"),
+                    },
+                    Err(_) => error(&id, -32602, "invalid session operation"),
+                }
+            }
+        }
+        "client.list" if no_args => match client.connections() {
+            Ok(clients) => success(&id, json!({"clients":clients})),
+            Err(_) => error(&id, -32003, "original surface required"),
+        },
+        "review.delegate" => match serde_json::from_value::<Delegate>(params) {
+            Ok(r) if client.delegate_tool(r.request, r.client) => {
+                success(&id, json!({"request":r.request}))
+            }
+            Ok(_) => error(&id, -32003, "delegation refused"),
+            Err(_) => error(&id, -32602, "invalid delegation"),
+        },
+        "review.answer" => match serde_json::from_value::<Answer>(params) {
+            Ok(r) if client.decide(r.request, r.decision) => {
+                success(&id, json!({"request":r.request}))
+            }
+            Ok(_) => error(&id, -32003, "answer refused"),
+            Err(_) => error(&id, -32602, "invalid review answer"),
+        },
+        "client.drive" => match serde_json::from_value::<Drive>(params) {
+            Ok(grant) => match client.set_drive(grant.client, grant.enabled) {
+                Ok(()) => success(&id, json!({"client":grant.client,"submit":grant.enabled})),
+                Err(_) => error(&id, -32003, "drive grant refused"),
+            },
+            Err(_) => error(&id, -32602, "invalid drive grant"),
+        },
+        "turn.submit" | "turn.add" | "turn.cancel" if !client.can_submit() => {
+            error(&id, -32003, "drive access required")
+        }
+        "turn.cancel" => match serde_json::from_value::<Target>(params) {
+            Ok(target) => match client.cancel(target.turn) {
+                Ok(requested) => success(&id, json!({"turn":target.turn,"requested":requested})),
+                Err(_) => error(&id, -32003, "drive access required"),
+            },
+            Err(_) => error(&id, -32602, "invalid turn"),
+        },
+        "turn.submit" | "turn.add" => {
+            let args = if method == "turn.add" {
+                serde_json::from_value::<Add>(params).map(|p| (p.prompt, Some(p.turn)))
+            } else {
+                serde_json::from_value::<Submit>(params).map(|p| (p.prompt, None))
+            };
+            match args {
+                Ok((prompt, during))
+                    if !prompt.trim().is_empty()
+                        && prompt.len() <= kuru_memory::MAX_COMPOSER_INPUT_BYTES =>
+                {
+                    match client.submit(prompt, during) {
+                        Ok((turn, queued)) => success(&id, json!({"turn":turn,"queued":queued})),
+                        Err(_) => error(&id, -32004, "submission unavailable"),
+                    }
+                }
+                _ => error(&id, -32602, "invalid submission"),
+            }
+        }
+        "session.snapshot" | "session.detach" | "session.close" | "client.list" => {
+            error(&id, -32602, "invalid parameters")
+        }
+        _ => error(&id, -32601, "method not found"),
+    };
+    (result, false)
+}
+
+async fn recover(output: &mut Output, snapshot: &Value, gap: Option<Value>) -> Result<()> {
+    if let Some(gap) = gap {
+        output.send(&notice("control.gap", &gap)).await?;
+    }
+    output.send(&notice("control.snapshot", snapshot)).await
+}
+
+pub(super) async fn serve(access: Access, mut input: Input, mut output: Output) -> Result<()> {
+    let Some(hello) = Request::parse(input.handshake().await?) else {
+        return output
+            .send(&error(&Value::Null, -32600, "invalid control handshake"))
+            .await;
+    };
+    let Ok(params) = serde_json::from_value::<Hello>(hello.params) else {
+        return output
+            .send(&error(&hello.id, -32602, "invalid control handshake"))
+            .await;
+    };
+    if hello.method != "control.hello" || params.version != VERSION {
+        return output
+            .send(&error(
+                &hello.id,
+                -32001,
+                "control.hello with version 1 required",
+            ))
+            .await;
+    }
+    let (mut client, authority) = match access {
+        Access::Initial(client, authority) => (client, authority),
+        Access::Local(host) => (host.attach()?, ReviewAuthority::default()),
+    };
+    // Keep room for the fixed notification envelope and terminating newline.
+    let review_bytes = params.review_bytes.min(super::io::LIMIT - 128);
+    client.configure_reviews(authority, review_bytes)?;
+    let snapshot = client.snapshot();
+    let seq = snapshot["seq"].as_u64().unwrap_or_default();
+    let gap = params
+        .after
+        .map_or(seq > 0, |after| {
+            after != seq
+                || params.generation.is_none()
+                || json!(params.generation) != snapshot["generation"]
+        })
+        .then(|| json!({"after":params.after,"through":seq}));
+    output
+        .send(&success(
+            &hello.id,
+            json!({"version":VERSION,"session":snapshot["session"],"client":client.id(),
+        "submit":client.can_submit(),"review":authority,"review_bytes":review_bytes}),
+        ))
+        .await?;
+    recover(&mut output, &snapshot, gap).await?;
+    loop {
+        tokio::select! {
+            frame=input.read()=>{
+                let Some(bytes)=frame? else { return Ok(()) };
+                let (reply,close)=match serde_json::from_slice::<Value>(&bytes){
+                    Err(_)=>(error(&Value::Null,-32700,"parse error"),false),
+                    Ok(value)=>match Request::parse(value){
+                        None=>(error(&Value::Null,-32600,"invalid request"),false),
+                        Some(request)=>call(&mut client,request).await
+                    }
+                };
+                output.send(&reply).await?;
+                if close { return Ok(()); }
+            },
+            next=client.observe()=>match next{
+                Some(Observation::Review(ReviewEvent::Open(question)))=>
+                    output.send(&notice("control.review",&serde_json::to_value(question)?)).await?,
+                Some(Observation::Review(ReviewEvent::Closed(request)))=>
+                    output.send(&notice("control.review_closed",&json!({"request":request}))).await?,
+                Some(Observation::Disposition(value))=>output.send(&notice("control.disposition",&value)).await?,
+                Some(Observation::Event(event))=>output.send(&notice("control.event",&event)).await?,
+                Some(Observation::Gap{missed,snapshot})=>recover(&mut output,&snapshot,Some(json!({"missed_at_least":missed,"through":snapshot["seq"]}))).await?,
+                None=>return Ok(()),
+            },
+        }
+    }
+}
+
+pub(super) async fn relay(mut local_in: Input, mut local_out: Output) -> Result<()> {
+    let (mut stdin, mut stdout) = super::io::stdio()?;
+    // Named pipes have no portable write-half close. On stdin EOF, flush
+    // earlier replies through a private detach request and hide its response.
+    let mut sent = false;
+    let mut closing = None;
+    loop {
+        tokio::select! {
+            request=stdin.read(), if closing.is_none()=> {
+                if let Some(bytes)=request? {
+                    local_out.write(bytes).await?;
+                    sent=true;
+                } else if sent {
+                    let id = json!(uuid::Uuid::new_v4());
+                    local_out.send(&json!({"jsonrpc":"2.0","method":"session.detach","id":id})).await?;
+                    closing=Some(id);
+                } else {
+                    return Ok(());
+                }
+            }
+            response=local_in.read()=> {
+                let Some(bytes)=response? else {return Ok(())};
+                let value: Value=serde_json::from_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("invalid control frame"))?;
+                if closing.as_ref().is_some_and(|id| value.get("id")==Some(id)) {
+                    return Ok(());
+                }
+                stdout.write(bytes).await?;
+            }
+        }
+    }
+}

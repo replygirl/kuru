@@ -227,6 +227,16 @@ impl PersonalStore {
         location: DurableLocation<'_>,
         limit: usize,
     ) -> Result<MessagePage> {
+        self.page(mode, location, None, limit).await
+    }
+
+    pub async fn page(
+        &self,
+        mode: Mode,
+        location: DurableLocation<'_>,
+        cursor: Option<crate::MessageCursor>,
+        limit: usize,
+    ) -> Result<MessagePage> {
         ensure!(
             (1..=crate::MAX_SESSION_SOURCE_ROWS).contains(&limit),
             crate::MessageRefusal::Limit
@@ -250,9 +260,12 @@ impl PersonalStore {
             .message_page(
                 &scope,
                 MessageDirection::Older,
-                MessageStart::From {
-                    id: None,
-                    revision: None,
+                match cursor {
+                    Some(cursor) => MessageStart::Continue { cursor },
+                    None => MessageStart::From {
+                        id: None,
+                        revision: None,
+                    },
                 },
                 limit,
             )

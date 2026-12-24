@@ -501,6 +501,180 @@ uses the same finite scanner before Kuru retains a bounded, terminal-escaped
 tail for direct human diagnostics. Ordinary server-authored text can remain;
 the tail is not sent to models, runtime events, or memory.
 
+## Session control
+
+Start `kuru control host` with the project and provider you would use for a
+normal turn. Add `--resume SESSION_ID` to reopen a saved session. The process
+holds one ordinary driver claim and uses the project's reviewed authority.
+It reads one client from stdin and writes only protocol frames to stdout.
+Start another process in the same project and data directory with
+`kuru control attach SESSION_ID` to watch that host. A relay connects over
+an owner-private Unix socket or Windows named pipe. It opens no second
+driver, provider or network listener. A private record under the data
+directory binds the project, session and random server instance. Peers
+verify separate per-host secrets before the relay forwards your first
+frame. Keep this record private.
+
+Use JSON-RPC 2.0, one UTF-8 object and a newline per message, at most 512 KiB
+including the newline. Use an integer or a string up to 128 bytes for
+`id`. Parameters are objects. Send the hello within ten seconds of
+connection. For example, send these three lines to the host.
+
+```jsonl
+{"jsonrpc":"2.0","id":1,"method":"control.hello","params":{"version":1}}
+{"jsonrpc":"2.0","id":2,"method":"turn.submit","params":{"prompt":"Explain this project."}}
+{"jsonrpc":"2.0","id":3,"method":"session.snapshot"}
+```
+
+The first response contains `version`, `session`, the connection's `client`
+ID and a `submit` flag. Incompatible versions get error `-32001` and a
+disconnect. The original client may drive the session. An attached client
+starts as an observer, even with `human_present: true`. Only the original
+client can call `client.list` to see connection IDs and their `submit` flags
+and `client.drive` to change another connection's flag. After checking the
+ID with the other client, substitute its ID in this example.
+
+```jsonl
+{"jsonrpc":"2.0","id":4,"method":"client.drive","params":{"client":"63f66035-a9fe-4ef1-8714-e9769f6929a5","enabled":true}}
+```
+
+A drive grant lets that connection send prompts and interrupt any active
+turn. Set `enabled` to false to withdraw its waiting prompts and revoke
+access. Reconnecting gives the client a new ID with observer access.
+Missing authority returns `-32003`, invalid parameters return `-32602` and
+unknown methods return `-32601`.
+
+### Reviewing a request
+
+By default no connection can approve anything. When starting a host, choose
+which questions the original client can answer. Use these flags only with
+a client you trust to show the full request and carry out your decision.
+
+| Host option | Decisions |
+| --- | --- |
+| `--review-tools once` | Allow this tool invocation once or deny it |
+| `--review-tools grants` | Also allow a matching scope for the session or persist that grant |
+| `--review-instructions` | Review project instructions and skill material separately from tool permissions |
+
+Include `review_bytes` in `control.hello` with the maximum size of a complete
+review you can display, measured in UTF-8 bytes of the compact JSON params.
+For example, use `{"version":1,"review_bytes":65536}`. The reply includes
+`review` with the connection's `tools` and `instructions` authority, and
+`review_bytes` capped at 524160. Zero or absent means no offers. Neither
+a drive grant nor the reported capacity grants review authority.
+
+Only eligible clients get a private `control.review` notification. Display
+the complete question before asking for a decision. Keep its `request`
+and `turn` IDs. Treat text in the question as untrusted display data.
+
+- For `kind` of `tool`, show `label`, `scope`, `preview` and whether
+  a remembered grant would cover the `whole_tool`. Possible choices are
+  `once`, `session`, `always` and `deny`.
+- For `kind` of `instructions`, show the whole `manifest`. Possible choices
+  are `trust_once`, `trust_persist` and `reject`. Review of new instructions
+  preserves the normal checks and replanning before a mutation.
+
+Send only a decision from the offered `choices`. An original tool reviewer
+can also delegate this one request to one other connected client with room
+for it. The other client can only choose `once` or `deny`. For example, the
+original sends the first line and the delegate answers with the second,
+substituting their actual IDs.
+
+```jsonl
+{"jsonrpc":"2.0","id":5,"method":"review.delegate","params":{"request":"7c4830d3-211a-4c26-b1da-2b98e04b1644","client":"63f66035-a9fe-4ef1-8714-e9769f6929a5"}}
+{"jsonrpc":"2.0","id":6,"method":"review.answer","params":{"request":"7c4830d3-211a-4c26-b1da-2b98e04b1644","decision":"once"}}
+```
+
+The first accepted answer goes to the existing evaluator. Everyone offered
+the question receives `control.review_closed` with the request ID. Disable
+the choices immediately on closure. Stale or unauthorized answers get
+`-32003`. No questions appear in public events, snapshots or reconnects.
+If no eligible client remains, the request proceeds without approval.
+Existing denials still apply. A successful reply acknowledges the decision.
+Wait for the tool result to learn whether the action succeeded.
+
+### Managing saved sessions
+
+Only the original client can manage sessions. Wait for the driver to be
+idle. An input grant never grants access to the project catalog.
+
+- `session.list` returns up to 32 `sessions`, a `total` and a `next` value.
+  Each entry has `session`, `mode`, `label`, `state`, `head` and `pending`.
+  Pass the entire non-null `next` value as `after` to continue. If the
+  revision changes, start a new list.
+- `session.rename` takes a `session` and a `label`. `session.remove` and
+  `session.restore` take a `session`. These return the affected `session`
+  and its `state`. Select a different session before removing the current
+  one. A removed session must be restored before you can resume it.
+- `session.create` takes no parameters. `session.resume` takes a `session`.
+  `session.fork` takes a `session`, a saved `node` and an optional `label`.
+  Each selects a session and returns its ID as `session`, the current
+  `client` ID and a `snapshot`. Replace the old view and cursor with this
+  snapshot. On a switch the host retires the old endpoint and publishes a
+  fresh generation before replying. Reconnect other clients by the new ID.
+- `session.close` takes no parameters, replies with `{"closed":true}` and
+  disconnects. The session stays saved. Detach instead to leave another
+  client connected.
+
+Selection and close require all other clients to detach first. An unauthorized
+request or refused close gets `-32003`. Invalid arguments get `-32602`.
+A busy driver, stale cursor or unavailable session operation gets `-32004`.
+
+```jsonl
+{"jsonrpc":"2.0","id":10,"method":"session.list"}
+{"jsonrpc":"2.0","id":11,"method":"session.create"}
+```
+
+### Driving a session
+
+- Send `turn.submit` with a nonblank `prompt` up to 131072 UTF-8 bytes.
+  A reply with `queued: false` means the driver accepted that `turn` ID.
+  With `queued: true`, keep a local draft until its disposition arrives.
+  Waiting prompts run in order, one turn at a time.
+- To offer plain text to an active turn, send `turn.add` with its `turn`
+  ID and a `prompt`. An accepted offer is queued. At the next eligible
+  request boundary it can join that turn. Unused additions after success
+  run as separate turns ahead of ordinary waiting prompts, in offer order.
+  A stale target, a full queue (64 entries), exhausted receipt capacity
+  or unavailable input returns `-32004`.
+- Only the sender gets a `control.disposition` with the proposed `id`
+  and a `status`. With `added`, the text joined the active turn. With
+  `admitted`, a new turn owns the text under that ID. With `returned`,
+  keep the unsent draft. A cancelled or failed turn returns all remaining
+  drafts to their respective senders.
+- Send `turn.cancel` with a `turn` ID. The response says whether an
+  interruption was `requested`. A stale request leaves later turns alone.
+  Wait for the terminal event before assuming an interruption succeeded.
+
+### Watching and detaching
+
+- The hello response is followed by a `control.snapshot` notification.
+  `session.snapshot` returns the current state and moves this connection's
+  cursor to its `seq`. State includes the host `generation`, session, active
+  turn, provisional progress, latest settlement and last available public
+  answer. Null means unavailable. Reconnect with `after` set to the last
+  observed sequence number and the corresponding `generation` in the hello.
+- Keep stdin open to watch `control.event`
+  notifications. Each carries `seq`, `turn`, `kind` and `detail`. Kinds are
+  `access` (drive changes), `queue` (ordered IDs, sender IDs and input
+  flags, also in snapshots), `started`, `status` (including tool start
+  and outcome), `snapshot`
+  (replace the provisional answer), `gap` (upstream omissions) and
+  `terminal`. Only the terminal status settles a turn. Completion includes
+  projected answer text, truncation indicator and input and output token
+  counts. The text preview limit is 32 KiB. Use `kuru sessions export` for
+  the committed public transcript.
+- After a cursor mismatch or an overrun of the 64-event buffer, expect
+  `control.gap` followed by a fresh `control.snapshot`. The host discards
+  missed events. A blocked write times out after ten seconds and affects
+  only that client. Up to 16 clients may be attached.
+- Send `session.detach` with no parameters to leave and get your `unsent`
+  IDs. Closing stdin also detaches and withdraws waiting prompts. After
+  a lost connection, check the session before resending a draft whose
+  outcome is unknown. The host keeps an admitted turn through settlement and
+  exits after the last client and last turn finish. A new host starts a
+  new generation.
+
 ## MCP
 
 ### Serve a pool over stdio
@@ -634,6 +808,23 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+Each tool call supplies a
+[`_meta.progressToken`](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress).
+Increasing `notifications/progress` values for that request can update its
+pending terminal card. The optional total is displayed when usable. Kuru
+discards free-form messages and omits progress from results, history and model
+requests. Stdio also drains notifications when idle. Both transports answer
+`ping` and reject `sampling/createMessage` as unsupported.
+
+The client advertises [roots](https://modelcontextprotocol.io/specification/2025-11-25/client/roots)
+on all four negotiated versions. A server may ask for `roots/list`
+[while handling a client request](https://modelcontextprotocol.io/seps/2260-Require-Server-requests-to-be-associated-with-Client-requests).
+The answer contains exactly the reviewed workspace as a file URI. It is
+empty inside Kuru's private state or when Kuru cannot revalidate the directory.
+Standalone requests receive no root. Kuru does not advertise root change
+notifications. This disclosure neither grants local tool permissions nor
+confines the server process.
+
 Shutdown stops new MCP work and closes aliases concurrently. Waiting for an
 alias or worker to accept closure can stall for 60 seconds. Once accepted,
 Kuru follows the HTTP session close or native owner through settlement.
@@ -666,8 +857,10 @@ prevents collisions with built-ins and between servers. A server must advertise
 tools capability and valid input schemas. Kuru detects 60 seconds of silence
 on each HTTP read or stdio read, write or flush. HTTP connection setup has
 its own 10-second stall limit. A progressing call can last longer. The 2 MiB
-protocol limit still applies, and each stdio request admits at most 1,024
-notifications and server requests combined. Pagination is bounded and repeated
+protocol limit still applies. At most 1,024 unrelated notifications and
+server requests can arrive on stdio between advances of one request.
+Stale or duplicate progress cannot renew a stalled call indefinitely.
+Pagination is bounded and repeated
 cursors are rejected. Tool mutations are not retried automatically after
 transport failure. Discovery validates and publishes each configured alias
 separately, so one failed server does not hide

@@ -2304,7 +2304,13 @@ fn draw_notes(
             format!(
                 "Note #{} · {} · {} of {}{}{}",
                 note.sequence,
-                safe_preview_line(&note.role),
+                match note.derived.as_deref() {
+                    Some(kuru_memory::DerivedRecord::Episode { span, .. }) => format!(
+                        "episode · rows {}–{}",
+                        span.first.sequence, span.last.sequence
+                    ),
+                    None => safe_preview_line(&note.role),
+                },
                 notes.index + 1,
                 notes.data.notes.len(),
                 if notes.data.truncated {

@@ -72,7 +72,7 @@ impl PersonalCandidate {
         personal: &PersonalStore,
         project_branch: &str,
         namespace: &str,
-        session: &str,
+        reflection: store::episodes::Reflection,
         writes: &crate::WriteProvenance,
         text: &str,
     ) -> Result<()> {
@@ -81,14 +81,22 @@ impl PersonalCandidate {
             !text.trim().is_empty() && text.len() <= 8192,
             "invalid personal summary"
         );
-        crate::personal::check_append(personal.scope(), namespace, session, Some(writes))?;
+        crate::personal::check_append(
+            personal.scope(),
+            namespace,
+            &reflection.session,
+            Some(writes),
+        )?;
         let view = self.candidate.view().with_provenance(writes.clone());
         ensure!(
             view.store_instance(personal.scope())? == personal.instance()?,
             CHANGED
         );
         if let Err(error) = view
-            .append_session_message(namespace, session, &kuru_core::Message::text("dream", text))
+            .write_reflection(store::episodes::Write {
+                reflection,
+                note: Some((namespace.into(), text.into())),
+            })
             .await
         {
             let recovery = personal

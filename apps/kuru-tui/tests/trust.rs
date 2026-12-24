@@ -783,7 +783,7 @@ fn direct_tools_keeps_stdout_json_and_reports_filtered_failed_stdio() {
         "method": "initialize",
         "params": {
             "protocolVersion": "2025-11-25",
-            "capabilities": {},
+            "capabilities": {"roots":{}},
             "clientInfo": {
                 "name": "kuru",
                 "version": env!("CARGO_PKG_VERSION"),

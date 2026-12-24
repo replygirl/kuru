@@ -75,6 +75,14 @@ pub(super) fn origin_column(side: &str, version: i32) -> String {
     }
 }
 
+pub(super) fn derived_column(side: &str, version: i32) -> String {
+    if version >= migrations::EPISODE_VERSION {
+        format!("{side}derived")
+    } else {
+        "NULL".to_owned()
+    }
+}
+
 pub(super) async fn messages(
     pool: &MemoryPool,
     from: &Snapshot<'_>,
@@ -94,7 +102,8 @@ pub(super) async fn messages(
          CAST((COALESCE(from_role, to_role) = 'transfer'
               AND COALESCE(to_role, from_role) = 'transfer') AS SIGNED) AS transfer,
          CAST((BINARY from_role = BINARY to_role AND BINARY from_content = BINARY to_content
-              AND {} = {} AND ({} <=> {}) AND (BINARY {} <=> BINARY {})) AS SIGNED) AS unchanged
+              AND {} = {} AND ({} <=> {}) AND (BINARY {} <=> BINARY {})
+              AND (BINARY {} <=> BINARY {})) AS SIGNED) AS unchanged
          FROM DOLT_DIFF('{}','{}','messages') ORDER BY seq",
         format_column("from_", from.cut.version),
         format_column("to_", to.cut.version),
@@ -102,6 +111,8 @@ pub(super) async fn messages(
         session("to", to.cut.version),
         origin_column("from_", from.cut.version),
         origin_column("to_", to.cut.version),
+        derived_column("from_", from.cut.version),
+        derived_column("to_", to.cut.version),
         from.cut.hash,
         to.cut.hash
     );

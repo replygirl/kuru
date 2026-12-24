@@ -40,7 +40,8 @@ fn detail(flow: &mut Flow<'_>, theme: &Theme, text: &str, role: Role) {
     }
 }
 
-fn header(view: &View, card: &kuru_runtime::ToolCard, width: usize) -> Line<'static> {
+fn header(view: &View, item: &CardView, width: usize) -> Line<'static> {
+    let card = &item.card;
     let theme = &view.theme;
     let (state, color) = match card.state {
         ToolCardState::Pending => ("Pending", AMBER),
@@ -60,7 +61,23 @@ fn header(view: &View, card: &kuru_runtime::ToolCard, width: usize) -> Line<'sta
         .filter(|_| !card.private_content)
         .map(|value| format!(" · {} B", value.len()))
         .unwrap_or_default();
-    let status = format!(" · {state}{size}");
+    let status = if let Some(sample) = item.mcp {
+        let number = |value: f64| {
+            let plain = value.to_string();
+            if plain.len() > 8 {
+                format!("{value:.2e}")
+            } else {
+                plain
+            }
+        };
+        let total = sample
+            .total
+            .map(|n| format!("/{}", number(n)))
+            .unwrap_or_default();
+        format!(" · {state} {}{total}", number(sample.progress))
+    } else {
+        format!(" · {state}{size}")
+    };
     let owner = format!(
         " · #{} · {}",
         card.ordinal,
@@ -96,7 +113,7 @@ fn header(view: &View, card: &kuru_runtime::ToolCard, width: usize) -> Line<'sta
 pub(super) fn draw(view: &View, card: &CardView, width: usize, flow: &mut Flow<'_>) {
     let theme = &view.theme;
     let call = &card.card;
-    flow.literal(header(view, call, width));
+    flow.literal(header(view, card, width));
     if !card.expanded || flow.done() {
         return;
     }

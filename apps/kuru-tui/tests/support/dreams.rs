@@ -280,8 +280,25 @@ async fn native_dream_review_lists_periodic_exit_and_headless_results() -> Resul
         ensure!(harness.dream_history(None, 2).await?.dreams.len() == 1);
         harness.shutdown(true).await?;
         ensure!(harness.dream_history(None, 3).await?.dreams.len() == 2);
+        let actor = ModeProfile::builtin(Mode::Ifs).roles.seeds()[0].id.clone();
+        let notes = harness.notes_for(&actor, 2).await?;
+        ensure!(
+            notes.notes.iter().any(|note| note.derived.is_some()),
+            "periodic reflection lost its source span"
+        );
         drop(harness);
         store.close().await?;
+
+        let mut inspection = open(&sandbox, "episodes")?;
+        inspection.send(format!("/notes {actor}\r").as_bytes())?;
+        panel(
+            &mut inspection,
+            &["Notes", "episode · rows", "Offline demo memory"],
+        )?;
+        inspection.send(b"\x1b")?;
+        composer(&mut inspection, "")?;
+        quit(inspection)?;
+        memory::await_owner_exit(&options)?;
 
         // A CLI dream exits by itself. Drain the PTY with the ordinary
         // startup budget before reopening its managed history.

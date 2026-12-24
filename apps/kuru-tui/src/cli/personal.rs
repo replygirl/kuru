@@ -123,17 +123,20 @@ async fn inspect(
             );
             json(memory.revisions(*limit).await?).await
         }
-        MemoryCommand::Notes { identity, limit } => {
+        MemoryCommand::Notes {
+            identity,
+            limit,
+            cursor,
+        } => {
             ensure!(
                 (1..=1000).contains(limit),
                 "note limit must be between 1 and 1000"
             );
-            json(
-                memory
-                    .latest(mode, location(identity, &layout), *limit)
-                    .await?,
-            )
-            .await
+            let cursor = cursor.as_deref().map(memory_cursor).transpose()?;
+            let page = memory
+                .page(mode, location(identity, &layout), cursor, *limit)
+                .await?;
+            write_rows(page.snapshot, page.rows, page.next).await
         }
         MemoryCommand::Forget {
             identity,

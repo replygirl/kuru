@@ -1,4 +1,4 @@
-//! Source-free diagnostics for built-in shell operational failures.
+//! Coalesced tool previews and source-free shell failure diagnostics.
 
 use anyhow::{Result, ensure};
 use std::sync::{
@@ -25,9 +25,17 @@ pub struct ShellPreview {
     pub truncated: bool,
 }
 
-/// Owned, bounded copies of the latest independently captured streams.
+/// Numeric progress for a single pending MCP operation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct McpProgress {
+    pub progress: f64,
+    pub total: Option<f64>,
+}
+
+/// Owned, bounded copies of the latest tool preview.
 #[derive(Clone, Debug, Default)]
-pub struct ShellPreviewSnapshot {
+pub struct ToolPreviewSnapshot {
+    pub mcp: Option<McpProgress>,
     pub stdout: Option<ShellPreview>,
     pub stderr: Option<ShellPreview>,
     pub sequence: u64,
@@ -37,6 +45,7 @@ pub struct ShellPreviewSnapshot {
 
 #[derive(Default)]
 struct PreviewState {
+    mcp: Option<McpProgress>,
     stdout: Option<ShellPreview>,
     stderr: Option<ShellPreview>,
 }
@@ -53,19 +62,31 @@ struct ProgressInner {
 /// consumer: contended updates are visibly omitted, and notifications coalesce.
 /// Consumers receive owned copies, never a guard to retain during drawing.
 #[derive(Clone, Default)]
-pub struct ShellProgress(Arc<ProgressInner>);
+pub struct ToolProgress(Arc<ProgressInner>);
 
-impl ShellProgress {
+// Retain the existing public shell interfaces.
+pub type ShellProgress = ToolProgress;
+pub type ShellPreviewSnapshot = ToolPreviewSnapshot;
+
+impl ToolProgress {
     pub fn new() -> Self {
         Self::default()
     }
 
     pub(crate) fn publish(&self, preview: ShellPreview) {
+        self.update(|latest| match preview.stream {
+            ShellStream::Stdout => latest.stdout = Some(preview),
+            ShellStream::Stderr => latest.stderr = Some(preview),
+        });
+    }
+
+    pub(crate) fn publish_mcp(&self, preview: McpProgress) {
+        self.update(|latest| latest.mcp = Some(preview));
+    }
+
+    fn update(&self, apply: impl FnOnce(&mut PreviewState)) {
         if let Ok(mut latest) = self.0.latest.try_lock() {
-            match preview.stream {
-                ShellStream::Stdout => latest.stdout = Some(preview),
-                ShellStream::Stderr => latest.stderr = Some(preview),
-            }
+            apply(&mut latest);
             self.0.sequence.fetch_add(1, Ordering::Release);
         } else {
             self.0.omitted.fetch_add(1, Ordering::Release);
@@ -74,13 +95,14 @@ impl ShellProgress {
         self.0.changed.notify_one();
     }
 
-    pub fn snapshot(&self) -> ShellPreviewSnapshot {
+    pub fn snapshot(&self) -> ToolPreviewSnapshot {
         let latest = self
             .0
             .latest
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        ShellPreviewSnapshot {
+        ToolPreviewSnapshot {
+            mcp: latest.mcp,
             stdout: latest.stdout.clone(),
             stderr: latest.stderr.clone(),
             sequence: self.0.sequence.load(Ordering::Acquire),
@@ -90,7 +112,7 @@ impl ShellProgress {
 
     /// Wait for a newer publication attempt. A single operation consumer owns
     /// this wait; any number of callers may take independent snapshots.
-    pub async fn changed_after(&self, sequence: u64) -> ShellPreviewSnapshot {
+    pub async fn changed_after(&self, sequence: u64) -> ToolPreviewSnapshot {
         loop {
             let notified = self.0.changed.notified();
             let latest = self.snapshot();

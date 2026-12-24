@@ -11,6 +11,7 @@
 //! Database, shell, updater and application policy remain with their consumers.
 
 pub mod fs;
+pub mod lines;
 pub mod secret;
 
 /// Comparable progress from checks already made on one retained child tree.

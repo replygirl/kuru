@@ -91,7 +91,7 @@ pub use revision::{
 mod wording;
 pub use wording::{WordingComparison, compare_wording};
 pub(crate) mod writers;
-pub use notes::{EditNoteResult, NoteEditHistory, edit_note, read_note_edits};
+pub use notes::{EditNoteResult, NoteEditHistory, edit_note, read_note_edits, read_notes_page};
 mod turn_inputs;
 mod workspace;
 pub use turn_inputs::{InputOutcome, InputTicket, TurnInbox};

@@ -104,7 +104,7 @@ pub(super) fn row_origin(
     Ok(origin)
 }
 
-fn read_row(namespace: &str, row: MySqlRow, version: i32) -> Result<(Recalled, Option<Origin>)> {
+fn read_row(namespace: &str, row: &MySqlRow, version: i32) -> Result<(Recalled, Option<Origin>)> {
     let sequence = row.try_get("sequence")?;
     let role = String::from_utf8(row.try_get("role")?)?;
     let format = if version >= 3 {
@@ -112,7 +112,7 @@ fn read_row(namespace: &str, row: MySqlRow, version: i32) -> Result<(Recalled, O
     } else {
         TEXT_FORMAT
     };
-    let origin = row_origin(namespace, &role, &row, version)?;
+    let origin = row_origin(namespace, &role, row, version)?;
     let message = decode_message(role, format, row.try_get("content")?)
         .with_context(|| format!("invalid stored note sequence {sequence}"))?;
     let annotation = origin.as_ref().and_then(Origin::annotation);
@@ -132,7 +132,8 @@ pub(super) fn decode(namespace: &str, row: MySqlRow, version: i32) -> Result<Sto
             sequence, message, ..
         },
         origin,
-    ) = read_row(namespace, row, version)?;
+    ) = read_row(namespace, &row, version)?;
+    let derived = episodes::row_mark(namespace, &message.role, &row, version)?;
     let content = message
         .plain_text()
         .context("stored note contains structured content")?
@@ -142,6 +143,7 @@ pub(super) fn decode(namespace: &str, row: MySqlRow, version: i32) -> Result<Sto
         role: message.role,
         content,
         origin,
+        derived,
     })
 }
 
@@ -265,7 +267,7 @@ async fn recent(
     let notes = rows
         .into_iter()
         .rev()
-        .map(|row| read_row(namespace, row, version).map(|(row, _)| row))
+        .map(|row| read_row(namespace, &row, version).map(|(row, _)| row))
         .collect::<Result<_>>()?;
     Ok(Window {
         notes,
@@ -314,7 +316,7 @@ async fn ranked(
         ids.push_unseparated(")");
         let mut by_id = BTreeMap::new();
         for row in query.build().fetch_all(Observed(tx)).await? {
-            let (note, _) = read_row(namespace, row, migrations::ITEM_VERSION)?;
+            let (note, _) = read_row(namespace, &row, migrations::ITEM_VERSION)?;
             by_id.insert(note.sequence, note);
         }
         for id in selected.sequences {

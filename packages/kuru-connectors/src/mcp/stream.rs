@@ -4,14 +4,22 @@ use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use reqwest::{Method, Response, header::HeaderValue};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::HttpRpc;
+use super::{
+    HttpRpc,
+    notifications::{Notifications, client_reply},
+};
 use crate::{MAX_BYTES, http};
 
 const MAX_STALLED_GETS: usize = 3;
 
-pub(super) async fn read(rpc: &mut HttpRpc, mut response: Response, id: &Value) -> Result<Value> {
+pub(super) async fn read(
+    rpc: &mut HttpRpc,
+    mut response: Response,
+    id: &Value,
+    mut notifications: Notifications,
+) -> Result<Value> {
     if !http::event_stream(&response) {
         return http::rpc_result(http::json(response).await?, id);
     }
@@ -24,12 +32,8 @@ pub(super) async fn read(rpc: &mut HttpRpc, mut response: Response, id: &Value) 
                 if event.get("id") == Some(id) && event.get("method").is_none() {
                     return http::rpc_result(event, id);
                 }
-                if event.get("method").is_some() && event.get("id").is_some() {
-                    let reply = if event["method"] == "ping" {
-                        json!({"jsonrpc":"2.0","id":event["id"],"result":{}})
-                    } else {
-                        json!({"jsonrpc":"2.0","id":event["id"],"error":{"code":-32601,"message":"Client capability not supported"}})
-                    };
+                notifications.receive(&event)?;
+                if let Some(reply) = client_reply(&event, Some(&notifications)).await {
                     http::body(rpc.post(&reply).await?).await?;
                 }
             }

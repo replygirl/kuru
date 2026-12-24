@@ -154,6 +154,7 @@ struct Encoded {
     format: String,
     content: String,
     item_origin: Option<String>,
+    derived: Option<String>,
 }
 
 impl Encoded {
@@ -182,6 +183,7 @@ async fn exact_rows(
         "NULL"
     };
     let origin = rows::origin_column("", cut.version);
+    let derived = rows::derived_column("", cut.version);
     let mut query = QueryBuilder::<MySql>::new(format!(
         "SELECT sequence, role, {session} AS session_id, {} AS fmt, CASE WHEN namespace = ",
         rows::format_column("", cut.version)
@@ -190,14 +192,21 @@ async fn exact_rows(
     query.push(format!(
         " AND role IN ('note','dream') AND OCTET_LENGTH(content) <= {MAX_STATE_BATCH_BYTES}
         AND COALESCE(OCTET_LENGTH({origin}), 0) <= {}
+        AND COALESCE(OCTET_LENGTH({derived}), 0) <= {}
         THEN content END AS body, CASE WHEN namespace = ",
-        items::MAX_ORIGIN
+        items::MAX_ORIGIN,
+        episodes::MAX_DERIVED
     ));
     query.push_bind(location.as_bytes());
     query.push(format!(
-        " AND OCTET_LENGTH({origin}) <= {} THEN {origin} END AS item_origin
-          FROM messages AS OF '{}' WHERE sequence IN (",
+        " AND OCTET_LENGTH({origin}) <= {} THEN {origin} END AS item_origin, CASE WHEN namespace = ",
         items::MAX_ORIGIN,
+    ));
+    query.push_bind(location.as_bytes());
+    query.push(format!(
+        " AND OCTET_LENGTH({derived}) <= {} THEN {derived} END AS derived
+          FROM messages AS OF '{}' WHERE sequence IN (",
+        episodes::MAX_DERIVED,
         cut.hash
     ));
     let mut ids = query.separated(", ");
@@ -219,14 +228,22 @@ async fn exact_rows(
             ensure!(role == "note", HistoryRefusal::Ineligible);
             items::origin(location, Some(mark.clone())).map_err(|_| HistoryRefusal::Ineligible)?;
         }
+        let derived: Option<String> = row.try_get("derived")?;
+        episodes::row_mark(location, &role, &row, cut.version)
+            .map_err(|_| HistoryRefusal::Ineligible)?;
         *remaining = remaining
-            .checked_sub(content.len() + item_origin.as_ref().map_or(0, String::len))
+            .checked_sub(
+                content.len()
+                    + item_origin.as_ref().map_or(0, String::len)
+                    + derived.as_ref().map_or(0, String::len),
+            )
             .ok_or(HistoryRefusal::TooLarge)?;
         results.insert(
             row.try_get("sequence")?,
             Encoded {
                 role,
                 item_origin,
+                derived,
                 session: row.try_get("session_id")?,
                 format: row.try_get("fmt")?,
                 content,
@@ -316,7 +333,8 @@ impl MemoryStore {
                     (Some(a), Some(b), RecordAction::Changed)
                         if a.role == b.role
                             && a.session == b.session
-                            && a.item_origin == b.item_origin =>
+                            && a.item_origin == b.item_origin
+                            && a.derived == b.derived =>
                     {
                         (&a.role, RevertAction::Replace)
                     }
@@ -416,10 +434,10 @@ impl Prepared {
                         .await?
                     } else {
                         ensure!(sequence != 0, HistoryRefusal::Ineligible);
-                        sqlx::query("INSERT INTO messages (sequence, namespace, session_id, role, content_format, content, item_origin)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)")
+                        sqlx::query("INSERT INTO messages (sequence, namespace, session_id, role, content_format, content, item_origin, derived)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                             .bind(sequence).bind(location).bind(&row.session).bind(row.role.as_bytes())
-                            .bind(&row.format).bind(&row.content).bind(&row.item_origin)
+                            .bind(&row.format).bind(&row.content).bind(&row.item_origin).bind(&row.derived)
                             .execute(Observed(tx)).await?
                     };
                     ensure!(result.rows_affected() == 1, HistoryRefusal::StalePreview);

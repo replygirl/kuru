@@ -273,6 +273,38 @@ limit, inspect a closer revision. If another session writes, request and
 review a fresh preview. After a lost reply, inspect history before
 making any further change.
 
+### Episodes in notes
+
+A successful, nonblank reflection becomes an episode when the participant
+has new settled history. In `/notes ID`, the selected episode shows its first
+and last private row. With `kuru memory notes ID --limit 10`, check the
+`derived` field. The episode gives its writing dream and time, logical
+project history, mode, owner, session, and both source rows and turns.
+Each interval uses only that owner's settled rows in that session. Sequence
+numbers between those endpoints may belong to another stream.
+
+The first page contains the newest notes in chronological order. Copy its
+`next` token into `kuru memory notes ID --limit 10 --cursor TOKEN` to read the
+preceding page at the same revision. A null token ends the snapshot.
+`snapshot.historical` marks an older cut if memory changes while paging.
+Use the same owner, mode and store each time. For personal summaries, use
+`kuru memory --personal notes ID` with the same options. Personal rows run
+newest first.
+
+Blank replies, pending work and rejected dreams leave the interval available.
+A first reflection with no attributable history may leave a plain dream
+note. Kuru never infers source turns for that note or for older summaries.
+Compaction uses an independent cursor. The usual notes grant and context
+budget apply to the text. Authorized parent notes keep the directory label
+and the child's dreams cannot advance a parent's interval.
+
+Undoing membership changes leaves the episode intact. To remove it from
+current memory, use `kuru memory forget ID --note SEQUENCE` or the corresponding
+personal command. Its receipt identifies the removed row. Earlier revisions
+retain the record. Removal does not make a later dream claim those rows
+again. Edits and a checked selective restore preserve the same source
+evidence.
+
 ### Recall of a classified note
 
 A mode may offer an optional `item` kind when an actor uses `remember`
@@ -1146,6 +1178,13 @@ sequence with no origin assigned. Pre-upgrade history remains readable.
 The first writable open applies the change through the same checked
 publication process. Older writers refuse the newer schema.
 
+Schema 13 adds optional `origin_turn` and `derived` fields to messages.
+Only an attributed live private row gets a turn. The candidate joins rows
+from that actor and session to the settled primary turns on its captured
+revision. Publication advances the project cursor for the covered history,
+including when the summary lives in coordinated personal memory. A full
+export includes this evidence. Earlier rows keep both fields unset.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
@@ -1238,8 +1277,8 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 12 with publication records, state versions, split topology storage,
-workspace identities and support for classified notes.
+schema 13 with publication records, state versions, split topology storage,
+workspace identities, classified notes and episode sources.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
 record, the database identity record, and the supervisor protocol. An old dream
@@ -1331,7 +1370,7 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. After the update to schema 12,
+old templates stay, as old engine versions do. After the update to schema 13,
 the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 

@@ -1276,3 +1276,36 @@ A permitted A2A call SHALL use streaming when negotiated and preserve direct tex
 
 - **WHEN** a configured Kuru part sends to a streaming Kuru peer
 - **THEN** the peer receives one explicit text message with an approved bearer. Missing or wrong credentials yield no remote turn and no credential appears in local records.
+
+### Requirement: Live MCP notification handling
+
+Kuru SHALL consume stdio notifications during and between operations and Streamable HTTP notifications as response events arrive. Notifications MUST NOT accumulate in an unconsumed connection queue. A tool call SHALL request progress with a distinct token. Only increasing progress for that active token can advance its preview. Existing ownership, cancellation, loss-of-progress and sampling-refusal boundaries MUST remain intact.
+
+#### Scenario: A noisy connection stays usable
+
+- **WHEN** a peer sends more notifications than the former queue capacity across one connection and asks for sampling
+- **THEN** the client consumes or discards each notification, refuses sampling, and finishes the next valid operation without borrowing another alias's authority.
+
+#### Scenario: Only matching work advances
+
+- **WHEN** progress with old, unrelated or repeated tokens or values arrives alongside increasing progress for the current tool
+- **THEN** only current increasing updates advance its preview. Continuing progress can outlive an idle interval and a silent peer still times out without replaying the tool.
+
+### Requirement: Reviewed MCP roots
+
+For a negotiated version with roots, the client SHALL answer an associated `roots/list` request with only the reviewed workspace as a file URI. A workspace within Kuru's private state MUST yield no roots. Standalone requests and sampling MUST NOT expose root or model data. A root conveys no additional local tool permissions.
+
+#### Scenario: Associated request
+
+- **WHEN** a trusted stdio or HTTP server asks for roots while fulfilling a request in an ordinary workspace
+- **THEN** the reply names exactly the checked workspace, including correct URI escaping, and no parent or private state location.
+
+#### Scenario: Private or unavailable root
+
+- **WHEN** the workspace falls within private application data or no longer has its captured identity
+- **THEN** no workspace name is returned.
+
+#### Scenario: Idle peer
+
+- **WHEN** a server requests roots or sampling outside any associated exchange
+- **THEN** the client refuses the request and sends no local data.

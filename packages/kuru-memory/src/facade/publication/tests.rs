@@ -1,7 +1,7 @@
 use super::*;
 use crate as kuru_memory;
 use crate::{
-    WriteProvenance, Writer,
+    SessionDriver, SessionDriverTarget, WriteProvenance, Writer,
     project::{ParentDirectories, PersonalChoice, Project},
     test_support,
 };
@@ -22,7 +22,7 @@ async fn open(project: &Project, options: &OpenOptions) -> Result<MemoryStore> {
     .await
 }
 
-fn actor(view: &MemoryStore, scope: &str, phase: ActorPhase) -> Result<ActorMemory> {
+fn actor(view: &MemoryStore, scope: &str, session: &str, phase: ActorPhase) -> Result<ActorMemory> {
     let mut profile = ModeProfile::builtin(Mode::Ifs);
     let id = profile.roles.seeds()[0].id.clone();
     profile.memory = Arc::new(DeclaredMemory {
@@ -32,11 +32,11 @@ fn actor(view: &MemoryStore, scope: &str, phase: ActorPhase) -> Result<ActorMemo
         }),
         ..Default::default()
     });
-    let mut writes = WriteProvenance::runtime(profile.version([0; 32]), Some("session".into()));
+    let mut writes = WriteProvenance::runtime(profile.version([0; 32]), Some(session.into()));
     writes.project = Some(scope.into());
     let grant = profile.grant(Request {
         scope,
-        session: "session",
+        session,
         view: view.selected_view_name(),
         actor: &id,
         phase,
@@ -52,18 +52,36 @@ fn actor(view: &MemoryStore, scope: &str, phase: ActorPhase) -> Result<ActorMemo
 
 async fn stage(
     store: &MemoryStore,
+    driver: &SessionDriver,
     access: &PersonalAccess,
     scope: &str,
     value: &str,
 ) -> Result<(Candidate, PersonalCandidate, String)> {
+    driver
+        .select(SessionDriverTarget::Absent(value.into()))
+        .await?;
     let candidate = store.begin_candidate("dream").await?;
     let view = candidate.view();
     view.put("dream-evidence", &serde_json::json!(value))
         .await?;
     let mut companion = access.begin_dream(&candidate).await?;
-    actor(&view, scope, ActorPhase::Dream)?
-        .consolidate_personal(access, &mut companion, value)
-        .await?;
+    // These independent fixture dreams have no settled history. Give each
+    // its own session so one initial summary cannot cover the next.
+    let writer = actor(&view, scope, value, ActorPhase::Dream)?;
+    let reflection = writer
+        .record_reflection("first", &format!("private {value}"))
+        .await
+        .context("read personal source interval")?
+        .context(CHANGED)?;
+    writer
+        .consolidate_personal(access, &mut companion, reflection)
+        .await
+        .context("append personal source interval")?;
+    ensure!(
+        view.notes(writer.grant().notes_namespace(), 1)
+            .await?
+            .is_empty()
+    );
     let head = view.revision().await?;
     Ok((candidate, companion, head))
 }
@@ -72,11 +90,13 @@ async fn lose_reply(
     project: &Project,
     options: &OpenOptions,
     store: &MemoryStore,
+    driver: &SessionDriver,
     access: &PersonalAccess,
     after_both: bool,
 ) -> Result<(String, String)> {
     let title = if after_both { "both" } else { "recovered" };
-    let (candidate, mut companion, head) = stage(store, access, &project.scope(), title).await?;
+    let (candidate, mut companion, head) =
+        stage(store, driver, access, &project.scope(), title).await?;
     let dream = companion.seal(access, &candidate).await?;
     let personal = access.checked_for(store)?;
     let Backend::Remote(main) = &store.backend else {
@@ -141,11 +161,35 @@ async fn lose_reply(
 
 async fn interrupted_summary(
     store: &MemoryStore,
+    driver: &SessionDriver,
     access: &PersonalAccess,
     scope: &str,
 ) -> Result<()> {
-    let (candidate, mut companion, head) = stage(store, access, scope, "draft").await?;
-    let writer = actor(&candidate.view(), scope, ActorPhase::Dream)?;
+    let (candidate, mut companion, _) = stage(store, driver, access, scope, "draft").await?;
+    let writer = actor(&candidate.view(), scope, "draft", ActorPhase::Dream)?;
+    let other = store.begin_candidate("dream").await?;
+    let foreign = actor(&other.view(), scope, "draft", ActorPhase::Dream)?
+        .record_reflection("elsewhere", "wrong candidate")
+        .await?
+        .context(CHANGED)?;
+    let before = companion.candidate.view().revision().await?;
+    ensure!(
+        writer
+            .consolidate_personal(access, &mut companion, foreign)
+            .await
+            .is_err()
+    );
+    ensure!(companion.candidate.view().revision().await? == before);
+    other.abandon_exact(&other.view().revision().await?).await?;
+    driver
+        .select(SessionDriverTarget::Absent("later".into()))
+        .await?;
+    let writer = actor(&candidate.view(), scope, "later", ActorPhase::Dream)?;
+    let reflection = writer
+        .record_reflection("second", "lost reply")
+        .await?
+        .context(CHANGED)?;
+    let head = candidate.view().revision().await?;
     let barrier = test_support::ReplyBarrier::default();
     companion
         .candidate
@@ -154,7 +198,7 @@ async fn interrupted_summary(
         .await?;
     tokio::select! {
         () = barrier.wait_replied() => {},
-        early = writer.consolidate_personal(access, &mut companion, "lost reply") =>
+        early = writer.consolidate_personal(access, &mut companion, reflection) =>
             bail!("summary escaped reply barrier: {early:?}"),
     }
     // The next cleanup must reattach the exact branch by the original
@@ -174,17 +218,22 @@ async fn mixed(
     tree.set_personal(None, PersonalChoice::On(selected.clone()))
         .await?;
     let access = tree.open_personal(&selected).await?;
-    let store = open(project, options).await?;
+    let base = open(project, options).await?;
+    let (store, driver) = base
+        .bind_session_driver(&options.data_dir, project.workspace())
+        .await?;
+    base.close().await?;
     let private = access.checked_for(&store)?;
     let scope = project.scope();
-    let actor = actor(&store, &scope, ActorPhase::Speak)?;
+    let actor = actor(&store, &scope, "accepted", ActorPhase::Speak)?;
     let original = (store.revision().await?, private.revision().await?);
-    interrupted_summary(&store, &access, &scope).await?;
+    interrupted_summary(&store, &driver, &access, &scope).await?;
     assert_eq!(
         (store.revision().await?, private.revision().await?),
         original
     );
-    let (candidate, mut companion, head) = stage(&store, &access, &scope, "cancelled").await?;
+    let (candidate, mut companion, head) =
+        stage(&store, &driver, &access, &scope, "cancelled").await?;
     let proof = companion.seal(&access, &candidate).await?;
     let mut forged = proof.clone();
     forged.project_branch.push('0');
@@ -220,7 +269,8 @@ async fn mixed(
     proof.reject(&access, &candidate).await?;
     candidate.abandon_exact(&head).await?;
     drop((candidate, companion));
-    let (candidate, mut companion, head) = stage(&store, &access, &scope, "accepted").await?;
+    let (candidate, mut companion, head) =
+        stage(&store, &driver, &access, &scope, "accepted").await?;
     actor.remember_personal(&access, None, "concurrent").await?;
     let proof = companion.seal(&access, &candidate).await?;
     assert_eq!(proof.side.base, private.revision().await?);
@@ -236,7 +286,7 @@ async fn mixed(
     assert_eq!(notes.total_rows, 2);
     drop((candidate, companion, actor));
     let (project_revision, personal_revision) =
-        lose_reply(project, options, &store, &access, true).await?;
+        lose_reply(project, options, &store, &driver, &access, true).await?;
     let proof = store
         .recover_candidate_transition()
         .await?
@@ -246,7 +296,9 @@ async fn mixed(
     );
     assert_eq!(private.revision().await?, personal_revision);
     assert!(store.recover_candidate_transition().await?.is_none());
-    let (public_head, personal_head) = lose_reply(project, options, &store, &access, false).await?;
+    let (public_head, personal_head) =
+        lose_reply(project, options, &store, &driver, &access, false).await?;
+    driver.close().await?;
     store.close().await?;
     access.close().await?;
     drop(access);
@@ -270,7 +322,7 @@ async fn mixed(
         store.get("dream-evidence").await?,
         Some(serde_json::json!("recovered"))
     );
-    let notes = self::actor(&store, &scope, ActorPhase::Speak)?
+    let notes = self::actor(&store, &scope, "session", ActorPhase::Speak)?
         .personal_window(&access, None, 10)
         .await?;
     assert_eq!(notes.total_rows, 4);
@@ -278,7 +330,7 @@ async fn mixed(
         notes
             .messages
             .iter()
-            .filter(|message| message.plain_text() == Some("recovered"))
+            .filter(|message| message.plain_text() == Some("private recovered"))
             .count(),
         1
     );
@@ -297,7 +349,11 @@ async fn bystander(
     tree.set_personal(None, PersonalChoice::On(selected.clone()))
         .await?;
     let access = tree.open_personal(&selected).await?;
-    let store = open(project, options).await?;
+    let base = open(project, options).await?;
+    let (store, dreaming) = base
+        .bind_session_driver(&options.data_dir, project.workspace())
+        .await?;
+    base.close().await?;
     let other = open(project, options).await?;
     let Backend::Remote(remote) = &other.backend else {
         bail!(MANAGED)
@@ -305,7 +361,7 @@ async fn bystander(
     let mut asking = remote.session.factory.connect().await?;
     let (bound, driver) = other.bind_project_driver(project.workspace()).await?;
     let target = crate::SessionDriverTarget::Absent("bystander".into());
-    lose_reply(project, options, &store, &access, false).await?;
+    lose_reply(project, options, &store, &dreaming, &access, false).await?;
 
     // The gate refuses the write before dispatch, so its outcome is known. An
     // owner with other clients declines to retire, as it does without a dream.
@@ -334,7 +390,8 @@ async fn bystander(
     assert_eq!(other.get("bystander").await?, Some(serde_json::json!(2)));
 
     // The decision outlives an owner that retires with it still pending.
-    lose_reply(project, options, &store, &access, true).await?;
+    lose_reply(project, options, &store, &dreaming, &access, true).await?;
+    dreaming.close().await?;
     store.close().await?;
     other.close().await?;
     access.close().await?;

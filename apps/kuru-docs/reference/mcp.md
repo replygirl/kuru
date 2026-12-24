@@ -256,13 +256,34 @@ call reports failure and is never sent again automatically. Check whether the
 operation took effect before trying again. Later calls can use the new session
 once discovery succeeds.
 
+## Workspace root
+
+On the four negotiated protocol versions, a trusted server handling a request
+can ask for the opened workspace with `roots/list`. Kuru checks the reviewed
+directory again and shares just its file URI. Inside Kuru's private data
+directory, or if that check fails, the list is empty. An idle server cannot
+request this information. The root does not grant local tool permissions or
+restrict a server process.
+
+## Tool progress
+
+Kuru asks for progress on each tool call. A server can report increasing
+numbers with an optional total. Watch the pending tool card for updates such
+as `Pending 7/12`. Kuru skips intermediate values when the terminal is busy
+and discards free-form status text. The progress preview stays out of the
+result, model input and saved conversation.
+
+The stdio reader handles notifications between calls too. Both transports
+answer pings and reject requests to sample a model.
+
 ## Bounds and permissions
 
 A call can run longer than 60 seconds while its response progresses. Kuru
 stops after 60 seconds of silence on an HTTP read or a stdio read, write, or
 flush. HTTP connection setup has a ten-second stall limit. Protocol messages
-remain limited to 2 MiB. Each stdio request can handle at most 1,024
-notifications and server requests combined. Pagination is bounded and repeated
+remain limited to 2 MiB. A stdio request can receive up to 1,024 unrelated
+notifications and server requests between advances. Repeating an old number
+cannot keep a stalled call alive. Pagination is bounded and repeated
 cursors fail. Transport failures and ambiguous cancellation do not automatically
 retry mutations. An MCP application-error response does not disable an
 otherwise healthy server.

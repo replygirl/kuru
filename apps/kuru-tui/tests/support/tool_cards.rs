@@ -337,11 +337,7 @@ mod unix {
                 (80, "dark", false),
             ] {
                 let sandbox = Sandbox::warmed().await?;
-                let state = MixedCatalogState {
-                    calls: Default::default(),
-                    provider_receipts: Default::default(),
-                    issued: Default::default(),
-                };
+                let state = MixedCatalogState::default();
                 let routes = Router::new()
                     .route("/mcp/live", post(live_mcp))
                     .with_state(state.clone())
@@ -378,6 +374,8 @@ mod unix {
                 let mut terminal = Terminal::spawn(command, 40, width)?;
                 terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
                 terminal.submit("exercise the tools")?;
+                terminal.wait_composer_frame(&["Pending 7/12", "esc cancel"], READY_TIMEOUT)?;
+                state.release.notify_one();
                 terminal
                     .wait_composer_frame(&["file_edit", "Complete", "esc cancel"], READY_TIMEOUT)?;
                 terminal.send(SELECT)?;
