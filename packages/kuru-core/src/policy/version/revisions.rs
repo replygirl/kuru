@@ -209,9 +209,11 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                     }),
                     3,
                 ),
-                p.activation
-                    .precedence
-                    .applicable(Some("a"), Some(("b", 1)), true),
+                p.activation.precedence.applicable(
+                    Some("a"),
+                    Some(("b", 1)),
+                    &BTreeMap::from([("b".into(), 1.0)]),
+                ),
             )),
         ),
         (
@@ -259,6 +261,54 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                 next,
                 rule.audible(next),
                 resting,
+            ))
+        }),
+        ("joint", {
+            use crate::edges::{JointBid, PublicVoice};
+            let offer = |level| JointBid {
+                level,
+                relationship: relation.id.clone(),
+                statement: "First save the log.".into(),
+            };
+            let mut bids = BTreeMap::from([("a".into(), offer(0.75))]);
+            let mut rule = edge.clone();
+            rule.public_voice = PublicVoice::Joint;
+            let partial = rule.agreement(&relation, &bids).is_none();
+            bids.insert("b".into(), offer(0.5));
+            digest((
+                partial,
+                edge.agreement(&relation, &bids),
+                rule.agreement(&relation, &bids),
+            ))
+        }),
+        ("opening", {
+            let rule = crate::opening::Opening {
+                direct_address: true,
+                first: vec!["a".into(), "c".into()],
+                cues: vec![crate::opening::Cue {
+                    phrases: vec!["act".into()],
+                    invite: vec!["b".into()],
+                    direct: true,
+                }],
+            };
+            let initial = rule.invite("fact", false, true);
+            let action = rule.invite("Act!", false, false);
+            let mention = rule.invite("act later", false, false);
+            let priority = crate::DirectionPriority::TargetThenBids;
+            let focus = Some(("b", 1));
+            digest((
+                initial.preferred,
+                initial.direct,
+                action.preferred,
+                action.direct,
+                mention.preferred,
+                mention.direct,
+                priority.applicable(None, focus, &BTreeMap::new()),
+                priority.applicable(
+                    None,
+                    focus,
+                    &BTreeMap::from([("a".into(), 0.5), ("b".into(), 0.5)]),
+                ),
             ))
         }),
     ])

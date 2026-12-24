@@ -74,6 +74,7 @@ impl ModeProfile {
                 &seeds,
                 self.roles.authored_order(),
                 self.roles.required_roles(),
+                self.roles.registers(),
             ),
             (
                 &self.units.kinds,
@@ -82,7 +83,7 @@ impl ModeProfile {
                 &self.units.roster,
             ),
             self.peering.edges(),
-            self.flow.participation(),
+            (self.flow.participation(), self.flow.opening()),
             (
                 self.conditions.scope,
                 &self.conditions.quantity,
@@ -172,6 +173,14 @@ const REVISIONS: &[(&str, &str)] = &[
     (
         "condition",
         "f183a638cb19b76a1219d4d6bbd17605470cac9b68e89af23468062d2b66b7f6",
+    ),
+    (
+        "joint",
+        "712d7a0f0f5541c5b6520fa3fc41ab6c3d139426620eaa3dc8e10be789dba30f",
+    ),
+    (
+        "opening",
+        "5d8dc5571c6b6b492f56f28e5ad70a3f4da76ed4c4cb433fc2f48c50a57d749f",
     ),
 ];
 

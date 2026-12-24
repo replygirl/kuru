@@ -1,0 +1,20 @@
+# Verification
+
+## 1. Closed declarations [critical]
+
+- [x] 1.1 @integration (agent) round trip a synthetic policy and challenge malformed roles and opening choices -> All four new core integration cases passed. The fixture round-tripped independent choices and profile generations. Twenty malformed, positional, oversized, duplicate or unauthorized choices were rejected at their own key. Bid tie cases distinguish a unique winner, missing bidder, maximum tie, lower tie and explicit target.
+- [x] 1.2 @equivalence (agent) run the reference generation, seed and pure behavior pins -> The full core task passed 198 tests. All four seed digests and the synthetic compiled policy revision pins matched their earlier expected bytes. For each shipping mode, its explicit reference and implicit defaults agreed on seeds, activation, participation and facing. Core lint and typecheck passed.
+
+## 2. Current work [critical]
+
+- [x] 2.1 @runtime (agent) capture the opening, direct address, retained mail preference and older session in a real project store -> All 47 runtime cases passed across opening, activation, eligibility, work, participation, conditions, conversation and arrangement. A new fixture resumed an earlier real Dolt session with no waiting key, chose authored order over its previous speaker, saved only an admitted outstanding recipient, then asked that actor first. A directed or exact one-voice request used one provider invocation. A held tier could neither join nor expand a tools grant.
+- [x] 2.2 @eval (agent) compare fresh, stale, blank, tied and contradictory bids and a late change against actual requests -> Captured scripted requests contained the sender’s register only on its own ordinary work. Fresh competing bids honored a tied focus, ignored stale scores and rejected a blank reason. A stronger late report changed the speaker before text only, with no earlier private receipt in the new request. The winning reason and score matched the events.
+
+## 3. Integration
+
+- [x] 3.1 @regression (agent) run nearby runtime cases, format, lint, type and policy checks and read the author reference -> Host core and runtime all-target lint and typecheck, Windows target runtime lint, repository format checks, docs build, links and artifact checks passed. The final core library and openings rerun passed with equivalent punctuated commands and rejection of duplicate direct phrases. The author reference gives the ordering and size boundaries. Strict change validation and a clear apply gate preceded implementation.
+
+
+### Scope of local verification
+
+The scripted providers and real project stores ran on macOS. Native Windows and Linux, the combined workspace runtime suite and instrumented coverage remain with the integration and native CI jobs. No live account, publication or terminal change was involved.

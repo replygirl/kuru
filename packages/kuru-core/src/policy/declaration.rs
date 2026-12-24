@@ -201,6 +201,20 @@ impl Reader<'_> {
                 )),
             },
             Some(Statement::Value(value)) => {
+                if key == "flow.opening"
+                    && (!value.is_object()
+                        || value
+                            .get("cues")
+                            .and_then(Value::as_array)
+                            .is_some_and(|entries| entries.iter().any(|entry| !entry.is_object())))
+                {
+                    self.errors.push(Refusal::new(
+                        key,
+                        "runtime.participation",
+                        "an opening and its cues need named fields",
+                    ));
+                    return default;
+                }
                 if matches!(
                     key,
                     "memory.items" | "memory.ties" | "memory.carried" | "peering.holds"
@@ -637,7 +651,8 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "models.codex_parts" => rule == "runtime.model_selection",
         "attention.order" => rule == "runtime.speaker_eligibility",
         "conversation.exercises" | "attention.procedure" => rule == "runtime.exercise_bounds",
-        "flow.participation" => rule == "runtime.participation",
+        "flow.participation" | "flow.opening" => rule == "runtime.participation",
+        "roles.registers" => rule == "runtime.register",
         "flow.contributors" => rule == "runtime.isolation",
         "work.handoffs" => rule == "runtime.available_workers",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
@@ -665,7 +680,7 @@ impl ModeDeclaration {
 
     /// Spell out every choice, including deliberate absences. New statements
     /// are registered only once, at the point that supplies them to a policy.
-    pub fn builtin(mode: Mode) -> Self {
+    pub fn reference(mode: Mode) -> Self {
         let empty = Self::empty(mode);
         let reference = empty.resolve(usize::MAX).expect("valid reference defaults");
         let statements = reference
@@ -678,6 +693,11 @@ impl ModeDeclaration {
             statements,
             ..empty
         }
+    }
+
+    /// Shipped policies start with explicit choices on every axis.
+    pub fn builtin(mode: Mode) -> Self {
+        Self::reference(mode)
     }
 
     pub fn replace_contested(
@@ -789,6 +809,19 @@ impl ModeDeclaration {
         reader
             .errors
             .extend(role_faults(&seeds, &order, &required, &units, max_parts));
+        let registers = reader.choice(
+            "roles.registers",
+            "seed_wording",
+            BTreeMap::new(),
+            Some(BTreeMap::new()),
+        );
+        if let Err(error) = opening::check_registers(&registers, &peers) {
+            reader.errors.push(Refusal::new(
+                "roles.registers",
+                "runtime.register",
+                &error.to_string(),
+            ));
+        }
         let direct = reader.choice("peering.direct", "active_peers", true, Some(false));
         let edges = reader.choice(
             "peering.relationships",
@@ -917,6 +950,21 @@ impl ModeDeclaration {
                 &error.to_string(),
             ));
         }
+        let opening = reader.choice::<Option<opening::Opening>>(
+            "flow.opening",
+            "ordinary_invitation",
+            None,
+            Some(None),
+        );
+        if let Some(rule) = &opening
+            && let Err(error) = rule.validate(&peers)
+        {
+            reader.errors.push(Refusal::new(
+                "flow.opening",
+                "runtime.participation",
+                &error.to_string(),
+            ));
+        }
         let contributors = reader.choice::<Option<Vec<String>>>(
             "flow.contributors",
             "eligible_senders",
@@ -932,6 +980,18 @@ impl ModeDeclaration {
                 "flow.contributors",
                 "runtime.isolation",
                 "specify distinct seed identities with all_contributions",
+            ));
+        }
+        if edges
+            .0
+            .values()
+            .any(|rule| rule.public_voice == edges::PublicVoice::Joint)
+            && (!contributions || work.speaker_inputs == crate::SpeakerInputs::None)
+        {
+            reader.errors.push(Refusal::new(
+                "peering.relationships",
+                "runtime.valid_edges",
+                "joint speech requires member contributions",
             ));
         }
         if !contributions && work.speaker_inputs == crate::SpeakerInputs::AllContributions {
@@ -1109,6 +1169,7 @@ impl ModeDeclaration {
         let profile = ModeProfile {
             mode: self.mode,
             roles: Arc::new(ReferenceRoles {
+                registers,
                 seeds,
                 order,
                 required,
@@ -1125,6 +1186,7 @@ impl ModeDeclaration {
                 holds,
             }),
             flow: Arc::new(ReferenceFlow {
+                opening,
                 contributions,
                 contributors,
                 participation,

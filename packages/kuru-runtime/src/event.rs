@@ -1299,6 +1299,7 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
             | "ask_consent"
             | "withdraw_consent"
             | "end_conflict"
+            | "joint_bid"
     ) {
         Value::Null
     } else {
@@ -1408,6 +1409,10 @@ mod tests {
                 json!({"text":"private","carry":"token","to":"b"}),
             ),
             ("peer_send", json!({"message":"private","to":"b"})),
+            (
+                "joint_bid",
+                json!({"statement":"private","relationship":"b","level":0.8}),
+            ),
             (
                 "pass_carried",
                 json!({"slot":"private","sequence":7,"to":"b"}),

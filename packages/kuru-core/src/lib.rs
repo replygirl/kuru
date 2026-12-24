@@ -66,7 +66,7 @@ pub use policy::{
     validate_relationship_members,
 };
 pub use policy::{
-    arrangement, attention, condition, development, edges, expression, interaction, items,
+    arrangement, attention, condition, development, edges, expression, interaction, items, opening,
     participation, units, visibility,
 };
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};

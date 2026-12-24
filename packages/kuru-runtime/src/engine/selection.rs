@@ -17,6 +17,7 @@ pub(super) struct TurnActivation {
     pub(super) direct: bool,
     pub(super) reports: BTreeMap<String, f64>,
     prior_reports: BTreeMap<String, Vec<f64>>,
+    pub(super) joint: BTreeMap<String, kuru_core::edges::JointBid>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
     pub(super) changed: bool,
@@ -95,18 +96,21 @@ impl Harness {
         levels
     }
 
+    pub(super) fn available_actors(&self) -> BTreeSet<String> {
+        self.actors
+            .iter()
+            .filter(|(_, actor)| actor.available())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     pub(super) fn choose_speaker(
         &self,
         target: Option<&str>,
         candidates: &BTreeSet<String>,
     ) -> Result<Choice> {
         let policy = self.profile.activation;
-        let live = self
-            .actors
-            .iter()
-            .filter(|(_, actor)| actor.available())
-            .map(|(id, _)| id.clone())
-            .collect::<BTreeSet<_>>();
+        let mut live = self.available_actors();
         let allowed = |id: &str| self.profile.eligible.allows(id, &self.topology.parts);
         let mut candidates = candidates
             .intersection(&live)
@@ -144,13 +148,12 @@ impl Harness {
                 policy.score(*level, prior, self.session.turns),
             );
         }
+        self.check_joint_choices(&mut live, &mut candidates, &mut activation)?;
         let focus = self
             .effective_focus()
             .filter(|focus| focus.remaining > 0 && live.contains(&focus.id))
             .map(|focus| (focus.id.as_str(), focus.remaining));
-        let (target, focus) = policy
-            .precedence
-            .applicable(target, focus, !activation.is_empty());
+        let (target, focus) = policy.precedence.applicable(target, focus, &activation);
         let authored_order = if activation.is_empty() && policy.fallback == SilentChoice::StableId {
             Vec::new()
         } else {
@@ -191,7 +194,12 @@ impl Harness {
             live: &live,
             candidates: &candidates,
             activation: &activation,
-            previous_completed: self.session.last_completed_speaker.as_deref(),
+            previous_completed: if policy.precedence == kuru_core::DirectionPriority::TargetThenBids
+            {
+                None
+            } else {
+                self.session.last_completed_speaker.as_deref()
+            },
             authored_order: &authored_order,
         })?;
         validate_facing(&decision, &live)?;
@@ -240,7 +248,12 @@ impl Harness {
             addressed: direction == Some(decision.speaker.as_str()),
             priority,
             evidence,
-            activation: activation.get(&decision.speaker).copied(),
+            // Direct address supplies a fresh bid for this decision alone.
+            // Never store it as a report or propagate it through a link.
+            activation: activation.get(&decision.speaker).copied().or_else(|| {
+                (target.is_some() && policy.source == kuru_core::ActivationSource::Bid)
+                    .then_some(1.0)
+            }),
             decision,
         })
     }
@@ -352,6 +365,10 @@ impl Harness {
             .iter()
             .find(|r| r.id == speaker)
             .cloned();
+        // For an approved joint voice the contributions are exactly the
+        // members' explicit proposed words. Leave all ordinary drafts behind.
+        let joint = self.joint_contributions(relation.as_ref())?;
+        let drafts = joint.as_ref().unwrap_or(drafts);
         let senders = match self.profile.work.speaker_inputs {
             SpeakerInputs::None => vec![],
             SpeakerInputs::OwnOrMembers => {
@@ -398,6 +415,12 @@ impl Harness {
                 selected
             }
         };
+        if let Some(approved) = &joint {
+            ensure!(
+                senders.len() == approved.len(),
+                "mode withheld a required joint contribution"
+            );
+        }
         let presentation = if let Some(edge) = &relation {
             Some((edge, self.profile.peering.edges().rule(edge.kind)?))
         } else {
@@ -456,16 +479,30 @@ impl Harness {
                     }
                 }
             }
-            if append_contribution(&mut shared, item, &drafts[&sender])? {
-                self.record_delivery(&sender, &speaker, WorkMovement::Contribution);
-                if let Some(apparent) = impression {
-                    self.interaction(
-                        &speaker,
-                        crate::InteractionNotice::Impression {
-                            apparent: apparent.into(),
-                        },
-                    );
+            if joint.is_some() {
+                // Record only exact words. A clipped statement would no
+                // longer be the statement to which every member agreed.
+                item["text"] = json!(&drafts[&sender]);
+                let exact = serde_json::to_string(&item)?;
+                ensure!(
+                    shared.len() + exact.len() + 2 <= crate::bus::MAX_PEER_BYTES,
+                    "joint proposal exceeds delivery limit"
+                );
+                if shared.len() > 1 {
+                    shared.push(',');
                 }
+                shared.push_str(&exact);
+            } else if !append_contribution(&mut shared, item, &drafts[&sender])? {
+                continue;
+            }
+            self.record_delivery(&sender, &speaker, WorkMovement::Contribution);
+            if let Some(apparent) = impression {
+                self.interaction(
+                    &speaker,
+                    crate::InteractionNotice::Impression {
+                        apparent: apparent.into(),
+                    },
+                );
             }
         }
         shared.push(']');

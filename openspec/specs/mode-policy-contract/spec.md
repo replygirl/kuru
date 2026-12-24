@@ -469,3 +469,33 @@ A mode MAY declare ties between accounts of an event or person, carried contribu
 
 - **WHEN** a declaration misattributes the source, requests private access, gives an absent account an item, repeats a slot, names an invalid participant or uses an unknown condition
 - **THEN** resolution returns an attributable refusal before admission
+
+### Requirement: Bounded openings, task registers and current bids
+
+A profile MAY independently declare a short per-identity register, invitation preferences, a reasoned current bid, focus on a current tie and passing before reply text. Resolution SHALL refuse unknown subjects, unsupported choices and unbounded declarations with an attributable rule. A reference profile SHALL retain its authored roles and earlier decisions.
+
+#### Scenario: A declaration round trip
+
+- **WHEN** a mode selects an opening preference or a register for a known voice
+- **THEN** serialization preserves its effects and choice of sources
+- **AND** a new statement participates in the recorded profile generation
+
+#### Scenario: A requested capability exceeds the opening policy
+
+- **WHEN** a mode asks for an unknown peer, extra authority, unbounded cues or an invalid register
+- **THEN** validation names the failing choice and rule before any actor runs
+
+### Requirement: Authorship of a public relationship reply
+
+Each relationship kind MAY keep an independent voice, leave the public reply to individual members, or require matching current proposals. For joint speech the approved level SHALL be the smallest positive bid among all current members agreeing on one exact bounded statement for the same relationship. Unsupported declarations MUST fail before dispatch.
+
+#### Scenario: A partial agreement
+
+- **WHEN** two or more members make a joint bid and at least one current member abstains or supplies different words
+- **THEN** the relationship has no joint bid
+- **AND** their individual bids remain independent
+
+#### Scenario: Agreement before the answer
+
+- **WHEN** all members submit the same statement for this relationship
+- **THEN** one candidate may compete at the least of their current joint levels under the ordinary eligibility and voice policy

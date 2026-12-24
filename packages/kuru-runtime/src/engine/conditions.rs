@@ -13,7 +13,7 @@ pub(crate) fn tool_abilities(name: &str) -> &'static [Ability] {
         "peer_send" | "peer_work" | "ask_consent" | "withdraw_consent" => &[Ability::Message],
         "pass_carried" => &[Ability::Message, Ability::Remember],
         "release_carried" => &[Ability::Remember],
-        "end_conflict" => &[Ability::Relate, Ability::Message],
+        "joint_bid" | "end_conflict" => &[Ability::Relate, Ability::Message],
         "a2a_send" => &[Ability::Message, Ability::Workspace],
         "relate" => &[Ability::Relate],
         "remember" | "revise_note" | "record_finding" => &[Ability::Remember],
@@ -402,8 +402,12 @@ impl Harness {
         &self,
         actor: &str,
         catalog: &'a [ToolSpec],
+        deliberating: bool,
     ) -> std::borrow::Cow<'a, [ToolSpec]> {
         let mut offered = self.finding_tools(actor, catalog, false);
+        if deliberating && let Some(tool) = self.joint_tool(actor) {
+            offered.to_mut().push(tool);
+        }
         if !self.profile.memory.carried().is_empty() && !self.is_carrier(actor) {
             offered
                 .to_mut()

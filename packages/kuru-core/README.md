@@ -149,12 +149,14 @@ The label accompanies the two digests even if the author reuses a label.
 | `layout.regions` | Named groups of stable peer IDs, empty by default | No groups |
 | `layout.links` | Directed reach and activation rules, empty by default | No links |
 | `layout.outside` | Recorded contact with an outside party, empty by default | No outside contacts |
+| `roles.registers` | Short task guidance by voiced seed ID. Empty by default | Seed wording only |
 | `roles.order` | Permutation of seed IDs, in seed order by default | Required |
 | `roles.required` | Roles that must stay covered, initially all seed roles | Required |
 | `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
 | `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
 | `peering.consent` | Steps requiring a peer's agreement and the consequence of refusal, empty by default | No invitations required |
 | `work.apparent_origin` | Map each speaker's own draft to a perceived source ID in its permitted speaking view, empty by default | Use true sources |
+| `flow.opening` | Optional invitation order and direct routes by reviewed request | Ordinary invitation |
 | `flow.participation` | Initial `shape` and optional `change`. Defaults to the work order | Follow the work order |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
@@ -170,11 +172,11 @@ The label accompanies the two digests even if the author reuses a label.
 | `work.background_results`, `work.background_takeover` | `initiator_only` by default, or `active_peers` | Initiator only |
 | `facing.eligible` | `all` by default, or `{"only":[{"id":"…"},{"role":"…"}]}` from this roster | Required |
 | `facing.dynamic` | `peers` by default, `{"continuity":{"margin":0.1}}`, or `{"designated":{"speaker":{"role":"…"},"fallback":{"id":"…"}}}` | Peer choice |
-| `facing.source` | `report` by default, `{"report_or_draft": 0.25}` with an authored level in the unit interval, or `{"report_with_recent":{"window":4,"weight":0.3}}` | Required |
+| `facing.source` | `report` by default, `bid` for a report with a current reason, `{"report_or_draft": 0.25}` with an authored level in the unit interval, or `{"report_with_recent":{"window":4,"weight":0.3}}` | Required |
 | `facing.history` | Optional prior weight strictly between zero and one and a positive number of completed turns, for example `{"weight": 0.3, "turns": 3}` | No carryover, also the default |
-| `facing.precedence` | `target_then_focus` by default, `focus_then_target` or `activation_then_target_then_focus` | Required |
+| `facing.precedence` | `target_then_focus` by default, `focus_then_target`, `activation_then_target_then_focus` or `target_then_bids` | Required |
 | `facing.fallback` | `authored_order` by default or `stable_id` | Stable identity order |
-| `facing.passing` | `fixed` by default or `after_report` | Keep one speaker |
+| `facing.passing` | `fixed` by default, `after_report` or `before_text` | Keep one speaker |
 | `visibility.history`, `visibility.notes`, `visibility.transcript` | Independent switches for own history, own notes and the public transcript, each on by default | Omit that optional source |
 | `visibility.withhold` | Ordered source or attribution restrictions by actor and completed-turn interval, default empty | No additional restrictions |
 | `memory.stores` | Named shared stores with explicit readers and writers, default empty | Keep stores private |
@@ -273,6 +275,59 @@ shortlist place. To switch on a saved pair in place of an invocation count,
 set `change` to, for example,
 `{"saved_preference":{"pair":{"model":"model-id","effort":"low"},"shape":"all"}}`.
 Without `change` the flow reads neither input.
+
+### Opening a discussion
+
+A `flow.opening` can narrow a turn to a direct answer or choose who
+gets an early place in an existing shortlist. For example, use this
+value with a two-place opening and `{"after":1}` returns.
+
+```json
+{
+  "direct_address": true,
+  "first": ["a", "b"],
+  "cues": [
+    { "phrases": ["blocked", "slow down"], "invite": ["c", "a"] },
+    { "phrases": ["show status"], "invite": ["b"], "direct": true }
+  ]
+}
+```
+
+An explicit address always keeps its target in this opening. Set
+`direct_address` to skip that preliminary draft. On an undirected
+request the first matching cue wins. Use up to 16 cues with one to
+eight distinct literal phrases of up to 64 bytes each. Matching checks
+whole phrases after input hooks and ignores ASCII case. Requests over
+4 KiB take the ordinary route, avoiding repeated scans of large pastes.
+A direct cue must match the entire trimmed request apart from final
+periods, exclamation marks or question marks. It needs one available,
+eligible participant and respects any existing direction or designation.
+
+An empty object selects the opening order without a first group, cue
+or shortcut. An omitted opening or explicit none retains the reference
+flow, including its previous-speaker preference.
+
+Active focus and eligible members of a focused relationship keep
+priority. Then come participants with waiting mail, the declared cue or
+first group, longest unasked and authored order. The `first` group
+applies while no participants have missed a round. All preferences
+stay inside the existing tiers, eligibility, return rules and budgets.
+A waiting preference comes from messages actually left in the
+recipient’s history at completion. It conveys no content or read
+access and stays in the current session and mode.
+
+`target_then_bids` gives an explicit address priority. Live focus
+breaks a tie between present leaders. Other ties use the normal
+fallback without previous-speaker priority. A `bid` uses `state_report`
+and requires a nonblank note. A direct address counts as a current
+bid without creating a stored state report. Choose `before_text` to
+permit a fresh report to move the voice before any reply text.
+
+Each `roles.registers` entry adds one trimmed line of up to 768 UTF-8
+bytes to that peer’s ordinary requests after the shared prefix. The
+person’s conversation profile still applies. The register belongs
+to the mode generation. It leaves private history, dream prompts,
+the identity seed and the active tool grant unchanged.
 
 A `units.kinds` entry such as
 `{"kind":"state","degree":0.8,"effect":{"raise":"part-b"}}`
@@ -635,6 +690,22 @@ for a fresh focus. A directional rule needs two distinct side names.
 The reference focus lasts three completed turns. An optional score in 0–1
 applies when an activation condition matches. Conditions match any listed
 literal substring or fresh member report, with up to 32 conditions in total.
+
+An edge's `public_voice` defaults to `independent`. Choose `members_only`
+to leave public answers to individual voices, or `joint` to admit a shared
+answer on current agreement. Both choices refuse a direct request to the
+relationship before sending it anywhere. Focus can still bring the members
+into deliberation. Neither choice accepts a preset `activation` score.
+
+With `joint` each member may call `joint_bid` in ordinary deliberation.
+Supply the listed `relationship` ID, an exact `statement` of one trimmed
+line up to 512 UTF-8 bytes, and a positive `level` up to one. Each action
+uses the ordinary tool budget. The latest accepted proposal replaces that
+member's previous one for this turn. All members must have contributed,
+be eligible and able to share attributed words, and offer identical text.
+Their least level competes against the individual bids. A winning group
+receives the explicitly offered words. The members keep their own drafts.
+An earlier answer, silence or a partial agreement cannot authorize another.
 
 For example, a mode with voiced peers `a`, `b` and `c` could replace the
 reference kinds with this value for `peering.relationships`.

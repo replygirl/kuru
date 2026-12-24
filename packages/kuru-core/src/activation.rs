@@ -2,6 +2,7 @@
 //! during this turn can acquire a score, including an explicit zero.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Bound the optional recent evidence for a single participant.
 pub const MAX_RECENT_REPORTS: u8 = 16;
@@ -21,6 +22,8 @@ pub struct ActivationPolicy {
 pub enum ActivationSource {
     #[default]
     Report,
+    /// Require a nonblank reason for every current state report.
+    Bid,
     ReportOrDraft(f64),
     ReportWithRecent {
         window: u8,
@@ -51,6 +54,7 @@ pub enum DirectionPriority {
     TargetThenFocus,
     FocusThenTarget,
     ActivationThenTargetThenFocus,
+    TargetThenBids,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +71,7 @@ pub enum SpeakerPassing {
     #[default]
     Fixed,
     AfterReport,
+    BeforeText,
 }
 
 impl ActivationPolicy {
@@ -148,10 +153,22 @@ impl DirectionPriority {
         self,
         target: Option<&'a str>,
         focus: Option<(&'a str, usize)>,
-        has_activation: bool,
+        scores: &BTreeMap<String, f64>,
     ) -> (Option<&'a str>, Option<(&'a str, usize)>) {
         match self {
-            Self::ActivationThenTargetThenFocus if has_activation => (None, None),
+            Self::ActivationThenTargetThenFocus if !scores.is_empty() => (None, None),
+            Self::TargetThenBids if target.is_none() => {
+                let tied = focus.filter(|(id, _)| {
+                    let Some(score) = scores.get(*id) else {
+                        return false;
+                    };
+                    scores.values().all(|other| other <= score)
+                        && scores
+                            .iter()
+                            .any(|(other, value)| other.as_str() != *id && value == score)
+                });
+                (None, tied)
+            }
             Self::FocusThenTarget if focus.is_some() => (None, focus),
             _ if target.is_some() => (target, None),
             _ => (None, focus),
