@@ -158,14 +158,22 @@ impl HarnessAdmission {
     /// Check the resumed mode's active holders before provider creation.
     /// Without managed locks ordinary admission needs no extra memory read.
     pub async fn check_model_choices(&self, config: &Config) -> Result<()> {
-        if config.provider != "codex" || !config.model_settings.constrained() {
-            return Ok(());
-        }
         let mode = match &self.target {
             SessionDriverTarget::Catalog(catalog) => catalog.mode,
             SessionDriverTarget::Absent(_) => config.mode,
         };
-        let profile = ModeProfile::builtin(mode);
+        let profile = config.mode_profile(mode)?;
+        if matches!(mode, Mode::Authored(_)) {
+            let mut topology =
+                read_topology_with_profile(&self.memory, &self.history_scope, &profile).await?;
+            let mut chosen = config.clone();
+            chosen.mode = mode;
+            wording::apply_file(&mut topology, &chosen, &profile)?;
+            return validate_topology_with_profile(&topology, &chosen, &profile);
+        }
+        if config.provider != "codex" || !config.model_settings.constrained() {
+            return Ok(());
+        }
         let topology =
             read_topology_with_profile(&self.memory, &self.history_scope, &profile).await?;
         validate(config, &profile, &topology)

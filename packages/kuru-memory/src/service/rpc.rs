@@ -581,6 +581,12 @@ pub enum ViewOperation {
         namespace: String,
         sequence: i64,
     },
+    ProfilePage {
+        query: crate::store::profile::Query,
+    },
+    ChangeProfile {
+        change: crate::store::profile::Change,
+    },
     EpisodeWindow {
         history: crate::MessageNamespace,
         session: String,
@@ -711,7 +717,9 @@ impl ViewOperation {
             Self::RecallNotes { .. }
             | Self::EpisodeWindow { .. }
             | Self::DigestWindow { .. }
+            | Self::ProfilePage { .. }
             | Self::DigestDependents { .. } => C::READ,
+            Self::ChangeProfile { .. } => C::write(Receipt::Unit("view.change_profile")),
             Self::Consolidate { .. } => C::write(Receipt::Unit("view.consolidate")),
             Self::Reflect { .. } => C::write(Receipt::Unit("view.reflect")),
             Self::WriteItem { .. } => C::write(Receipt::Unit("view.write_item")),
@@ -873,6 +881,7 @@ pub enum ServiceValue {
     EpisodeWindow(Option<crate::store::episodes::Window>),
     DigestWindow(Option<Box<crate::store::digests::Window>>),
     DigestDependents(Vec<i64>),
+    ProfilePage(crate::ProfilePage),
     NoteEdits(crate::NoteEdits),
     StoredValue(Option<Value>),
     VersionedValue(Option<crate::VersionedValue>),
@@ -2068,6 +2077,8 @@ fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
             candidate: None,
             operation,
         } => match operation.as_ref() {
+            ViewOperation::ProfilePage { query } => query.check(scope),
+            ViewOperation::ChangeProfile { change } => change.check(scope, writes.as_deref()),
             ViewOperation::AppendSessionMessage {
                 namespace,
                 message,
@@ -3852,6 +3863,13 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             namespace,
             sequence,
         } => ServiceValue::DigestDependents(store.digest_dependents(&namespace, sequence).await?),
+        ViewOperation::ProfilePage { query } => {
+            ServiceValue::ProfilePage(Box::pin(store.profile_page(query)).await?)
+        }
+        ViewOperation::ChangeProfile { change } => {
+            Box::pin(store.change_profile(change)).await?;
+            ServiceValue::Unit
+        }
         ViewOperation::EpisodeWindow { history, session } => {
             ServiceValue::EpisodeWindow(store.episode_window(&history, &session).await?)
         }

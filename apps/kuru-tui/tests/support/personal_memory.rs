@@ -34,6 +34,18 @@ fn personal_selector_never_creates_a_store_or_expands_project_controls() -> Resu
     let env = Sandbox::new();
     for args in [
         vec!["status"],
+        vec!["profile", "list"],
+        vec!["profile", "forget", "1"],
+        vec![
+            "profile",
+            "correct",
+            "1",
+            "--kind",
+            "preference",
+            "--text",
+            "old",
+        ],
+        vec!["profile", "add", "--kind", "request", "--text", "  "],
         vec!["purge"],
         vec!["parents", "stop"],
         vec!["import", "--all-projects"],
@@ -56,6 +68,11 @@ fn personal_selector_never_creates_a_store_or_expands_project_controls() -> Resu
         }
         ensure!(!env.data.join("personal").exists() && !env.data.join("memory").exists());
     }
+    let refused = env.run(&[
+        "memory", "profile", "add", "--kind", "fact", "--text", "value",
+    ]);
+    ensure!(!refused.status.success() && !env.data.join("memory").exists());
+    ensure!(String::from_utf8(refused.stderr)?.contains("--personal profile"));
     Ok(())
 }
 
@@ -71,6 +88,18 @@ async fn personal_controls_are_independent_of_project_config_and_purge() -> Resu
 }
 
 async fn exercise(env: &mut Sandbox) -> Result<()> {
+    let first = personal(
+        env,
+        &[
+            "profile",
+            "add",
+            "--kind",
+            "preference",
+            "--text",
+            "private preference",
+        ],
+    )?;
+    ensure!(first["added"] == true && !env.data.join("memory").exists());
     env.success(&["run", "project thread", "--json"]);
     let root = Arc::new(kuru_platform::fs::Directory::ensure_private(&env.data)?);
     let identity = PersonalIdentity::initialize(root).await?;
@@ -104,6 +133,7 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
         .await?;
     let project = env.success(&["memory", "export"]);
     ensure!(project.contains("project thread") && !project.contains("private reference"));
+    ensure!(!project.contains("private preference"));
     let poison = env.project.join(".kuru/config.toml");
     std::fs::create_dir_all(poison.parent().unwrap())?;
     std::fs::write(&poison, "[")?;
@@ -111,6 +141,7 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
     ensure!(status["project"] == identity.scope() && status["read_only"] == true);
     let history = personal(env, &["history", "--limit", "1"])?;
     ensure!(history[0]["hash"] == status["revision"]);
+    personal_profile(env)?;
     let page = personal(env, &["notes", "keeper"])?;
     ensure!(page.to_string().contains("private reference"));
     let sequence = page["rows"][0]["id"]["sequence"]
@@ -196,6 +227,11 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
     env.data = moved;
     let restored = personal(env, &["restore", "backups/personal-image"])?;
     ensure!(restored["source_dataset_root"] == result["dataset_root"]);
+    let profile = personal(env, &["profile", "list"])?;
+    ensure!(
+        profile["total"] == 1
+            && profile["entries"][0]["record"]["value"]["text"] == "corrected preference"
+    );
     ensure!(
         personal(env, &["notes", "keeper"])?
             .to_string()
@@ -217,5 +253,72 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
             .to_string()
             .contains("private reference")
     );
+    Ok(())
+}
+
+fn personal_profile(env: &Sandbox) -> Result<()> {
+    let add = ["profile", "add", "--kind", "request"];
+    #[cfg(unix)]
+    {
+        let input = env.root.path().join("fixture-input");
+        std::fs::write(&input, "standing request")?;
+        let output = env
+            .command_for("responses")
+            .env_remove("OPENAI_API_KEY")
+            .args(["memory", "--personal"])
+            .args(add)
+            .stdin(std::fs::File::open(input)?)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        ensure!(!String::from_utf8(output.stdout)?.contains("standing request"));
+    }
+    #[cfg(windows)]
+    {
+        let mut command = add.to_vec();
+        command.extend(["--text", "standing request"]);
+        ensure!(personal(env, &command)?["added"] == true);
+    }
+    let newest = personal(env, &["profile", "list", "--limit", "1"])?;
+    ensure!(newest["total"] == 2);
+    let record = &newest["entries"][0];
+    let last = record["sequence"].to_string();
+    ensure!(record["record"]["value"]["text"] == "standing request");
+    ensure!(record["record"]["author"]["source"] == "person");
+    let cursor = newest["next"].as_str().context("older profile cursor")?;
+    let read = ["profile", "list", "--cursor", cursor];
+    let older = personal(env, &read)?;
+    let id = older["entries"][0]["sequence"].to_string();
+    ensure!(older["entries"][0]["record"]["value"]["text"] == "private preference");
+    let edit = personal(
+        env,
+        &[
+            "profile",
+            "correct",
+            &id,
+            "--kind",
+            "preference",
+            "--text",
+            "corrected preference",
+        ],
+    )?;
+    ensure!(edit["corrected"].to_string() == id);
+    let stale = env
+        .command()
+        .args(["memory", "--personal"])
+        .args(read)
+        .output()?;
+    ensure!(!stale.status.success() && stale.stdout.is_empty());
+    let receipt = personal(env, &["profile", "forget", &last])?;
+    ensure!(receipt["removed"].to_string() == last);
+    let page = personal(env, &["profile", "list"])?;
+    ensure!(
+        page["total"] == 1
+            && page["entries"][0]["record"]["status"]["state"] == "corrected_by_person"
+    );
+    ensure!(!page.to_string().contains("standing request"));
     Ok(())
 }

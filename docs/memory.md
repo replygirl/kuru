@@ -967,10 +967,62 @@ recall an already sent request. The conversation can retain the part's
 reply, even after you turn off personal memory.
 
 When replaying private history or compressing it for context, Kuru keeps
-the link between a `remember` or `revise_note` call and its receipt. It
+the link between a `remember`, `remember_profile` or `revise_note` call and its receipt. It
 leaves out the call's arguments and accompanying text, including for
 older calls whose original audience is unknown. Earlier replies and
 summaries remain in history.
+
+### Personal profile
+
+Keep statements about yourself here, such as a preferred name, a preference
+for short examples or a standing request. The profile belongs to the local
+identity. A part keeps its own interpretations in its notes. Changing the
+mode or switching projects leaves the profile in place.
+
+```sh
+kuru memory --personal profile add --kind preference --text "Prefer short examples"
+kuru memory --personal profile list --limit 10
+kuru memory --personal profile correct 42 --kind request --text "Use metric units"
+kuru memory --personal profile forget 42
+```
+
+Choose `fact`, `preference` or `request`. Replace `42` with the entry's
+`sequence` from the list. To keep private wording out of command history
+and the process list, omit `--text` and pipe up to 4096 bytes of nonblank
+UTF-8 into add or correct. The list returns the newest 20 entries by
+default. Choose 1 through 50 and continue with `--cursor TOKEN` from
+`next`. Reopen the list after the personal store changes.
+
+Each entry identifies you or the contributing part. For a part, review
+the originating project, mode, session and turn. A correction retains
+the original author and records you as editor. Forget removes one current
+entry or discards a pending suggestion. Earlier wording can survive in
+revisions, backups and exports. Personal backup, restore and purge include
+the profile. Export includes current entries and pending suggestions.
+
+Modes grant reading and direct writing separately. The default grants
+neither. An approved reader receives up to 16 recent eligible entries,
+subject to the context budget. A direct writer can add an entry without
+prompting you. Parts cannot change existing entries. A mode can limit
+reading to human-confirmed entries and let readers suggest changes.
+Pending suggestions stay out of requests. The shared profile never
+follows a parent-directory grant.
+
+In an enabled project, open `/personal profile` while idle. Use ↑ and ↓
+to select an entry, PgUp and PgDn to read, and → for older entries.
+For a suggestion or unconfirmed addition from this project, press
+**c** and review the entry and its source. A correction also shows the
+wording it will replace. **F2** confirms, **Esc** cancels. Confirmation
+allows the wording to reach eligible readers across enabled projects.
+If the store, recipient, grant or original changes, review again.
+Stale corrections can be discarded with `profile forget` using the
+suggestion's own number.
+
+Configured [tool hooks](configuration.md#lifecycle-hooks) can see
+`remember_profile` arguments. A pre-tool hook can rewrite them. Review
+these commands before trusting the workspace. Kuru records hook outcomes
+and a bounded tool receipt. It withholds free-form hook denial reasons and
+annotations for this call to prevent copies in project history.
 
 ### Dreaming with personal memory
 
@@ -1000,8 +1052,10 @@ checkout, both stores and their private records together if a check fails.
 
 Use `kuru memory --personal` to select only this data directory's personal
 store. These commands work after sign-out and independently of workspace
-configuration or a project's conversation settings. They never create an
-identity. The selected scope and exclusions go to stderr.
+configuration or a project's conversation settings. Only an explicit
+`profile add` can initialize an identity and store here. That operation
+leaves project sharing off unless you enable it separately. The selected
+scope and exclusions go to stderr.
 
 ```sh
 kuru memory --personal status

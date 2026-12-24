@@ -380,3 +380,25 @@ The IFS profile SHALL admit an addressed individual directly or rank relevant pe
 
 - **WHEN** one member withholds support or the person directly targets a group
 - **THEN** no joint speaker is manufactured. The person can address an individual or focus the relationship for discussion.
+
+### Requirement: Reviewed authored mode activation
+Kuru SHALL capture user and reviewed project definitions once per invocation. A project definition MUST be covered by workspace trust. Selection, resume, switching, dreaming, recovery and inspection MUST use the requested identity. If its file is absent or unusable, public history MUST remain accessible and a turn MUST be refused without substituting another mode.
+
+#### Scenario: Change or remove the selected mode
+- **WHEN** a reviewed project file changes or a saved mode is unavailable
+- **THEN** fresh review precedes new project authority, the terminal offers repair or another choice, and the CLI can still list and export the saved conversation.
+
+#### Scenario: Inspect a profile
+- **WHEN** a person inspects the available modes or the current mode
+- **THEN** Kuru reports source, availability, defaults, contested claims and departures, and labels an authored profile with its own title.
+
+### Requirement: Reconcile edited authored parts
+The memory owner MUST reconcile file membership by stable identity, preserve retirement and dream additions, archive missing parts reversibly and keep earlier memories and renamed modes separate. An active session MUST NOT consume an instruction it did not review. An incompatible stored definition MUST stop the next turn before inference.
+
+#### Scenario: Revision and dream undo
+- **WHEN** a file edits wording, adds or restores an identity or removes one after a dream
+- **THEN** current file text follows that identity, archived histories survive, dream changes remain unless undone and undo never restores older file wording.
+
+#### Scenario: Concurrent sessions
+- **WHEN** another launch reconciles different instructions for the same identity
+- **THEN** the earlier session detects the mismatch before running with any replacement instruction.

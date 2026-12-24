@@ -244,7 +244,10 @@ impl ModeProfile {
         {
             relationships.contains(relation) && relation.members.iter().all(|id| matches(id))
         } else {
-            declared.is_some_and(|personal| {
+            self.memory.profile().is_some_and(|profile| {
+                (profile.reads(actor) || profile.writers.contains(actor))
+                    && self.profile_part(actor, Some(parts))
+            }) || declared.is_some_and(|personal| {
                 personal.parts.contains(actor)
                     || self.memory.declared_stores().iter().any(|store| {
                         personal.stores.contains(&store.name)

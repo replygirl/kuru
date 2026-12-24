@@ -11,6 +11,9 @@ use kuru_memory::project::{ParentDirectories, PersonalAccess, PersonalChoice, Pe
 
 use crate::{DestinationDecision, Harness, parents::verified};
 
+mod profile;
+pub use profile::ProfileReview;
+
 pub trait PersonalApprovals: Send + Sync {
     fn permission<'a>(
         &'a self,
@@ -296,7 +299,9 @@ impl Harness {
 
     pub(crate) async fn prepare_personal(&mut self) -> Result<()> {
         self.release_personal().await?;
-        if self.is_agent_conversation() || self.profile.memory.personal().is_none() {
+        if self.is_agent_conversation()
+            || (self.profile.memory.personal().is_none() && self.profile.memory.profile().is_none())
+        {
             return Ok(());
         }
         let Some(personal) = self.personal.as_mut().filter(|p| !p.withheld) else {

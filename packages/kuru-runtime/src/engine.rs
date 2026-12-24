@@ -16,6 +16,7 @@ mod interaction;
 mod items;
 mod joint;
 mod observation;
+mod profile;
 mod transfer;
 mod trial;
 pub use inspection::{
@@ -90,7 +91,7 @@ pub use revision::{
     InstructionEvidence, InstructionWording, RevertReceipt, RevisionDetail, apply_revert,
     compare_revisions, inspect_revision, preview_revert, record_origin,
 };
-mod wording;
+pub(crate) mod wording;
 pub use wording::{WordingComparison, compare_wording};
 pub(crate) mod writers;
 pub use notes::{EditNoteResult, NoteEditHistory, edit_note, read_note_edits, read_notes_page};
@@ -169,6 +170,8 @@ pub struct Focus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Topology {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<Box<crate::topology_state::FileRoster>>,
     /// Proposal order for links with named sides. Active focus can temporarily reverse it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub first_members: BTreeMap<String, String>,
@@ -1389,9 +1392,10 @@ impl Harness {
         let mut config = config;
         config.mode = session.mode;
         config.validate()?;
-        let profile = override_profile
-            .clone()
-            .unwrap_or_else(|| ModeProfile::builtin(config.mode));
+        let profile = match &override_profile {
+            Some(profile) => profile.clone(),
+            None => config.mode_profile(config.mode)?,
+        };
         ensure!(
             profile.mode == config.mode,
             "mode profile does not match saved session mode"
@@ -1402,7 +1406,6 @@ impl Harness {
         let session_key = format!("{scope}/session/{}", session.id);
         let snapshot =
             topology_state::load(&memory, &keys, &profile, Some(&session_key), None).await?;
-        validate_topology_with_profile(&snapshot.topology, &config, &profile)?;
         checked_transcript_key(&scope, &session.id, &profile)?;
         // Recheck the caller-retained workspace before this constructor can
         // publish its initial state. Instructions are already owned bytes and
@@ -1811,7 +1814,11 @@ impl Harness {
             if self.review_pending() {
                 Box::pin(self.settle_dream_decision()).await?;
             }
-            self.reconcile().await?;
+            // Always settle pending writes and selection. Only another
+            // dispatch needs to reload a deferred topology. A stale launch
+            // must still be able to close under its original file review.
+            self.reconcile_with_refresh(dream && !cancellation.is_cancelled())
+                .await?;
             if dream && self.exit_dream_enabled() && !cancellation.is_cancelled() {
                 // Keep the actor and candidate futures off the much smaller
                 // foreground shutdown path, including every disabled exit.
@@ -1830,7 +1837,10 @@ impl Harness {
             actor.wait().await;
         }
         let personal_cleanup = Box::pin(self.release_personal()).await;
-        let memory_cleanup = self.reconcile().await.and(personal_cleanup);
+        let memory_cleanup = self
+            .reconcile_with_refresh(false)
+            .await
+            .and(personal_cleanup);
         self.tool_results = ToolResults::default();
         let tool_cleanup = match self.driver.retain_for_cleanup() {
             Ok(hold) => self.tools.shutdown_with_lifetime(hold).await,
@@ -2093,25 +2103,27 @@ impl Harness {
         let mut config = self.config.clone();
         config.mode = session.mode;
         config.validate()?;
-        let profile = self.profile_for(session.mode);
+        let profile = self.profile_for(session.mode)?;
         profile.validate(config.max_parts)?;
-        let snapshot = topology_state::load(
-            &self.memory,
-            &checked_state_keys(&self.scope, &profile)?,
-            &profile,
-            Some(&format!("{}/session/{}", self.scope, session.id)),
-            None,
-        )
-        .await?;
+        let keys = checked_state_keys(&self.scope, &profile)?;
+        let key = format!("{}/session/{}", self.scope, session.id);
+        let snapshot =
+            topology_state::load(&self.memory, &keys, &profile, Some(&key), None).await?;
+        checked_transcript_key(&self.scope, &session.id, &profile)?;
+        self.tools.revalidate_root()?;
+        let selected = self.session_memory(profile.mode, &session.id)?;
+        let snapshot =
+            if matches!(profile.mode, Mode::Authored(_)) && profile.mode != self.profile.mode {
+                wording::launch(&selected, &keys, &profile, &config, &key, snapshot).await?
+            } else {
+                snapshot
+            };
         let topology = snapshot.topology;
         let mut session = session;
         session.procedure = attention::load(&self.memory, &self.scope, &profile).await?;
         session.focus = topology.focus.clone();
         validate_topology_with_profile(&topology, &config, &profile)?;
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &topology)?;
-        checked_transcript_key(&self.scope, &session.id, &profile)?;
-        self.tools.revalidate_root()?;
-        let selected = self.session_memory(profile.mode, &session.id)?;
         ensure_layout(&selected, &self.scope, &profile, snapshot.expectation).await?;
         #[cfg(test)]
         self.pause_before_resume_publication().await?;
@@ -2981,10 +2993,17 @@ impl Harness {
             run.observations,
         );
         match run.outcome {
-            Ok(PreHookOutcome::Denied(reason)) => Ok(ToolHookAdmission::Settled(
-                call,
-                Err(anyhow::anyhow!(reason)),
-            )),
+            Ok(PreHookOutcome::Denied(mut reason)) => {
+                // A configured hook can inspect the private arguments. Its
+                // denial may repeat them in the otherwise durable receipt.
+                if call.name == "remember_profile" {
+                    reason = "profile action denied by pre-tool hook".into();
+                }
+                Ok(ToolHookAdmission::Settled(
+                    call,
+                    Err(anyhow::anyhow!(reason)),
+                ))
+            }
             Err(_) => Ok(ToolHookAdmission::Settled(
                 call,
                 Err(anyhow::anyhow!("pre-tool hook failed")),
@@ -3051,6 +3070,12 @@ impl Harness {
         call: &ToolCall,
         mut run: PostHookRun,
     ) -> Result<()> {
+        // Still invoke configured hooks and record their outcomes. Their
+        // annotations could echo a rewritten private value into this project.
+        if call.name == "remember_profile" && !run.annotations.is_empty() {
+            self.withhold(actor, "hook-annotation", "personal-profile");
+            run.annotations.clear();
+        }
         let persistence = self
             .persist_hook_annotations(
                 memory,
@@ -3540,7 +3565,7 @@ impl Harness {
             self.pending_publication.is_none(),
             "pending memory publication must be reconciled before another state change"
         );
-        let profile = self.profile_for(config.mode);
+        let profile = self.profile_for(config.mode)?;
         profile.validate(config.max_parts)?;
         validate_topology_with_profile(&topology, &config, &profile)?;
         topology_state::clear_inactive_focus(&mut topology);
@@ -4148,7 +4173,7 @@ impl Harness {
         let mut config = self.config.clone();
         config.mode = session.mode;
         config.validate()?;
-        let profile = self.profile_for(config.mode);
+        let profile = self.profile_for(config.mode)?;
         profile.validate(config.max_parts)?;
         let snapshot = topology_state::load(
             &memory,
@@ -4698,15 +4723,14 @@ impl Harness {
         Ok(())
     }
 
-    fn profile_for(&self, mode: Mode) -> ModeProfile {
+    fn profile_for(&self, mode: Mode) -> Result<ModeProfile> {
         if mode == self.profile.mode {
-            return self.profile.clone();
+            return Ok(self.profile.clone());
         }
-        self.configured_profile
-            .as_ref()
-            .filter(|profile| profile.mode == mode)
-            .cloned()
-            .unwrap_or_else(|| ModeProfile::builtin(mode))
+        if let Some(profile) = self.configured_profile.as_ref().filter(|p| p.mode == mode) {
+            return Ok(profile.clone());
+        }
+        self.config.mode_profile(mode)
     }
 
     /// Human inspection only. Claims are never projected into an actor request.
@@ -4765,7 +4789,7 @@ impl Harness {
         let mut config = self.config.clone();
         config.mode = mode;
         config.validate()?;
-        let profile = self.profile_for(mode);
+        let profile = self.profile_for(mode)?;
         profile.validate(config.max_parts)?;
         let mut topology = if mode == self.profile.mode && !self.active_turn.load(Ordering::Acquire)
         {
@@ -4776,7 +4800,16 @@ impl Harness {
             // pointing at an unusable layout. A new mode has no members yet
             // and is initialized after the successful session checkpoint.
             let keys = checked_state_keys(&self.scope, &profile)?;
-            let next = topology_state::load(&self.memory, &keys, &profile, None, None).await?;
+            let mut next = topology_state::load(&self.memory, &keys, &profile, None, None).await?;
+            if next.expectation == StateExpectation::Absent {
+                wording::apply_file(&mut next.topology, &config, &profile)?;
+            } else if mode != self.profile.mode && matches!(mode, Mode::Authored(_)) {
+                self.tools.revalidate_root()?;
+                let selected = self.session_memory(mode, &self.session.id)?;
+                let session_key = format!("{}/session/{}", self.scope, self.session.id);
+                next = wording::launch(&selected, &keys, &profile, &config, &session_key, next)
+                    .await?;
+            }
             if mode != self.profile.mode && !matches!(next.expectation, StateExpectation::Absent) {
                 validate_topology_with_profile(&next.topology, &config, &profile)?;
                 let selected = self.session_memory(profile.mode, &self.session.id)?;
@@ -5487,7 +5520,7 @@ impl Harness {
             .stages(memory)
             .await
             .map_err(crate::actor::MemoryFailure)?;
-        let mut grant = if !self.profile.personal_notes(id)
+        let state = if !self.profile.personal_notes(id)
             && (self.profile.memory.items().iter().any(|k| k.owner == id)
                 || self
                     .profile
@@ -5505,10 +5538,13 @@ impl Harness {
             let state = Box::pin(self.item_state(memory, phase))
                 .await
                 .map_err(crate::actor::MemoryFailure)?;
-            self.profile.grant_in(request, &stages, state)?
+            Some(state)
         } else {
-            self.profile.grant_at(request, &stages)?
+            None
         };
+        let mut grant =
+            self.profile
+                .grant_current(request, &stages, state, Some(&self.topology.parts))?;
         if self.is_agent_conversation() {
             grant.withhold_cross_session("agent-conversation");
         }
@@ -5591,6 +5627,9 @@ impl Harness {
             }
         }
         if grant.uses_personal() {
+            if personal.is_some() {
+                profile::offer(&mut tools, grant.profile());
+            }
             crate::personal::describe_memory(&mut tools, grant, personal.is_some(), &stores);
         }
         let metadata = control
@@ -7231,6 +7270,9 @@ impl Harness {
             "pass_carried" | "release_carried" => {
                 Box::pin(self.carry(sender, call, speaking)).await
             }
+            "remember_profile" => {
+                Box::pin(self.remember_profile(sender, call, speaking, cancellation)).await
+            }
             "remember" => {
                 if call.arguments.get("carry").is_some() || call.arguments.get("to").is_some() {
                     return Box::pin(self.carry(sender, call, speaking)).await;
@@ -7823,21 +7865,40 @@ fn is_cognitive(name: &str) -> bool {
             | "relate"
             | "state_report"
             | "remember"
+            | "remember_profile"
             | "revise_note"
             | "a2a_send"
             | tool_results::READ
     )
 }
 
+/// Offline commands may select a shipped identity directly. A file-backed
+/// identity requires the invocation that captured and reviewed its definition.
+pub trait OfflineMode {
+    fn offline_profile(self) -> Result<ModeProfile>;
+}
+
+impl OfflineMode for Mode {
+    fn offline_profile(self) -> Result<ModeProfile> {
+        kuru_core::authored::Catalog::default().profile(self)
+    }
+}
+
+impl OfflineMode for &Config {
+    fn offline_profile(self) -> Result<ModeProfile> {
+        self.mode_profile(self.mode)
+    }
+}
+
 /// Read durable notes without constructing a harness or any provider machinery.
 pub async fn read_notes(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     limit: usize,
 ) -> Result<NotesView> {
-    read_notes_with_profile(memory, cwd, &ModeProfile::builtin(mode), identity, limit).await
+    read_notes_with_profile(memory, cwd, &mode.offline_profile()?, identity, limit).await
 }
 
 pub(crate) async fn read_notes_with_profile(
@@ -7873,11 +7934,11 @@ pub(crate) async fn read_notes_with_profile(
 pub async fn forget_note(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     sequence: i64,
 ) -> Result<ForgetNoteResult> {
-    forget_note_with_profile(memory, cwd, &ModeProfile::builtin(mode), identity, sequence).await
+    forget_note_with_profile(memory, cwd, &mode.offline_profile()?, identity, sequence).await
 }
 
 pub(crate) async fn forget_note_with_profile(
@@ -7903,12 +7964,13 @@ pub(crate) async fn forget_note_with_profile(
 pub async fn read_timeline(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     cursor: Option<kuru_memory::MessageCursor>,
     limit: usize,
 ) -> Result<kuru_memory::TimelinePage> {
-    let profile = ModeProfile::builtin(mode);
+    let profile = mode.offline_profile()?;
+    let mode = profile.mode;
     let (identity, project) = retained_identity(memory, cwd, &profile, identity).await?;
     let scope = memory.history_scope(&project)?;
     memory
@@ -7919,11 +7981,12 @@ pub async fn read_timeline(
 pub async fn forget_report(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     sequence: i64,
 ) -> Result<ForgetNoteResult> {
-    let profile = ModeProfile::builtin(mode);
+    let profile = mode.offline_profile()?;
+    let mode = profile.mode;
     let (identity, project) = retained_identity(memory, cwd, &profile, identity).await?;
     writers::note_edit(memory, project, &profile)
         .forget_report(mode, &identity, sequence)
@@ -7947,6 +8010,7 @@ async fn retained_identity(
     let topology = if let Some(value) = memory.get(&keys.membership).await? {
         let members = MembershipRecord::decode(value, false)?;
         Topology {
+            file: members.file,
             first_members: members.first_members,
             changes: members.changes,
             parts: members.parts,
@@ -8086,7 +8150,8 @@ async fn seed_membership(
     if memory.get_versioned(&keys.membership).await?.is_some() {
         return Ok(());
     }
-    let topology = Topology {
+    let mut topology = Topology {
+        file: None,
         first_members: Default::default(),
         changes: Default::default(),
         parts: profile.roles.seeds(),
@@ -8094,6 +8159,7 @@ async fn seed_membership(
         states: BTreeMap::new(),
         focus: None,
     };
+    wording::apply_file(&mut topology, config, profile)?;
     validate_topology_with_profile(&topology, config, profile)?;
     publish_initial_membership(memory, keys.membership, StateExpectation::Absent, &topology).await
 }
@@ -8135,7 +8201,7 @@ async fn read_preferences(memory: &MemoryStore, scope: &str) -> Result<ProjectPr
 }
 #[cfg(test)]
 pub(crate) fn validate_topology(topology: &Topology, config: &Config) -> Result<()> {
-    validate_topology_with_profile(topology, config, &ModeProfile::builtin(config.mode))
+    validate_topology_with_profile(topology, config, &config.mode_profile(config.mode)?)
 }
 
 pub(crate) fn validate_topology_with_profile(
@@ -8147,6 +8213,7 @@ pub(crate) fn validate_topology_with_profile(
         profile.mode == config.mode,
         "mode profile does not match saved mode"
     );
+    wording::require_current(topology, config, profile)?;
     profile.validate(config.max_parts)?;
     let active = topology
         .parts
@@ -8189,9 +8256,9 @@ pub(crate) fn validate_topology_with_profile(
         topology
             .parts
             .iter()
-            .all(|part| profile.roles.accepts_role(&part.role)
-                || (profile.units.roster.set == kuru_core::units::Set::Open
-                    && profile.units.roster.screen_role(&part.role, &[]).is_ok())),
+            .all(|part| (topology.file.is_some() && !part.active)
+                || profile.roles.accepts_role(&part.role)
+                || wording::role_is_open(profile, &part.role)),
         "mode topology contains an unsupported role"
     );
     membership::validate_changes(topology)?;

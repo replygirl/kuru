@@ -17,7 +17,7 @@ pub(crate) fn tool_abilities(name: &str) -> &'static [Ability] {
         "joint_bid" | "end_conflict" => &[Ability::Relate, Ability::Message],
         "a2a_send" => &[Ability::Message, Ability::Workspace],
         "relate" => &[Ability::Relate],
-        "remember" | "revise_note" | "record_finding" => &[Ability::Remember],
+        "remember" | "remember_profile" | "revise_note" | "record_finding" => &[Ability::Remember],
         _ if !is_cognitive(name) => &[Ability::Workspace],
         _ => &[Ability::Tools],
     }

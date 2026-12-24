@@ -11,6 +11,16 @@ use serde_json::Value;
 use crate::{Topology, engine::Session};
 pub(crate) use kuru_memory::{decode_report, report_value};
 
+/// A file can temporarily withdraw a seed or a role. Keep its active
+/// standing separate from a retirement made by a participant.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileRoster {
+    pub(crate) generation: String,
+    pub(crate) supplied: BTreeSet<String>,
+    pub(crate) suspended: BTreeSet<String>,
+}
+
 pub(crate) const MEMBERSHIP_FORMAT: &str = "membership.v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,6 +29,8 @@ pub(crate) struct MembershipRecord {
     pub first_members: BTreeMap<String, String>,
     #[serde(default)]
     pub record_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<Box<crate::topology_state::FileRoster>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, crate::UnitChange>,
     pub parts: Vec<Part>,
@@ -29,6 +41,7 @@ impl MembershipRecord {
     pub fn from_topology(topology: &Topology) -> Self {
         Self {
             record_format: MEMBERSHIP_FORMAT.into(),
+            file: topology.file.clone(),
             first_members: topology.first_members.clone(),
             changes: topology.changes.clone(),
             parts: topology.parts.clone(),
@@ -79,6 +92,7 @@ impl TopologySnapshot {
             .map(|row| MembershipRecord::decode(row.value, false))
             .transpose()?
             .unwrap_or_else(|| MembershipRecord {
+                file: None,
                 first_members: Default::default(),
                 changes: Default::default(),
                 record_format: MEMBERSHIP_FORMAT.into(),
@@ -104,6 +118,7 @@ impl TopologySnapshot {
             }
         }
         let mut topology = Topology {
+            file: members.file,
             first_members: members.first_members,
             changes: members.changes,
             parts: members.parts,
@@ -210,6 +225,7 @@ pub(crate) async fn load(
                 .map(|row| serde_json::from_value(row.value))
                 .transpose()?
                 .unwrap_or_else(|| Topology {
+                    file: None,
                     first_members: Default::default(),
                     changes: Default::default(),
                     parts: profile.roles.seeds(),

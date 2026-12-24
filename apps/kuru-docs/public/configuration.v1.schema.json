@@ -5,18 +5,14 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "mode": {
-      "type": "string",
-      "enum": ["ifs", "polyvagal", "freudian", "jungian"],
-      "default": "ifs"
-    },
+    "mode": { "$ref": "#/$defs/mode" },
     "provider": { "type": "string", "enum": ["codex", "responses", "demo"], "default": "codex" },
     "model": { "type": "string", "minLength": 1, "maxLength": 256, "default": "auto" },
     "effort": { "type": ["string", "null"], "minLength": 1, "maxLength": 128, "default": null },
     "codex_deliberation": { "$ref": "#/$defs/codexSelection" },
     "codex_parts": {
       "type": "object",
-      "propertyNames": { "enum": ["ifs", "polyvagal", "freudian", "jungian"] },
+      "propertyNames": { "$ref": "#/$defs/mode" },
       "additionalProperties": {
         "type": "object",
         "maxProperties": 1024,
@@ -191,6 +187,19 @@
     }
   },
   "$defs": {
+    "mode": {
+      "type": "string",
+      "anyOf": [
+        { "enum": ["ifs", "polyvagal", "freudian", "jungian"] },
+        {
+          "pattern": "^@[a-z][a-z0-9-]{0,14}$",
+          "not": {
+            "enum": ["@ifs", "@polyvagal", "@freudian", "@jungian", "@transactional", "@dialogical"]
+          }
+        }
+      ],
+      "default": "ifs"
+    },
     "codexSelection": {
       "type": "object",
       "additionalProperties": false,

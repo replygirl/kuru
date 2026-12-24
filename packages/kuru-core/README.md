@@ -56,6 +56,16 @@ and omission accounting. A `visibility.withhold` rule with source
 `{"kind":"timeline"}` narrows this permission. Withholding cross-session
 summaries also withholds this cross-session source.
 
+`memory.profile` grants access to the [personal profile](../../docs/memory.md#personal-profile).
+For example, `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
+gives active enduring parts equal access to confirmed entries. They can
+suggest additions or corrections for human review. Alternatively, list
+exact seed IDs in `readers`. The separate `writers` list grants named
+seed IDs direct additions, even without reading. Both booleans default
+to false. A `read_profile` visibility rule can withhold reading and
+suggestions. A `write_profile` rule can withhold direct additions and
+suggestions. The project and recipient must still have permission.
+
 `memory.digests` is optional. A participant still needs a notes grant.
 For example, `{"trigger":{"kind":"count","above":16},"substitute":true}`
 asks each eligible participant to condense older records when its own
@@ -220,6 +230,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `memory.stores` | Named shared stores with explicit readers and writers, default empty | Keep stores private |
 | `memory.timeline` | Identities allowed to read their own project state timeline, default empty | No timeline readers |
 | `memory.personal` | Personal durable notes for named seed `parts`, canonical `relationships`, and named `stores` with their existing grants | Keep durable notes and stores in the project |
+| `memory.profile` | Separate readers and writers for the personal profile, optional suggestions and confirmation-only reads | No profile access |
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.digests` | Optional private consolidation with a count or finding trigger and explicit substitution | No digests or substitution |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |

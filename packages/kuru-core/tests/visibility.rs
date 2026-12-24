@@ -351,3 +351,113 @@ fn unsupported_or_foreign_declarations_are_rejected_at_load_and_request() {
         );
     }
 }
+
+#[test]
+fn profile_rights_follow_the_active_principal_and_the_declared_audience() -> anyhow::Result<()> {
+    use kuru_core::{
+        ProfileAccess, ProfileRead,
+        declaration::{ModeDeclaration, Statement},
+    };
+    use serde_json::json;
+    let mut mode = ModeDeclaration::builtin(Mode::Ifs);
+    let mut parts = mode.resolve(16)?.roles.seeds();
+    let (writer, reader, other) = (&parts[0].id, &parts[1].id, &parts[2].id);
+    let key = "memory.profile";
+    assert!(mode.resolve(16)?.memory.profile().is_none());
+    mode.statements.insert(key.into(), Statement::None);
+    assert!(mode.resolve(16)?.memory.profile().is_none());
+    for invalid in [
+        json!({"readers":[],"writers":[]}),
+        json!({"readers":"active","writers":"active"}),
+        json!({"readers":["unknown"],"writers":[]}),
+        json!({"readers":[],"writers":["unknown"]}),
+        json!({"readers":[],"writers":[writer],"proposals":true}),
+        json!({"readers":"active","writers":[],"unreviewed":true}),
+    ] {
+        mode.statements
+            .insert(key.into(), Statement::Value(invalid));
+        assert!(
+            mode.resolve(16)
+                .is_err_and(|errors| errors.0.iter().any(|e| e.statement == key))
+        );
+    }
+    mode.statements.insert(
+        key.into(),
+        Statement::Value(json!({"readers":[reader],"writers":[writer]})),
+    );
+    let profile = mode.resolve(16)?;
+    assert_eq!(
+        profile.grant(request(reader, 0))?.profile(),
+        ProfileAccess {
+            read: Some(ProfileRead::Current),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        profile.grant(request(writer, 0))?.profile(),
+        ProfileAccess {
+            write: true,
+            ..Default::default()
+        }
+    );
+    assert!(!profile.grant(request(other, 0))?.uses_personal());
+    for phase in [ActorPhase::Compact, ActorPhase::Dream] {
+        assert!(
+            !profile
+                .grant(Request {
+                    phase,
+                    ..request(reader, 0)
+                })?
+                .uses_personal()
+        );
+    }
+    assert!(
+        !profile
+            .grant(Request {
+                view: "candidate",
+                ..request(reader, 0)
+            })?
+            .uses_personal()
+    );
+    mode.statements.insert(
+        key.into(),
+        Statement::Value(
+            json!({"readers":"active","writers":[],"proposals":true,"confirmed_only":true}),
+        ),
+    );
+    let mut profile = mode.resolve(16)?;
+    profile.visibility = Arc::new(VisibilityRules {
+        withhold: vec![
+            rule("hide", reader, Source::ReadProfile {}),
+            rule("hold", writer, Source::WriteProfile {}),
+        ],
+    });
+    assert!(!profile.grant(request(reader, 1))?.uses_personal());
+    let held = profile.grant(request(writer, 1))?;
+    assert!(held.uses_personal() && !held.profile().suggest);
+    assert_eq!(held.profile().read, Some(ProfileRead::Confirmed));
+    let allowed = profile.grant(request(reader, 3))?.profile();
+    assert!(allowed.suggest && !allowed.write);
+    let mut newcomer = parts[0].clone();
+    newcomer.id = "newcomer".into();
+    newcomer.name = "A newly admitted part".into();
+    parts.push(newcomer);
+    let checked = |id, parts: &[kuru_core::Part]| -> anyhow::Result<bool> {
+        Ok(profile
+            .grant_current(request(id, 3), &Default::default(), None, Some(parts))?
+            .uses_personal())
+    };
+    assert!(!profile.grant(request("newcomer", 3))?.uses_personal());
+    assert!(checked("newcomer", &parts)?);
+    profile.check_personal_identity("newcomer", &parts, &[])?;
+    parts.last_mut().unwrap().active = false;
+    assert!(!checked("newcomer", &parts)?);
+    parts[0].instruction.push_str("Replaced.");
+    assert!(!checked(&parts[0].id, &parts)?);
+    assert!(
+        profile
+            .check_personal_identity(&parts[0].id, &parts, &[])
+            .is_err()
+    );
+    Ok(())
+}

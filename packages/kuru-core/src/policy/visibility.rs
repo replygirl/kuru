@@ -6,7 +6,10 @@ use std::collections::BTreeSet;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{ActorPhase, ContextSource, Mode, ModeProfile, validate_context_sources};
+use super::{
+    ActorPhase, ContextSource, Mode, ModeProfile, Part, ProfileAccess, ProfileRead,
+    validate_context_sources,
+};
 
 /// Shared data always lives outside private identity namespaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +35,8 @@ pub enum Source {
     History {},
     Notes {},
     Timeline {},
+    ReadProfile {},
+    WriteProfile {},
     Transcript {},
     CrossSessionSummaries {},
     Read { store: String },
@@ -133,6 +138,8 @@ pub(super) fn validate_rules(
             Source::History {}
             | Source::Notes {}
             | Source::Timeline {}
+            | Source::ReadProfile {}
+            | Source::WriteProfile {}
             | Source::Transcript {}
             | Source::CrossSessionSummaries {} => {}
         }
@@ -143,6 +150,9 @@ pub(super) fn validate_rules(
 impl ModeProfile {
     pub(super) fn validate_visibility(&self, actors: &BTreeSet<&str>) -> Result<()> {
         validate_timeline(self.memory.timeline_readers(), actors)?;
+        if let Some(policy) = self.memory.profile() {
+            policy.validate(actors)?;
+        }
         if let Some(policy) = self.memory.note_revision() {
             ensure!(
                 !policy.parts.is_empty()
@@ -232,6 +242,7 @@ pub struct NamespaceGrant {
     mode: Mode,
     notes_namespace: String,
     personal_notes: bool,
+    profile: ProfileAccess,
     digests: Option<Box<super::DigestPolicy>>,
     items: Option<Box<super::items::Selector>>,
     offers: Vec<super::items::Carried>,
@@ -276,8 +287,22 @@ impl ModeProfile {
         stages: &super::development::Stages,
         state: super::items::State,
     ) -> Result<NamespaceGrant> {
-        let mut grant = self.grant_at(request, stages)?;
-        if !grant.personal_notes() {
+        self.grant_current(request, stages, Some(state), None)
+    }
+
+    /// The runtime supplies the current enduring parts for an active-reader
+    /// policy. Calls without a roster can use only the original seeds.
+    pub fn grant_current(
+        &self,
+        request: Request<'_>,
+        stages: &super::development::Stages,
+        state: Option<super::items::State>,
+        roster: Option<&[Part]>,
+    ) -> Result<NamespaceGrant> {
+        let mut grant = self.grant_for_roster(request, stages, roster)?;
+        if !grant.personal_notes()
+            && let Some(state) = state
+        {
             grant.hold_checks = grant
                 .holds
                 .iter()
@@ -301,6 +326,15 @@ impl ModeProfile {
         request: Request<'_>,
         stages: &super::development::Stages,
     ) -> Result<NamespaceGrant> {
+        self.grant_for_roster(request, stages, None)
+    }
+
+    fn grant_for_roster(
+        &self,
+        request: Request<'_>,
+        stages: &super::development::Stages,
+        roster: Option<&[Part]>,
+    ) -> Result<NamespaceGrant> {
         ensure!(
             self.units.voiced(request.actor),
             "unit '{}' has no private actor memory",
@@ -323,6 +357,7 @@ impl ModeProfile {
             || !self.memory.declared_stores().is_empty()
             || self.memory.note_revision().is_some()
             || self.memory.personal().is_some()
+            || self.memory.profile().is_some()
         {
             let seeds = self.roles.seeds();
             self.validate_visibility(&seeds.iter().map(|part| part.id.as_str()).collect())?;
@@ -370,6 +405,37 @@ impl ModeProfile {
                 "timeline",
                 knowledge.withheld(|s| s == &Source::Timeline {}),
             );
+        let mut profile = ProfileAccess::default();
+        if let Some(policy) = self.memory.profile()
+            && !matches!(phase, ActorPhase::Dream | ActorPhase::Compact)
+            && view == "main"
+            && self.profile_part(actor, roster)
+        {
+            if policy.reads(actor)
+                && allowed(
+                    "profile-read",
+                    knowledge.withheld(|s| matches!(s, Source::ReadProfile {})),
+                )
+            {
+                profile.read = Some(if policy.confirmed_only {
+                    ProfileRead::Confirmed
+                } else {
+                    ProfileRead::Current
+                });
+            }
+            let writes = policy.writers.contains(actor);
+            let suggests = policy.proposals && profile.read.is_some();
+            if matches!(phase, ActorPhase::Speak | ActorPhase::Deliberate)
+                && (writes || suggests)
+                && allowed(
+                    "profile-write",
+                    knowledge.withheld(|s| matches!(s, Source::WriteProfile {})),
+                )
+            {
+                profile.write = writes;
+                profile.suggest = suggests;
+            }
+        }
         let cross_session = sources
             .iter()
             .any(|s| matches!(s, ContextSource::OwnHistory(_)))
@@ -430,6 +496,7 @@ impl ModeProfile {
             mode: self.mode,
             notes_namespace: locations.notes,
             personal_notes: self.personal_notes(actor),
+            profile,
             digests: self.memory.digests().cloned().map(Box::new),
             items: None,
             offers: self
@@ -528,7 +595,12 @@ impl NamespaceGrant {
             .any(|entry| entry.name == name && entry.personal)
     }
     pub fn uses_personal(&self) -> bool {
-        self.personal_notes || self.stores.iter().any(|entry| entry.personal)
+        self.personal_notes
+            || self.profile != ProfileAccess::default()
+            || self.stores.iter().any(|entry| entry.personal)
+    }
+    pub fn profile(&self) -> ProfileAccess {
+        self.profile
     }
     pub fn can_revise_notes(&self) -> bool {
         self.revision && self.notes()

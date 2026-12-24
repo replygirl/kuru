@@ -466,6 +466,8 @@ impl Reader<'_> {
     ) -> DeclaredMemory {
         let personal: Option<PersonalMemory> =
             self.choice("memory.personal", "project_only", None, Some(None));
+        let profile: Option<ProfilePolicy> =
+            self.choice("memory.profile", "no_profile", None, Some(None));
         let timeline = self.choice("memory.timeline", "no_report_readers", vec![], Some(vec![]));
         let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
         let consolidation: Option<ConsolidationPlan> =
@@ -551,6 +553,7 @@ impl Reader<'_> {
             ties: self.choice("memory.ties", "separate_accounts", vec![], Some(vec![])),
             carried: self.choice("memory.carried", "no_carriers", vec![], Some(vec![])),
             personal,
+            profile,
             timeline,
             items,
             stores,
@@ -647,9 +650,11 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "layout.outside" => matches!(rule, "runtime.current_signal" | "runtime.equal_peers"),
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
-        "memory.personal" | "memory.timeline" | "memory.stores" | "visibility.withhold" => {
-            rule == "runtime.isolation"
-        }
+        "memory.personal"
+        | "memory.profile"
+        | "memory.timeline"
+        | "memory.stores"
+        | "visibility.withhold" => rule == "runtime.isolation",
         "memory.development" => matches!(
             rule,
             "runtime.development" | "runtime.membership" | "runtime.role_coverage"
@@ -1141,6 +1146,15 @@ impl ModeDeclaration {
         {
             reader.errors.push(Refusal::new(
                 "memory.personal",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+        }
+        if let Some(profile) = memory.profile()
+            && let Err(error) = profile.validate(&actors)
+        {
+            reader.errors.push(Refusal::new(
+                "memory.profile",
                 "runtime.isolation",
                 &error.to_string(),
             ));

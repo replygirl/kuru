@@ -201,9 +201,10 @@ async fn membership_tokens(store: &MemoryStore, at: &str) -> Result<BTreeMap<Str
     let mut query = sqlx::QueryBuilder::<sqlx::MySql>::new(format!(
         "SELECT `key`, version FROM state AS OF '{at}' WHERE `key` IN ("
     ));
-    let keys: Vec<_> = Mode::ALL
-        .iter()
-        .map(|mode| format!("{}/{mode}/membership", store.shared.project_scope))
+    let keys: Vec<_> = layout::stored_modes(store, at)
+        .await?
+        .into_iter()
+        .map(|mode| format!("{}/{mode}/membership", store.history_scope()))
         .collect();
     let mut separated = query.separated(", ");
     for key in &keys {

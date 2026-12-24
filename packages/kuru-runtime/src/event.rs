@@ -1296,6 +1296,7 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
             | "pass_carried"
             | "release_carried"
             | "remember"
+            | "remember_profile"
             | "revise_note"
             | "ask_consent"
             | "withdraw_consent"
@@ -1402,6 +1403,10 @@ mod tests {
     fn note_activity_withholds_arguments_at_capture_and_replay() {
         for (name, arguments) in [
             ("remember", json!({"text":"private"})),
+            (
+                "remember_profile",
+                json!({"scope":"personal","text":"private"}),
+            ),
             ("remember", json!({"text":"private","share_for":"event"})),
             ("remember", json!({"text":"private","store":"selected"})),
             ("remember", json!({"text":"private","item":"kind"})),

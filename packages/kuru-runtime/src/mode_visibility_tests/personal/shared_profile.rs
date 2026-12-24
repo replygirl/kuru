@@ -1,0 +1,351 @@
+use super::*;
+use crate::{hook_platform_tests::warm_hook_launch, hook_tests::retry_hook};
+use kuru_core::{ProfilePolicy, ProfileReaders, ToolHookMatcher};
+use kuru_memory::{ProfileAuthor, ProfileStatus};
+
+const ORIGINAL: &str = "PERSONAL-ORIGINAL";
+const WRITTEN: &str = "PERSONAL-REWRITTEN";
+const PROPOSAL: &str = "PERSONAL-PROPOSED";
+
+fn declared(confirmed: bool) -> ModeProfile {
+    let mut mode = ModeProfile::builtin(Mode::Ifs);
+    let parts = mode.roles.seeds();
+    let profile = if confirmed {
+        ProfilePolicy {
+            readers: ProfileReaders::Active,
+            writers: BTreeSet::new(),
+            confirmed_only: true,
+            proposals: true,
+        }
+    } else {
+        ProfilePolicy {
+            readers: ProfileReaders::Named([parts[1].id.clone()].into()),
+            writers: [parts[0].id.clone()].into(),
+            confirmed_only: false,
+            proposals: false,
+        }
+    };
+    mode.memory = Arc::new(DeclaredMemory {
+        profile: Some(profile),
+        ..Default::default()
+    });
+    mode
+}
+
+fn hooked() -> Config {
+    let mut cfg = config();
+    let rewrite = json!({
+        "decision":"rewrite",
+        "value":{"name":"remember_profile", "arguments":arguments(WRITTEN)}
+    });
+    let hook = |first: &str, later: &str| {
+        let mut command = retry_hook(first, later);
+        command.matcher = Some(ToolHookMatcher {
+            alias: None,
+            tool: "remember_profile".into(),
+        });
+        command
+    };
+    cfg.hooks.pre_tool = vec![hook(
+        &rewrite.to_string(),
+        r#"{"decision":"deny","reason":"PERSONAL-DENIAL"}"#,
+    )];
+    let annotation = r#"{"decision":"annotate","annotation":"PERSONAL-ANNOTATION"}"#;
+    cfg.hooks.post_tool = vec![hook(annotation, annotation)];
+    cfg
+}
+
+fn arguments(text: &str) -> serde_json::Value {
+    json!({"scope":"personal", "kind":"preference", "text":text})
+}
+
+fn offered(request: &CompletionRequest) -> bool {
+    request
+        .tools
+        .iter()
+        .any(|spec| spec.name == "remember_profile")
+}
+
+fn call(index: usize, arguments: serde_json::Value) -> ToolCall {
+    ToolCall {
+        id: format!("profile-{index}"),
+        name: "remember_profile".into(),
+        arguments,
+    }
+}
+
+fn say(provider: &Recorder, args: serde_json::Value) {
+    *provider.action.lock().unwrap() = Some(Action::Profile(vec![call(0, args)]));
+}
+
+fn first(requests: &[CompletionRequest]) -> &CompletionRequest {
+    requests.iter().find(|request| speaking(request)).unwrap()
+}
+
+async fn writer(
+    harness: &mut Harness,
+    provider: &Recorder,
+    tree: &ParentDirectories,
+    on: &PersonalChoice,
+) -> Result<i64> {
+    let parts = harness.profile.roles.seeds();
+    let owner = &parts[0].id;
+    let reader = &parts[1].id;
+    let peer = &parts[2].id;
+    for (prompt, result) in [
+        ("direct addition", "added to the personal profile"),
+        ("denied", "profile action denied by pre-tool hook"),
+    ] {
+        say(provider, arguments(ORIGINAL));
+        let turn = harness.run_for(prompt, Some(owner)).await?;
+        assert!(!serde_json::to_string(&turn)?.contains("PERSONAL-"));
+        let sent = provider.take();
+        let requests = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
+        assert!(offered(requests[0]) && requests.len() == 2);
+        let continuation = serde_json::to_string(&requests[1])?;
+        assert!(
+            continuation.contains(result),
+            "{prompt}, {:?}",
+            requests[1].messages
+        );
+        assert!(
+            !continuation.contains("PERSONAL-"),
+            "writer has no read grant"
+        );
+        assert!(turn.events.iter().any(|event| matches!(
+            event, crate::Event::Hook { observation, .. } if observation.event == "post_tool"
+        )));
+        assert!(turn.events.iter().any(|event| matches!(
+            event, crate::Event::Visibility { source, rule, .. }
+                if source == "hook-annotation" && rule == "personal-profile"
+        )));
+    }
+    let access = harness
+        .actor_memory(&harness.memory, owner, ActorPhase::Speak)
+        .await?;
+    let history = harness
+        .memory
+        .history_window(access.grant().namespace(), 32)
+        .await?;
+    assert!(!serde_json::to_string(&history.messages)?.contains("PERSONAL-"));
+    assert_eq!(
+        harness
+            .memory
+            .history_window(access.grant().notes_namespace(), 32)
+            .await?
+            .total_rows,
+        0
+    );
+    say(provider, arguments("PERSONAL-DENIED"));
+    let read = asks(harness, provider, reader, "reader only").await?;
+    let request = first(&read);
+    assert!(request.instructions.contains(WRITTEN));
+    assert!(!offered(request));
+    assert!(serde_json::to_string(&read)?.contains("tool is not offered"));
+    let denied = asks(harness, provider, peer, "no access").await?;
+    withheld(&denied);
+    assert!(!offered(first(&denied)));
+    tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+        .await?;
+    say(provider, arguments("PERSONAL-OFF"));
+    withheld(&asks(harness, provider, owner, "off write").await?);
+    withheld(&asks(harness, provider, reader, "off read").await?);
+    assert!(harness.inspect_profile(None).await.is_err());
+    tree.set_personal(Some(PersonalChoice::Off), on.clone())
+        .await?;
+    let review = harness.inspect_profile(None).await?;
+    assert_eq!(review.page().total, 1);
+    let entry = &review.page().entries[0];
+    assert_eq!(entry.record.value.text, WRITTEN);
+    assert_eq!(entry.record.status, ProfileStatus::Direct);
+    assert!(
+        matches!(&entry.record.author,ProfileAuthor::Part{actor,session,project,..} if actor == owner && session == &harness.session.id && project == &harness.scope)
+    );
+    assert!(review.can_confirm(entry.sequence));
+    Ok(entry.sequence)
+}
+
+async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> Result<()> {
+    let parts = harness.profile.roles.seeds();
+    let reader = &parts[1].id;
+    let previous = harness.inspect_profile(None).await?;
+    let entry = &previous.page().entries[0];
+    assert_eq!(entry.sequence, foreign);
+    let mut args = arguments(PROPOSAL);
+    args["corrects"] = json!(entry.reference);
+    say(provider, args);
+    let read = asks(harness, provider, reader, "propose correction").await?;
+    assert!(first(&read).instructions.contains(WRITTEN));
+    assert!(first(&read).instructions.contains(&entry.reference));
+    assert!(offered(first(&read)));
+    assert!(!serde_json::to_string(&read)?.contains(PROPOSAL));
+    let review = harness.inspect_profile(None).await?;
+    let proposed = &review.page().entries[0];
+    let sequence = proposed.sequence;
+    assert_eq!(proposed.record.value.text, PROPOSAL);
+    assert_eq!(review.original(sequence), Some(entry));
+    assert!(review.can_confirm(sequence));
+    assert!(!review.can_confirm(foreign));
+    assert!(!format!("{review:?}").contains("PERSONAL-"));
+    let stopped = crate::CancellationToken::new();
+    stopped.cancel();
+    assert!(
+        harness
+            .confirm_profile(&review, sequence, &stopped)
+            .await
+            .is_err()
+    );
+    // Already approving both routes cannot transfer a pending review.
+    provider.approve_both.store(true, Ordering::Release);
+    provider.replace.store(true, Ordering::Release);
+    assert!(
+        harness
+            .confirm_profile(&review, sequence, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    provider.replace.store(false, Ordering::Release);
+    provider.approved.store(false, Ordering::Release);
+    assert!(
+        harness
+            .confirm_profile(&review, sequence, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    provider.approved.store(true, Ordering::Release);
+    // Fill this page up to the suggestion. Its original is now on
+    // another page and must be read under the exact same revision.
+    *provider.action.lock().unwrap() = Some(Action::Profile(
+        (0..11)
+            .map(|index| call(index, arguments("PERSONAL-OTHER")))
+            .collect(),
+    ));
+    let sent = asks(harness, provider, &parts[0].id, "new contribution").await?;
+    assert!(!serde_json::to_string(&sent)?.contains(PROPOSAL));
+    assert!(
+        harness
+            .confirm_profile(&review, sequence, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let fresh = harness.inspect_profile(None).await?;
+    assert_eq!(fresh.page().total, 13);
+    assert_eq!(fresh.original(sequence), Some(entry));
+    let older = harness.inspect_profile(Some(&fresh)).await?;
+    assert_eq!(&older.page().entries, std::slice::from_ref(entry));
+    harness
+        .confirm_profile(&fresh, sequence, &crate::CancellationToken::new())
+        .await?;
+    assert!(
+        harness
+            .confirm_profile(&fresh, sequence, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let updated = asks(harness, provider, &parts[2].id, "read correction").await?;
+    let instructions = &first(&updated).instructions;
+    assert!(instructions.contains(PROPOSAL));
+    assert!(!instructions.contains(WRITTEN));
+    assert!(!instructions.contains("PERSONAL-OTHER"));
+    let current = harness.inspect_profile(None).await?;
+    assert_eq!(current.page().total, 12);
+    assert_eq!(current.page().entries[11].sequence, foreign);
+    assert!(matches!(
+        &current.page().entries[11].record.status,
+        ProfileStatus::CorrectedByPerson {
+            suggestion: Some(_)
+        }
+    ));
+    assert!(harness.inspect_profile(Some(&current)).await.is_err());
+    *provider.action.lock().unwrap() =
+        Some(Action::RerouteProfile(call(0, arguments("PERSONAL-LATE"))));
+    let _ = harness.run_for("reroute", Some(reader)).await;
+    let after = provider.take();
+    assert_eq!(after.iter().filter(|r| speaking(r)).count(), 1);
+    assert!(first(&after).instructions.contains(PROPOSAL));
+    provider.replace.store(false, Ordering::Release);
+    let stable = harness.inspect_profile(None).await?;
+    assert_eq!(stable.page().revision, current.page().revision);
+    harness.withhold_personal_context();
+    assert!(harness.inspect_profile(None).await.is_err());
+    withheld(&asks(harness, provider, reader, "untrusted client").await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn profile_uses_independent_project_consent_mode_grants_and_human_review() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        warm_hook_launch().await;
+        let state = test_support::tempdir()?.with_depth_budget(12);
+        let data = Arc::new(Directory::ensure_private(state.path())?);
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let identity = PersonalIdentity::initialize(data.clone()).await?;
+        let options = |scope| test_support::warmed_open_options(data.path().to_owned(), scope);
+        let person = options(identity.scope().into()).await?;
+        let first_options = options(crate::project_scope(a.path())?).await?;
+        let second = options(crate::project_scope(b.path())?).await?;
+        let body = tokio::time::timeout(
+            test_support::fixture_deadline(3, 12),
+            Box::pin(async {
+                let provider = Arc::new(Recorder::new()?);
+                let (mut active, memory, tree) = open_with(
+                    &data,
+                    a.path(),
+                    first_options.clone(),
+                    provider.clone(),
+                    hooked(),
+                    declared(false),
+                    true,
+                )
+                .await?;
+                let selected = tree.prepare_personal(None).await?;
+                let on = PersonalChoice::On(selected);
+                tree.set_personal(None, on.clone()).await?;
+                let seq = Box::pin(writer(&mut active, &provider, &tree, &on)).await?;
+                let (mut other, project, choice) = open_with(
+                    &data,
+                    b.path(),
+                    second.clone(),
+                    provider.clone(),
+                    config(),
+                    declared(true),
+                    true,
+                )
+                .await?;
+                let reader = &declared(true).roles.seeds()[1].id;
+                withheld(&asks(&mut other, &provider, reader, "first use").await?);
+                choice.set_personal(None, on.clone()).await?;
+                let hidden = asks(&mut other, &provider, reader, "confirmed only").await?;
+                assert!(!first(&hidden).instructions.contains(WRITTEN));
+                let foreign = other.inspect_profile(None).await?;
+                assert!(!foreign.can_confirm(seq));
+                assert!(
+                    other
+                        .confirm_profile(&foreign, seq, &crate::CancellationToken::new())
+                        .await
+                        .is_err()
+                );
+                let authorized = active.inspect_profile(None).await?;
+                active
+                    .confirm_profile(&authorized, seq, &crate::CancellationToken::new())
+                    .await?;
+                active.shutdown(false).await?;
+                memory.close().await?;
+                Box::pin(proposals(&mut other, &provider, seq)).await?;
+                other.shutdown(false).await?;
+                project.close().await?;
+                Ok::<_, anyhow::Error>(())
+            }),
+        )
+        .await
+        .context("timed out observing shared profile");
+        let mut result = body.and_then(|r| r);
+        for options in [&first_options, &second, &person] {
+            result = result.and(test_support::await_managed_quiescence(options).await);
+        }
+        drop((data, identity));
+        state.release(result)
+    })
+    .await
+}

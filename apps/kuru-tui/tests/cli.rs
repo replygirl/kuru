@@ -22,6 +22,8 @@ mod headless;
 mod held_note;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/modes.rs"]
+mod modes;
 #[path = "support/personal_memory.rs"]
 mod personal_memory;
 #[path = "support/rpc.rs"]
@@ -5374,6 +5376,7 @@ async fn timeline_pages_are_addressed_by_identity_and_removal_does_not_rewrite_o
         let memory = MemoryStore::open(options.clone()).await?;
         let mode = Mode::Ifs;
         let topology = Topology {
+            file: None,
             first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(mode).parts,
@@ -5474,6 +5477,7 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
                 .unwrap();
         let memory = MemoryStore::open(options).await.unwrap();
         let freudian = Topology {
+            file: None,
             first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(Mode::Freudian).parts,
@@ -5482,6 +5486,7 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
             focus: None,
         };
         let ifs = Topology {
+            file: None,
             first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(Mode::Ifs).parts,

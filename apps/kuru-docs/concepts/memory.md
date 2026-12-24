@@ -182,8 +182,58 @@ same data directory so Kuru can verify both stores.
 Kuru checks your choices again before sending more personal context,
 including retries. Turning personal memory off leaves earlier replies
 in the conversation. Kuru keeps personal dream summaries out of project
-conversation history. When a part reads or compresses earlier `remember`
-or `revise_note` calls, Kuru withholds the arguments and accompanying text.
+conversation history. When a part reads or compresses earlier `remember`,
+`remember_profile` or `revise_note` calls, Kuru withholds the arguments
+and accompanying text.
+
+### Personal profile
+
+Keep facts, preferences and standing requests in one place across your
+enabled projects. The profile belongs to your personal identity. A part
+keeps its own interpretations in its notes.
+
+```sh
+kuru memory --personal profile add --kind preference --text "Prefer short examples"
+kuru memory --personal profile list
+kuru memory --personal profile correct 42 --kind request --text "Use metric units"
+kuru memory --personal profile forget 42
+```
+
+Choose `fact`, `preference` or `request`. To keep wording out of shell
+history and process listings, omit `--text` and pipe up to 4096 bytes of
+nonblank UTF-8. You can add your first entry before enabling sharing.
+Only this explicit addition can create a personal store from the command
+line. It grants no project access.
+
+Use the `sequence` from your list in place of `42`. The list returns
+20 entries by default, newest first. Select 1 through 50 with `--limit`.
+Pass `next` as `--cursor TOKEN` for the next page. A correction keeps
+the original author and names you as editor. Forget removes a current
+entry or discards a suggestion. Earlier versions can survive in history,
+exports and backups.
+
+The mode chooses which parts can read your profile and which can add
+entries directly. By default no part has either permission. A reader
+can receive up to 16 recent eligible entries. A writer can add without
+asking. Parts cannot replace an entry themselves. A mode can show only
+confirmed entries and let parts suggest changes. Pending suggestions stay
+out of requests.
+
+To review a suggestion or confirm a direct addition, open
+`/personal profile` in the enabled project where it originated. Use ↑
+and ↓ to select it, PgUp and PgDn to read, and → for older entries.
+Check the source and any wording it would replace. Press **c**, then
+**F2** to confirm or **Esc** to cancel. A confirmed entry can reach
+eligible readers in all enabled projects. A change to the personal
+store or recipient requires fresh review.
+
+Review [tool hooks](../reference/hooks) before granting workspace trust.
+Configured hooks can see profile tool arguments and rewrite them.
+Project history omits those arguments, free-form hook denial reasons
+and post-tool annotations for this call. Personal export includes
+current entries and pending suggestions.
+
+### Personal store controls
 
 `kuru memory --personal` works even when signed out. It selects the personal
 store for your data directory and leaves all projects alone.

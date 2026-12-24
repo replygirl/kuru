@@ -977,14 +977,9 @@ pub async fn undo_dream(
         undo.membership_key.clone(),
         serde_json::to_value(MembershipRecord::from_topology(&undo.topology))?,
     ));
-    crate::engine::writers::selected(
-        memory,
-        project,
-        &kuru_core::ModeProfile::builtin(undo.mode),
-        resume,
-    )
-    .put_many_conditional(&[(undo.membership_key, undo.expectation)], &undo.updates)
-    .await?;
+    crate::engine::writers::selected(memory, project, &config.mode_profile(undo.mode)?, resume)
+        .put_many_conditional(&[(undo.membership_key, undo.expectation)], &undo.updates)
+        .await?;
     memory.reconcile().await?;
     Ok(())
 }
@@ -1019,7 +1014,7 @@ async fn prepare_undo_dream(
         );
         profile
     } else {
-        builtin = kuru_core::ModeProfile::builtin(mode);
+        builtin = config.mode_profile(mode)?;
         &builtin
     };
     let keys = checked_state_keys(scope, profile)?;
@@ -1055,6 +1050,7 @@ async fn prepare_undo_dream(
         MembershipRecord::decode(value, true)?
     };
     let previous = Topology {
+        file: previous.file,
         first_members: previous.first_members,
         changes: previous.changes,
         parts: previous.parts,
@@ -1062,8 +1058,13 @@ async fn prepare_undo_dream(
         states: current.states.clone(),
         focus: None,
     };
-    validate_topology_with_profile(&previous, &config, profile)?;
-    let restored = restore_topology(previous, &current, dream_id);
+    if !matches!(mode, Mode::Authored(_)) {
+        validate_topology_with_profile(&previous, &config, profile)?;
+    } else {
+        validate_topology_with_profile(&current, &config, profile)?;
+    }
+    let mut restored = restore_topology(previous, &current, dream_id);
+    crate::engine::wording::apply_file(&mut restored, &config, profile)?;
     validate_topology_with_profile(&restored, &config, profile)?;
     Ok(UndoDream {
         mode,
@@ -1114,9 +1115,17 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
             // Undo changes standing, never a later wording adoption.
             old.instruction.clone_from(&part.instruction);
         } else {
-            let mut archived = part.clone();
-            archived.active = false;
-            previous.parts.push(archived);
+            let mut retained = part.clone();
+            // A file may have added a seed after the dream. Only an addition
+            // belonging to the dream itself should retire on undo.
+            if !current
+                .file
+                .as_ref()
+                .is_some_and(|file| file.supplied.contains(&part.id))
+            {
+                retained.active = false;
+            }
+            previous.parts.push(retained);
         }
     }
     // Dreams do not create relationships. Preserve those established by

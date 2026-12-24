@@ -88,7 +88,15 @@ impl Harness {
         let native_hold = turn.native_hold;
         let hook_host = turn.hook_host;
         let hook_budget = turn.hook_budget;
-        let catalog = self.turn_tools(actor, turn.tools, pending.is_some());
+        let mut catalog = self.turn_tools(actor, turn.tools, pending.is_some());
+        // The shared turn catalog predates each actor's personal grant.
+        // Reconstruct the same offer from this exact outstanding batch.
+        if self.profile.memory.profile().is_some()
+            && let Some(grant) = self.tool_batches.grant(actor)
+            && self.personal_for(&grant, &self.topology).is_some()
+        {
+            profile::offer(catalog.to_mut(), grant.profile());
+        }
         let offered = match self.profile.work.workspace {
             WorkspaceTools::EveryPart
                 if !self.withheld(kuru_core::condition::Ability::Workspace) =>

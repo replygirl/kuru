@@ -30,6 +30,7 @@ pub(crate) mod history;
 pub(crate) mod items;
 pub(crate) mod layout;
 pub(crate) mod messages;
+pub(crate) mod profile;
 pub(crate) mod provenance;
 pub(crate) mod reports;
 pub use provenance::{Revision, RevisionRecord, RevisionSource, WriteProvenance, Writer};
@@ -5200,6 +5201,7 @@ enum Mutation {
     WriteItem(Box<items::Write>),
     Reflect(Box<episodes::Write>),
     Digest(Box<digests::Write>),
+    Profile(Box<profile::Change>),
     ForgetNote {
         namespace: String,
         sequence: i64,
@@ -5347,6 +5349,10 @@ async fn apply(
     match mutation {
         Mutation::Reflect(write) => write.apply(&mut transaction).await?,
         Mutation::Digest(write) => Box::pin(write.apply(&mut transaction)).await?,
+        Mutation::Profile(change) => {
+            Box::pin(change.apply(&mut transaction, owner.context("missing profile owner")?))
+                .await?
+        }
         Mutation::WriteItem(write) => Box::pin(write.apply(&mut transaction)).await?,
         Mutation::Append {
             namespace,

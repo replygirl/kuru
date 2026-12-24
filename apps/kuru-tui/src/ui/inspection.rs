@@ -7,6 +7,7 @@ use kuru_runtime::{
 };
 
 mod dreams;
+mod profile;
 mod versions;
 
 const PAGE: usize = 24;
@@ -14,6 +15,7 @@ const PAGE: usize = 24;
 #[derive(Clone, Debug)]
 pub(super) enum Request {
     Dream(dreams::Action),
+    Profile(profile::Action),
     Versions(Box<versions::Action>),
     Activity(String, Option<Arc<OlderActivity>>),
     Timeline(String, Option<MessageCursor>),
@@ -26,6 +28,7 @@ enum Screen {
     Live,
     Versions(Box<versions::Page>),
     Dreams(dreams::Page),
+    Profile(profile::Page),
     Parts,
     Timeline {
         parent: &'static str,
@@ -143,6 +146,12 @@ impl Panel {
         cancellation: &CancellationToken,
     ) -> Result<Self> {
         match request {
+            Some(Request::Profile(action)) => {
+                profile::open(harness, Some(action), cancellation).await
+            }
+            None if command.id == CommandId::Personal => {
+                profile::open(harness, None, cancellation).await
+            }
             Some(Request::Versions(_)) => anyhow::bail!("revision selection outside history"),
             Some(Request::Dream(action)) => action.run(harness, cancellation).await,
             None if matches!(command.id, CommandId::Dreams | CommandId::UndoDream) => {
@@ -345,6 +354,7 @@ impl Panel {
             Screen::Live | Screen::Unavailable => "",
             Screen::Versions(ref page) => return page.help(self.selected),
             Screen::Dreams(ref page) => return page.help(self),
+            Screen::Profile(ref page) => return page.help(self.selected),
             Screen::Parts => "Tab relationships · t states · d dreams · ",
             Screen::Timeline { .. } => "← list · ",
             Screen::Relationships if self.rows.is_empty() => "Tab parts · d dreams · ",
@@ -369,6 +379,18 @@ impl Panel {
     fn key(&mut self, key: KeyEvent) -> Option<String> {
         if !key.modifiers.is_empty() {
             return None;
+        }
+        if let Screen::Profile(page) = &mut self.screen {
+            match key.code {
+                KeyCode::PageUp | KeyCode::PageDown => {}
+                KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End if !page.confirming => {}
+                _ => {
+                    if key.kind == KeyEventKind::Press {
+                        self.request = page.key(key.code, self.selected).map(Request::Profile);
+                    }
+                    return self.request.as_ref().map(|_| "/personal profile".into());
+                }
+            }
         }
         if let Screen::Versions(page) = &mut self.screen {
             match key.code {
@@ -487,6 +509,7 @@ impl View {
         if key.code == KeyCode::Esc
             && !matches!(&self.review.as_ref()?.screen, Screen::Dreams(page) if page.confirming())
             && !matches!(&self.review.as_ref()?.screen, Screen::Versions(page) if page.confirming())
+            && !matches!(&self.review.as_ref()?.screen, Screen::Profile(page) if page.confirming)
         {
             self.review = None;
             if !self.busy {

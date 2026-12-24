@@ -210,7 +210,7 @@ pub async fn public_pool(
     config: &Config,
 ) -> Result<kuru_core::PublicPool> {
     use kuru_core::{PublicPart, PublicPool, PublicRelationship};
-    let profile = ModeProfile::builtin(config.mode);
+    let profile = config.mode_profile(config.mode)?;
     let record = if let Some(memory) = memory {
         let scope = project.scope();
         let keys = checked_state_keys(memory.history_scope(&scope)?, &profile)?;
@@ -222,16 +222,24 @@ pub async fn public_pool(
     } else {
         None
     };
-    let (parts, relationships, changes, first_members) = match record {
-        Some(row) => (row.parts, row.relationships, row.changes, row.first_members),
+    let (parts, relationships, changes, file, first_members) = match record {
+        Some(row) => (
+            row.parts,
+            row.relationships,
+            row.changes,
+            row.file,
+            row.first_members,
+        ),
         None => (
             profile.roles.seeds(),
             Vec::new(),
             BTreeMap::new(),
+            None,
             BTreeMap::new(),
         ),
     };
-    let topology = Topology {
+    let mut topology = Topology {
+        file,
         parts,
         relationships,
         first_members,
@@ -243,6 +251,7 @@ pub async fn public_pool(
         topology.parts.len() <= 1024 && topology.relationships.len() <= 1024,
         "public pool inventory exceeds row limit"
     );
+    wording::apply_file(&mut topology, config, &profile)?;
     validate_topology_with_profile(&topology, config, &profile)?;
     let mut remaining = 256 * 1024usize;
     let mut count = |value: &str| -> Result<()> {

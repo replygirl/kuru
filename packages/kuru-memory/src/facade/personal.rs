@@ -5,6 +5,7 @@
 use super::*;
 use crate::{PersonalIdentity, PersonalRefusal};
 use kuru_core::{DurableLocation, MemoryScope};
+mod profile;
 
 #[cfg(test)]
 mod tests;

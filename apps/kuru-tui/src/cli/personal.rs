@@ -5,6 +5,9 @@ use super::*;
 use kuru_core::{DurableLocation, MemoryLayout};
 use kuru_memory::{BackupCancellation, PersonalIdentity, PersonalStore};
 
+mod profile;
+pub use profile::ProfileAction;
+
 pub(super) async fn run(
     command: &MemoryCommand,
     mode: Mode,
@@ -29,7 +32,8 @@ pub(super) async fn run(
         } => bail!(
             "personal history lists revisions only. Inspect individual writes and check mode wording in project history"
         ),
-        MemoryCommand::Status
+        MemoryCommand::Profile { .. }
+        | MemoryCommand::Status
         | MemoryCommand::History { .. }
         | MemoryCommand::Notes { .. }
         | MemoryCommand::Forget {
@@ -43,20 +47,34 @@ pub(super) async fn run(
         | MemoryCommand::Restore { .. }
         | MemoryCommand::Purge { .. } => {}
         _ => bail!(
-            "--personal supports status, history, notes, forget, export, backup, verify, restore and confirmed purge"
+            "--personal supports profile, status, history, notes, forget, export, backup, verify, restore and confirmed purge"
         ),
     }
+    let add = matches!(
+        command,
+        MemoryCommand::Profile {
+            action: ProfileAction::Add { .. }
+        }
+    );
     let (root, data) = tokio::task::spawn_blocking(move || -> Result<_> {
         root.revalidate()?;
-        let data = Directory::open(exclusion.path(), Privacy::OwnerOnly, NameRetention::Movable)
-            .context("no private data directory for personal memory")?;
+        let data = if add {
+            Directory::ensure_private(exclusion.path())
+        } else {
+            Directory::open(exclusion.path(), Privacy::OwnerOnly, NameRetention::Movable)
+        }
+        .context("no private data directory for personal memory")?;
         exclusion.verify_directory(&data)?;
         Ok((root, Arc::new(data)))
     })
     .await??;
-    let person = PersonalIdentity::inspect(data)
-        .await?
-        .context("no personal identity in this data directory")?;
+    let person = if add {
+        PersonalIdentity::initialize(data).await?
+    } else {
+        PersonalIdentity::inspect(data)
+            .await?
+            .context("no personal identity in this data directory")?
+    };
     writeln!(
         io::stderr().lock(),
         "Personal memory {}. All project stores are excluded.",
@@ -92,11 +110,20 @@ pub(super) async fn run(
             _ => {
                 let read_only = !matches!(
                     command,
-                    MemoryCommand::Backup { .. } | MemoryCommand::Forget { .. }
+                    MemoryCommand::Backup { .. }
+                        | MemoryCommand::Forget { .. }
+                        | MemoryCommand::Profile {
+                            action: ProfileAction::Correct { .. } | ProfileAction::Forget { .. }
+                        }
                 );
-                let memory =
-                    PersonalStore::open_existing(&person, read_only, std::env::current_exe()?)
-                        .await?;
+                let executable = std::env::current_exe()?;
+                let memory = if add {
+                    PersonalStore::open_managed_observed(&person, false, executable)
+                        .1
+                        .await?
+                } else {
+                    PersonalStore::open_existing(&person, read_only, executable).await?
+                };
                 let result = inspect(command, mode, &person, &memory, root.path(), &cancel).await;
                 finish(result, memory.close().await, "personal memory")
             }
@@ -115,6 +142,7 @@ async fn inspect(
 ) -> Result<()> {
     let layout = MemoryLayout::default();
     match command {
+        MemoryCommand::Profile { action } => action.run(memory).await,
         MemoryCommand::Status => json(memory.status().await?).await,
         MemoryCommand::History { limit, .. } => {
             ensure!(

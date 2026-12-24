@@ -15,13 +15,13 @@ pub struct WordingComparison {
 pub async fn compare_wording(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
 ) -> Result<WordingComparison> {
     let project = project_scope(cwd)?;
     compare(
         memory,
         memory.history_scope(&project)?,
-        &ModeProfile::builtin(mode),
+        &mode.offline_profile()?,
     )
     .await
 }
@@ -66,6 +66,112 @@ fn reconcile(profile: &ModeProfile, parts: &mut [Part]) -> Vec<String> {
     changed
 }
 
+/// Project a reviewed file on a private copy. The caller must condition
+/// publication on the exact membership revision that supplied this copy.
+pub(crate) fn apply_file(
+    topology: &mut Topology,
+    config: &Config,
+    profile: &ModeProfile,
+) -> Result<bool> {
+    if !matches!(profile.mode, Mode::Authored(_)) {
+        return Ok(false);
+    }
+    let generation = config
+        .modes
+        .generation(profile.mode)
+        .context("mode has no reviewed file")?;
+    let file = topology.file.get_or_insert_with(Default::default);
+    if file.generation == generation {
+        return Ok(false);
+    }
+    let seeds = profile.roles.seeds();
+    let mut remaining = seeds
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect::<BTreeMap<_, _>>();
+    file.supplied.extend(seeds.iter().map(|p| p.id.clone()));
+    for part in &mut topology.parts {
+        let available = if let Some(seed) = remaining.remove(part.id.as_str()) {
+            part.name.clone_from(&seed.name);
+            part.role.clone_from(&seed.role);
+            part.instruction.clone_from(&seed.instruction);
+            true
+        } else {
+            // An independently formed peer retains its own text. Removing a
+            // role pauses that peer just as removing an authored identity does.
+            !file.supplied.contains(&part.id)
+                && (profile.roles.accepts_role(&part.role) || role_is_open(profile, &part.role))
+        };
+        if !available && part.active {
+            file.suspended.insert(part.id.clone());
+            part.active = false;
+        } else if available && file.suspended.remove(&part.id) {
+            part.active = true;
+        } else {
+            continue;
+        }
+        if let Some(change) = topology.changes.get_mut(&part.id) {
+            use kuru_core::units::Standing;
+            change.standing = if part.active {
+                Standing::Active
+            } else {
+                Standing::Archived
+            };
+        }
+    }
+    // Append in declaration order. Existing storage order is stable.
+    topology.parts.extend(
+        seeds
+            .iter()
+            .filter(|seed| remaining.contains_key(seed.id.as_str()))
+            .cloned(),
+    );
+    file.generation = generation.into();
+    topology_state::clear_inactive_focus(topology);
+    Ok(true)
+}
+
+pub(super) fn role_is_open(profile: &ModeProfile, role: &str) -> bool {
+    profile.units.roster.set == kuru_core::units::Set::Open
+        && profile.units.roster.screen_role(role, &[]).is_ok()
+}
+
+/// Reopening is the only operation allowed to adopt newer file authority.
+/// In particular a tick, dream or actor refresh never adopts or publishes
+/// a different launch's definition.
+pub(super) fn require_current(
+    topology: &Topology,
+    config: &Config,
+    profile: &ModeProfile,
+) -> Result<()> {
+    if matches!(profile.mode, Mode::Authored(_)) {
+        let file = topology
+            .file
+            .as_deref()
+            .context("authored mode has no stored definition")?;
+        ensure!(
+            config.modes.generation(profile.mode) == Some(file.generation.as_str()),
+            "the stored definition of {} changed. Reopen this session to review it before continuing",
+            profile.mode
+        );
+        let ids = profile.roles.authored_order();
+        ensure!(
+            ids.iter()
+                .all(|id| file.supplied.contains(id) && topology.parts.iter().any(|p| &p.id == id))
+                && topology.parts.iter().all(|p| !p.active
+                    || (!file.suspended.contains(&p.id)
+                        && (!file.supplied.contains(&p.id) || ids.contains(&p.id)))),
+            "stored membership does not fit the reviewed mode file"
+        );
+    } else {
+        ensure!(
+            topology.file.is_none(),
+            "unexpected mode file on built-in membership"
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn launch(
     memory: &MemoryStore,
     keys: &StateKeys,
@@ -74,11 +180,11 @@ pub(super) async fn launch(
     session: &str,
     mut snapshot: TopologySnapshot,
 ) -> Result<TopologySnapshot> {
-    if snapshot.expectation != StateExpectation::Absent {
-        if reconcile(profile, &mut snapshot.topology.parts).is_empty() {
-            return Ok(snapshot);
-        }
-        validate_topology_with_profile(&snapshot.topology, config, profile)?;
+    let adopted = apply_file(&mut snapshot.topology, config, profile)?;
+    let changed = adopted || !reconcile(profile, &mut snapshot.topology.parts).is_empty();
+    validate_topology_with_profile(&snapshot.topology, config, profile)?;
+    if !changed && snapshot.expectation != StateExpectation::Absent {
+        return Ok(snapshot);
     }
     publish_initial_membership(
         memory,

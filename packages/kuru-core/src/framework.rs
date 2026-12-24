@@ -7,26 +7,61 @@ use uuid::Uuid;
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord,
 )]
-#[serde(rename_all = "lowercase")]
+#[serde(try_from = "String", into = "String")]
 pub enum Mode {
     #[default]
     Ifs,
     Polyvagal,
     Freudian,
     Jungian,
+    Authored(AuthoredId),
 }
 
+/// Catalog mode names fit the existing VARCHAR(16) column. The leading
+/// '@' distinguishes a missing file from a typo in a built-in name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AuthoredId([u8; 16]);
+
 impl Mode {
+    /// The closed list of shipped frameworks. File identities are discovered
+    /// for each invocation, and must never be added to global state.
     pub const ALL: [Self; 4] = [Self::Ifs, Self::Polyvagal, Self::Freudian, Self::Jungian];
 
-    pub const fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Ifs => "ifs",
             Self::Polyvagal => "polyvagal",
             Self::Freudian => "freudian",
             Self::Jungian => "jungian",
+            Self::Authored(AuthoredId(bytes)) => std::str::from_utf8(bytes)
+                .unwrap_or_default()
+                .trim_end_matches('\0'),
         }
     }
+
+    pub fn authored(id: &str) -> Result<Self> {
+        ensure!(
+            valid_identifier(id, 15),
+            "id [file.identifier] expected 1–15 lowercase ASCII letters, digits or hyphens, starting with a letter"
+        );
+        ensure!(
+            !Self::ALL.iter().any(|mode| mode.as_str() == id)
+                && !matches!(id, "transactional" | "dialogical"),
+            "id [file.reserved] {id} belongs to a built-in mode"
+        );
+        let mut bytes = [0; 16];
+        bytes[0] = b'@';
+        bytes[1..=id.len()].copy_from_slice(id.as_bytes());
+        Ok(Self::Authored(AuthoredId(bytes)))
+    }
+}
+
+pub(crate) fn valid_identifier(id: &str, max: usize) -> bool {
+    id.len() <= max
+        && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 impl fmt::Display for Mode {
@@ -35,16 +70,35 @@ impl fmt::Display for Mode {
     }
 }
 
+impl From<Mode> for String {
+    fn from(value: Mode) -> Self {
+        value.to_string()
+    }
+}
+
+impl TryFrom<String> for Mode {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self> {
+        let parsed: Self = value.parse()?;
+        ensure!(value == parsed.as_str(), "noncanonical stored mode");
+        Ok(parsed)
+    }
+}
+
 impl FromStr for Mode {
     type Err = anyhow::Error;
 
     fn from_str(value: &str) -> Result<Self> {
+        if let Some(id) = value.strip_prefix('@') {
+            return Self::authored(id);
+        }
         Self::ALL
             .into_iter()
             .find(|mode| mode.as_str().eq_ignore_ascii_case(value.trim()))
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unknown framework mode; expected ifs, polyvagal, freudian, or jungian"
+                    "unknown framework mode; expected ifs, polyvagal, freudian, jungian or @ID"
                 )
             })
     }
@@ -147,6 +201,7 @@ impl Framework {
 /// The persisted v5 seed formula and authored tuples are the reference role policy.
 pub(crate) fn builtin_seed_parts(mode: Mode) -> Vec<Part> {
     let profiles: &[(&str, &str, &str)] = match mode {
+        Mode::Authored(_) => return Vec::new(),
         Mode::Ifs => &[
             (
                 "Self",

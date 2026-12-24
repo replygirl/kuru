@@ -125,8 +125,8 @@ impl ModelSettings {
         let Some(modes) = patch.get("codex_parts").and_then(toml::Value::as_table) else {
             return;
         };
-        for mode in Mode::ALL {
-            if let Some(table) = modes.get(&mode.to_string()).and_then(toml::Value::as_table) {
+        for (key, value) in modes {
+            if let (Ok(mode), Some(table)) = (key.parse::<Mode>(), value.as_table()) {
                 self.layers
                     .entry(mode)
                     .or_default()

@@ -20,6 +20,7 @@ async fn complete_topology_load_preserves_large_extra_inventory_and_warm_member_
         let profile = ModeProfile::builtin(Mode::Ifs);
         let keys = checked_state_keys(scope, &profile)?;
         let mut topology = Topology {
+            file: None,
             first_members: Default::default(),
             changes: Default::default(),
             parts: profile.roles.seeds(),
@@ -297,6 +298,7 @@ fn retired_focus_cannot_resolve_through_an_active_name_alias() {
     parts[0].active = false;
     parts[1].name = retired_id.clone();
     let mut topology = Topology {
+        file: None,
         first_members: Default::default(),
         changes: Default::default(),
         parts,

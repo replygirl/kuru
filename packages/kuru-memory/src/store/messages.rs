@@ -236,7 +236,10 @@ impl MemoryStore {
         // paging. Never expose a transcript, private note or composer draft.
         ensure!(
             matches!(&namespace.stream, MessageStream::Named { name }
-                if Mode::ALL.iter().any(|mode| name == &format!("{}/{mode}/dream-log", namespace.history_scope))),
+                if name.strip_prefix(&namespace.history_scope)
+                    .and_then(|s| s.strip_prefix('/'))
+                    .and_then(|s| s.strip_suffix("/dream-log"))
+                    .is_some_and(|mode| Mode::try_from(mode.to_owned()).is_ok())),
             MessageRefusal::Scope
         );
         let status = self.candidate_ref_status(&selected.branch).await?;

@@ -1626,6 +1626,7 @@ fn terminal_fixture_process() -> Result<()> {
                     project: "fixture-project".into(),
                     motion: false,
                     runtime: kuru::ui::RuntimeSnapshot {
+                        modes: Default::default(),
                         profile: "default".into(),
                         exercise: None,
                         procedure: None,

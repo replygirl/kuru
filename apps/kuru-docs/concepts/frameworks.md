@@ -16,6 +16,8 @@ Sources and explanations of disputed claims stay out of the parts' prompts.
 
 <FrameworkPortrait />
 
+For a custom cast and speaking rules, [write a mode file](/reference/authored-modes). Use `kuru modes` to see which definitions your project can use.
+
 ## States and centres
 
 A mode can represent a state, process or drive as a number between 0 and 1.

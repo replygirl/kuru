@@ -73,6 +73,7 @@ pub struct PromptCatalog {
     skills: BTreeMap<String, SkillMetadata>,
     commands: BTreeMap<String, CustomCommand>,
     profiles: BTreeMap<String, PromptDocument>,
+    pub(crate) modes: Vec<crate::authored::Captured>,
     notices: Vec<String>,
 }
 
@@ -111,7 +112,7 @@ impl PromptCatalog {
             } else {
                 base.join("skills")
             };
-            for name in catalog.names(&skill_root, true, exclusion)? {
+            for name in catalog.names(&skill_root, None, exclusion)? {
                 if catalog.skills.contains_key(&name) {
                     continue;
                 }
@@ -150,7 +151,7 @@ impl PromptCatalog {
                 base.to_owned()
             };
             let command_root = root.join("commands");
-            for name in catalog.names(&command_root, false, exclusion)? {
+            for name in catalog.names(&command_root, Some(".md"), exclusion)? {
                 if built_ins
                     .iter()
                     .any(|built_in| *built_in == format!("/{name}"))
@@ -184,8 +185,49 @@ impl PromptCatalog {
                     }
                 }
             }
+            let mode_root = root.join("modes");
+            // Budget the two roots independently. An oversized project
+            // directory cannot crowd a personal framework out of the catalog.
+            let mut remaining = 1024 * 1024;
+            for (index, name) in catalog
+                .names(&mode_root, Some(".toml"), exclusion)?
+                .into_iter()
+                .enumerate()
+            {
+                if index >= 32 {
+                    catalog.notice("additional mode files exceeded the 32-file limit");
+                    break;
+                }
+                let path = mode_root.join(format!("{name}.toml"));
+                let read = || -> Result<crate::authored::Captured> {
+                    let (mut file, source) = open_checked(&path, base, project_origin, exclusion)?;
+                    let limit = crate::authored::MAX_MODE_BYTES.min(remaining);
+                    let mut bytes = Vec::new();
+                    file.by_ref()
+                        .take((limit + 1) as u64)
+                        .read_to_end(&mut bytes)?;
+                    ensure!(
+                        bytes.len() <= limit,
+                        "mode file or directory byte limit exceeded"
+                    );
+                    verify(&path, &file, &source, exclusion)?;
+                    Ok(crate::authored::Captured {
+                        source,
+                        bytes: bytes.into(),
+                    })
+                };
+                match read() {
+                    Ok(file) => {
+                        remaining -= file.bytes.len();
+                        catalog.modes.push(file);
+                    }
+                    Err(_) => catalog.notice(&format!(
+                        "mode {name}.toml omitted (unsafe source or byte limit)"
+                    )),
+                }
+            }
             let profile_root = root.join("profiles");
-            for name in catalog.names(&profile_root, false, exclusion)? {
+            for name in catalog.names(&profile_root, Some(".md"), exclusion)? {
                 if name == crate::conversation::DEFAULT_PROFILE {
                     catalog.notice("profile default omitted (reserved name)");
                     continue;
@@ -272,7 +314,7 @@ impl PromptCatalog {
     fn names(
         &mut self,
         root: &Path,
-        directories: bool,
+        extension: Option<&str>,
         exclusion: Option<&DirectoryExclusion>,
     ) -> Result<Vec<String>> {
         if exclusion.is_some_and(|boundary| boundary.excludes_path(root).unwrap_or(true)) {
@@ -337,13 +379,13 @@ impl PromptCatalog {
                 self.notice("a private prompt-source entry was omitted");
                 continue;
             }
-            let name = if directories {
-                text
-            } else {
-                let Some(stem) = text.strip_suffix(".md") else {
+            let name = if let Some(suffix) = extension {
+                let Some(stem) = text.strip_suffix(suffix) else {
                     continue;
                 };
                 stem.to_owned()
+            } else {
+                text
             };
             if !valid_name(&name) {
                 self.notice("an invalid prompt-source name was omitted");
@@ -356,7 +398,9 @@ impl PromptCatalog {
                     continue;
                 }
             };
-            if (directories && !file_type.is_dir()) || (!directories && !file_type.is_file()) {
+            if (extension.is_none() && !file_type.is_dir())
+                || (extension.is_some() && !file_type.is_file())
+            {
                 self.notice("an unsafe prompt-source entry was omitted");
                 continue;
             }

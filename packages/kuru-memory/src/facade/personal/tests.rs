@@ -3,6 +3,8 @@ use crate as kuru_memory;
 use crate::test_support;
 use kuru_core::MemoryLayout;
 
+mod profile;
+
 async fn identity(root: &Path) -> Result<PersonalIdentity> {
     let data = Arc::new(crate::files::directory(root)?);
     PersonalIdentity::initialize(data).await
@@ -511,6 +513,7 @@ async fn maintenance(
     inspection.read_only = true;
     let reader = PersonalStore::existing(primary, inspection, executable.clone()).await?;
     ensure!(reader.status().await?.read_only);
+    let entries = Box::pin(profile::exercise(&real, &reader)).await?;
     ensure!(
         reader
             .forget(mode, owner, retained.rows[0].id.sequence)
@@ -575,6 +578,7 @@ async fn maintenance(
     ensure!(restored.source_dataset_root == result.dataset_root);
     let active = existing().await?;
     ensure!(active.instance()? != instance && active.revision().await? == restored.revision);
+    ensure!(active.profile(20, None).await?.entries == entries);
     ensure!(active.latest(mode, owner, 2).await?.rows == retained.rows);
     ensure!(active.latest(mode, named, 1).await?.rows.is_empty());
     ensure!(

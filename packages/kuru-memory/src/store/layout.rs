@@ -14,6 +14,48 @@ mod tests;
 #[cfg(test)]
 pub(super) use tests::claim;
 
+/// File-backed modes occupy a contiguous range of the binary state-key
+/// index. Discover the identities present at the same pinned revision as
+/// the rest of the read. A subsequently removed file still has a roster.
+pub(super) async fn stored_modes(store: &MemoryStore, at: &str) -> Result<Vec<Mode>> {
+    let scope = store.history_scope();
+    let hash = migrations::commit_hash(at)?;
+    let sql = sqlx::AssertSqlSafe(format!(
+        "SELECT `key` FROM state AS OF '{hash}' WHERE `key` >= ? AND `key` < ?
+         AND RIGHT(`key`, 11) = '/membership' LIMIT ?"
+    ));
+    let rows: Vec<Vec<u8>> = crate::pool::within(
+        QUERY_TIMEOUT,
+        sqlx::query_scalar(sql)
+            .bind(format!("{scope}/@").into_bytes())
+            .bind(format!("{scope}/A").into_bytes())
+            .bind(i64::try_from(MAX_STATE_BATCH_KEYS + 1)?)
+            .fetch_all(store.pool.as_ref()),
+    )
+    .await
+    .context("mode inventory exceeded its time budget")??;
+    ensure!(
+        rows.len() <= MAX_STATE_BATCH_KEYS,
+        "mode inventory exceeds the checked state batch"
+    );
+    let mut modes = Mode::ALL.to_vec();
+    let prefix = format!("{scope}/");
+    for key in rows {
+        let key = String::from_utf8(key)?;
+        let name = key
+            .strip_prefix(&prefix)
+            .and_then(|k| k.strip_suffix("/membership"))
+            .context("invalid stored membership key")?;
+        let mode = Mode::try_from(name.to_owned())?;
+        ensure!(
+            matches!(mode, Mode::Authored(_)),
+            "unexpected stored mode name"
+        );
+        modes.push(mode);
+    }
+    Ok(modes)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayoutRefusal {

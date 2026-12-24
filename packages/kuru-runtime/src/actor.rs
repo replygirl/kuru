@@ -1035,8 +1035,16 @@ impl WorkerSource {
                     if let Some(error) = cancellation_after_completion {
                         return Err(error);
                     }
-                    let completion = completion_result
+                    let mut completion = completion_result
                         .map_err(|error| work.model_failure(&observer.invocation, error))?;
+                    let privacy =
+                        HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
+                    // Drafts and the final-answer fallback use this same
+                    // completion. Keep the calls intact for authorization,
+                    // but never promote accompanying private text to an answer.
+                    if strip_companions(&mut completion.blocks, privacy) {
+                        observer.settled_reasoning_summaries.clear();
+                    }
                     if let Some(turn_id) = &work.turn_id {
                         // Successful ledger settlement is the terminal cutoff for this
                         // completion. Do not observe cancellation again while publishing
@@ -1077,8 +1085,6 @@ impl WorkerSource {
                             && calls.iter().map(|call| call.id.len()).sum::<usize>() <= 32_768,
                         "provider call identifiers exceed the bounded replay budget"
                     );
-                    let privacy =
-                        HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
                     let durable_blocks = durable_completion_blocks(&completion, privacy)?;
                     if !isolated && !durable_blocks.is_empty() {
                         work.cancellation.check()?;
@@ -1519,6 +1525,33 @@ async fn read_notes(
                 format!(
                     "Your earlier modeled state\n{}",
                     serde_json::to_string(&row)?
+                ),
+            ));
+        }
+    }
+    if grant.profile().read.is_some()
+        && let Some(active) = personal
+    {
+        let profile = cancellation
+            .wait(async {
+                active.check_recipient(provider).await?;
+                memory
+                    .profile_entries(&active.access)
+                    .await
+                    .map_err(MemoryFailure)
+                    .map_err(Into::into)
+            })
+            .await?;
+        omitted += profile
+            .total
+            .saturating_sub(u64::try_from(profile.entries.len())?);
+        for entry in profile.entries.into_iter().rev() {
+            notes.push(Message::text(
+                "shared",
+                format!(
+                    "{}{}",
+                    crate::prompts::PROFILE,
+                    serde_json::to_string(&entry)?
                 ),
             ));
         }
@@ -2356,7 +2389,12 @@ impl<'a> HistoryPrivacy<'a> {
 fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> bool {
     matches!(
         name,
-        "state_report" | "pass_carried" | "release_carried" | "joint_bid" | "end_conflict"
+        "state_report"
+            | "pass_carried"
+            | "release_carried"
+            | "remember_profile"
+            | "joint_bid"
+            | "end_conflict"
     ) || (privacy.mail
         && name == "peer_send"
         && privacy
@@ -2371,18 +2409,13 @@ fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> 
 
 // Keep a call's ID and name for matching its receipt. Companion text can
 // repeat the note, even when the arguments have already been scrubbed.
-fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) {
-    let mut private = false;
-    for block in blocks.iter_mut() {
-        if let ContentBlock::ToolUse {
-            name, arguments, ..
-        } = block
-            && private_arguments(name, arguments, privacy)
-        {
-            *arguments = serde_json::json!({});
-            private |= name != "state_report";
-        }
-    }
+fn strip_companions(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) -> bool {
+    let private = blocks.iter().any(|block| {
+        matches!(
+            block, ContentBlock::ToolUse { name, arguments, .. }
+                if name != "state_report" && private_arguments(name, arguments, privacy)
+        )
+    });
     if private {
         blocks.retain(|block| {
             !matches!(
@@ -2390,6 +2423,20 @@ fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy)
                 ContentBlock::Text { .. } | ContentBlock::ReasoningSummary { .. }
             )
         });
+    }
+    private
+}
+
+fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) {
+    strip_companions(blocks, privacy);
+    for block in blocks {
+        if let ContentBlock::ToolUse {
+            name, arguments, ..
+        } = block
+            && private_arguments(name, arguments, privacy)
+        {
+            *arguments = serde_json::json!({});
+        }
     }
 }
 
@@ -2557,7 +2604,13 @@ mod tool_receipt_tests {
                 arguments: json!({"text":"earlier personal wording"}),
             }],
         };
-        for name in ["remember", "revise_note", "pass_carried", "release_carried"] {
+        for name in [
+            "remember",
+            "remember_profile",
+            "revise_note",
+            "pass_carried",
+            "release_carried",
+        ] {
             let protected = historical_message(stored(name));
             assert!(
                 matches!(protected.blocks.as_slice(), [ContentBlock::ToolUse {id, arguments, ..}] if id == "old" && arguments == &json!({}))
@@ -2572,6 +2625,7 @@ mod tool_receipt_tests {
     fn personal_calls_keep_only_routing_on_ordinary_and_historical_projection() {
         for (name, scope, protected) in [
             ("remember", Some("personal"), false),
+            ("remember_profile", None, false),
             ("remember", None, true),
             ("revise_note", None, true),
             ("joint_bid", None, false),
@@ -2607,10 +2661,14 @@ mod tool_receipt_tests {
                 ..Default::default()
             };
             let saved = durable_completion_blocks(&reply, privacy).unwrap();
-            let recovered = historical_message(Message {
+            let recovered = crate::engine::outside::for_provider(historical_message(Message {
                 role: "assistant".into(),
                 blocks: reply.blocks.clone(),
-            });
+            }));
+            let mut dispatch = reply.clone();
+            assert!(strip_companions(&mut dispatch.blocks, privacy));
+            assert!(dispatch.text_projection().is_empty());
+            assert_eq!(dispatch.calls(), reply.calls());
             if name == "peer_send" {
                 // A held message is withheld when its row is written. An
                 // ordinary one stays readable to its author.

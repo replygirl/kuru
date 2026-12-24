@@ -16,8 +16,12 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod shared_profile;
+
 enum Action {
     Write,
+    Profile(Vec<ToolCall>),
+    RerouteProfile(ToolCall),
     Revoke,
     Replace,
     Disable(Box<(ParentDirectories, PersonalChoice)>),
@@ -28,6 +32,7 @@ struct Recorder {
     changed: ContextDestination,
     approved: AtomicBool,
     replace: AtomicBool,
+    approve_both: AtomicBool,
     reroute_digest: AtomicBool,
     hold_digest: AtomicBool,
     digest_entered: tokio::sync::Notify,
@@ -48,6 +53,7 @@ impl Recorder {
             changed: recipient("https://changed.test/")?,
             approved: AtomicBool::new(true),
             replace: AtomicBool::new(false),
+            approve_both: AtomicBool::new(false),
             reroute_digest: AtomicBool::new(false),
             hold_digest: AtomicBool::new(false),
             digest_entered: Default::default(),
@@ -75,7 +81,9 @@ impl PersonalApprovals for Recorder {
             assert!(store.scope().starts_with("personal/"));
             assert!(!store.instance().is_empty());
             assert!(matches!(decision, DestinationDecision::Check));
-            Ok(self.approved.load(Ordering::Acquire) && *target == self.target)
+            Ok(self.approved.load(Ordering::Acquire)
+                && (*target == self.target
+                    || self.approve_both.load(Ordering::Acquire) && *target == self.changed))
         })
     }
 }
@@ -130,6 +138,11 @@ impl Provider for Recorder {
             arguments,
         };
         let calls = match action {
+            Some(Action::Profile(calls)) => calls,
+            Some(Action::RerouteProfile(call)) => {
+                self.replace.store(true, Ordering::Release);
+                vec![call]
+            }
             Some(Action::Write) => vec![
                 remember("forgot-scope", json!({"text":"UNSCOPED"})),
                 remember("wrong-scope", json!({"scope":"project","text":"MISPLACED"})),
@@ -147,7 +160,9 @@ impl Provider for Recorder {
                         let (tree, on) = *approval;
                         tree.set_personal(Some(on), PersonalChoice::Off).await?;
                     }
-                    Action::Write => unreachable!(),
+                    Action::Write | Action::Profile(_) | Action::RerouteProfile(_) => {
+                        unreachable!()
+                    }
                 }
                 vec![remember(
                     "revoked",
@@ -223,21 +238,33 @@ async fn open(
     options: OpenOptions,
     provider: Arc<Recorder>,
 ) -> Result<(Harness, MemoryStore, ParentDirectories)> {
+    open_with(data, project, options, provider, config(), profile(), false).await
+}
+
+async fn open_with(
+    data: &Arc<Directory>,
+    project: &Path,
+    options: OpenOptions,
+    provider: Arc<Recorder>,
+    config: Config,
+    profile: ModeProfile,
+    interactive: bool,
+) -> Result<(Harness, MemoryStore, ParentDirectories)> {
     let executable = options.supervisor.clone().context("fixture supervisor")?;
     let memory = MemoryStore::open_managed_observed(options, project.canonicalize()?, executable)
         .1
         .await?;
     let mut active = Harness::new_with_test_profile(
-        config(),
+        config,
         project,
         memory.clone(),
         provider.clone(),
         None,
-        profile(),
+        profile,
     )
     .await?;
     let tree = ParentDirectories::for_test(active.workspace_project().clone(), data.clone());
-    active.bind_personal_memory(tree.clone(), provider, false)?;
+    active.bind_personal_memory(tree.clone(), provider, interactive)?;
     Ok((active, memory, tree))
 }
 

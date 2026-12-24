@@ -2,8 +2,10 @@
 //! Keep privileged inspection and service operations on MemoryStore.
 
 mod digest;
+mod profile;
 mod transfer;
 pub use digest::DigestDraft;
+pub use profile::ActorProfile;
 pub use transfer::ActiveTransfer;
 
 use std::sync::Arc;
@@ -723,7 +725,9 @@ impl ActorMemory {
         )?;
         ensure!(
             matches!(&writes.writer, crate::Writer::Part { id, .. } | crate::Writer::Relationship { id, .. }
-                if id == actor.actor),
+                if id == actor.actor)
+                && writes.version.mode == self.grant.mode()
+                && writes.session_id.as_deref() == Some(actor.session),
             "personal memory writer does not match this actor"
         );
         Ok(writes)

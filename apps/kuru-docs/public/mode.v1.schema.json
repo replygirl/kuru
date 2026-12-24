@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kuru standalone mode v1",
+  "description": "Validate a parsed TOML document. Kuru checks byte limits, statement types, policy rules and identity references on load.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "maxLength": 15,
+      "not": {
+        "enum": ["ifs", "polyvagal", "freudian", "jungian", "transactional", "dialogical"]
+      }
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "version_label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$",
+            "maxLength": 32
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instruction": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "model": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string",
+                "minLength": 1
+              },
+              "effort": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["model"]
+          }
+        },
+        "required": ["id", "name", "role", "instruction"]
+      },
+      "minItems": 1,
+      "maxItems": 128
+    },
+    "statements": {
+      "type": "object",
+      "propertyNames": {
+        "not": {
+          "const": "roles.seeds"
+        }
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "value": {}
+            },
+            "required": ["value"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "none": {
+                "const": true
+              }
+            },
+            "required": ["none"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "json": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["json"]
+          }
+        ]
+      }
+    },
+    "claims": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "disputed_because": {
+            "type": "string",
+            "minLength": 1
+          },
+          "departure": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "rule": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": ["rule", "reason"]
+          }
+        },
+        "required": ["sources"]
+      }
+    }
+  },
+  "required": ["version", "id", "title", "parts"]
+}

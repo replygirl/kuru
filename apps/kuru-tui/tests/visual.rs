@@ -21,6 +21,7 @@ fn fixture(mode: Mode) -> View {
             project: "plain-project".into(),
             motion: true,
             runtime: RuntimeSnapshot {
+                modes: Default::default(),
                 profile: "default".into(),
                 exercise: None,
                 procedure: None,
