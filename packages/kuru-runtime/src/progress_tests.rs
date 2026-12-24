@@ -241,7 +241,7 @@ async fn selected_part_and_relationship_only_preview_their_speaking_requests() {
             let directory = tempfile::tempdir().unwrap();
             let memory = MemoryStore::temporary().await.unwrap();
             let (provider, mut stages) = StagedProvider::new(false);
-            let mut harness = Harness::new(
+            let mut harness = Harness::with_reference_profile(
                 config(),
                 directory.path(),
                 memory.clone(),
@@ -450,7 +450,7 @@ async fn relationship_consultation_and_dream_never_publish_private_streams() {
         let (provider, mut stages) = StagedProvider::new(false);
         let mut dream_config = config();
         dream_config.dream_every = 1;
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             dream_config,
             directory.path(),
             memory.clone(),

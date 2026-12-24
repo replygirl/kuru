@@ -28,6 +28,7 @@ fn every_declaration_and_its_defaults_participate_in_one_stable_profile_digest()
         for key in reference.statements.keys() {
             let mut implicit = reference.clone();
             implicit.statements.remove(key);
+            implicit.claims.remove(key);
             let result = version(&implicit)?;
             assert_ne!(result.profile_sha256, expected.profile_sha256, "{key}");
             assert_eq!(result.prompts_sha256, expected.prompts_sha256);

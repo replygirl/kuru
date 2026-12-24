@@ -169,7 +169,11 @@ async fn exercise(memory: &MemoryStore, project: &Path) -> Result<String> {
         (&mut old, old_requests, &previous, true),
     ] {
         session.run_for("your own view", Some(&speaker)).await?;
-        session.run_for("a joint view", Some(&relation.id)).await?;
+        session.focus(Some(&relation.id)).await?;
+        *provider.joint.lock().unwrap() = Some(relation.clone());
+        let shared = session.run("a joint view").await?;
+        *provider.joint.lock().unwrap() = None;
+        ensure!(shared.speaker == relation.id);
         let rows = provider.requests();
         let direct = rows
             .iter()
@@ -194,6 +198,9 @@ async fn exercise(memory: &MemoryStore, project: &Path) -> Result<String> {
         ensure!(record.writes.context("joint writer")?.version == *version);
     }
 
+    // This fixture isolates wording adoption. Undo retires one member,
+    // so a retained session focus would need its own repair on reopen.
+    current.focus(None).await?;
     old.undo_dream().await?;
     ensure!(old.topology.parts[0].active);
     ensure!(old.topology.parts[0].instruction == seeds[0].instruction);

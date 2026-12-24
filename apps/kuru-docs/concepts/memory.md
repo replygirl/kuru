@@ -100,7 +100,7 @@ Other modes can define kinds and group sizes of their own. Parts may propose the
 
 Use IDs from `/parts`. A relationship has an identity derived from its kind and membership, independent of member ordering. Its history survives after it stops speaking.
 
-A relationship can become the voice you are talking to. Use `/focus NAME_OR_ID` to select a speaking identity and `/focus auto` to return to contextual selection. Names must be unambiguous; an ID is useful when several parts share a role.
+Use `/focus NAME_OR_ID` to focus a part or relationship and `/focus auto` to release it. An ID helps when names are ambiguous. The [framework](./frameworks#who-speaks) decides which groups can speak and how focus affects the choice. In IFS an alliance needs current support from every member.
 
 When a mode gives a group its own character, Activity shows the degree
 each member contributes to one outward voice. A recorded conflict can stay

@@ -12,6 +12,7 @@ async fn seeded(mode: Mode) -> (TempDir, MemoryStore, String, Topology) {
     let memory = MemoryStore::temporary().await.unwrap();
     let scope = project_scope(project.path()).unwrap();
     let topology = Topology {
+        first_members: Default::default(),
         changes: Default::default(),
         parts: Framework::builtin(mode).parts,
         relationships: vec![],
@@ -39,6 +40,7 @@ async fn historical_topology_notes_inspection_does_not_initialize_membership() -
         let memory = MemoryStore::temporary().await?;
         let scope = project_scope(project.path())?;
         let topology = Topology {
+            first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(Mode::Ifs).parts,
             relationships: vec![],

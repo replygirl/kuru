@@ -115,7 +115,7 @@ fn settings() -> Config {
 }
 
 fn profile(retire: bool) -> (ModeProfile, Arc<Script>, String) {
-    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
     let ids = profile.roles.authored_order();
     let reporter = ids[1].clone();
     let policy = DeclaredMemory {

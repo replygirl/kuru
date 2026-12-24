@@ -1,4 +1,4 @@
-//! Pure reference decisions for the four persisted framework modes.
+//! Pure decisions for built-in profiles and the explicit reference policies.
 
 use crate::{Mode, Part, Relationship, RelationshipKind};
 use anyhow::{Result, ensure};
@@ -10,6 +10,7 @@ use std::{
 
 pub mod arrangement;
 pub mod attention;
+mod builtins;
 pub mod condition;
 pub mod declaration;
 pub mod edges;

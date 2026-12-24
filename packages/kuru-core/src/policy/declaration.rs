@@ -709,7 +709,9 @@ impl ModeDeclaration {
 
     /// Shipped policies start with explicit choices on every axis.
     pub fn builtin(mode: Mode) -> Self {
-        Self::reference(mode)
+        let mut declaration = Self::reference(mode);
+        builtins::tailor(&mut declaration);
+        declaration
     }
 
     pub fn replace_contested(

@@ -1,0 +1,105 @@
+//! Pin the approved cast, grounds and authored changes. Unrelated policy
+//! defaults and compiled revisions belong to the complete running version.
+use anyhow::Result;
+use kuru_core::{
+    ActivationSource, DirectionPriority, Mode, ModeProfile, RelationshipKind, SpeakerPassing,
+    declaration::ModeDeclaration,
+    edges::{Direction, PublicVoice},
+    interaction::TermsKind,
+};
+use sha2::{Digest, Sha256};
+
+fn authored_digest(mode: Mode) -> Result<String> {
+    let mut profile = ModeDeclaration::builtin(mode);
+    let reference = ModeDeclaration::reference(mode);
+    profile
+        .statements
+        .retain(|key, value| key == "roles.seeds" || reference.statements.get(key) != Some(value));
+    let mut canonical = serde_json::to_value(profile)?;
+    canonical.sort_all_objects();
+    Ok(Sha256::digest(serde_json::to_vec(&canonical)?)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn approved(mode: Mode, pin: &str) -> Result<()> {
+    let declaration = ModeDeclaration::builtin(mode);
+    let profile = ModeProfile::builtin(mode);
+    let roster = profile.roles.seeds();
+    assert_eq!(
+        declaration.resolve(roster.len())?.inspection,
+        profile.inspection
+    );
+    assert!(declaration.resolve(roster.len() - 1).is_err());
+    assert!(profile.inspection.defaults.is_empty());
+    assert_eq!(profile.activation.source, ActivationSource::Bid);
+    assert_eq!(
+        profile.activation.precedence,
+        DirectionPriority::TargetThenBids
+    );
+    assert_eq!(profile.activation.passing, SpeakerPassing::BeforeText);
+    assert_eq!(profile.activation.history, None);
+    assert_eq!(
+        serde_json::to_value(profile.memory.digests())?,
+        serde_json::json!({
+            "trigger":{"kind":"findings","codes":["decision_settled", "evidence_changed"]},
+            "substitute":false
+        })
+    );
+    assert!(
+        profile
+            .flow
+            .opening()
+            .is_some_and(|opening| opening.direct_address)
+    );
+    assert!(
+        declaration
+            .claims
+            .values()
+            .any(|c| c.disputed_because.is_some())
+    );
+    assert_eq!(authored_digest(mode)?, pin, "{mode}");
+    Ok(())
+}
+
+#[test]
+fn ifs_has_seven_registers_and_three_distinct_relationships() -> Result<()> {
+    approved(
+        Mode::Ifs,
+        "c38cb9e2a28e9a18e520fb747967bc6a43c1770d8f3295a9cf72d4d2c0711594",
+    )?;
+    let profile = ModeProfile::builtin(Mode::Ifs);
+    let ids = profile.roles.authored_order();
+    assert_eq!(ids.len(), 7);
+    assert_eq!(profile.roles.required_roles().len(), 4);
+    assert_eq!(profile.roles.registers().len(), 7);
+    assert!(profile.roles.registers()[&ids[0]].contains("curious"));
+    let rule = profile.flow.opening().unwrap();
+    assert_eq!(rule.first, [ids[0].clone(), ids[1].clone(), ids[5].clone()]);
+    let incident = rule.invite("Should we roll back?", false, true);
+    assert_eq!(
+        incident.preferred,
+        &[ids[4].clone(), ids[2].clone(), ids[5].clone()]
+    );
+    assert!(rule.invite("Should we roll back?", true, true).direct);
+    let edges = profile.peering.edges();
+    let protection = edges.rule(RelationshipKind::Protection)?;
+    assert_eq!(protection.direction, Direction::FirstToOthers);
+    assert_eq!(protection.public_voice, PublicVoice::MembersOnly);
+    let opposing = edges.rule(RelationshipKind::Polarization)?;
+    assert_eq!(
+        opposing.conflict.as_ref().unwrap().terms,
+        Some(TermsKind::Condition)
+    );
+    let alliance = edges.rule(RelationshipKind::Alliance)?;
+    assert_eq!(alliance.public_voice, PublicVoice::Joint);
+    assert_eq!(alliance.direction, Direction::Both);
+    let source = &profile.inspection.declaration.claims["roles.seeds"];
+    assert!(source.sources[0].contains("ifs-institute.com/"));
+    assert_eq!(
+        source.departure.as_ref().unwrap().rule,
+        "runtime.equal_peers"
+    );
+    Ok(())
+}

@@ -41,6 +41,7 @@ mod agreements;
 mod arrangement;
 mod attention;
 mod batch_outcomes;
+mod builtins;
 mod conditions;
 mod conversation;
 mod digests;
@@ -232,6 +233,26 @@ impl Provider for Fake {
         Ok(reply)
     }
 }
+/// A member opts in on its own draft. Never simulate an alliance
+/// request by addressing the whole group under the current IFS policy.
+pub(crate) fn joint_offer(
+    request: &CompletionRequest,
+    relation: Option<&kuru_core::Relationship>,
+) -> Option<ToolCall> {
+    let relation = relation?;
+    (request.instructions.contains("Phase: deliberate")
+        && relation
+            .members
+            .iter()
+            .any(|id| request.actor.ends_with(id)))
+    .then(|| {
+        call(
+            "joint_bid",
+            json!({"relationship":relation.id, "statement":"Shared reply", "level":0.9}),
+        )
+    })
+}
+
 fn answer(text: &str) -> Completion {
     Completion::from_legacy(text, vec![], 7, 3)
 }
@@ -311,7 +332,7 @@ async fn fixture(mode: Mode, fake: Arc<dyn Provider>) -> (TempDir, Harness) {
 }
 
 #[tokio::test]
-async fn equal_activation_keeps_the_same_speaker_across_completed_turns() {
+async fn equal_activation_keeps_the_ifs_turn_open_to_previously_missed_peers() {
     kuru_memory::test_support::closing(async {
         let provider = Fake::new(|request| {
             if request.instructions.contains("Phase: deliberate") {
@@ -331,7 +352,8 @@ async fn equal_activation_keeps_the_same_speaker_across_completed_turns() {
         let (_directory, mut harness) = fixture(Mode::Ifs, provider).await;
         let first = harness.run("first equal turn").await.unwrap();
         let second = harness.run("second equal turn").await.unwrap();
-        assert_eq!(second.speaker, first.speaker);
+        assert_eq!(first.speaker, harness.resolve("Self").unwrap());
+        assert_eq!(second.speaker, harness.resolve("Guardian").unwrap());
         harness.shutdown(false).await.unwrap();
     })
     .await
@@ -378,7 +400,7 @@ async fn automatic_speaker_selection_is_stable_and_persists_after_dolt_reopen() 
             }
         });
         let memory = MemoryStore::open(options.clone()).await.unwrap();
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             Config {
                 mode: Mode::Ifs,
                 provider: "demo".into(),
@@ -421,7 +443,7 @@ async fn automatic_speaker_selection_is_stable_and_persists_after_dolt_reopen() 
         drop(harness);
 
         let memory = MemoryStore::open(options).await.unwrap();
-        let mut resumed = Harness::new(
+        let mut resumed = Harness::with_reference_profile(
             Config {
                 mode: Mode::Ifs,
                 provider: "demo".into(),
@@ -679,10 +701,10 @@ async fn peers_are_concurrent_bounded_and_never_receive_each_others_private_cont
         let private_owner = harness.topology.parts[0].id.clone();
         harness
             .memory
-            .append(
+            .append_session_message(
                 &harness.namespace(&private_owner),
-                "user",
-                "PRIVATE-OWNER-SECRET",
+                &harness.session.id,
+                &Message::text("user", "PRIVATE-OWNER-SECRET"),
             )
             .await
             .unwrap();
@@ -694,7 +716,13 @@ async fn peers_are_concurrent_bounded_and_never_receive_each_others_private_cont
         assert!(fake.peak.load(Ordering::SeqCst) <= harness.config.max_parallel);
         {
             let requests = fake.requests.lock().unwrap();
-            assert_eq!(requests.len(), harness.topology.parts.len() + 1);
+            assert_eq!(requests.len(), 4, "three IFS drafts and one public speaker");
+            assert!(requests.iter().any(|r| {
+                r.actor.ends_with(&private_owner)
+                    && serde_json::to_string(r)
+                        .unwrap()
+                        .contains("PRIVATE-OWNER-SECRET")
+            }));
             for request in requests
                 .iter()
                 .filter(|r| !r.actor.ends_with(&private_owner))

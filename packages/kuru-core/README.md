@@ -7,6 +7,24 @@ psychological models, without clinical or sentience claims. The IFS profile
 includes multiple managers, firefighters, and exiles. Jungian collective memory
 is scoped to the project in v1.
 
+`ModeDeclaration::builtin` resolves the shipped choices on all axes.
+`ModeDeclaration::reference` keeps the explicit original choices for
+compatibility checks. The [IFS mapping](../../apps/kuru-docs/concepts/frameworks.md#ifs)
+keeps the seed bytes intact. Its registers, invitations and interactions
+join the running version. A separate golden pins the approved seeds, claims
+and differences from reference choices. It can detect a change to the
+mapping without depending on unrelated new defaults.
+
+IFS shares the ordinary peer tool and handoff rules because none of its
+roles has exclusive authority. It shares existing project namespaces,
+public transcript limits, private notes and candidate-only dream writes
+because a protected concern can stay private. A current bid at or above
+0.5 can activate a protection from its protector side, or a polarization
+from either side. The current roster takes part in consolidation.
+The `decision_settled` and `evidence_changed` findings can trigger
+a private digest with `substitute` set to false. The mode needs no
+additional identity, external worker, personal store or guided exercise.
+
 Part UUIDs are deterministic from versioned mode, role, and name seeds.
 Relationship UUIDs include the relationship kind and a sorted, length-prefixed
 membership list. The same unordered dyad, triad, or tetrad retains its identity;
@@ -333,8 +351,11 @@ flow, including its previous-speaker preference.
 Active focus and eligible members of a focused relationship keep
 priority. Then come participants with waiting mail, the declared cue or
 first group, longest unasked and authored order. The `first` group
-applies while no participants have missed a round. All preferences
-stay inside the existing tiers, eligibility, return rules and budgets.
+applies while no participants have missed a round. If a cue would keep
+an eligible peer waiting longer than an invited peer, the longest
+eligible absence can take the last ordinary opening. Focus, waiting
+mail and a required speaker still have priority. All preferences stay
+inside the existing tiers, eligibility, return rules and budgets.
 A waiting preference comes from messages actually left in the
 recipient’s history at completion. It conveys no content or read
 access and stays in the current session and mode.
@@ -744,8 +765,10 @@ Person and runtime labels are reserved. Give a named kind its own
 instruction and member limits from 2 to 128.
 The active roster and `max_parts` still apply. Resolve names through
 `profile.peering.edges().kind(name)` before proposing a relationship. The first
-member follows the active proposal order, falling back to canonical order
-for a fresh focus. A directional rule needs two distinct side names.
+member follows the active proposal order. A fresh focus uses the first
+member from formation for links with named sides. An older link without a
+saved order uses canonical order until an ordered proposal establishes its
+first member. A directional rule needs two distinct side names.
 `address` switches for `members`, `to_outside`, `from_outside`, `outside` and
 `relationship` default to true. Other policies may still deny a route.
 `by_member` adds visible names and sides to the default `drafts` presentation.

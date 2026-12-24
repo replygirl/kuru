@@ -271,7 +271,9 @@ impl Provider for BlockingAfterSummaryProvider {
 
 async fn harness(memory: MemoryStore, provider: Arc<dyn Provider>) -> (tempfile::TempDir, Harness) {
     let project = tempfile::tempdir().unwrap();
-    let harness = Harness::new(
+    // Keep a separate private draft and final request to exercise sidecars
+    // settled in both phases and the exact second invocation ledger row.
+    let harness = Harness::with_reference_profile(
         Config {
             mode: Mode::Ifs,
             provider: "demo".into(),

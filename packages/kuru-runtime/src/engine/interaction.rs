@@ -121,7 +121,7 @@ impl Harness {
         if !matches!(relation.kind, RelationshipKind::Named(_)) && blend.is_none() {
             return;
         }
-        let first = edges::first_member(relation, self.effective_focus());
+        let first = self.topology.first_member(relation, self.effective_focus());
         for member in &relation.members {
             self.interaction(
                 &relation.id,

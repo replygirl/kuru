@@ -4,7 +4,7 @@ A framework gives Kuru its starting parts, their roles, and the perspectives the
 
 Choose a framework with <kbd>F4</kbd>, `/mode`, or `--mode`. The choice is independent of the inference provider, model, and tools. Terminal selections are remembered for the current project.
 
-The four built-in frameworks have reference policies for roles, peer contact,
+The built-in frameworks have policies for roles, peer contact,
 turn flow, speaker choice, visibility, and memory. These describe decisions
 while Kuru's runtime keeps control of tool permissions, resource limits, and
 private histories.
@@ -148,7 +148,7 @@ A framework can limit which peers a part knows about, which messages reach it
 and whether the sender is named. You can still inspect the parts yourself.
 When a rule withholds something, Kuru identifies the part, source and rule
 beside the answer. The notice contains no withheld content and stays out of
-the conversation. The four reference frameworks keep their existing access.
+the conversation. Each built-in keeps its private sources separate.
 
 ## Who can act
 
@@ -172,22 +172,25 @@ A mode can also let a part perceive its own idea as coming from another.
 Activity and the completed reply identify the true author and the apparent
 source. The other part receives no message or additional history.
 
-Use `/relate alliance ID,ID` with two IDs from `/parts` to hear their shared
-perspective. The reference profiles keep that focus for three completed turns.
+Use `/relate alliance ID,ID` with two IDs from `/parts` to focus an alliance.
+That focus normally lasts for three completed turns.
 You can release it with `/focus auto`. Reversing the IDs preserves the
 relationship's history. A framework can use the order to assign sides, limit
 who may send messages or choose when another relationship takes over.
 
 ## Who speaks
 
-An explicit target takes priority, followed by an active focus. Otherwise,
-Kuru compares activation reports from eligible peers in this turn. A reported
-zero counts. A peer that stayed silent has no score, even when it reported a
-high value earlier. If several peers share the highest score, the previous
-completed speaker continues when it is among them.
+An explicit target takes priority. In IFS, a part can bid to speak by
+reporting how relevant it is to this request and why. The highest current
+bid wins. Active focus breaks a tie at the top. A new report can change the
+speaker until the answer starts.
 
-When nobody reports, or a tie remains, Kuru follows the framework's authored
-order. Each built-in framework keeps that speaker through the rest of the turn.
+The other frameworks currently give an active focus priority. They use
+current reports next and favor the previous speaker in a tie at the top.
+A reported zero counts. A silent peer has no score in any framework.
+
+When nobody reports, or a tie remains, Kuru follows authored order among
+eligible participants. Once the reply begins, the speaker stays with it.
 
 | Framework | First authored choice |
 | --------- | --------------------- |
@@ -207,7 +210,7 @@ selected part a supervisor or grant it authority over its peers.
 
 ## How a mode chooses a voice
 
-The four profiles use peer choice. A mode can also favor continuity when
+The built-in profiles use peer choice. A mode can also favor continuity when
 the previous speaker still scores close to the current leader, or designate
 an eligible identity or role. If the designated voice is unavailable or
 fails a required draft, the mode must supply a fallback or the turn fails.
@@ -236,8 +239,7 @@ change. A mode can also respond to an input or to a follow-up after a
 particular unit answered. Naming the other side as a person, group or
 surroundings records only that exchange. Kuru infers no personal state.
 
-These are optional rules for mode authors. The four reference modes
-keep their existing selection and delivery rules.
+These are optional rules for mode authors.
 
 ## IFS {#ifs}
 
@@ -247,17 +249,59 @@ kuru --mode ifs
 
 The default framework gives preparation, protection, recovery, vulnerable stakes, and aspirations their own voices. Its open orbital portrait represents parts in relationship.
 
-| Part      | Role        | Tendency                                                        |
-| --------- | ----------- | --------------------------------------------------------------- |
-| Self      | self        | Bring curiosity and clarity; integrate perspectives when useful |
-| Planner   | manager     | Anticipate dependencies and prepare practical steps             |
-| Guardian  | manager     | Notice boundaries, commitments, and preventable failures        |
-| Responder | firefighter | Address immediate friction with useful action                   |
-| Restorer  | firefighter | Find reversible recovery paths after errors or overload         |
-| Witness   | exile       | Remember vulnerable stakes and overlooked costs                 |
-| Hope      | exile       | Keep aspirations and neglected possibilities in view            |
+| Part      | Role        | Tendency                                                 |
+| --------- | ----------- | -------------------------------------------------------- |
+| Self      | self        | Bring curiosity and clarity to a possible synthesis      |
+| Planner   | manager     | Anticipate dependencies and prepare practical steps      |
+| Guardian  | manager     | Notice boundaries, commitments, and preventable failures |
+| Responder | firefighter | Address immediate friction with useful action            |
+| Restorer  | firefighter | Find reversible recovery paths after errors or overload  |
+| Witness   | exile       | Remember vulnerable stakes and overlooked costs          |
+| Hope      | exile       | Keep aspirations and neglected possibilities in view     |
 
-Self can be challenged or replaced as the speaker. The architecture does not give it ownership of the pool.
+### How a recovery decision works
+
+Suppose a migration failed halfway through and you ask whether to roll back.
+Restorer looks for a reversible repair. Guardian asks whether a rollback
+would erase new writes. Witness can name what people stand to lose or ask
+for a check without revealing the private concern that prompted it. If you
+address one part directly, it can get to work without an opening discussion.
+
+IFS invites up to three parts for the first round. A focused relationship
+and waiting messages get priority. A short request about failure or rollback
+favors the three voices above. A first discussion without a matching cue
+favors Self, Planner and Witness. After a missed discussion, a waiting
+part can take the last ordinary place even if the same request keeps
+coming up. Longer waits come first, then the order in the table.
+A permitted handoff or active relationship can bring another part into a
+later round under the same budget.
+
+- In a **protection**, put the protector first. While focused, the link
+  carries messages from that part toward the protected stake. It grants
+  no right to read a private note. A fresh bid of at least 0.5 from
+  the protector can call the other side into the discussion.
+- In a **polarization**, either side can bring in the other with a fresh
+  bid of at least 0.5. Competing strategies can remain in disagreement.
+  To settle it, every member must offer the same concrete condition, such
+  as preserving a copy of all writes before a rollback. The relationship
+  keeps their agreed condition.
+- In an **alliance**, each member must support the same words in this turn.
+  The group's bid counts at the lowest level any member offered. To invite
+  a group, focus it. Address a member to hear from that individual.
+
+A protector can record its prediction and compare it with what happened.
+Each part keeps its own history. When a decision settles or evidence
+changes, a part can record that finding. A dream can then propose a
+[private digest](./memory#dream-digests) of its own older notes. The
+originals remain available. A dream may suggest a roster change while
+keeping each role represented. A shared decision never opens another
+part's history.
+
+The [IFS Institute's outline](https://ifs-institute.com/resources/articles/internal-family-systems-model-outline)
+informs these roles and relationships. The literal existence of inner parts
+and their universality are disputed. Here Self brings curiosity to a
+decision and holds the same authority as every other peer. None of the
+roles imply that you have experienced trauma.
 
 ## Polyvagal {#polyvagal}
 

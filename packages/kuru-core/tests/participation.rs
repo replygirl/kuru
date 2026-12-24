@@ -21,7 +21,30 @@ fn shortlist(k: u16) -> Shape {
 fn profiles_preserve_work_order_and_only_switch_on_the_declared_input() -> Result<()> {
     let key = "flow.participation";
     for mode in Mode::ALL {
-        assert!(ModeProfile::builtin(mode).flow.participation().is_none());
+        assert!(
+            ModeDeclaration::reference(mode)
+                .resolve(32)?
+                .flow
+                .participation()
+                .is_none()
+        );
+        let profile = ModeProfile::builtin(mode);
+        if mode == Mode::Ifs {
+            assert_eq!(
+                profile.flow.participation(),
+                Some(&Participation {
+                    shape: Shape::Shortlist {
+                        k: 3.try_into()?,
+                        scope: Scope::Initial,
+                        returns: ReturnRule::After(1.try_into()?),
+                        joins: Joins::Both
+                    },
+                    change: None
+                })
+            );
+        } else {
+            assert!(profile.flow.participation().is_none());
+        }
     }
     let mut declaration = ModeDeclaration::empty(Mode::Freudian);
     assert_eq!(
@@ -264,4 +287,84 @@ fn a_flow_can_only_name_distinct_contributors_within_the_sharing_declaration() -
         assert_eq!(source.resolve(16).err().unwrap().0[0].statement, key);
     }
     Ok(())
+}
+
+#[test]
+fn repeated_openings_leave_room_for_due_peers() {
+    let order = ["a", "b", "c", "d", "e", "f", "g"].map(str::to_owned);
+    let mut missed = BTreeMap::<String, u32>::new();
+    let mut seen = BTreeSet::<String>::new();
+    for turn in 0..6 {
+        let mut candidates = order.to_vec();
+        shortlist(3).select_with(
+            &mut candidates,
+            Selection {
+                target: None,
+                focus: None,
+                focused_members: &[],
+                previous: None,
+                authored_order: &order,
+                missed: &missed,
+                activation: ActivationPolicy::default(),
+                history: &BTreeMap::new(),
+                completed_turns: turn,
+                speakers: None,
+            },
+            &order[..3],
+            &BTreeSet::new(),
+        );
+        if turn < 2 {
+            assert_eq!(candidates, order[..3]);
+        }
+        assert_eq!(&candidates[..2], ["a", "b"]);
+        assert_eq!(candidates.len(), 3);
+        for id in &order {
+            let count = missed.entry(id.clone()).or_default();
+            if candidates.contains(id) {
+                *count = 0;
+                seen.insert(id.clone());
+            } else {
+                *count += 1;
+            }
+        }
+    }
+    assert_eq!(seen.len(), order.len());
+}
+
+#[test]
+fn returns_preserve_focus_waiting_mail_and_the_only_eligible_speaker() {
+    let order = ["a", "b", "c", "d"].map(str::to_owned);
+    let missed = BTreeMap::from([("c".into(), 3), ("d".into(), 4)]);
+    let select = |k, focus, waiting: BTreeSet<String>, speakers: BTreeSet<String>| {
+        let mut candidates = order.to_vec();
+        shortlist(k).select_with(
+            &mut candidates,
+            Selection {
+                target: None,
+                focus,
+                focused_members: &[],
+                previous: None,
+                authored_order: &order,
+                missed: &missed,
+                activation: ActivationPolicy::default(),
+                history: &BTreeMap::new(),
+                completed_turns: 4,
+                speakers: Some(&speakers),
+            },
+            &order[..2],
+            &waiting,
+        );
+        candidates
+    };
+    let only_b = BTreeSet::from(["b".into()]);
+    let waiting = BTreeSet::from(["a".into()]);
+    assert_eq!(select(1, None, BTreeSet::new(), only_b.clone()), ["b"]);
+    assert_eq!(
+        select(2, Some("a"), BTreeSet::new(), only_b.clone()),
+        ["a", "b"]
+    );
+    assert_eq!(select(2, None, waiting.clone(), only_b.clone()), ["a", "b"]);
+    assert_eq!(select(2, None, BTreeSet::new(), only_b), ["d", "b"]);
+    let either = BTreeSet::from(["b".into(), "c".into()]);
+    assert_eq!(select(2, None, waiting, either), ["a", "c"]);
 }

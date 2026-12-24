@@ -405,11 +405,14 @@ async fn inspection_skips_hooks_while_runtime_rewrite_preserves_the_durable_inpu
             original: Message::text("user", "original input"),
             prior_records: prior.records,
         });
+        // The prior turn addressed the peer directly. A focused open turn
+        // now also exercises the draft path before the selected speaker.
+        harness.focus(Some(&target)).await.unwrap();
         provider.requests.lock().unwrap().clear();
         let first = harness
             .run_local_controlled(
                 "original input",
-                Some(&target),
+                None,
                 "hook-replay",
                 &CancellationToken::new(),
             )
@@ -420,7 +423,7 @@ async fn inspection_skips_hooks_while_runtime_rewrite_preserves_the_durable_inpu
         let second = harness
             .run_local_controlled(
                 "original input",
-                Some(&target),
+                None,
                 "hook-replay",
                 &CancellationToken::new(),
             )
@@ -504,9 +507,7 @@ async fn inspection_skips_hooks_while_runtime_rewrite_preserves_the_durable_inpu
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
-        // Both the prior and the replayed turn were rewritten; each has a
-        // deliberation and a speaking input.
-        assert_eq!(rewritten.len(), 4, "deliberation and speaking inputs");
+        assert_eq!(rewritten.len(), 3, "one draft and two speaking inputs");
         for index in rewritten {
             let provenance = index
                 .checked_sub(1)
@@ -566,7 +567,7 @@ async fn deliberation_hook_cannot_turn_a_cognitive_call_into_external_dispatch()
             selector: PermissionSelector::a2a("reviewer").unwrap(),
             path: None,
         });
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             settings,
             project.path(),
             MemoryStore::temporary().await.unwrap(),
@@ -622,7 +623,7 @@ async fn tool_hooks_cover_deliberation_and_speaking_calls_and_keep_results_separ
             ],
             ..LifecycleHooks::default()
         };
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             config(hooks),
             project.path(),
             MemoryStore::temporary().await.unwrap(),
@@ -1090,7 +1091,7 @@ async fn rejected_annotation_write_does_not_replay_or_relabel_a_settled_mutating
             )],
             ..LifecycleHooks::default()
         };
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             config(hooks),
             project.path(),
             MemoryStore::temporary().await.unwrap(),
@@ -1191,7 +1192,7 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
             post_tool: vec![hook.clone()],
             ..LifecycleHooks::default()
         };
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             config(hooks),
             &project_path,
             memory.clone(),
@@ -1527,7 +1528,7 @@ async fn post_turn_failure_continues_without_changing_the_answer_or_starting_a_t
         assert!(!first.reused);
         let first = first.output;
         assert_eq!(first.text, "final answer");
-        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
         assert_eq!(
             harness.history().await.unwrap(),
             [
@@ -1576,8 +1577,8 @@ async fn post_turn_failure_continues_without_changing_the_answer_or_starting_a_t
 
         harness.run_for("second", Some(&target)).await.unwrap();
         let requests = provider.requests.lock().unwrap().clone();
-        assert_eq!(requests.len(), 4);
-        assert!(requests[2..].iter().any(|request| {
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1..].iter().any(|request| {
             request.messages.iter().any(|message| {
                 hook_annotation(message).is_some_and(|value| {
                     value["annotation"] == "later turn annotation" && value["event"] == "post_turn"
@@ -1843,8 +1844,9 @@ async fn speaker_stop_preserves_the_selected_peer_and_makes_no_speaking_dispatch
             assert!(!live.iter().any(|event| matches!(event, crate::Event::SpeakerSelection { .. })));
             assert!(harness.session.last_completed_speaker.is_none());
             let requests = provider.requests.lock().unwrap().clone();
-            assert_eq!(requests.len(), 1, "{mode}");
-            assert!(requests[0].instructions.contains("Phase: deliberate"));
+            let direct = harness.profile.flow.opening().is_some_and(|o| o.direct_address);
+            assert_eq!(requests.len(), usize::from(!direct), "{mode}");
+            assert!(requests.iter().all(|r| r.instructions.contains("Phase: deliberate")));
             assert_eq!(
                 std::fs::read(project.path().join("speaker-hook-ran")).unwrap(),
                 b"x"
@@ -1969,11 +1971,9 @@ async fn speaker_hook_cannot_substitute_an_explicitly_selected_peer() {
                 original_topology
             );
             let requests = provider.requests.lock().unwrap().clone();
-            assert!(!requests.is_empty());
             assert!(
-                requests
-                    .iter()
-                    .all(|request| { !request.instructions.contains("Phase: speak") })
+                requests.is_empty(),
+                "a direct request has no preliminary draft"
             );
             assert!(
                 harness.history().await.unwrap().iter().any(|message| {
@@ -2455,7 +2455,7 @@ async fn exhausted_post_budget_keeps_answer_and_records_a_separate_failure() {
                 None
             ))
         );
-        assert_eq!(provider.requests.lock().unwrap().len(), 2);
+        assert_eq!(provider.requests.lock().unwrap().len(), 1);
         harness.shutdown(false).await.unwrap();
     })
     .await
@@ -2697,10 +2697,12 @@ async fn retry_that_no_longer_rewrites_projects_the_original_input_again() {
             .unwrap();
         let requests = provider.requests.lock().unwrap().clone();
         assert!(requests[..later_from].iter().any(|request| {
-            request
-                .messages
-                .iter()
-                .any(|message| message == &Message::text("user", "stale original"))
+            request.messages.iter().any(|message| {
+                message.role == "user"
+                    && message
+                        .text_projection()
+                        .starts_with("User request: stale original\n")
+            })
         }));
         assert!(requests.len() > later_from);
         // Later projections show what the retried turn's model actually received.

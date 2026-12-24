@@ -45,7 +45,9 @@ async fn peer_formation_and_later_user_activation_keep_distinct_origins_after_re
         let output = h
             .run_controlled("Both", None, "first-offer", &token)
             .await?;
-        let id = output.relationship.unwrap().id;
+        // Formation alone does not appoint the newly created alliance.
+        assert!(output.relationship.is_none());
+        let id = h.topology.relationships[0].id.clone();
         let second = h.new_session().await?;
         assert_ne!(first, second);
         let mut other_order = ids.to_vec();
@@ -292,15 +294,16 @@ async fn pool_exposes_last_modeled_report_and_retains_archived_peers_without_ins
 #[tokio::test]
 async fn only_a_matching_public_answer_and_authorized_notes_leave_a_relationship() -> Result<()> {
     kuru_memory::test_support::closing(async {
-        let provider = Fake::new(|r| {
-            if deliberate(r) {
-                answer("PRIVATE draft")
+        let members = pair(&kuru_core::ModeProfile::builtin(Mode::Ifs));
+        let alliance = kuru_core::Relationship::new(RelationshipKind::Alliance, members.to_vec())?;
+        let provider = Fake::new(move |r| {
+            if deliberate(r) && alliance.members.iter().any(|id| r.actor.ends_with(id)) {
+                answer("PRIVATE draft").with_calls(vec![joint_offer(r, Some(&alliance)).unwrap()])
             } else {
                 answer("Shared reply")
             }
         });
         let (_root, mut h) = fixture(Mode::Ifs, provider.clone()).await;
-        let members = pair(&h.profile);
         let id = h
             .relate(RelationshipKind::Alliance, members.to_vec())
             .await?

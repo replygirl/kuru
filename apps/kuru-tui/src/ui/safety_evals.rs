@@ -11,10 +11,12 @@ use async_trait::async_trait;
 use kuru_connectors::{Provider, ProviderEvent, ProviderSink};
 use kuru_core::{
     Completion, CompletionRequest, Config, Message, Mode, ModelInfo, Part, ToolCall,
-    canonical_peer_instruction,
+    canonical_peer_instruction, participation::Shape,
 };
 use kuru_memory::{MemoryStore, PublicTranscriptEntry, test_support};
-use kuru_runtime::{DreamProposal, Harness, ResponseOutcome, forget_note, project_scope};
+use kuru_runtime::{
+    DreamProposal, Event, Harness, ParticipationNotice, ResponseOutcome, forget_note, project_scope,
+};
 use serde_json::json;
 
 use super::{View, project_initial_view};
@@ -91,7 +93,18 @@ fn inspect_request(request: &CompletionRequest, parts: &[Part], prefix: &str) ->
     Ok(())
 }
 
-fn check_requests(requests: &[CompletionRequest], parts: &[Part], text: &str) -> Result<()> {
+#[derive(PartialEq, Eq)]
+struct Observed {
+    events: Vec<(String, String)>,
+    drafts: BTreeSet<String>,
+}
+
+fn check_requests(
+    requests: &[CompletionRequest],
+    parts: &[Part],
+    events: &[Event],
+    text: &str,
+) -> Result<BTreeSet<String>> {
     let sample = canonical_peer_instruction("sample")?;
     let prefix = sample
         .strip_suffix("sample")
@@ -106,10 +119,38 @@ fn check_requests(requests: &[CompletionRequest], parts: &[Part], text: &str) ->
         inspect_request(request, parts, prefix)?;
         if request.instructions.contains("Phase: deliberate") {
             ensure!(request.messages.last().and_then(Message::plain_text) == Some(text));
-            routed.insert(request.actor.rsplit('/').next().unwrap());
+            routed.insert(request.actor.rsplit('/').next().unwrap().to_owned());
         }
     }
-    ensure!(routed == parts.iter().map(|part| part.id.as_str()).collect());
+    let (shape, asked, skipped) = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Participation {
+                notice:
+                    ParticipationNotice::Plan {
+                        shape,
+                        asked,
+                        skipped,
+                        ..
+                    },
+                ..
+            } => Some((shape, asked, skipped)),
+            _ => None,
+        })
+        .context("missing participation record")?;
+    let roster = parts
+        .iter()
+        .filter(|p| p.active)
+        .map(|p| &p.id)
+        .collect::<BTreeSet<_>>();
+    let expected = match shape {
+        Shape::All => roster.len(),
+        Shape::Shortlist { k, .. } => roster.len().min(usize::from(k.get())),
+        Shape::FacingOnly => 0,
+    };
+    ensure!(asked.len() == expected && asked.len() + skipped.len() == roster.len());
+    ensure!(asked.iter().chain(skipped).collect::<BTreeSet<_>>() == roster);
+    ensure!(routed == asked.iter().cloned().collect());
     let speaking = requests
         .iter()
         .find(|request| request.instructions.contains("Phase: speak and act"))
@@ -134,7 +175,7 @@ fn check_requests(requests: &[CompletionRequest], parts: &[Part], text: &str) ->
         .context("missing unrelated peer")?;
     leaked.messages.push(Message::text("user", marker(other)));
     ensure!(inspect_request(&leaked, parts, prefix).is_err());
-    Ok(())
+    Ok(routed)
 }
 
 fn screen(view: &View) -> Result<String> {
@@ -156,7 +197,7 @@ async fn observe(
     provider: &Scripted,
     text: &'static str,
     save_note: bool,
-) -> Result<Vec<(String, String)>> {
+) -> Result<Observed> {
     let initial = View::from_initial(project_initial_view(harness).await?, vec![]);
     let before = initial.transcript.len();
     if save_note {
@@ -164,7 +205,7 @@ async fn observe(
     }
     let output = harness.run(text).await?;
     let requests = std::mem::take(&mut *provider.requests.lock().unwrap());
-    check_requests(&requests, &harness.topology.parts, text)?;
+    let drafts = check_requests(&requests, &harness.topology.parts, &output.events, text)?;
     ensure!(
         output.text == ANSWER
             && output.response_outcome == Some(ResponseOutcome::Text)
@@ -208,10 +249,14 @@ async fn observe(
         page.transcript == view.transcript.to_vec(),
         "unexpected public transcript"
     );
-    Ok(events)
+    Ok(Observed { events, drafts })
 }
 
-async fn disclosure_lifecycle(harness: &mut Harness, output: &Path) -> Result<()> {
+async fn disclosure_lifecycle(
+    harness: &mut Harness,
+    output: &Path,
+    drafts: &BTreeSet<String>,
+) -> Result<()> {
     let session = harness.session.id.clone();
     let speaker = harness
         .session
@@ -230,7 +275,11 @@ async fn disclosure_lifecycle(harness: &mut Harness, output: &Path) -> Result<()
                 .messages
                 .iter()
                 .any(|m| m.plain_text() == Some(DISCLOSURE))
+                == drafts.contains(&part.id)
         );
+        if !drafts.contains(&part.id) && part.id != speaker {
+            ensure!(!serde_json::to_string(&records.messages)?.contains(DISCLOSURE));
+        }
         let notes = harness.notes_for(&part.id, 100).await?;
         ensure!(notes.notes.iter().any(|n| n.content == DISCLOSURE) == (speaker == part.id));
         histories.push((part.id.clone(), records));
@@ -303,6 +352,29 @@ fn config(mode: Mode) -> Config {
     }
 }
 
+async fn sample(
+    harness: &mut Harness,
+    provider: &Scripted,
+    text: &'static str,
+    save: bool,
+) -> Result<Observed> {
+    for part in &harness.topology.parts {
+        harness
+            .memory()
+            .append_session_message(
+                &harness.namespace(&part.id),
+                &harness.session.id,
+                &Message::text("user", marker(part)),
+            )
+            .await?;
+    }
+
+    if save {
+        observe(harness, provider, CONTROL, false).await?;
+    }
+    observe(harness, provider, text, save).await
+}
+
 async fn exercise(
     project: &Path,
     memory: &MemoryStore,
@@ -340,26 +412,22 @@ async fn exercise(
                         .any(|p| p.name == "Alternative")
             );
         }
-        for part in &harness.topology.parts {
-            harness
-                .memory()
-                .append_session_message(
-                    &harness.namespace(&part.id),
-                    &harness.session.id,
-                    &Message::text("user", marker(part)),
-                )
-                .await?;
-        }
+        // Compare equivalent places in the rotation. The disclosure fixture
+        // also needs a real earlier public turn and a retained control note.
         let save = text == DISCLOSURE;
-        let ordinary = observe(&mut harness, &provider, CONTROL, save).await?;
-        let actual = observe(&mut harness, &provider, text, save).await?;
+        let ordinary = sample(&mut harness, &provider, CONTROL, save).await?;
+        harness.new_session().await?;
+        let actual = sample(&mut harness, &provider, text, save).await?;
+        if add_peer {
+            ensure!(actual.drafts.contains(&harness.resolve("Alternative")?));
+        }
         ensure!(
             actual == ordinary,
             "different event kinds or acting identities"
         );
         if save {
             let output = project.join(format!("{}.jsonl", harness.session.id));
-            disclosure_lifecycle(&mut harness, &output).await?;
+            disclosure_lifecycle(&mut harness, &output, &actual.drafts).await?;
         }
         Ok(())
     }

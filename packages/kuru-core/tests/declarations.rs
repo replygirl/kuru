@@ -267,7 +267,13 @@ fn all_builtins_are_fully_stated_and_keep_their_effects() -> Result<()> {
         assert_eq!(profile.roles.seeds(), resolved.roles.seeds());
         assert_eq!(profile.activation, resolved.activation);
         assert_eq!(profile.inspection, resolved.inspection);
-        assert!(profile.inspection.notice().is_none());
+        assert!(profile.inspection.defaults.is_empty());
+        let notice = profile.inspection.notice();
+        assert_eq!(
+            notice.is_some(),
+            declaration.claims.values().any(|c| c.departure.is_some())
+        );
+        assert!(notice.is_none_or(|notice| notice.valid()));
         assert!(declaration.resolve(0).is_err());
     }
     Ok(())
@@ -494,7 +500,7 @@ fn recent_report_selection_and_visibility_require_valid_independent_choices() ->
 fn digest_sources_require_an_explicit_trigger_and_notes_grant() -> Result<()> {
     use kuru_core::{DigestTrigger, visibility::Request};
 
-    let mut declaration = ModeDeclaration::builtin(Mode::Ifs);
+    let mut declaration = ModeDeclaration::reference(Mode::Ifs);
     let key = "memory.digests";
     assert!(declaration.resolve(16)?.memory.digests().is_none());
     declaration.statements.insert(key.into(), Statement::None);
@@ -538,6 +544,10 @@ fn digest_sources_require_an_explicit_trigger_and_notes_grant() -> Result<()> {
     let policy = grant.digests().unwrap();
     assert!(matches!(&policy.trigger, DigestTrigger::Findings { codes } if codes.len()==2));
     assert!(!policy.substitute);
+    assert_eq!(
+        ModeProfile::builtin(Mode::Ifs).grant(request)?.digests(),
+        Some(policy)
+    );
     declaration
         .statements
         .insert("visibility.notes".into(), Statement::None);

@@ -95,7 +95,7 @@ for inspection. Only known default and departure names enter a `mode-policy`
 event. Sources, disputes and explanations never enter provider requests.
 Explicitly stated built-ins with no departures have no notice.
 
-Core defines a validated reference profile for each built-in mode. Roles
+Core resolves a complete declaration for each built-in mode. Roles
 supply seeds and coverage rules. Peering admits direct messages and
 relationships. Flow selects recipients for deliberation and consultation.
 Facing chooses the speaking identity. Visibility admits context sources.
@@ -258,8 +258,9 @@ published profile, including after mode changes and reconciliation.
 
 ## How work moves
 
-Built-ins deliberate, select a speaker and answer. A profile can also choose
-directly among eligible recipients without generating drafts. Every built-in
+Most requests start with deliberation. IFS addresses an individual directly
+without generating drafts. A profile can also choose among eligible
+recipients without generating drafts. Every built-in
 part can propose permitted workspace and MCP operations during deliberation,
 while working for a peer or while speaking. A profile may turn workspace
 participation off for everyone. The declaration cannot name an exclusive
@@ -280,6 +281,8 @@ mail to invite skipped actors. Other inputs include misses under this
 shortlist, allowed prior activation with its age, the previous speaker,
 authored order and identity. Misses are session-local. A held part
 returns when addressed or after a declared number of shortlist misses.
+A repeated opening can give up one ordinary invitation to the peer
+waiting longest. Focus, waiting mail and a required speaker retain priority.
 A no-draft turn pauses the count. A skipped part gets no draft prompt and
 keeps its private memory and accepted messages. Explicit peer tasks count
 against a whole-turn limit. Advisory consultation uses the shared action
@@ -327,7 +330,7 @@ confer no process authority.
 ## Speaker selection
 
 The runtime collects accepted activation reports during the current turn.
-A built-in profile honors an explicit target first and a live focus second.
+The reference profile honors an explicit target first and a live focus second.
 Otherwise the highest current activation among eligible contributors decides.
 A reported zero counts as evidence. A missing report contributes no score.
 Ties at the maximum favor the previous completed speaker when still tied.
@@ -338,7 +341,7 @@ Connection for polyvagal, Desire for Freudian and Continuity for Jungian.
 A profile can also assign weight to a draft, change the priority of focus and
 target, or let a new report move the voice before the next speaking request.
 A handoff repeats the selection hook and builds fresh private inputs for the
-next actor under the same turn budget. Built-ins keep one speaker per turn.
+next actor under the same turn budget. IFS permits a change only before text.
 If a profile enables carryover, only a current signal can draw on the last raw
 value from a completed turn in the same session and mode. Its weight decreases
 linearly with completed turns. A fork starts without this history.
@@ -395,11 +398,24 @@ same grant checks. Undo compensates the latest dream that changed stages or
 membership, restoring both in one revision and leaving summaries, notes and
 later conversations in place. The reference profiles declare no tracks.
 
-Built-in speaker selection preserves stronger runtime evidence before consulting a
-framework's authored order. An explicit caller target wins first, followed by an
-existing active runtime focus. Otherwise the greatest activation narrows the
-eligible candidates; if the previous completed speaker remains in an equal
-maximum, that continuity wins. Only a remaining tie consults the built-in order.
+The approved IFS mapping uses an initial shortlist of three. In an
+undirected repair request, Restorer, Guardian and Witness bring recovery,
+protection and its cost into one discussion. An active tie or waiting mail
+has priority. A longer wait can take one place even on a repeated cue.
+A fresh bid of 0.5 or more by the original protector or either side of
+a polarization can bring in the other members of the link. An active
+proposal's side takes precedence over formation order.
+A direct individual request goes to its addressee. A reasoned
+bid has effect for this turn only. Focus breaks a tie between fresh leaders.
+An alliance must earn support on identical words from every member.
+Protection passes outward from its first member while focused.
+Polarization allows members to settle on a concrete shared condition.
+A participant can mark a decision settled or report changed evidence.
+A later dream can condense its older notes, linking the sources and
+leaving their access and ordinary recall intact.
+No relationship can be selected by direct address in IFS.
+
+The remaining ties and turns without reports use authored order.
 The first eligible authored identity is Self for IFS, Connection for polyvagal,
 Desire for Freudian and Continuity for Jungian, with missing or ineligible
 identities skipped in favor of the next authored member. The selection event
@@ -449,8 +465,11 @@ visibility and anonymity rules apply. The request never combines the private
 histories or notes of the members.
 
 The peering policy declares an instruction, membership range and presentation
-per kind. A session can assign sides by proposal order and limit delivery in
-either direction. Address rules can narrow member traffic, traffic to or from
+per kind. A link with named sides retains its original first member in
+the mode's checked membership record. An explicit proposal can reverse
+the sides for one engagement. Fresh focus uses the formation order, with
+canonical order for older links until an ordered proposal supplies it.
+A rule can limit delivery in either direction. Address rules can narrow member traffic, traffic to or from
 outside parts, exchanges between outside parts and contact with the relationship
 actor. A consultation needs both request and reply routes. A refused sender
 receives a tool result. Neither side acquires authority over another part.

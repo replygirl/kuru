@@ -24,11 +24,18 @@ impl Focus {
     }
 }
 
-pub(super) fn first_member<'a>(relation: &'a Relationship, focus: Option<&'a Focus>) -> &'a str {
-    focus
-        .filter(|current| current.id == relation.id)
-        .and_then(|current| current.first_member.as_deref())
-        .unwrap_or_else(|| relation.members.first().map_or("", String::as_str))
+impl Topology {
+    pub(super) fn first_member<'a>(
+        &'a self,
+        relation: &'a Relationship,
+        focus: Option<&'a Focus>,
+    ) -> &'a str {
+        focus
+            .filter(|current| current.id == relation.id)
+            .and_then(|current| current.first_member.as_deref())
+            .or_else(|| self.first_members.get(&relation.id).map(String::as_str))
+            .unwrap_or_else(|| relation.members.first().map_or("", String::as_str))
+    }
 }
 
 impl Harness {
@@ -49,7 +56,7 @@ impl Harness {
             return Ok(Focus::edge(
                 relation,
                 rule,
-                Some(first_member(relation, self.effective_focus())),
+                Some(self.topology.first_member(relation, self.effective_focus())),
             ));
         }
         Ok(Focus {
@@ -89,7 +96,7 @@ impl Harness {
             .is_ok_and(|rule| {
                 rule.allows(
                     relation,
-                    first_member(relation, Some(focus)),
+                    self.topology.first_member(relation, Some(focus)),
                     sender,
                     recipient,
                 )
@@ -114,7 +121,7 @@ impl Harness {
                 continue;
             }
             let rule = edges.rule(relation.kind)?;
-            let first = first_member(relation, current);
+            let first = self.topology.first_member(relation, current);
             if rule.triggered(&rule.end, relation, first, cue, &self.activation.reports) {
                 release |= current.is_some_and(|f| f.id == relation.id);
                 continue;

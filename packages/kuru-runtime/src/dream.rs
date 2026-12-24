@@ -1055,6 +1055,7 @@ async fn prepare_undo_dream(
         MembershipRecord::decode(value, true)?
     };
     let previous = Topology {
+        first_members: previous.first_members,
         changes: previous.changes,
         parts: previous.parts,
         relationships: previous.relationships,
@@ -1120,6 +1121,7 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
     }
     // Dreams do not create relationships. Preserve those established by
     // the person or actors since promotion, including links to new peers.
+    previous.first_members.extend(current.first_members.clone());
     for relation in &current.relationships {
         if !previous.relationships.iter().any(|r| r.id == relation.id) {
             previous.relationships.push(relation.clone());

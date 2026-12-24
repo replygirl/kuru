@@ -241,6 +241,34 @@ impl Shape {
         {
             candidates.swap(places - 1, index);
         }
+        // Repeating the same cue must not permanently crowd out a peer
+        // whose return rule is due. Rotate at most one ordinary place and
+        // keep the earlier ranking for ties and mandatory work.
+        if !preferred.is_empty() && places < candidates.len() {
+            let last = places - 1;
+            let voice = |id: &String| input.speakers.is_some_and(|ids| ids.contains(id));
+            let only_voice = voice(&candidates[last]) && !candidates[..last].iter().any(voice);
+            let mut longest = 0;
+            let mut exchange = None;
+            for (index, id) in candidates.iter().enumerate().skip(places) {
+                let Some(slot) = last.checked_sub(usize::from(only_voice && !voice(id))) else {
+                    continue;
+                };
+                let incumbent = &candidates[slot];
+                let absence = missed(id);
+                if absence > longest
+                    && absence > missed(incumbent)
+                    && !focus(incumbent)
+                    && !waiting.contains(incumbent)
+                {
+                    longest = absence;
+                    exchange = Some((slot, index));
+                }
+            }
+            if let Some((slot, index)) = exchange {
+                candidates.swap(slot, index);
+            }
+        }
         candidates.truncate(places);
     }
 }

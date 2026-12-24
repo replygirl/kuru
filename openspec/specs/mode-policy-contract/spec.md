@@ -21,12 +21,17 @@ Core SHALL expose independently callable roles, peering, flow, facing, visibilit
 
 ### Requirement: Stable authored roles and equal authority
 
-Built-in role policies SHALL reproduce the existing seed names, roles, stable IDs, instruction bytes, authored order and required-role coverage. Every seed invoked through the provider MUST retain the canonical equal-peer instruction. A unit with no declared voice MUST have no peer instruction, private memory or provider invocation. Neither a centre, a container nor a facing selection SHALL grant supervisor, tool, memory or budget authority.
+Built-ins SHALL pin their seeds, order, required roles and authored behavior. Deliberate retuning requires an approved mapping, reviewed goldens and reconciliation of any changed stored identity or wording. Every provider seed MUST retain the canonical equal-peer instruction. A silent unit MUST have no peer instruction, private memory or provider invocation. No centre, container or speaking role SHALL grant supervisor, tool, memory or budget authority.
 
 #### Scenario: Persisted seed identity
 
-- **WHEN** each reference profile generates its seeds
-- **THEN** their ordered IDs, names, roles and complete instructions match the pre-extraction golden values byte-for-byte.
+- **WHEN** an established cast adopts new decision or role guidance without changing its seed instructions
+- **THEN** ordered IDs, names, roles and complete instructions still match the original byte pins, and a separate pin identifies the approved changes.
+
+#### Scenario: Deliberate seed migration
+
+- **WHEN** an approved change alters a role, name or seed instruction
+- **THEN** identity changes require reversible retirement with private memory and role coverage preserved, and changed wording must reach stored seeds through recorded reconciliation with earlier wording recoverable.
 
 #### Scenario: Invalid profile
 
@@ -35,18 +40,18 @@ Built-in role policies SHALL reproduce the existing seed names, roles, stable ID
 
 ### Requirement: Current mode decisions remain expressible
 
-Built-ins SHALL support active or targeted deliberation, peer messages and work, explicit contributions, active-member relationships, current-turn selection, private history and notes, bounded public context, existing namespaces and candidate-only dreams. Runtime validation SHALL preserve required input and receipts, equal authority, shared limits, permissions, cancellation and persistence before publication. Mode precedence governs target and focus after initial routing.
+The contract SHALL support active or targeted deliberation, peer messages and work, explicit contributions, active-member relationships, current-turn selection, private history and notes, bounded public context, existing namespaces and candidate-only dreams. Runtime validation SHALL preserve required input and receipts, equal authority, shared limits, permissions, cancellation and persistence before publication. Mode precedence governs target and focus after initial routing.
 
 #### Scenario: Caller target and relationship focus
 
-- **WHEN** an explicit target or live focused relationship is selected
+- **WHEN** a reference profile selects an explicit target or live focused relationship
 - **THEN** the same identity wins with the existing reason, including a focused
   relationship with no draft and only explicitly supplied member
   contributions.
 
 #### Scenario: Equal activation
 
-- **WHEN** multiple successful drafts share maximum activation
+- **WHEN** multiple successful reference drafts share maximum activation
 - **THEN** the previous completed speaker wins if eligible, otherwise the first
   eligible authored seed wins, otherwise stable ascending ID order wins with
   the existing reason string.
@@ -65,7 +70,7 @@ The repository SHALL retain deterministic baseline fixtures for all four modes b
 
 #### Scenario: Scripted four-mode turn
 
-- **WHEN** each built-in mode runs a scripted turn through the current runtime
+- **WHEN** each original mode runs its explicit reference policy through the current runtime
 - **THEN** assertions capture its seed order, request phases and tools, selected speaker/reason, contribution envelope and durable turn outcome for later equivalence comparison.
 
 #### Scenario: Dream and recovery baseline
@@ -551,3 +556,17 @@ A mode MAY weight a current bid on a task cue from the person's explicit request
 - **WHEN** a declaration responds to blocked and successful checks differently
 - **THEN** the choices resolve independently and serialize as declared
 - **AND** a previously supported late joining policy alone cannot introduce a task invitation
+
+### Requirement: Declared IFS protection and disagreement
+
+The IFS declaration SHALL keep its seven equal voices and four required roles. Each receives distinct working guidance. Initial discussion SHALL ask at most three parts. A protection has a direction, an alliance needs current unanimity to speak, and a polarization requires its members to agree on a concrete shared condition. Inspection SHALL identify the source, the disputed premise and why Self has no authority over peers.
+
+#### Scenario: Inspect a complete mapping
+
+- **WHEN** the IFS declaration resolves and is inspected
+- **THEN** every statement is explicit, each seed retains its identity, each register reaches the intended voice and the declaration exposes its source, limits and departure.
+
+#### Scenario: Keep authority in the runtime
+
+- **WHEN** a protector asks to act or a part keeps a concern private
+- **THEN** the runtime retains permission checks, spending limits, project isolation and coverage, with no standing leader, implicit disclosure, exercise or external worker.

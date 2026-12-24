@@ -490,9 +490,10 @@ impl Harness {
                     && let Some(part) = self.topology.parts.iter().find(|p| p.id == sender)
                 {
                     item["name"] = json!(part.name);
-                    if let Some(side) =
-                        rule.side(&part.id, edges::first_member(edge, self.effective_focus()))
-                    {
+                    if let Some(side) = rule.side(
+                        &part.id,
+                        self.topology.first_member(edge, self.effective_focus()),
+                    ) {
                         item["side"] = json!(side);
                     }
                 }

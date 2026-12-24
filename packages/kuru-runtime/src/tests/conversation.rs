@@ -47,7 +47,8 @@ async fn unchanged_conversation_keeps_the_original_common_bytes_for_every_builti
             .await?;
             h.run("choose a timetable").await?;
             let requests = take(&provider);
-            assert!(requests.len() > h.topology.parts.len());
+            assert_eq!(requests.iter().filter(|r| r.instructions.contains("Phase: speak and act")).count(), 1);
+            assert!((2..=h.topology.parts.len() + 1).contains(&requests.len()));
             for request in requests {
                 let end = request.shared_instruction_prefix_bytes.unwrap();
                 assert_eq!(&request.instructions[..end], expected);

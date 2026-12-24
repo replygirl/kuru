@@ -22,7 +22,7 @@ async fn one_way_store_withdraws_for_a_recorded_turn_and_reopens_without_deletio
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut declaration = ModeDeclaration::builtin(Mode::Ifs);
+        let mut declaration = ModeDeclaration::reference(Mode::Ifs);
         let ids = ModeProfile::builtin(Mode::Ifs).roles.authored_order();
         let (writer, reader) = (&ids[0], &ids[1]);
         let rules = [
@@ -318,7 +318,7 @@ async fn hidden_member_mail_reaches_a_peer_anonymously_but_no_route_reaches_the_
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let ids = profile.roles.authored_order();
         // Planner and Guardian share the manager role. The anonymous speaker
         // can resolve "manager" to Guardian without learning about Planner.

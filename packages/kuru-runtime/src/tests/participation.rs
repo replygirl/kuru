@@ -475,7 +475,7 @@ async fn selected_peers_share_only_bounded_authorized_contributions() -> Result<
     kuru_memory::test_support::closing(async {
         let root = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
-        let mut source = ModeDeclaration::builtin(Mode::Ifs);
+        let mut source = ModeDeclaration::reference(Mode::Ifs);
         let ids = source.resolve(16)?.roles.authored_order();
         let withhold = json!([
             {

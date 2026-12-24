@@ -97,6 +97,7 @@ impl RolesPolicy for DuplicateRoles {
 
 #[derive(Default)]
 struct TaggedProvider {
+    joint: Mutex<Option<kuru_core::Relationship>>,
     requests: Mutex<Vec<CompletionRequest>>,
 }
 
@@ -121,10 +122,11 @@ impl Provider for TaggedProvider {
             .next()
             .unwrap()
             .to_owned();
+        let offer = crate::tests::joint_offer(&request, self.joint.lock().unwrap().as_ref());
         self.requests.lock().unwrap().push(request);
         sink.emit(ProviderEvent::Completed(Completion::from_legacy(
             format!("summary-for-{identity}"),
-            vec![],
+            offer.into_iter().collect(),
             3,
             2,
         )))

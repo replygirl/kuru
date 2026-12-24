@@ -2,7 +2,7 @@ use super::*;
 use crate::{Event, TurnOutput};
 use kuru_connectors::{ProviderEvent, ProviderSink};
 use kuru_core::{
-    Designation, FacingDynamic, FallbackCause, ModeProfile, SelectionEvidence, SpeakerEligibility,
+    Designation, FacingDynamic, FallbackCause, SelectionEvidence, SpeakerEligibility,
     SpeakerInputs, TurnOrder, Voice,
     visibility::{Source, VisibilityRule, VisibilityRules},
 };
@@ -69,7 +69,7 @@ async fn continuity_uses_current_reports_after_resume_and_yields_to_a_clear_lead
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let ids = profile.roles.authored_order();
         let (first, second) = (ids[0].clone(), ids[1].clone());
         let step = Arc::new(AtomicUsize::new(0));
@@ -197,7 +197,7 @@ async fn retirement_and_required_draft_failure_need_a_declared_fallback() -> Res
 async fn missing_designation(cause: FallbackCause, fallback: bool) -> Result<()> {
     let project = tempfile::tempdir()?;
     let memory = MemoryStore::temporary().await?;
-    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
     let seeds = profile.roles.seeds();
     let primary = &seeds[0];
     let spare = &seeds[1].id;
@@ -259,7 +259,7 @@ async fn direct_voice_needs_no_draft_and_gains_neither_private_context_nor_tools
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let seeds = profile.roles.seeds();
         let voice = &seeds[1];
         let other = &seeds[0].id;

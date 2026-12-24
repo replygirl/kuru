@@ -2544,12 +2544,17 @@ async fn cli_speaker_trace_reports_current_activation_once() -> anyhow::Result<(
             String::from_utf8_lossy(&output.stderr)
         );
         let result: Value = serde_json::from_slice(&output.stdout)?;
-        assert!(
-            result["events"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|event| event["kind"] != "mode-policy")
+        let policies: Vec<_> = result["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "mode-policy")
+            .collect();
+        assert_eq!(policies.len(), 1);
+        assert_eq!(policies[0]["actor"], "ifs");
+        assert_eq!(
+            serde_json::from_str::<Value>(policies[0]["detail"].as_str().unwrap())?,
+            json!({"defaults": {}, "departures": {"roles.seeds": "runtime.equal_peers"}})
         );
         let selections: Vec<_> = result["events"]
             .as_array()
@@ -5369,6 +5374,7 @@ async fn timeline_pages_are_addressed_by_identity_and_removal_does_not_rewrite_o
         let memory = MemoryStore::open(options.clone()).await?;
         let mode = Mode::Ifs;
         let topology = Topology {
+            first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(mode).parts,
             relationships: vec![],
@@ -5468,6 +5474,7 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
                 .unwrap();
         let memory = MemoryStore::open(options).await.unwrap();
         let freudian = Topology {
+            first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(Mode::Freudian).parts,
             relationships: vec![],
@@ -5475,6 +5482,7 @@ async fn notes_cli_reads_existing_modes_without_provider_or_legacy_import() {
             focus: None,
         };
         let ifs = Topology {
+            first_members: Default::default(),
             changes: Default::default(),
             parts: Framework::builtin(Mode::Ifs).parts,
             relationships: vec![],

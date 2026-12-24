@@ -169,6 +169,9 @@ pub struct Focus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Topology {
+    /// Proposal order for links with named sides. Active focus can temporarily reverse it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub first_members: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, UnitChange>,
     pub parts: Vec<Part>,
@@ -3986,6 +3989,7 @@ impl Harness {
                             });
                         }
                     }
+                    self.topology.first_members = pending.topology.first_members;
                     self.topology.changes = pending.topology.changes;
                     self.topology.parts = pending.topology.parts;
                     self.topology.relationships = pending.topology.relationships;
@@ -3999,6 +4003,11 @@ impl Harness {
                 }
                 PublicationScope::Relationship(relation) => {
                     if self.active_turn.load(Ordering::Acquire) {
+                        if let Some(first) = pending.topology.first_members.get(&relation.id) {
+                            self.topology
+                                .first_members
+                                .insert(relation.id.clone(), first.clone());
+                        }
                         if !self
                             .topology
                             .relationships
@@ -4012,6 +4021,7 @@ impl Harness {
                         self.restore_live_actors()
                             .expect("published relationship has checked namespaces");
                     } else {
+                        self.topology.first_members = pending.topology.first_members;
                         self.topology.changes = pending.topology.changes;
                         self.topology.parts = pending.topology.parts;
                         self.topology.relationships = pending.topology.relationships;
@@ -5001,6 +5011,17 @@ impl Harness {
         if changed {
             topology.relationships.push(relation.clone());
         }
+        // A proposal can set the direction of a legacy link once. Future
+        // reversals only affect the current session's engagement.
+        let mut assigned = false;
+        if let Some(first) = &next.first_member
+            && !topology.first_members.contains_key(&relation.id)
+        {
+            topology
+                .first_members
+                .insert(relation.id.clone(), first.clone());
+            assigned = true;
+        }
         topology.focus = Some(next);
         let proposer = match origin {
             RelationshipOrigin::User => RelationshipProposer::User,
@@ -5014,7 +5035,7 @@ impl Harness {
             standing = Some(match self.memory.get_versioned(&key).await? {
                 Some(row) => conflict::checked(row.value, &relation, rule)?,
                 None => {
-                    let first = edges::first_member(&relation, topology.focus.as_ref());
+                    let first = topology.first_member(&relation, topology.focus.as_ref());
                     let state = kuru_core::interaction::Conflict::open(rule, &relation, first)?;
                     updates.push((key.clone(), serde_json::to_value(&state)?));
                     conditions.push((key, StateExpectation::Absent));
@@ -5022,7 +5043,7 @@ impl Harness {
                 }
             });
         }
-        if changed || !conditions.is_empty() {
+        if changed || assigned || !conditions.is_empty() {
             self.persist_checked_membership(
                 topology,
                 snapshot.expectation,
@@ -5095,7 +5116,7 @@ impl Harness {
             };
             let text = self.profile.peering.edges().rule(relation.kind)?.identity(
                 relation,
-                edges::first_member(relation, focus),
+                topology.first_member(relation, focus),
                 &parts.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
             )?;
             let writer = kuru_memory::Writer::Relationship {
@@ -7926,6 +7947,7 @@ async fn retained_identity(
     let topology = if let Some(value) = memory.get(&keys.membership).await? {
         let members = MembershipRecord::decode(value, false)?;
         Topology {
+            first_members: members.first_members,
             changes: members.changes,
             parts: members.parts,
             relationships: members.relationships,
@@ -8065,6 +8087,7 @@ async fn seed_membership(
         return Ok(());
     }
     let topology = Topology {
+        first_members: Default::default(),
         changes: Default::default(),
         parts: profile.roles.seeds(),
         relationships: vec![],
@@ -8179,6 +8202,7 @@ pub(crate) fn validate_topology_with_profile(
             role
         );
     }
+    let mut links = BTreeSet::new();
     for relation in &topology.relationships {
         let canonical = Relationship::new(relation.kind, relation.members.clone())?;
         profile
@@ -8188,6 +8212,17 @@ pub(crate) fn validate_topology_with_profile(
             .check_membership(relation)?;
         ensure!(
             canonical.id == relation.id
+                && links.insert(&relation.id)
+                && topology
+                    .first_members
+                    .get(&relation.id)
+                    .is_none_or(|first| relation.members.contains(first))
+                && topology
+                    .focus
+                    .as_ref()
+                    .filter(|f| f.id == relation.id)
+                    .and_then(|f| f.first_member.as_ref())
+                    .is_none_or(|first| relation.members.contains(first))
                 && relation
                     .members
                     .iter()
@@ -8195,6 +8230,10 @@ pub(crate) fn validate_topology_with_profile(
             "invalid stored relationship"
         );
     }
+    ensure!(
+        topology.first_members.keys().all(|id| links.contains(id)),
+        "unknown relationship side"
+    );
     models::validate(config, profile, topology)
 }
 
@@ -9380,7 +9419,7 @@ mod publication_tests {
                 .await
                 .unwrap();
             let sends = provider.calls.load(Ordering::SeqCst);
-            assert!(sends > 0);
+            assert_eq!(sends, 1, "a directly addressed IFS peer speaks once");
             let journal: TurnJournal = serde_json::from_value(
                 memory
                     .get(&resumed.turn_journal_key("started"))
@@ -9442,7 +9481,7 @@ mod publication_tests {
                     .iter()
                     .map(|message| message.role.as_str())
                     .collect::<Vec<_>>(),
-                ["user", "assistant", "user", "assistant"]
+                ["user", "assistant"]
             );
             uncertain_resumed.shutdown(false).await.unwrap();
             memory.close().await.unwrap();
@@ -10388,7 +10427,7 @@ mod publication_tests {
                         dream_on_exit: false,
                         ..Config::default()
                     };
-                    let mut first = Harness::new(
+                    let mut first = Harness::with_reference_profile(
                         config.clone(),
                         &project,
                         memory.clone(),
@@ -10407,8 +10446,14 @@ mod publication_tests {
                         .await?;
                     retained.push(first);
                     retained.push(
-                        Harness::new(config, &project, memory.clone(), provider.clone(), None)
-                            .await?,
+                        Harness::with_reference_profile(
+                            config,
+                            &project,
+                            memory.clone(),
+                            provider.clone(),
+                            None,
+                        )
+                        .await?,
                     );
                     let start = retained.len() - 2;
                     let pair = &mut retained[start..];

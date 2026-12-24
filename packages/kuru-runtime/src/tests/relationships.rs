@@ -18,7 +18,15 @@ async fn reference_relationship_requests_and_focus_match_each_original_kind() ->
     kuru_memory::test_support::closing(async {
         for mode in Mode::ALL {
             let provider = Fake::new(|_| answer("ready"));
-            let (_root, mut harness) = fixture(mode, provider.clone()).await;
+            let root = tempfile::tempdir()?;
+            let mut harness = Harness::with_reference_profile(
+                Config { mode, ..config() },
+                root.path(),
+                MemoryStore::temporary().await?,
+                provider.clone(),
+                None,
+            )
+            .await?;
             let ids: Vec<_> = harness
                 .topology
                 .parts
@@ -326,7 +334,8 @@ async fn a_directed_edge_reports_refusal_reverses_in_place_and_releases() -> Res
             },
         );
         let profile = resolve(edges)?;
-        let ids = pair(&profile);
+        let mut ids = pair(&profile);
+        ids.sort_by(|a, b| b.cmp(a));
         let provider = Fake::new({
             let [first, other] = ids.clone();
             move |r| {
@@ -372,6 +381,8 @@ async fn a_directed_edge_reports_refusal_reverses_in_place_and_releases() -> Res
         check_mail(&mut h, &ids, &[&ids[1]]).await?;
         h.focus(None).await?;
         check_mail(&mut h, &ids, &[&ids[0], &ids[1]]).await?;
+        h.focus(Some(&edge.id)).await?;
+        check_mail(&mut h, &ids, &[&ids[0]]).await?;
         close_edge_fixture(h).await
     })
     .await
@@ -411,7 +422,7 @@ async fn a_cue_activates_a_pair_a_current_report_redirects_and_release_survives_
         });
         profile.activation.precedence = DirectionPriority::ActivationThenTargetThenFocus;
         let mut ids = pair(&profile);
-        ids.sort();
+        ids.sort_by(|a, b| b.cmp(a));
         let step = Arc::new(AtomicUsize::new(0));
         let provider = Fake::new({
             let step = step.clone();
@@ -492,5 +503,65 @@ async fn a_cue_activates_a_pair_a_current_report_redirects_and_release_survives_
         assert!(h.session.focus.is_none());
         close_edge_fixture(h).await
     })
+    .await
+}
+
+#[tokio::test]
+async fn a_formation_after_dream_survives_undo_and_checks_legacy_sides() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(async {
+        let mut edges = Edges::default();
+        edges.0.insert(RelationshipKind::Protection, directed());
+        let profile = resolve(edges)?;
+        let mut ids = pair(&profile);
+        ids.sort_by(|a, b| b.cmp(a));
+        let (_root, mut h) = open_edge_fixture(profile, Fake::new(|_| answer("ok"))).await?;
+        let key = crate::engine::checked_state_keys(&h.scope, &h.profile)?.membership;
+        h.apply_dream(vec![DreamProposal::Add {
+            name: "Reversible".into(),
+            role: h.topology.parts[0].role.clone(),
+            instruction: "Note a missing step.".into(),
+        }])
+        .await?;
+        let edge = h.relate(RelationshipKind::Protection, ids.to_vec()).await?;
+        h.focus(None).await?;
+        h.undo_dream().await?;
+        h.focus(Some(&edge.id)).await?;
+        assert_eq!(
+            h.session.focus.as_ref().unwrap().first_member.as_ref(),
+            Some(&ids[0])
+        );
+        assert_eq!(
+            h.topology.relationships.as_slice(),
+            std::slice::from_ref(&edge)
+        );
+        h.focus(None).await?;
+        let mut saved = h.memory.get(&key).await?.unwrap();
+        assert_eq!(saved["first_members"][&edge.id], ids[0]);
+        for invalid in [
+            json!({&edge.id: "not-a-member"}),
+            json!({"unknown-link": ids[0]}),
+        ] {
+            saved["first_members"] = invalid;
+            h.memory.put(&key, &saved).await?;
+            assert!(h.focus(Some(&edge.id)).await.is_err());
+            assert!(h.session.focus.is_none());
+        }
+        // Old records have no order. A new proposal can establish a side
+        // without rewriting the original formation or its history.
+        saved.as_object_mut().unwrap().remove("first_members");
+        h.memory.put(&key, &saved).await?;
+        h.focus(Some(&edge.id)).await?;
+        assert_eq!(
+            h.session.focus.as_ref().unwrap().first_member.as_ref(),
+            Some(&ids[1])
+        );
+        let restored = h.relate(edge.kind, ids.to_vec()).await?;
+        assert_eq!(restored, edge);
+        assert_eq!(
+            h.memory.get(&key).await?.unwrap()["first_members"][&edge.id],
+            ids[0]
+        );
+        close_edge_fixture(h).await
+    }))
     .await
 }
