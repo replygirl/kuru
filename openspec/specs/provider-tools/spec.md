@@ -12,18 +12,24 @@ explicit authority, bounded execution and protected private state.
 The application SHALL support native ChatGPT OAuth authentication and direct
 OpenAI subscription inference, and Responses API authentication through a
 configurable environment variable, with dynamically discovered models and
-available effort settings. Login, refresh, status and logout MUST manage only
-Kuru's checked private credentials. The application MUST NOT require or embed
-the Codex CLI/app-server or switch billing routes after authentication failure.
-An automatic-ancestor Responses route MUST receive matching workspace approval
-before Kuru reads its named environment variable or contacts its API base;
-fixed ChatGPT login and logout MUST NOT read an unrelated workspace-selected
-API-key environment variable. The connector MUST report incompatibility only
-for complete bounded responses that positively contradict a required contract
-semantic; ordinary authentication, transport, incomplete-stream, optional-field,
-and model-output validation failures MUST retain their existing behavior. A
-positively incompatible completed tool response MUST stop before ambiguous tool
-dispatch and MUST NOT cause provider redispatch or billing-route fallback.
+available effort settings.
+
+#### Scenario: Dispatch directly to OpenAI
+- **WHEN** Kuru selects an OpenAI authentication and inference route
+- **THEN** Login, refresh, status and logout MUST manage only
+  Kuru's checked private credentials. The application MUST NOT require or embed
+  the Codex CLI/app-server or switch billing routes after authentication failure.
+- **AND** An automatic-ancestor Responses route MUST receive matching workspace approval
+  before Kuru reads its named environment variable or contacts its API base;
+  fixed ChatGPT login and logout MUST NOT read an unrelated workspace-selected
+  API-key environment variable.
+- **AND** The connector MUST report incompatibility only
+  for complete bounded responses that positively contradict a required contract
+  semantic; ordinary authentication, transport, incomplete-stream, optional-field,
+  and model-output validation failures MUST retain their existing behavior.
+- **AND** A
+  positively incompatible completed tool response MUST stop before ambiguous tool
+  dispatch and MUST NOT cause provider redispatch or billing-route fallback.
 
 #### Scenario: Future effort setting
 - **WHEN** the provider advertises an unfamiliar effort value
@@ -166,11 +172,16 @@ Filesystem tools MUST enforce canonical workspace containment and protect instru
 
 The application SHALL initialize and call MCP tools using stdio or Streamable
 HTTP, namespace tool names, and communicate with peers over a documented A2A
-JSON-RPC subset. Effective automatic-ancestor MCP transport and external-agent
-configuration MUST receive matching workspace approval before discovery,
-process creation, connection, advertisement or invocation. An MCP RPC close that
-confirms cleanup MUST close command admission before publishing that result, and
-later close calls MUST observe the same authoritative confirmed completion.
+JSON-RPC subset.
+
+#### Scenario: Use a protocol-backed connection
+- **WHEN** Kuru exchanges messages through an external protocol adapter
+- **THEN** Effective automatic-ancestor MCP transport and external-agent
+  configuration MUST receive matching workspace approval before discovery,
+  process creation, connection, advertisement or invocation.
+- **AND** An MCP RPC close that
+  confirms cleanup MUST close command admission before publishing that result, and
+  later close calls MUST observe the same authoritative confirmed completion.
 
 #### Scenario: Unresponsive protocol peer
 - **WHEN** a protocol peer fails to respond
@@ -396,33 +407,40 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 
 Before returning any built-in, shell or MCP result through `ToolHost::execute`,
 the connector SHALL project a finite documented set of recognizable credential
-patterns to the exact marker `[REDACTED:recognized-secret]`. The projection MUST
-cover successful text and typed JSON, useful MCP application-error content and
-every outward tool error Display, alternate Display, Debug and source-chain path.
-It MUST NOT claim recognition of arbitrary, encoded, split, transformed or future
-secret formats.
+patterns to the exact marker `[REDACTED:recognized-secret]`.
 
-The finite set MUST include Basic and Bearer Authorization and
-Proxy-Authorization values; bounded local OpenAI, GitHub, Slack, GitLab and AWS
-token heuristics; JWT-shaped three-segment values; URL userinfo for bounded
-RFC-style schemes; supported private-key blocks; and exact contextual sensitive
-field names, including bare `token` and `secret`. JWT recognition MUST require a
-base64url JSON-object header with a nonempty `alg` field and three bounded
-base64url segments; it is a detector, not credential validation. An overlong
-pending recognizable candidate MUST project fail-closed rather than return raw
-buffered text. In typed JSON, an exact contextual or Authorization
-key MUST replace its complete associated value even when that value is non-string,
-while other string keys and values replace only recognized spans. Typed JSON
-MUST remain valid and MUST fail safely rather than overwrite members if projected
-keys collide. Arbitrary text which happens to parse as JSON MUST remain text,
-while bare and matching-quoted contextual/header assignment syntax is still
-recognized.
+#### Scenario: Project a tool response for an actor
+- **WHEN** the tool host prepares result text or diagnostics for consumption
+- **THEN** The projection MUST
+  cover successful text and typed JSON, useful MCP application-error content and
+  every outward tool error Display, alternate Display, Debug and source-chain path. It MUST NOT claim recognition of arbitrary, encoded, split, transformed or future
+  secret formats.
 
-The connector SHALL expose its text and JSON projection operations as pure
-reusable APIs while preserving `ToolHost::execute`'s existing public
-`Result<String>` interface. The projection scanner MUST remain bounded across
-arbitrary byte chunking and replace a recognized span before retained truncation
-can expose a fragment.
+#### Scenario: Recognize credentials in results
+- **WHEN** the scanner examines tool text or JSON for possible secrets
+- **THEN** The finite set MUST include Basic and Bearer Authorization and
+  Proxy-Authorization values; bounded local OpenAI, GitHub, Slack, GitLab and AWS
+  token heuristics; JWT-shaped three-segment values; URL userinfo for bounded
+  RFC-style schemes; supported private-key blocks; and exact contextual sensitive
+  field names, including bare `token` and `secret`.
+- **AND** JWT recognition MUST require a
+  base64url JSON-object header with a nonempty `alg` field and three bounded
+  base64url segments; it is a detector, not credential validation. An overlong
+  pending recognizable candidate MUST project fail-closed rather than return raw
+  buffered text.
+- **AND** In typed JSON, an exact contextual or Authorization
+  key MUST replace its complete associated value even when that value is non-string,
+  while other string keys and values replace only recognized spans. Typed JSON
+  MUST remain valid and MUST fail safely rather than overwrite members if projected
+  keys collide.
+- **AND** Arbitrary text which happens to parse as JSON MUST remain text,
+  while bare and matching-quoted contextual/header assignment syntax is still
+  recognized.
+- **AND** The connector SHALL expose its text and JSON projection operations as pure
+  reusable APIs while preserving `ToolHost::execute`'s existing public
+  `Result<String>` interface. The projection scanner MUST remain bounded across
+  arbitrary byte chunking and replace a recognized span before retained truncation
+  can expose a fragment.
 
 #### Scenario: Successful tool content is projected
 
@@ -497,12 +515,17 @@ the outward error MUST NOT retain a raw source-chain bypass.
 
 Tool-result projection MUST NOT change tool arguments, file writes, remote
 requests, earlier durable history, provider credential stores or environment
-selection. It SHALL preserve the existing per-producer limits: 2 MiB file reads,
-10,000-entry complete file listings, independently bounded 2 MiB shell stdout and
-stderr fields, and bounded MCP messages/responses. It MUST NOT impose a new
-global 2 MiB result limit. Projection allocation and runtime MUST remain bounded
-relative to already-admitted producer input, and redaction MUST occur before any
-truncation or human terminal escaping.
+selection.
+
+#### Scenario: Enforce producer and projection limits together
+- **WHEN** a tool result passes from its producer into a display or prompt
+- **THEN** It SHALL preserve the existing per-producer limits: 2 MiB file reads,
+  10,000-entry complete file listings, independently bounded 2 MiB shell stdout and
+  stderr fields, and bounded MCP messages/responses. It MUST NOT impose a new
+  global 2 MiB result limit.
+- **AND** Projection allocation and runtime MUST remain bounded
+  relative to already-admitted producer input, and redaction MUST occur before any
+  truncation or human terminal escaping.
 
 #### Scenario: Write input remains exact
 
@@ -526,12 +549,15 @@ direct CLI output or runtime tool forwarding. Runtime persistence and subsequent
 provider prompts MUST use that same projected value, while prior history and the
 tool's source or side-effect data remain unchanged.
 
-Existing context byte limits MAY omit projected content. Tool-specific
-truncation MUST keep retained replacement markers whole and MUST NOT bisect an
-earlier marker when shortening a prefix to fit one. If a complete marker cannot
-fit the available budget, it MUST be wholly omitted with the existing bounded
-truncation indication. Generic chat truncation and legacy tool-history parsing
-semantics MUST remain unchanged.
+#### Scenario: Offer a tool to the model
+- **WHEN** Kuru computes which operations an actor may request
+- **THEN** Existing context byte limits MAY omit projected content. Tool-specific
+  truncation MUST keep retained replacement markers whole and MUST NOT bisect an
+  earlier marker when shortening a prefix to fit one. If a complete marker cannot
+  fit the available budget, it MUST be wholly omitted with the existing bounded
+  truncation indication.
+- **AND** Generic chat truncation and legacy tool-history parsing
+  semantics MUST remain unchanged.
 
 #### Scenario: Runtime persists the projection
 
@@ -652,19 +678,22 @@ Provider retry handling SHALL emit only literal operation category, attempt, saf
 When an authorized built-in shell cannot complete its normal capture and
 cleanup flow, the connector SHALL return one finite Kuru-authored operational
 category and a bounded recognizable-secret-projected stderr diagnostic on both
-Unix and Windows.  The public diagnostic MUST contain no command, arguments,
-stdout, native process observation, raw error/cleanup text, or source chain.
-It MUST expose an EOF-complete stderr stream only after streaming projection and
-the existing 4 KiB diagnostic bound; a stream that has not reached EOF MUST be
-rendered as the fixed explicit pending-EOF state and MUST NOT expose its partial
-bytes.  The outward error MUST retain no raw source-chain bypass under Display,
-alternate Display, or Debug formatting.
+Unix and Windows.
 
-A child whose root status and both output streams have completed successfully
-MUST retain the existing structured shell JSON result, including its original
-nonzero exit status, stdout, and stderr.  Shell operational diagnostics MUST
-NOT change Unix retained-owner admission, process-group cleanup/reap authority,
-or Windows process/pipe ownership.
+#### Scenario: Report a shell operation
+- **WHEN** the built-in shell collects output, exit status or a failure
+- **THEN** The public diagnostic MUST contain no command, arguments,
+  stdout, native process observation, raw error/cleanup text, or source chain.
+- **AND** It MUST expose an EOF-complete stderr stream only after streaming projection and
+  the existing 4 KiB diagnostic bound; a stream that has not reached EOF MUST be
+  rendered as the fixed explicit pending-EOF state and MUST NOT expose its partial
+  bytes. The outward error MUST retain no raw source-chain bypass under Display,
+  alternate Display, or Debug formatting.
+- **AND** A child whose root status and both output streams have completed successfully
+  MUST retain the existing structured shell JSON result, including its original
+  nonzero exit status, stdout, and stderr. Shell operational diagnostics MUST
+  NOT change Unix retained-owner admission, process-group cleanup/reap authority,
+  or Windows process/pipe ownership.
 
 #### Scenario: Incomplete stderr after timeout
 
@@ -684,14 +713,18 @@ or Windows process/pipe ownership.
 ### Requirement: Typed native tool continuations
 
 The connector SHALL translate typed tool-use and tool-result blocks without
-re-parsing new receipt prose. Live native continuation MUST validate call IDs,
-retain pending call order and preserve current string versus JSON result encoding.
-Legacy tool receipt strings MAY be adapted only at the established pending-call
-boundary with matching call identity; arbitrary historical JSON-looking text
-MUST NOT become executable tool structure. Native opaque reasoning continuation
-MUST remain transient and scoped to its producing actor, never reconstructed
-from durable history or shared with another actor. Completed text projection and
-tool ordering MUST retain existing behavior across both native OpenAI routes.
+re-parsing new receipt prose.
+
+#### Scenario: Continue a native tool exchange
+- **WHEN** a provider request follows a model response containing tool calls
+- **THEN** Live native continuation MUST validate call IDs,
+  retain pending call order and preserve current string versus JSON result encoding. Legacy tool receipt strings MAY be adapted only at the established pending-call
+  boundary with matching call identity; arbitrary historical JSON-looking text
+  MUST NOT become executable tool structure.
+- **AND** Native opaque reasoning continuation
+  MUST remain transient and scoped to its producing actor, never reconstructed
+  from durable history or shared with another actor. Completed text projection and
+  tool ordering MUST retain existing behavior across both native OpenAI routes.
 
 #### Scenario: Multiple current receipts
 
@@ -712,15 +745,21 @@ tool ordering MUST retain existing behavior across both native OpenAI routes.
 
 Providers SHALL implement a normalized stream with text/refusal deltas, explicitly
 visible reasoning-summary deltas, tool-argument fragments, usage observations and
-terminal completion or failure. `complete` SHALL collect that same stream through
-an async fallible sink, without a separate inference implementation or recursively
-defined defaults. Only a validated successful terminal completion SHALL authorize
-tool calls or a durable assistant message. A missing success terminal, terminal
-failure, multiple delivered terminals, or events delivered after a terminal MUST
-fail collection. Transport and sink errors MUST propagate without accepting a
-partial completion. Usage MUST preserve missing versus explicit zero values;
-terminal reported components take precedence, with earlier observed components
-retained when the terminal omits them.
+terminal completion or failure.
+
+#### Scenario: Read provider updates
+- **WHEN** an inference connector processes a streaming response
+- **THEN** `complete` SHALL collect that same stream through
+  an async fallible sink, without a separate inference implementation or recursively
+  defined defaults. Only a validated successful terminal completion SHALL authorize
+  tool calls or a durable assistant message.
+- **AND** A missing success terminal, terminal
+  failure, multiple delivered terminals, or events delivered after a terminal MUST
+  fail collection. Transport and sink errors MUST propagate without accepting a
+  partial completion.
+- **AND** Usage MUST preserve missing versus explicit zero values;
+  terminal reported components take precedence, with earlier observed components
+  retained when the terminal omits them.
 
 #### Scenario: Completion and streaming agree
 
@@ -744,16 +783,21 @@ retained when the terminal omits them.
 ### Requirement: Native SSE reconciliation and continuation privacy
 
 Both native OpenAI routes SHALL stream bounded SSE while retaining current wire,
-event, line, retained-response and time limits. The native parser SHALL reconcile
-observed text, refusal, visible-summary and function-argument fragments using raw
-item identities and indexes before flattening terminal output into typed blocks.
-Raw item IDs MUST NOT be confused with tool call IDs, and raw output indexes MUST
-NOT be interpreted as flattened block positions. Terminal-only success SHALL be
-valid. Conflicting identities, invalid completed argument JSON and unmatched
-observed fragments MUST fail before tool authorization. The parser MUST reject
-duplicate terminal frames already buffered before settlement, then settle without
-waiting indefinitely for EOF. Native encrypted reasoning and pending continuation
-MUST remain actor-private and MUST NOT enter normalized events or public previews.
+event, line, retained-response and time limits.
+
+#### Scenario: Reconcile received events with the final response
+- **WHEN** the native connector consumes a server-sent event stream
+- **THEN** The native parser SHALL reconcile
+  observed text, refusal, visible-summary and function-argument fragments using raw
+  item identities and indexes before flattening terminal output into typed blocks. Raw item IDs MUST NOT be confused with tool call IDs, and raw output indexes MUST
+  NOT be interpreted as flattened block positions. Terminal-only success SHALL be
+  valid.
+- **AND** Conflicting identities, invalid completed argument JSON and unmatched
+  observed fragments MUST fail before tool authorization. The parser MUST reject
+  duplicate terminal frames already buffered before settlement, then settle without
+  waiting indefinitely for EOF.
+- **AND** Native encrypted reasoning and pending continuation
+  MUST remain actor-private and MUST NOT enter normalized events or public previews.
 
 #### Scenario: Chunked native reply
 
@@ -777,7 +821,13 @@ MUST remain actor-private and MUST NOT enter normalized events or public preview
 
 ### Requirement: Deterministic effect-bound tool decisions
 
-Kuru SHALL evaluate bounded permission rules against the actual validated invocation at `ToolHost::execute` and before runtime outbound `a2a_send`. Selectors SHALL identify native tool names, MCP alias plus original tool name, or configured outbound A2A alias rather than provider-facing hashed names or descriptions. Optional file patterns SHALL match normalized, anchored project-relative targets only; absolute or traversing patterns MUST be rejected. Any matching deny SHALL win over matching ask, which SHALL win over matching allow, independent of rule order. With no matching rule, ordinary read/list tools and configured MCP/A2A calls SHALL retain their post-trust allow behavior; legacy `allow_write` and `allow_shell` true SHALL allow their respective calls, and false SHALL require approval. Ask-capable tools SHALL remain discoverable. Neither discovery nor a direct caller MAY bypass execution-time evaluation, the workspace root, protected paths, or trust preflight.
+Kuru SHALL evaluate bounded permission rules against the actual validated invocation at `ToolHost::execute` and before runtime outbound `a2a_send`.
+
+#### Scenario: Determine the permission for the actual operation
+- **WHEN** the tool host evaluates an invocation against the effective rules
+- **THEN** Selectors SHALL identify native tool names, MCP alias plus original tool name, or configured outbound A2A alias rather than provider-facing hashed names or descriptions. Optional file patterns SHALL match normalized, anchored project-relative targets only; absolute or traversing patterns MUST be rejected.
+- **AND** Any matching deny SHALL win over matching ask, which SHALL win over matching allow, independent of rule order. With no matching rule, ordinary read/list tools and configured MCP/A2A calls SHALL retain their post-trust allow behavior; legacy `allow_write` and `allow_shell` true SHALL allow their respective calls, and false SHALL require approval.
+- **AND** Ask-capable tools SHALL remain discoverable. Neither discovery nor a direct caller MAY bypass execution-time evaluation, the workspace root, protected paths, or trust preflight.
 
 #### Scenario: Deny wins over grants and rule order
 - **WHEN** an invocation matches deny, ask and allow rules in any order and a prior grant exists
@@ -797,7 +847,14 @@ Kuru SHALL evaluate bounded permission rules against the actual validated invoca
 
 ### Requirement: Checked and revocable tool grants
 
-An approval request SHALL bind the immutable tool identity, validated target, full arguments, retained workspace identity and effective authority context, while its bounded redacted display SHALL be separate from that authorization identity. Kuru SHALL revalidate the retained root immediately before dispatch. Once approval SHALL cover only that exact invocation; session approval SHALL cover the displayed exact-file or whole-tool scope only for the running session; always approval SHALL persist that scope in checked private Kuru state, bound to native root identity, complete reviewed manifest and effective permission/tool-route context. A matching explicit deny MUST remain effective despite any grant. Grant-store failure, cancellation, a closed approval surface, or an unanswered request MUST NOT authorize dispatch. The connector service and runtime outbound A2A path SHALL return a typed permission-required denial when no attached foreground surface can resolve an ask. Session and always grants SHALL be revocable; uncertain dispatch MUST NOT preserve a once grant for replay.
+An approval request SHALL bind the immutable tool identity, validated target, full arguments, retained workspace identity and effective authority context, while its bounded redacted display SHALL be separate from that authorization identity.
+
+#### Scenario: Use a remembered decision
+- **WHEN** the permission service creates, checks or revokes a tool grant
+- **THEN** Kuru SHALL revalidate the retained root immediately before dispatch.
+- **AND** Once approval SHALL cover only that exact invocation; session approval SHALL cover the displayed exact-file or whole-tool scope only for the running session; always approval SHALL persist that scope in checked private Kuru state, bound to native root identity, complete reviewed manifest and effective permission/tool-route context.
+- **AND** A matching explicit deny MUST remain effective despite any grant. Grant-store failure, cancellation, a closed approval surface, or an unanswered request MUST NOT authorize dispatch. The connector service and runtime outbound A2A path SHALL return a typed permission-required denial when no attached foreground surface can resolve an ask.
+- **AND** Session and always grants SHALL be revocable; uncertain dispatch MUST NOT preserve a once grant for replay.
 
 #### Scenario: Changed invocation cannot consume once approval
 - **WHEN** a once approval was issued for one exact invocation and arguments, target, workspace identity or route change before execution
@@ -813,7 +870,12 @@ An approval request SHALL bind the immutable tool identity, validated target, fu
 
 ### Requirement: Preflight the effective provider request
 
-The connector SHALL expose one pre-dispatch hook after the selected native input and actor-local pending continuation are assembled, while preserving private pending bytes behind its actor lock. The hook SHALL receive bounded non-content source measurements and the selected model fit policy, and MAY return a typed `ContextTooLarge` refusal. It MUST check the final request at the same construction boundary before HTTP so a second request build or later tool loop cannot bypass fit. It SHALL preserve current ordered call results, opaque continuation and the existing independent transport-byte cap.
+The connector SHALL expose one pre-dispatch hook after the selected native input and actor-local pending continuation are assembled, while preserving private pending bytes behind its actor lock.
+
+#### Scenario: Check the request before network access
+- **WHEN** the connector prepares the final input for an inference call
+- **THEN** The hook SHALL receive bounded non-content source measurements and the selected model fit policy, and MAY return a typed `ContextTooLarge` refusal. It MUST check the final request at the same construction boundary before HTTP so a second request build or later tool loop cannot bypass fit.
+- **AND** It SHALL preserve current ordered call results, opaque continuation and the existing independent transport-byte cap.
 
 #### Scenario: Two-call continuation
 - **WHEN** two tool results complete one pending native call batch containing opaque reasoning
@@ -830,13 +892,17 @@ The provider stream SHALL offer each usage observation to an awaited, fallible s
 ### Requirement: Native search permission and result projection
 
 The provider-facing native tool catalog SHALL expose checked `grep`, `glob`,
-and paged `file_read` definitions with bounded argument schemas. Search SHALL
-first honor the native selector's catalog gate, then evaluate every discovered
-effective target using its canonical project-relative spelling. It SHALL not
-request or grant a search root or subtree as an authority target. A broad search
-request SHALL NOT expose a target denied by a more-specific rule.
-Successful and failed results SHALL pass through the existing redaction and
-bounded model-receipt projection boundary.
+and paged `file_read` definitions with bounded argument schemas.
+
+#### Scenario: Expose a native search operation
+- **WHEN** the tool host evaluates search authority or projects its results
+- **THEN** Search SHALL
+  first honor the native selector's catalog gate, then evaluate every discovered
+  effective target using its canonical project-relative spelling. It SHALL not
+  request or grant a search root or subtree as an authority target. A broad search
+  request SHALL NOT expose a target denied by a more-specific rule.
+- **AND** Successful and failed results SHALL pass through the existing redaction and
+  bounded model-receipt projection boundary.
 
 #### Scenario: Broad grep cannot bypass a file denial
 - **WHEN** grep is allowed for a requested subtree but a descendant file has a
@@ -858,7 +924,12 @@ For prompt-bearing actor turns, Kuru SHALL identify each native file target thro
 
 ### Requirement: Bounded search candidate instruction admission
 
-Native `grep` and `glob` SHALL form a bounded checked candidate set, apply each candidate's exact permission decision, then derive applicable nested instruction authority only from allowed candidates before exposing any candidate path, match, or content to an actor. Permission-denied candidates SHALL NOT activate their instruction trees. Search SHALL preserve its independent hidden and ignore behavior and existing result and traversal limits, and SHALL report candidates or branches omitted by limits or failed review truthfully rather than silently returning a partial result as complete. A trust refusal or required headless review SHALL prevent exposure of the affected candidate results without broadening permission to a subtree.
+Native `grep` and `glob` SHALL form a bounded checked candidate set, apply each candidate's exact permission decision, then derive applicable nested instruction authority only from allowed candidates before exposing any candidate path, match, or content to an actor.
+
+#### Scenario: Admit candidate paths for search
+- **WHEN** a search can reach files governed by project instructions
+- **THEN** Permission-denied candidates SHALL NOT activate their instruction trees. Search SHALL preserve its independent hidden and ignore behavior and existing result and traversal limits, and SHALL report candidates or branches omitted by limits or failed review truthfully rather than silently returning a partial result as complete.
+- **AND** A trust refusal or required headless review SHALL prevent exposure of the affected candidate results without broadening permission to a subtree.
 
 #### Scenario: Mixed allowed and denied search candidates
 - **WHEN** a bounded search sees authorized `src/a.rs` and denied `secret/b.rs`, each with a different nested instruction file
@@ -882,7 +953,14 @@ The native ToolHost SHALL admit `file_write`, `file_edit` and `file_delete` only
 
 ### Requirement: Checked independent native read admission
 
-The ToolHost SHALL expose a narrow classification and checked admission/execution boundary for native `file_read`, `file_list`, `grep`, `glob` and `web_fetch`. An admitted read MUST bind the exact arguments, selected permission, retained native target identity and reviewed workspace/instruction context; search MUST bind only its bounded, individually allowed candidate set. Retained native capabilities MUST have one ToolHost-wide resource bound across all prepared calls; a call that cannot reserve its complete capture SHALL release partial captures and use the ordinary serial path without truncating its normal candidate set or result. A fresh foreground or request-bound Once answer and any newly activated instructions SHALL be reported as a serial boundary, never converted into a transferable approval. Checked execution SHALL preserve the existing output, omissions, redaction, destination policy and no-replay semantics of the corresponding ordinary tool call. Other tools SHALL have no parallel admission through this boundary.
+The ToolHost SHALL expose a narrow classification and checked admission/execution boundary for native `file_read`, `file_list`, `grep`, `glob` and `web_fetch`.
+
+#### Scenario: Check a proposed parallel read
+- **WHEN** the runtime determines whether a read can join other independent operations
+- **THEN** An admitted read MUST bind the exact arguments, selected permission, retained native target identity and reviewed workspace/instruction context; search MUST bind only its bounded, individually allowed candidate set.
+- **AND** Retained native capabilities MUST have one ToolHost-wide resource bound across all prepared calls; a call that cannot reserve its complete capture SHALL release partial captures and use the ordinary serial path without truncating its normal candidate set or result.
+- **AND** A fresh foreground or request-bound Once answer and any newly activated instructions SHALL be reported as a serial boundary, never converted into a transferable approval. Checked execution SHALL preserve the existing output, omissions, redaction, destination policy and no-replay semantics of the corresponding ordinary tool call.
+- **AND** Other tools SHALL have no parallel admission through this boundary.
 
 #### Scenario: Read classification does not grant authority
 
@@ -917,9 +995,14 @@ Kuru SHALL filter MCP tools by their original server names before provider expos
 
 ### Requirement: Hooked tools retain final-operation authority and settled results
 
-For each admitted provider tool call, Kuru SHALL preserve its original call identity while applying any configured pre-tool chain before dispatch and any post-tool chain after immutable settlement. The final rewritten name and arguments MUST be decoded and rerun through the existing schema, budget, containment, permission, and execution checks. A pre-hook denial or failure MUST settle the call without executing it. A post-hook denial, failure, or annotation MUST leave the actual tool result, effect, receipt, usage, and settled observation unchanged. Raw hook command details, stdout, stderr, and unrelated credentials MUST NOT enter provider-visible tool results.
+For each admitted provider tool call, Kuru SHALL preserve its original call identity while applying any configured pre-tool chain before dispatch and any post-tool chain after immutable settlement.
 
-For dream `dream_suggest` calls, the authored proposal cap MUST be enforced before hook admission. A rewritten call MUST pass the dream-only tool name and proposal validators; it MUST NOT gain ordinary file, shell, MCP, or external-agent authority. Its receipt and any post annotation MUST remain in the same candidate actor view, with abandonment removing both from live memory.
+#### Scenario: Resolve a tool with lifecycle hooks
+- **WHEN** a hook participates in the evaluation or observation of a tool call
+- **THEN** The final rewritten name and arguments MUST be decoded and rerun through the existing schema, budget, containment, permission, and execution checks. A pre-hook denial or failure MUST settle the call without executing it. A post-hook denial, failure, or annotation MUST leave the actual tool result, effect, receipt, usage, and settled observation unchanged.
+- **AND** Raw hook command details, stdout, stderr, and unrelated credentials MUST NOT enter provider-visible tool results.
+- **AND** For dream `dream_suggest` calls, the authored proposal cap MUST be enforced before hook admission. A rewritten call MUST pass the dream-only tool name and proposal validators; it MUST NOT gain ordinary file, shell, MCP, or external-agent authority.
+- **AND** Its receipt and any post annotation MUST remain in the same candidate actor view, with abandonment removing both from live memory.
 
 #### Scenario: Rewrite changes tool class
 
@@ -957,7 +1040,11 @@ An accepted completion SHALL have no total time limit. Responses streams MUST fa
 
 ### Requirement: Separate chunk-safe partial shell presentation
 
-An admitted shell call MAY expose a separately bounded partial preview consisting only of bytes already released by the existing stateful redaction scanner. Preview capture SHALL preserve scanner state across pipe reads, bound head/tail and aggregate retained updates, coalesce without blocking process output drainage, and visibly mark truncation or omitted updates. It SHALL NOT finalize incomplete scanner input, independently reproject raw read chunks or expose private operational diagnostics before their existing EOF boundary. Preview consumption SHALL NOT change tool output, exit classification, permission, process registration, cancellation, EOF or owned cleanup behavior.
+An admitted shell call MAY expose a separately bounded partial preview consisting only of bytes already released by the existing stateful redaction scanner. Preview capture SHALL preserve scanner state across pipe reads, bound head/tail and aggregate retained updates, coalesce without blocking process output drainage, and visibly mark truncation or omitted updates.
+
+#### Scenario: Stream a redacted shell preview
+- **WHEN** a shell invocation exposes partial output while it runs
+- **THEN** It SHALL NOT finalize incomplete scanner input, independently reproject raw read chunks or expose private operational diagnostics before their existing EOF boundary. Preview consumption SHALL NOT change tool output, exit classification, permission, process registration, cancellation, EOF or owned cleanup behavior.
 
 #### Scenario: Recognized secret split across pipe reads
 - **WHEN** a recognized credential spans multiple reads while a card is visible
@@ -1011,7 +1098,13 @@ MCP and outbound A2A requests SHALL end on completion, failure, cancellation or 
 
 ### Requirement: Native ChatGPT logout reports remote and local outcomes
 
-Kuru SHALL serialize sign-out with credential publication and attempt exactly one revocation of the latest stored refresh token with the fixed ChatGPT client at the fixed issuer before clearing local credentials. It MUST disable redirects and retries, bound receipt processing and keep all secret and remote text out of results and diagnostics. An absent grant SHALL make no HTTP request. Local sign-out SHALL retain its revision fence for every remote outcome, including cancellation. The command MUST distinguish local failure from provider refusal or uncertainty and MUST NOT affect API keys, MCP credentials or other applications' stores.
+Kuru SHALL serialize sign-out with credential publication and attempt exactly one revocation of the latest stored refresh token with the fixed ChatGPT client at the fixed issuer before clearing local credentials. It MUST disable redirects and retries, bound receipt processing and keep all secret and remote text out of results and diagnostics.
+
+#### Scenario: Sign out of the ChatGPT account
+- **WHEN** Kuru receives a sign-out request
+- **THEN** an absent grant SHALL make no HTTP request.
+- **AND** Local sign-out SHALL retain its revision fence for every remote outcome, including cancellation.
+- **AND** The command MUST distinguish local failure from provider refusal or uncertainty and MUST NOT affect API keys, MCP credentials or other applications' stores.
 
 #### Scenario: Rotation settles first
 - **WHEN** logout arrives during a successful refresh

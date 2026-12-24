@@ -8,7 +8,16 @@ isolated candidates and recoverable legacy imports.
 
 ### Requirement: Managed full Dolt storage
 
-Kuru SHALL use pinned full Dolt for live memory and include the verified official native archive and runtime licenses in its executable. It MUST provision the matching engine locally without a compiler, separate installation or runtime download, including on a first offline launch. It MUST reject unsafe archives and corrupt executables before execution and SHALL NOT silently fall back to SQLite. Existing verified caches MAY be reused; warm opens MUST verify their complete pinned payloads concurrently without acquiring the exclusive installation lock, while corrupt existing caches MUST fail explicitly without destructive repair. Exact-version verification of a managed cached engine happens once, at install time, before a freshly extracted cache is activated; a warm open does not re-probe it. An explicitly configured `dolt_binary` is not a managed cache and remains version-probed on every open. This is a deliberate trade: a cached executable whose bytes match the pinned digest yet cannot run, or reports another version, is no longer detected by a warm open itself and surfaces instead when the database server fails to start; the install-time probe and the Dolt-version-keyed cache directory are the mitigations. Missing-cache installation and publication MUST remain serialized, including an under-lock destination recheck. An explicit observed open MAY report only fixed, bounded stage values for actual startup work, including a project-ownership wait only while another process holds that ownership, creation of a project store that has no active memory, a schema upgrade of an existing active store, and a client's start of its own memory service; it MUST leave ordinary library opens silent, and an open run by the memory service itself MUST stay silent to its caller and MAY publish its stages only as the owner's activity record, must not weaken any payload digest or the install-time exact-version probe, and MUST report ready only after final store validation and activation succeed.
+Kuru SHALL use pinned full Dolt for live memory and include the verified official native archive and runtime licenses in its executable.
+
+#### Scenario: Open the bundled database
+- **WHEN** the application prepares real memory for a project
+- **THEN** It MUST provision the matching engine locally without a compiler, separate installation or runtime download, including on a first offline launch. It MUST reject unsafe archives and corrupt executables before execution and SHALL NOT silently fall back to SQLite.
+- **AND** Existing verified caches MAY be reused; warm opens MUST verify their complete pinned payloads concurrently without acquiring the exclusive installation lock, while corrupt existing caches MUST fail explicitly without destructive repair.
+- **AND** Exact-version verification of a managed cached engine happens once, at install time, before a freshly extracted cache is activated; a warm open does not re-probe it. An explicitly configured `dolt_binary` is not a managed cache and remains version-probed on every open.
+- **AND** This is a deliberate trade: a cached executable whose bytes match the pinned digest yet cannot run, or reports another version, is no longer detected by a warm open itself and surfaces instead when the database server fails to start; the install-time probe and the Dolt-version-keyed cache directory are the mitigations.
+- **AND** Missing-cache installation and publication MUST remain serialized, including an under-lock destination recheck.
+- **AND** An explicit observed open MAY report only fixed, bounded stage values for actual startup work, including a project-ownership wait only while another process holds that ownership, creation of a project store that has no active memory, a schema upgrade of an existing active store, and a client's start of its own memory service; it MUST leave ordinary library opens silent, and an open run by the memory service itself MUST stay silent to its caller and MAY publish its stages only as the owner's activity record, must not weaken any payload digest or the install-time exact-version probe, and MUST report ready only after final store validation and activation succeed.
 
 #### Scenario: First memory use
 - **WHEN** memory is opened without an extracted runtime
@@ -32,7 +41,12 @@ Kuru SHALL use pinned full Dolt for live memory and include the verified officia
 
 ### Requirement: Owned private server lifecycle
 
-Kuru MUST authenticate loopback SQL from first readiness, isolate runtime config, verify store identity, bound waits and retain ownership until its child is reaped. The per-project memory service SHALL own the writable server lifetime independently of any conversation client. Service exit or crash SHALL release its server through the existing lifetime supervisor; one client's exit or crash SHALL NOT release the server while another client or accepted operation remains. Unowned ports, PIDs and held locks MUST NOT authorize destructive takeover. Writable client opens SHALL attach to the validated service and MUST NOT independently start a second writer server. Inspection MAY attach without ownership. Directory activation and recovery MUST retain the lifecycle lease through any move and revalidate directory and lock identity.
+Kuru MUST authenticate loopback SQL from first readiness, isolate runtime config, verify store identity, bound waits and retain ownership until its child is reaped.
+
+#### Scenario: Own the private SQL process
+- **WHEN** the memory backend starts, connects to or stops its database server
+- **THEN** The per-project memory service SHALL own the writable server lifetime independently of any conversation client. Service exit or crash SHALL release its server through the existing lifetime supervisor; one client's exit or crash SHALL NOT release the server while another client or accepted operation remains.
+- **AND** Unowned ports, PIDs and held locks MUST NOT authorize destructive takeover. Writable client opens SHALL attach to the validated service and MUST NOT independently start a second writer server. Inspection MAY attach without ownership. Directory activation and recovery MUST retain the lifecycle lease through any move and revalidate directory and lock identity.
 
 #### Scenario: Writer crash
 - **WHEN** a conversation client is killed without cleanup
@@ -56,7 +70,13 @@ Kuru MUST authenticate loopback SQL from first readiness, isolate runtime config
 
 ### Requirement: Isolated durable revisioned memory
 
-Memory SHALL preserve byte-sensitive namespace/key identity, message order, opaque JSON values and existing validation. Mutations SHALL be atomic versioned batches with operation identity for uncertain-response reconciliation. Views MUST remain pinned to their branch, and candidate promotion MUST require its exact proven effective live base and target. Internal reconciliation MAY merge newer live into a clean private candidate before promotion; it MUST NOT merge candidate changes directly into live or relax exact fast-forward proof. A writable app may record one project-scoped first-run notice version only after the notice has been successfully presented; that state records presentation, not reading or consent. Missing or lower versions are pending, current or higher integer versions are settled, and malformed values MUST fail without a new mutation. Memory and conversation history SHALL NOT expire automatically.
+Memory SHALL preserve byte-sensitive namespace/key identity, message order, opaque JSON values and existing validation.
+
+#### Scenario: Write revisioned project data
+- **WHEN** a memory operation reads or changes an actor's persistent state
+- **THEN** Mutations SHALL be atomic versioned batches with operation identity for uncertain-response reconciliation. Views MUST remain pinned to their branch, and candidate promotion MUST require its exact proven effective live base and target.
+- **AND** Internal reconciliation MAY merge newer live into a clean private candidate before promotion; it MUST NOT merge candidate changes directly into live or relax exact fast-forward proof. A writable app may record one project-scoped first-run notice version only after the notice has been successfully presented; that state records presentation, not reading or consent.
+- **AND** Missing or lower versions are pending, current or higher integer versions are settled, and malformed values MUST fail without a new mutation. Memory and conversation history SHALL NOT expire automatically.
 
 #### Scenario: Transaction failure
 - **WHEN** a batch fails after one row change
@@ -80,7 +100,13 @@ Memory SHALL preserve byte-sensitive namespace/key identity, message order, opaq
 
 ### Requirement: Preserved SQLite migration
 
-Migration MUST validate the legacy store, preserve its original and a consistent snapshot including committed WAL data, and activate only a validated committed Dolt import. It SHALL preserve current-project rows, ordering and JSON exactly; other projects SHALL remain recoverable from the preserved source. Interrupted imports SHALL be recoverable without duplicate activation or source modification. When any Unix data directory is rejected as non-owner-private, Kuru MUST give an actionable mode-0700 remedy naming that directory only if it is a real directory owned by the current user with group or other permission bits; the remedy applies with or without legacy SQLite. Kuru MUST NOT silently change permissions or advise that remedy for a link or foreign-owned path. Windows guidance MUST use the native owner privacy contract rather than a Unix mode command.
+Migration MUST validate the legacy store, preserve its original and a consistent snapshot including committed WAL data, and activate only a validated committed Dolt import.
+
+#### Scenario: Migrate an older SQLite store
+- **WHEN** the importer encounters legacy database content
+- **THEN** It SHALL preserve current-project rows, ordering and JSON exactly; other projects SHALL remain recoverable from the preserved source. Interrupted imports SHALL be recoverable without duplicate activation or source modification.
+- **AND** When any Unix data directory is rejected as non-owner-private, Kuru MUST give an actionable mode-0700 remedy naming that directory only if it is a real directory owned by the current user with group or other permission bits; the remedy applies with or without legacy SQLite.
+- **AND** Kuru MUST NOT silently change permissions or advise that remedy for a link or foreign-owned path. Windows guidance MUST use the native owner privacy contract rather than a Unix mode command.
 
 #### Scenario: Existing conversations
 - **WHEN** an existing project first opens with Dolt
@@ -106,15 +132,19 @@ Migration MUST validate the legacy store, preserve its original and a consistent
 
 Kuru SHALL expose project memory status and revision history, and SHALL expose
 provider-free selected-mode notes for one resolved part or relationship identity.
-Each current note row MUST retain its stored signed sequence and role in the
-projection. An explicit selected-note forget command MUST resolve the same
-identity and exact `/notes` namespace, remove only the requested current row by
-that namespace and sequence through an atomic versioned mutation, and preserve
-unrelated notes, conversations, identities, and prior Dolt revisions. It MUST
-refuse an absent store before legacy import or state creation and MUST disclose
-that the operation does not erase historical revisions or other related text.
-Kuru SHALL document managed runtime configuration, migration, offline use and
-stopped-store backup/recovery.
+
+#### Scenario: Inspect a memory revision
+- **WHEN** the user asks to inspect persistent memory or its history
+- **THEN** Each current note row MUST retain its stored signed sequence and role in the
+  projection.
+- **AND** An explicit selected-note forget command MUST resolve the same
+  identity and exact `/notes` namespace, remove only the requested current row by
+  that namespace and sequence through an atomic versioned mutation, and preserve
+  unrelated notes, conversations, identities, and prior Dolt revisions.
+- **AND** It MUST
+  refuse an absent store before legacy import or state creation and MUST disclose
+  that the operation does not erase historical revisions or other related text. Kuru SHALL document managed runtime configuration, migration, offline use and
+  stopped-store backup/recovery.
 
 #### Scenario: Selected current note is forgotten
 - **WHEN** a user requests an existing selected identity's stored note sequence
@@ -132,17 +162,23 @@ stopped-store backup/recovery.
 
 Kuru SHALL retain an immutable contiguous registry of released Dolt schema
 migrations and SHALL apply every missing migration in order before returning a
-writable current-schema store. Committed `kuru_schema.version`, the compiled
-migration definitions and one immutable receipt per completed version SHALL be
-validated together. A version-1 source MUST NOT already contain the reserved
-migration receipt table. Schema version SHALL remain distinct from filesystem
-activation, server identity and supervisor protocol formats. Read-only opens
-MUST NOT migrate, and unknown future versions, gaps, changed definitions or
-mismatched receipts MUST fail closed without schema, ref or working-set
-mutation. Current-schema read-only inspection SHALL retain version-specific
-schema and receipt validation and bounded historical-attempt checks, reject any
-working change to either `kuru_schema` or `kuru_migrations` at every supported
-version, and permit unrelated dirty data or DDL without modifying it.
+writable current-schema store.
+
+#### Scenario: Check the store schema
+- **WHEN** the memory layer compares a stored version to the supported schema sequence
+- **THEN** Committed `kuru_schema.version`, the compiled
+  migration definitions and one immutable receipt per completed version SHALL be
+  validated together. A version-1 source MUST NOT already contain the reserved
+  migration receipt table. Schema version SHALL remain distinct from filesystem
+  activation, server identity and supervisor protocol formats.
+- **AND** Read-only opens
+  MUST NOT migrate, and unknown future versions, gaps, changed definitions or
+  mismatched receipts MUST fail closed without schema, ref or working-set
+  mutation.
+- **AND** Current-schema read-only inspection SHALL retain version-specific
+  schema and receipt validation and bounded historical-attempt checks, reject any
+  working change to either `kuru_schema` or `kuru_migrations` at every supported
+  version, and permit unrelated dirty data or DDL without modifying it.
 
 #### Scenario: Persisted old schema opens writable
 
@@ -167,21 +203,25 @@ version, and permit unrelated dirty data or DDL without modifying it.
 ### Requirement: Isolated schema construction and publication
 
 Each migration step MUST create or recover a strictly named migration branch at
-the exact clean active-main base. DDL, bounded data transformation, version
-advance and receipt SHALL form one clean validated Dolt commit whose direct
-parent is that base. Active `main` MUST remain at the complete prior version
-until an exact-base, fast-forward-only publication succeeds. An acknowledged or
-uncertain publication SHALL be accepted only after the original SQL session is
-absent and independent reconciliation observes clean main at exactly the base
-or validated target; every other result MUST fail closed without reset,
-deletion or another mutation.
+the exact clean active-main base.
 
-At and above the publication-record schema version, the same attempt commit
-that advances schema and writes the receipt also records that step's branch
-name, exact base, receipt operation and definition digest in the durable
-publication table, before the fast-forward publish; the record therefore
-reaches main in the same ref update as the schema and the receipt, never
-before and never separately.
+#### Scenario: Build a new schema generation
+- **WHEN** a migration prepares and validates a database before publication
+- **THEN** DDL, bounded data transformation, version
+  advance and receipt SHALL form one clean validated Dolt commit whose direct
+  parent is that base. Active `main` MUST remain at the complete prior version
+  until an exact-base, fast-forward-only publication succeeds.
+- **AND** An acknowledged or
+  uncertain publication SHALL be accepted only after the original SQL session is
+  absent and independent reconciliation observes clean main at exactly the base
+  or validated target; every other result MUST fail closed without reset,
+  deletion or another mutation.
+- **AND** At and above the publication-record schema version, the same attempt commit
+  that advances schema and writes the receipt also records that step's branch
+  name, exact base, receipt operation and definition digest in the durable
+  publication table, before the fast-forward publish; the record therefore
+  reaches main in the same ref update as the schema and the receipt, never
+  before and never separately.
 
 #### Scenario: DDL session disappears before commit
 
@@ -232,17 +272,21 @@ before and never separately.
 
 Before `DOLT_BRANCH` or any other migration mutation, Kuru MUST transfer the
 checked project startup lock, owned server, current main pool, plan and expected
-base to one accepted migration worker. Caller cancellation SHALL NOT abandon
-accepted work. The worker MUST own branch creation, mutation connections,
-session teardown, outcome reconciliation, validation, pool closure and server
-reaping, and MUST retain the startup lock through that boundary. It SHALL NOT
-publish a `MemoryStore` to an abandoned caller. After process loss, the
-supervisor lifecycle and the next cold open SHALL establish owner/session
-absence before classifying durable attempts.
+base to one accepted migration worker.
 
-The startup lock MUST enter the owned server-startup path before any child
-spawn or asynchronous startup suspension, so cancellation during server startup
-retains the same authority through actual reaping.
+#### Scenario: Acquire a migration lease
+- **WHEN** Kuru opens a project that needs a schema transition
+- **THEN** Caller cancellation SHALL NOT abandon
+  accepted work. The worker MUST own branch creation, mutation connections,
+  session teardown, outcome reconciliation, validation, pool closure and server
+  reaping, and MUST retain the startup lock through that boundary. It SHALL NOT
+  publish a `MemoryStore` to an abandoned caller.
+- **AND** After process loss, the
+  supervisor lifecycle and the next cold open SHALL establish owner/session
+  absence before classifying durable attempts.
+- **AND** The startup lock MUST enter the owned server-startup path before any child
+  spawn or asynchronous startup suspension, so cancellation during server startup
+  retains the same authority through actual reaping.
 
 #### Scenario: Server startup is cancelled
 
@@ -268,24 +312,30 @@ retains the same authority through actual reaping.
 
 Fresh and legacy-import stores SHALL reach the same current schema and receipt
 chain in their unpublished private staging directory before `ready.json` is
-published. A failed or interrupted stage MUST remain unactivated, be stopped
-before movement, and be preserved under the checked interrupted-stage protocol
-with its identity, refs, working sets and imported history intact. Recovery
-MUST NOT synthesize an activation record from SQL state, reuse a dirty stage or
-move a live directory. Existing format-1 activation identity and original
-legacy source/snapshot SHALL remain unchanged.
+published.
 
-A staging directory MAY instead reach the current schema through an adopted
-copy of a machine's store template rather than the migration chain. Recovery
-MUST classify such a stage before any class that would start an engine, and
-MUST NOT start an engine on one: a copy interrupted before its identity marker
-was written, and a copy whose identity marker is present but which never
-published `ready.json`, whatever point its adoption reached, are both
-preserved under the interrupted-stage protocol without a server ever starting
-against them. A template copy that published `ready.json` is recovered as any
-ready stage is. A stage without an identity record holding anything outside
-the copy remnant's allowed set remains unrecognized and fails before any
-engine start.
+#### Scenario: Stage data for the current schema
+- **WHEN** a migration creates a destination or recovers from a failed attempt
+- **THEN** A failed or interrupted stage MUST remain unactivated, be stopped
+  before movement, and be preserved under the checked interrupted-stage protocol
+  with its identity, refs, working sets and imported history intact. Recovery
+  MUST NOT synthesize an activation record from SQL state, reuse a dirty stage or
+  move a live directory.
+- **AND** Existing format-1 activation identity and original
+  legacy source/snapshot SHALL remain unchanged.
+- **AND** A staging directory MAY instead reach the current schema through an adopted
+  copy of a machine's store template rather than the migration chain.
+- **AND** Recovery
+  MUST classify such a stage before any class that would start an engine, and
+  MUST NOT start an engine on one: a copy interrupted before its identity marker
+  was written, and a copy whose identity marker is present but which never
+  published `ready.json`, whatever point its adoption reached, are both
+  preserved under the interrupted-stage protocol without a server ever starting
+  against them.
+- **AND** A template copy that published `ready.json` is recovered as any
+  ready stage is. A stage without an identity record holding anything outside
+  the copy remnant's allowed set remains unrecognized and fails before any
+  engine start.
 
 #### Scenario: Fresh or imported activation
 
@@ -320,15 +370,19 @@ engine start.
 ### Requirement: Version-aware historical branch preservation
 
 Schema migration MUST leave every prior main revision and every existing
-candidate name, head, row and branch-local schema unchanged. Internal
-historical inspection SHALL read the stable branch schema version first and
-select the retained validator and reader for that version without migrating the
-branch or applying latest-schema validation. A pre-migration candidate SHALL
-remain stale against migrated main and MUST NOT overwrite later history.
-Historical inspection SHALL reject working changes to either `kuru_schema` or
-`kuru_migrations` at every supported version while permitting unrelated dirty
-data or DDL. It SHALL retain version-specific schema and receipt validation and
-leave the inspected branch unchanged.
+candidate name, head, row and branch-local schema unchanged.
+
+#### Scenario: Open historical state
+- **WHEN** an older branch or revision is encountered after a schema change
+- **THEN** Internal
+  historical inspection SHALL read the stable branch schema version first and
+  select the retained validator and reader for that version without migrating the
+  branch or applying latest-schema validation. A pre-migration candidate SHALL
+  remain stale against migrated main and MUST NOT overwrite later history.
+- **AND** Historical inspection SHALL reject working changes to either `kuru_schema` or
+  `kuru_migrations` at every supported version while permitting unrelated dirty
+  data or DDL. It SHALL retain version-specific schema and receipt validation and
+  leave the inspected branch unchanged.
 
 #### Scenario: Old candidate after main upgrade
 
@@ -353,23 +407,29 @@ leave the inspected branch unchanged.
 ### Requirement: Revision-pinned active memory export
 
 Kuru SHALL expose a provider-free, read-only export of every application
-`messages` and `state` row from one captured committed `main` revision. The
-memory reader MUST reject a candidate view, capture the active revision once,
-open and validate an exact commit-qualified pool, verify that pool resolves to
-the captured revision and a supported schema, and retain that pool through all
-pages. A concurrent writer MAY advance `main` after capture without changing
-any page of the export. The export MUST exclude dirty working data,
-candidate-only data, prior revisions, and operational or authority tables.
+`messages` and `state` row from one captured committed `main` revision.
 
-The reader SHALL preserve a signed message sequence, exact UTF-8 namespace,
-role, content, exact state key, and the parsed JSON state value. It MUST page
-messages in signed storage-key order and state in binary key order, use a
-distinct first-page cursor rather than a numeric sentinel, release SQL
-connections between bounded queries, and verify final emitted counts against
-the captured committed counts. It MUST fail the complete export on unsupported
-schema, invalid stored JSON or identifier, cursor/snapshot mismatch, query
-failure, or count mismatch; it MUST NOT silently omit a record or dynamically
-dump internal tables.
+#### Scenario: Capture an export view
+- **WHEN** a caller requests data from the active memory revision
+- **THEN** The
+  memory reader MUST reject a candidate view, capture the active revision once,
+  open and validate an exact commit-qualified pool, verify that pool resolves to
+  the captured revision and a supported schema, and retain that pool through all
+  pages. A concurrent writer MAY advance `main` after capture without changing
+  any page of the export.
+- **AND** The export MUST exclude dirty working data,
+  candidate-only data, prior revisions, and operational or authority tables.
+- **AND** The reader SHALL preserve a signed message sequence, exact UTF-8 namespace,
+  role, content, exact state key, and the parsed JSON state value.
+- **AND** It MUST page
+  messages in signed storage-key order and state in binary key order, use a
+  distinct first-page cursor rather than a numeric sentinel, release SQL
+  connections between bounded queries, and verify final emitted counts against
+  the captured committed counts.
+- **AND** It MUST fail the complete export on unsupported
+  schema, invalid stored JSON or identifier, cursor/snapshot mismatch, query
+  failure, or count mismatch; it MUST NOT silently omit a record or dynamically
+  dump internal tables.
 
 #### Scenario: Captured main stays coherent while it advances
 - **WHEN** an export captures active `main`, a writer then advances `main`, and
@@ -393,21 +453,25 @@ dump internal tables.
 Each admitted turn SHALL retain a versioned application-state journal value
 containing its original bounded ID, exact request identity, ordered lifecycle
 transitions, possible-dispatch state, and any authoritative completed
-`TurnOutput`. A new local CLI/TUI submission MUST atomically write the started
-journal state, exactly one early user transcript row and the session-scoped
-single last-submission tuple. Completion MUST atomically write the ended journal
-state, exactly one assistant transcript row, and the matching session, topology,
-and session-index values. Interrupted turns MUST atomically retain their user
-transcript and journal history with exactly one fixed interruption transcript
-marker and no fabricated assistant message. A completed-answer reconciliation
-MUST add no marker. These records SHALL use the existing message and opaque state
-schema and remain ordinary durable user content.
+`TurnOutput`.
 
-Turn-journal rows SHALL be durable no-expiry safety and idempotency history.
-Their aggregate storage grows in proportion to admitted turns; completed result
-data remains retained for indefinite exact retry even though the response event
-does not duplicate the answer body. Kuru MUST NOT cap, expire, fold into
-transcript metadata, rewrite or automatically delete these rows.
+#### Scenario: Persist a turn boundary
+- **WHEN** Kuru records a turn checkpoint and its associated messages
+- **THEN** A new local CLI/TUI submission MUST atomically write the started
+  journal state, exactly one early user transcript row and the session-scoped
+  single last-submission tuple. Completion MUST atomically write the ended journal
+  state, exactly one assistant transcript row, and the matching session, topology,
+  and session-index values.
+- **AND** Interrupted turns MUST atomically retain their user
+  transcript and journal history with exactly one fixed interruption transcript
+  marker and no fabricated assistant message. A completed-answer reconciliation
+  MUST add no marker. These records SHALL use the existing message and opaque state
+  schema and remain ordinary durable user content.
+- **AND** Turn-journal rows SHALL be durable no-expiry safety and idempotency history. Their aggregate storage grows in proportion to admitted turns; completed result
+  data remains retained for indefinite exact retry even though the response event
+  does not duplicate the answer body.
+- **AND** Kuru MUST NOT cap, expire, fold into
+  transcript metadata, rewrite or automatically delete these rows.
 
 #### Scenario: Interrupted admitted prompt
 - **WHEN** a turn is cancelled or fails after its admission checkpoint and before completion
@@ -435,9 +499,15 @@ The journal possible-dispatch marker MUST become durable before work is sent to 
 
 ### Requirement: Bounded operational storage maintenance
 
-For historical schema versions 1 through 3, after reconciling a prior uncertain mutation each branch SHALL retain only the current mutation receipt in active state and MUST replace it in the same transaction as the next mutation. For the upgraded current writable schema, each accepted mutation SHALL retain compact indexed request-bound receipt evidence in the existing operations table; a later mutation MUST NOT erase that evidence. Historical validators MUST continue to read old branches according to their committed schema, and old candidate branches MUST remain unchanged. Candidate branches MUST be reclaimed only after an explicit promotion or abandonment is durably represented by an exact Kuru-owned branch-ref transition, all accepted candidate writes have settled, and every relevant SQL session has ended. Age, process IDs, handle drops, broad name-prefix matches and old unrecorded branches MUST NOT authorize candidate deletion. Startup MUST NOT finish a merely requested promotion; it MAY reclaim a promoting candidate only when its exact head is already reachable from live history and MUST otherwise preserve it for explicit resolution. Known dirty, mismatched or unresolved candidate refs that require no startup mutation MUST NOT prevent ordinary main use; changing or ambiguous identities, database observation failures and unsettled SQL sessions MUST still stop startup.
+For historical schema versions 1 through 3, after reconciling a prior uncertain mutation each branch SHALL retain only the current mutation receipt in active state and MUST replace it in the same transaction as the next mutation.
 
-The owned server SHALL enable the pinned engine's bounded, growth-triggered automatic garbage collection and retain its diagnostics. GC MUST run inside the owned Dolt lifecycle, MUST preserve every referenced live, candidate, historical and export view, and MUST NOT be described as expiry or secure erasure.
+#### Scenario: Maintain operational records
+- **WHEN** the store evaluates data for maintenance or retention
+- **THEN** For the upgraded current writable schema, each accepted mutation SHALL retain compact indexed request-bound receipt evidence in the existing operations table; a later mutation MUST NOT erase that evidence. Historical validators MUST continue to read old branches according to their committed schema, and old candidate branches MUST remain unchanged.
+- **AND** Candidate branches MUST be reclaimed only after an explicit promotion or abandonment is durably represented by an exact Kuru-owned branch-ref transition, all accepted candidate writes have settled, and every relevant SQL session has ended. Age, process IDs, handle drops, broad name-prefix matches and old unrecorded branches MUST NOT authorize candidate deletion.
+- **AND** Startup MUST NOT finish a merely requested promotion; it MAY reclaim a promoting candidate only when its exact head is already reachable from live history and MUST otherwise preserve it for explicit resolution.
+- **AND** Known dirty, mismatched or unresolved candidate refs that require no startup mutation MUST NOT prevent ordinary main use; changing or ambiguous identities, database observation failures and unsettled SQL sessions MUST still stop startup.
+- **AND** The owned server SHALL enable the pinned engine's bounded, growth-triggered automatic garbage collection and retain its diagnostics. GC MUST run inside the owned Dolt lifecycle, MUST preserve every referenced live, candidate, historical and export view, and MUST NOT be described as expiry or secure erasure.
 
 #### Scenario: Current-schema receipts survive later writes
 - **WHEN** repeated managed mutations commit on one current writable branch, including one whose acknowledgement is lost
@@ -475,14 +545,18 @@ The owned server SHALL enable the pinned engine's bounded, growth-triggered auto
 
 Kuru SHALL expose an explicitly confirmed, canonical-project-scoped purge that
 removes the verified managed Dolt store and all of its managed revision history.
-It MUST acquire and verify the command writer/startup/lifecycle authority before
-publishing any destructive intent, MUST NOT provision an engine, import legacy
-SQLite, construct a provider, or kill another owner, and MUST retain stable lock
-objects. One checked control record MUST retain legacy-import suppression and any
-incomplete original/quarantine identity inventory until removal is verified. An
-ordinary open MUST reject incomplete purge authority; after completed purge it MAY
-create an empty fresh store but MUST NOT automatically import the suppressed
-project from legacy SQLite.
+
+#### Scenario: Remove one project's managed data
+- **WHEN** a person explicitly requests a managed memory purge
+- **THEN** It MUST acquire and verify the command writer/startup/lifecycle authority before
+  publishing any destructive intent, MUST NOT provision an engine, import legacy
+  SQLite, construct a provider, or kill another owner, and MUST retain stable lock
+  objects.
+- **AND** One checked control record MUST retain legacy-import suppression and any
+  incomplete original/quarantine identity inventory until removal is verified. An
+  ordinary open MUST reject incomplete purge authority; after completed purge it MAY
+  create an empty fresh store but MUST NOT automatically import the suppressed
+  project from legacy SQLite.
 
 #### Scenario: Confirmed project purge
 - **WHEN** the user confirms purge for a quiescent managed project
@@ -507,13 +581,17 @@ project from legacy SQLite.
 
 Memory SHALL distinguish legacy text rows from typed block payloads using an
 explicit durable content-format discriminator introduced by an ordered migration.
-Legacy content bytes, sequence, namespace, role, revisions and retained candidates
-MUST remain intact. Readers MUST select the codec and available columns according
-to the viewed schema, including supported historical and candidate schemas. An
-unknown format or malformed typed payload MUST fail explicitly without a text
-fallback. Typed writes to an old-schema view MUST be refused, while supported
-legacy text operations remain compatible. Typed message checkpoint publication
-and journal/state publication MUST remain one reconciled operation.
+
+#### Scenario: Round-trip a message through storage
+- **WHEN** Kuru writes or reads a message containing typed content
+- **THEN** Legacy content bytes, sequence, namespace, role, revisions and retained candidates
+  MUST remain intact. Readers MUST select the codec and available columns according
+  to the viewed schema, including supported historical and candidate schemas. An
+  unknown format or malformed typed payload MUST fail explicitly without a text
+  fallback.
+- **AND** Typed writes to an old-schema view MUST be refused, while supported
+  legacy text operations remain compatible. Typed message checkpoint publication
+  and journal/state publication MUST remain one reconciled operation.
 
 #### Scenario: Upgrade with JSON-looking legacy content
 
@@ -563,7 +641,12 @@ The current Dolt schema SHALL retain nullable session provenance on raw message 
 
 ### Requirement: Bounded session cursor history projection
 
-Memory SHALL expose a read-only newest-history suffix for one exact namespace and session strictly after an exclusive durable sequence. One checked result MUST carry the pinned live or candidate view, captured revision, requested cursor, exact count of all eligible rows and the newest complete sequenced rows that fit the requested limit and shared session-source byte bound. The result MUST preserve ascending durable order, MUST exclude rows at or before the cursor and rows from every other namespace, session or unattributed legacy history, and MUST behave identically through local and managed views without paging, export access or mutation authority.
+Memory SHALL expose a read-only newest-history suffix for one exact namespace and session strictly after an exclusive durable sequence.
+
+#### Scenario: Read a session history window
+- **WHEN** an actor requests a bounded range of messages after a cursor
+- **THEN** One checked result MUST carry the pinned live or candidate view, captured revision, requested cursor, exact count of all eligible rows and the newest complete sequenced rows that fit the requested limit and shared session-source byte bound.
+- **AND** The result MUST preserve ascending durable order, MUST exclude rows at or before the cursor and rows from every other namespace, session or unattributed legacy history, and MUST behave identically through local and managed views without paging, export access or mutation authority.
 
 #### Scenario: More eligible rows than one source page
 
@@ -582,7 +665,11 @@ Memory SHALL expose a read-only newest-history suffix for one exact namespace an
 
 ### Requirement: Truthful versioned context provenance
 
-The main memory schema MUST advance through a forward v6 migration that allows a context summary and its private reasoning records to carry exactly one real provenance kind: a conversation turn or an internal operation. An operation-attributed context record MUST identify its producing actor and invocation. Existing turn-attributed rows, serialized values, deterministic IDs and private state keys MUST retain their exact pre-v6 representation and identity, and the independently versioned usage registry MUST remain at v4.
+The main memory schema MUST advance through a forward v6 migration that allows a context summary and its private reasoning records to carry exactly one real provenance kind: a conversation turn or an internal operation.
+
+#### Scenario: Determine the origin of context
+- **WHEN** Kuru reconstructs context from a stored message or revision
+- **THEN** An operation-attributed context record MUST identify its producing actor and invocation. Existing turn-attributed rows, serialized values, deterministic IDs and private state keys MUST retain their exact pre-v6 representation and identity, and the independently versioned usage registry MUST remain at v4.
 
 #### Scenario: Existing turn records survive the forward migration
 
@@ -631,93 +718,116 @@ The facade MUST validate the complete serialized checkpoint envelope before sele
 
 A staging directory copied from a machine's store template SHALL carry an
 optional `template` field in its activation identity record naming the
-template it was copied from. A template key is one portable path component of
-lowercase ASCII letters, digits, `_` and `-`, at most 128 bytes; an identity
-record naming any other key is invalid. A store that was not copied from a template
-SHALL serialize its identity record with no such field present, byte-for-byte
-as before this requirement existed, and the identity record format SHALL
-continue to reject an unrecognized field so that a binary predating this
-requirement fails closed on a template-born store's identity record instead of
-misreading it.
+template it was copied from.
 
-While a staging directory's identity record is not yet marked initialized and
-names a source template, Kuru MUST, before any other bootstrap mutation,
-compare the named template against the supervisor's own compiled template key
-and refuse to proceed if they differ, without treating that refusal as a
-judgement on the template's bytes. Once initialized, a template-born store's
-identity record MUST NOT be compared against any compiled key again, so that a
-store already adopted from a template continues to open under a later
-compiled key.
+#### Scenario: Adopt a project from a template
+- **WHEN** a fresh store is staged from a pre-migrated template
+- **THEN** A template key is one portable path component of
+  lowercase ASCII letters, digits, `_` and `-`, at most 128 bytes; an identity
+  record naming any other key is invalid.
+- **AND** A store that was not copied from a template
+  SHALL serialize its identity record with no such field present, byte-for-byte
+  as before this requirement existed, and the identity record format SHALL
+  continue to reject an unrecognized field so that a binary predating this
+  requirement fails closed on a template-born store's identity record instead of
+  misreading it.
 
-Adoption from a verified template copy MUST happen at most once, only from a
-staging directory whose identity record is not yet marked initialized and
-names a source template, and MUST NOT be attempted again once that mark is
-set or from any recovery path. Adoption MUST verify that the placeholder
-instance and project-scope row the template publishes is present, unchanged
-and the only row, and that the working set is clean, on both the copy's usage
-branch and its main branch before rewriting either one, MUST rewrite that row
-to the copy's own new instance and project scope and commit the change on the
-usage branch and then on main, each as its own Dolt commit, and MUST verify
-the rewritten row on both branches before the identity record is marked
-initialized. A copy's credentials MUST be newly generated and MUST NOT be
-usable against any other copy of the same template or against the template
-itself.
+#### Scenario: Inspect a stage before adoption
+- **WHEN** a stage from a template has no confirmed initialized identity
+- **THEN** While a staging directory's identity record is not yet marked initialized and
+  names a source template, Kuru MUST, before any other bootstrap mutation,
+  compare the named template against the supervisor's own compiled template key
+  and refuse to proceed if they differ, without treating that refusal as a
+  judgement on the template's bytes.
+- **AND** Once initialized, a template-born store's
+  identity record MUST NOT be compared against any compiled key again, so that a
+  store already adopted from a template continues to open under a later
+  compiled key.
 
-Before a template copy publishes `ready.json`, its own engine MUST validate
-the store and check the template shape with the adopted identity: the exact
-branch set of `main`, the usage branch and one clean retained migration
-branch per executed schema step; both refs at their current schema versions
-with clean working sets; commit counts on both refs derived from the compiled
-migration registries plus one adoption commit each; the adopted identity as
-the only identity row on both refs; no rows in any project-data table; and no
-views, triggers, routines, stored schema objects, stored procedures or ignore
-rules. A branch or table list that holds more entries than the check reads is
-a verdict, never a silently truncated set. The same check, with the
-placeholder identity and no adoption commits, SHALL be the one a template
-build runs. A completed shape query that returns another value is a verdict
-against the template's bytes; a query error or deadline is not. The shape
-check classifies each retained `main` migration branch from `main`; retained
-usage-branch migration branches are only counted there, and are classified by
-the usage-branch validation that a template build runs and that every
-writable open runs when it establishes the usage ledger. The compiled usage
-registry retains no such branch while it ends at the schema a usage branch is
-anchored at; a usage schema step beyond it MUST first make the template build
-and a copy's first engine classify those branches before `ready.json`.
+#### Scenario: Adopt the copied identity
+- **WHEN** a verified copy is ready to acquire its own identity
+- **THEN** Adoption from a verified template copy MUST happen at most once, only from a
+  staging directory whose identity record is not yet marked initialized and
+  names a source template, and MUST NOT be attempted again once that mark is
+  set or from any recovery path.
+- **AND** Adoption MUST verify that the placeholder
+  instance and project-scope row the template publishes is present, unchanged
+  and the only row, and that the working set is clean, on both the copy's usage
+  branch and its main branch before rewriting either one, MUST rewrite that row
+  to the copy's own new instance and project scope and commit the change on the
+  usage branch and then on main, each as its own Dolt commit, and MUST verify
+  the rewritten row on both branches before the identity record is marked
+  initialized.
+- **AND** A copy's credentials MUST be newly generated and MUST NOT be
+  usable against any other copy of the same template or against the template
+  itself.
 
-A completed comparison that finds the row, the working set, the count of
-rows a rewrite affected, or the template shape to be something other than
-what adoption expects is a verdict against the template's bytes, and Kuru
-MUST report it through a response type distinct from an ordinary failure and
-from a client-side startup error, which the opening client MUST surface as
-the same typed verdict. An
-engine failure, a lost or malformed reply, a deadline, an authentication
-failure, a SQL error unrelated to the expected row or count, or a mismatched
-compiled template key MUST NOT be reported through that verdict response.
-A copy whose `kuru` database or usage branch is missing fails adoption with a
-SQL error, so it is an ordinary failure rather than a verdict; the template
-cache's structural check before any stage is copied, not adoption, MUST be
-what detects that corruption of a template.
+#### Scenario: Validate a copy before readiness
+- **WHEN** a staged copy starts its own database for the first time
+- **THEN** Before a template copy publishes `ready.json`, its own engine MUST validate
+  the store and check the template shape with the adopted identity: the exact
+  branch set of `main`, the usage branch and one clean retained migration
+  branch per executed schema step; both refs at their current schema versions
+  with clean working sets; commit counts on both refs derived from the compiled
+  migration registries plus one adoption commit each; the adopted identity as
+  the only identity row on both refs; no rows in any project-data table; and no
+  views, triggers, routines, stored schema objects, stored procedures or ignore
+  rules.
+- **AND** A branch or table list that holds more entries than the check reads is
+  a verdict, never a silently truncated set. The same check, with the
+  placeholder identity and no adoption commits, SHALL be the one a template
+  build runs. A completed shape query that returns another value is a verdict
+  against the template's bytes; a query error or deadline is not.
+- **AND** The shape
+  check classifies each retained `main` migration branch from `main`; retained
+  usage-branch migration branches are only counted there, and are classified by
+  the usage-branch validation that a template build runs and that every
+  writable open runs when it establishes the usage ledger.
+- **AND** The compiled usage
+  registry retains no such branch while it ends at the schema a usage branch is
+  anchored at; a usage schema step beyond it MUST first make the template build
+  and a copy's first engine classify those branches before `ready.json`.
 
-Every adoption failure, verdict or not, fails the copy's engine start. That
-failure, or a failure to open the started engine's main pool, stops and reaps
-the engine and leaves the unready stage in place, as a failed first staging
-start is left today, and the next open's recovery
-preserves it under the interrupted-stage protocol without starting an engine
-against it. A failure after the engine has started and adopted the copy
-(validation, the template shape check or publication of `ready.json`) is
-preserved by the staging job itself, as any failed validation of a stage is.
-In neither case is adoption retried.
+#### Scenario: Handle a failed adoption
+- **WHEN** comparison or validation during adoption fails
+- **THEN** A completed comparison that finds the row, the working set, the count of
+  rows a rewrite affected, or the template shape to be something other than
+  what adoption expects is a verdict against the template's bytes, and Kuru
+  MUST report it through a response type distinct from an ordinary failure and
+  from a client-side startup error, which the opening client MUST surface as
+  the same typed verdict.
+- **AND** An
+  engine failure, a lost or malformed reply, a deadline, an authentication
+  failure, a SQL error unrelated to the expected row or count, or a mismatched
+  compiled template key MUST NOT be reported through that verdict response.
+- **AND** A copy whose `kuru` database or usage branch is missing fails adoption with a
+  SQL error, so it is an ordinary failure rather than a verdict; the template
+  cache's structural check before any stage is copied, not adoption, MUST be
+  what detects that corruption of a template.
+- **AND** Every adoption failure, verdict or not, fails the copy's engine start. That
+  failure, or a failure to open the started engine's main pool, stops and reaps
+  the engine and leaves the unready stage in place, as a failed first staging
+  start is left today, and the next open's recovery
+  preserves it under the interrupted-stage protocol without starting an engine
+  against it.
+- **AND** A failure after the engine has started and adopted the copy
+  (validation, the template shape check or publication of `ready.json`) is
+  preserved by the staging job itself, as any failed validation of a stage is. In neither case is adoption retried.
 
-Stores copied from the same machine's template for the same template key
-SHALL share that template's pre-adoption history with identical commit
-hashes: the schema-initialization commit, which holds only the fixed
-placeholder identity, and the schema migration commits and their retained
-branch heads. Those shared commits MUST contain only schema, migration
-receipts and the placeholder identity, never project data, another project's
-identity or any credential. Each copy's own history SHALL begin at its
-adoption commits on main and on the usage branch, which record its own
-instance and project scope, and its activation record's initial revision
-SHALL be that main adoption commit.
+#### Scenario: Compare independent copies
+- **WHEN** two stores were created using the same machine and template key
+- **THEN** Stores copied from the same machine's template for the same template key
+  SHALL share that template's pre-adoption history with identical commit
+  hashes: the schema-initialization commit, which holds only the fixed
+  placeholder identity, and the schema migration commits and their retained
+  branch heads.
+- **AND** Those shared commits MUST contain only schema, migration
+  receipts and the placeholder identity, never project data, another project's
+  identity or any credential.
+- **AND** Each copy's own history SHALL begin at its
+  adoption commits on main and on the usage branch, which record its own
+  instance and project scope, and its activation record's initial revision
+  SHALL be that main adoption commit.
 
 #### Scenario: Cold store identity record is unchanged
 
@@ -751,105 +861,131 @@ SHALL be that main adoption commit.
 
 ### Requirement: Per-machine store template cache
 
-A machine's engine cache MAY hold, under its current engine version
-directory, a private `templates/` area keyed by content: a permanent lock
-file per key, a published template directory per key holding only a manifest
-and a captured `data/` tree, and transient build, capture-stage and
-quarantine directories distinguished from a published template by name. A
-published template directory MUST hold only its manifest and `data/`, and its
-`data/` MUST hold only schema, migration receipts and a fixed placeholder
-identity: no `identity.json`, `config/`, `home/` or engine secret, so the same
-published template MAY be copied by every project that shares the cache, and
-an explicit project purge MUST NOT remove it.
+A host that caches store templates MUST keep each published image private and independent of any one project.
 
-The key naming a published template MUST be computed, once per process, from
-exactly the inputs that determine the bytes a fresh chain-built store would
-hold: a fixed format constant, the pinned engine version, the pinned engine
-executable's verified digest, the target triple, the current schema version,
-the current usage-schema version, the digest of every compiled migration and
-usage-migration registry definition in declared order, and the creation-time
-SQL statements, placeholder literals, commit-message formats and supervisor
-configuration behavior that shape an empty store's bytes. The key MUST NOT
-depend on the supervisor executable's own bytes or on any source file's
-digest, so an instrumented and an ordinary supervisor build interchangeable
-templates for the same key. A template built under one key MUST NOT be read,
-copied or treated as valid under a different key.
+#### Scenario: Manage templates in the engine cache
+- **WHEN** a host stores or uses the template for a particular build and schema
+- **THEN** A machine's engine cache MAY hold, under its current engine version
+  directory, a private `templates/` area keyed by content: a permanent lock
+  file per key, a published template directory per key holding only a manifest
+  and a captured `data/` tree, and transient build, capture-stage and
+  quarantine directories distinguished from a published template by name.
+- **AND** A
+  published template directory MUST hold only its manifest and `data/`, and its
+  `data/` MUST hold only schema, migration receipts and a fixed placeholder
+  identity: no `identity.json`, `config/`, `home/` or engine secret, so the same
+  published template MAY be copied by every project that shares the cache, and
+  an explicit project purge MUST NOT remove it.
 
-A template MUST be built only under its key's own exclusive lock, by running
-the real schema-migration chain and the real usage-branch upgrade against a
-fixed placeholder identity on one engine, then validating that engine's
-active schema and the same shape assertion a copied stage validates after
-adoption, parameterized with the placeholder identity in place of an adopted
-one. That shape assertion MUST read every commit on the main branch and on the
-usage branch and compare each commit's committer, committer email, author,
-author email and message, and the history's length, with the history derived
-from the compiled registries: the engine's own first commit under its fixed
-system account, then commits under Kuru's fixed author with the
-initialization message, one upgrade message per executed step naming its
-retained attempt's operation, and the adoption message once adopted. A
-completed history read that differs is a verdict against the bytes. A build
-MUST refuse to publish, and MUST leave any previously published template for
-its key untouched, unless every one of those assertions passes.
-Before publication, the captured `data/` tree MUST be scanned for occurrences
-of the build directory's own absolute path, either engine secret used during
-the build, or the local host name, and publication MUST be refused if any
-occurrence is found. The scan finds literal occurrences only, because the
-engine stores its data compressed, and it MUST skip a host name shorter than
-four bytes, which occurs by chance in compressed storage and would refuse
-sound builds. The shape assertion above, which reads the database itself, is
-the guarantee that a template holds no project data, recorded host or user
-identity or credential; the byte scan is an additional precaution. Publication MUST be a rename that does not replace an
-existing published directory for the same key, verifying the moved
-directory's identity after the rename; on a publication failure the build's
-own verified, unpublished stage MAY still be copied by its own caller, and
-MUST be left in place for the next exclusive-lock holder to resolve. A holder
-of a key's exclusive lock that builds or quarantines MAY remove that same
-key's own abandoned build and capture-stage directories, without waiting for
-an engine that has not yet stopped: an entry whose engine lease is still held,
-or whose removal fails, MUST be left for a later holder.
+#### Scenario: Identify the reusable image
+- **WHEN** a process determines which published template it can use
+- **THEN** The key naming a published template MUST be computed, once per process, from
+  exactly the inputs that determine the bytes a fresh chain-built store would
+  hold: a fixed format constant, the pinned engine version, the pinned engine
+  executable's verified digest, the target triple, the current schema version,
+  the current usage-schema version, the digest of every compiled migration and
+  usage-migration registry definition in declared order, and the creation-time
+  SQL statements, placeholder literals, commit-message formats and supervisor
+  configuration behavior that shape an empty store's bytes.
+- **AND** The key MUST NOT
+  depend on the supervisor executable's own bytes or on any source file's
+  digest, so an instrumented and an ordinary supervisor build interchangeable
+  templates for the same key. A template built under one key MUST NOT be read,
+  copied or treated as valid under a different key.
 
-A verified copy of a published template MUST be obtained only under that
-key's shared lock, and MUST independently verify, while copying, that the
-manifest parses to the expected format and key, that the top-level entries
-present are exactly the manifest's declared entries, and that every copied
-file matches the manifest's declared size and SHA-256 digest; a symbolic link,
-an extra hard link, or an entry of a different type than the manifest declares
-MUST cause the copy to fail rather than succeed silently. No part of this
-verification depends on the copying process's own trust of the manifest's
-origin: the manifest only names what to check, and the checks that decide
-pass or fail run only against the compiled key, the compiled placeholder
-identity and the shape assertion described above.
+#### Scenario: Build under exclusive ownership
+- **WHEN** the cache builds a fresh template for a key
+- **THEN** A template MUST be built only under its key's own exclusive lock, by running
+  the real schema-migration chain and the real usage-branch upgrade against a
+  fixed placeholder identity on one engine, then validating that engine's
+  active schema and the same shape assertion a copied stage validates after
+  adoption, parameterized with the placeholder identity in place of an adopted
+  one.
+- **AND** That shape assertion MUST read every commit on the main branch and on the
+  usage branch and compare each commit's committer, committer email, author,
+  author email and message, and the history's length, with the history derived
+  from the compiled registries: the engine's own first commit under its fixed
+  system account, then commits under Kuru's fixed author with the
+  initialization message, one upgrade message per executed step naming its
+  retained attempt's operation, and the adoption message once adopted.
+- **AND** A
+  completed history read that differs is a verdict against the bytes. A build
+  MUST refuse to publish, and MUST leave any previously published template for
+  its key untouched, unless every one of those assertions passes.
+- **AND** Before publication, the captured `data/` tree MUST be scanned for occurrences
+  of the build directory's own absolute path, either engine secret used during
+  the build, or the local host name, and publication MUST be refused if any
+  occurrence is found.
+- **AND** The scan finds literal occurrences only, because the
+  engine stores its data compressed, and it MUST skip a host name shorter than
+  four bytes, which occurs by chance in compressed storage and would refuse
+  sound builds.
+- **AND** The shape assertion above, which reads the database itself, is
+  the guarantee that a template holds no project data, recorded host or user
+  identity or credential; the byte scan is an additional precaution.
+- **AND** Publication MUST be a rename that does not replace an
+  existing published directory for the same key, verifying the moved
+  directory's identity after the rename; on a publication failure the build's
+  own verified, unpublished stage MAY still be copied by its own caller, and
+  MUST be left in place for the next exclusive-lock holder to resolve.
+- **AND** A holder
+  of a key's exclusive lock that builds or quarantines MAY remove that same
+  key's own abandoned build and capture-stage directories, without waiting for
+  an engine that has not yet stopped: an entry whose engine lease is still held,
+  or whose removal fails, MUST be left for a later holder.
 
-A published template MUST be moved aside into a quarantine location, and
-never read as valid again under its key, only when a completed comparison
-against its own bytes returns a value other than the one expected: the
-manifest's declared format or key, the per-file verification above, the
-placeholder identity row checked during adoption, or the shape assertion.
-Every other failure reachable while building, publishing or copying a
-template — an engine crash, a lost or malformed reply, any deadline, an
-authentication failure, a lock acquisition that would block, a lock or
-manifest read error, or an I/O error during the copy — MUST leave every
-existing published template, for every key, untouched, and MUST be treated as
-ordinary failure rather than as a verdict against the template's bytes. The
-quarantine action MUST be bound to the identity of the specific template
-directory that was judged: it MUST re-check that the directory holding the
-published name still has the judged identity under the key's own exclusive
-lock before moving it aside, and MUST skip the quarantine, with a recorded
-warning and no error raised to the caller, if the identity no longer matches,
-the exclusive lock cannot be acquired without waiting, or the move fails. At
-most one quarantined directory per key is kept; an older one MUST be removed,
-best-effort, before a new one is quarantined.
+#### Scenario: Copy a published template
+- **WHEN** a caller tries to obtain a verified copy
+- **THEN** A verified copy of a published template MUST be obtained only under that
+  key's shared lock, and MUST independently verify, while copying, that the
+  manifest parses to the expected format and key, that the top-level entries
+  present are exactly the manifest's declared entries, and that every copied
+  file matches the manifest's declared size and SHA-256 digest; a symbolic link,
+  an extra hard link, or an entry of a different type than the manifest declares
+  MUST cause the copy to fail rather than succeed silently.
+- **AND** No part of this
+  verification depends on the copying process's own trust of the manifest's
+  origin: the manifest only names what to check, and the checks that decide
+  pass or fail run only against the compiled key, the compiled placeholder
+  identity and the shape assertion described above.
 
-Code that creates or opens a project MUST NOT wait for another process's
-template build or quarantine, MUST NOT remove another key's published template
-or quarantined directory, and MUST NOT remove any template lock file: lock
-files for this cache are permanent for the life of the cache directory. Any error
-encountered opening the `templates/` area, acquiring or verifying a key's own
-lock, or reading its manifest, MUST be treated the same as "no usable
-template for this key": the caller proceeds without one, not as an open
-failure, except in test-fixture warm-up, where the same errors MUST be
-reported rather than silently treated as absence, because fixture warm-up has
-no caller to send down a fallback path.
+#### Scenario: Quarantine a defective template
+- **WHEN** the cache evaluates evidence that a published template is invalid
+- **THEN** A published template MUST be moved aside into a quarantine location, and
+  never read as valid again under its key, only when a completed comparison
+  against its own bytes returns a value other than the one expected: the
+  manifest's declared format or key, the per-file verification above, the
+  placeholder identity row checked during adoption, or the shape assertion.
+- **AND** Every other failure reachable while building, publishing or copying a
+  template — an engine crash, a lost or malformed reply, any deadline, an
+  authentication failure, a lock acquisition that would block, a lock or
+  manifest read error, or an I/O error during the copy — MUST leave every
+  existing published template, for every key, untouched, and MUST be treated as
+  ordinary failure rather than as a verdict against the template's bytes.
+- **AND** The
+  quarantine action MUST be bound to the identity of the specific template
+  directory that was judged: it MUST re-check that the directory holding the
+  published name still has the judged identity under the key's own exclusive
+  lock before moving it aside, and MUST skip the quarantine, with a recorded
+  warning and no error raised to the caller, if the identity no longer matches,
+  the exclusive lock cannot be acquired without waiting, or the move fails.
+- **AND** At
+  most one quarantined directory per key is kept; an older one MUST be removed,
+  best-effort, before a new one is quarantined.
+
+#### Scenario: Keep project work independent
+- **WHEN** a separate process is building or waiting for a template
+- **THEN** Code that creates or opens a project MUST NOT wait for another process's
+  template build or quarantine, MUST NOT remove another key's published template
+  or quarantined directory, and MUST NOT remove any template lock file: lock
+  files for this cache are permanent for the life of the cache directory.
+- **AND** Any error
+  encountered opening the `templates/` area, acquiring or verifying a key's own
+  lock, or reading its manifest, MUST be treated the same as "no usable
+  template for this key": the caller proceeds without one, not as an open
+  failure, except in test-fixture warm-up, where the same errors MUST be
+  reported rather than silently treated as absence, because fixture warm-up has
+  no caller to send down a fallback path.
 
 #### Scenario: A template is shared by every project on the machine
 
@@ -918,80 +1054,93 @@ completed stage to reuse, Kuru MUST choose how to create the store before
 starting any engine for it, and MUST NOT run more than one creation attempt
 from the template in that open.
 
-Kuru MUST take the cold staged build (initialization, an optional legacy
-import, every schema step, validation and `ready.json` in a private staging
-directory), never reading, building or copying a template, when a legacy
-import is present, when the open is configured with an explicit engine binary,
-or when a test fixture explicitly requests the cold path. For every other new
-store Kuru MUST create the store from the per-machine store template of its
-engine cache and compiled key:
+#### Scenario: Choose how to create a store
+- **WHEN** Kuru needs a new managed store
+- **THEN** Kuru MUST take the cold staged build (initialization, an optional legacy
+  import, every schema step, validation and `ready.json` in a private staging
+  directory), never reading, building or copying a template, when a legacy
+  import is present, when the open is configured with an explicit engine binary,
+  or when a test fixture explicitly requests the cold path.
+- **AND** For every other new
+  store Kuru MUST create the store from the per-machine store template of its
+  engine cache and compiled key:
+  - When a template is published for that key, Kuru MUST copy it into a new
+    staging directory under the key's shared lock, write the stage's identity
+    record last, and run the stage's one engine start, which adopts the copy,
+    validates it, checks the template shape and publishes `ready.json`, before
+    the unchanged quiescence, move onto the active path and active start: two
+    engine starts in all, with no schema step run for this project.
+  - When no template is published for that key and the key's exclusive lock is
+    free without waiting, Kuru MUST first build and publish the template on one
+    engine, running the schema chain once, and then copy this project's stage
+    from the template it built, or from the build's verified stage when
+    publication failed, before the same adoption start and active start: three
+    engine starts in all, and the schema chain runs once for the machine and
+    key.
+  - The cold staged build keeps its own engine starts.
 
-- When a template is published for that key, Kuru MUST copy it into a new
-  staging directory under the key's shared lock, write the stage's identity
-  record last, and run the stage's one engine start, which adopts the copy,
-  validates it, checks the template shape and publishes `ready.json`, before
-  the unchanged quiescence, move onto the active path and active start: two
-  engine starts in all, with no schema step run for this project.
-- When no template is published for that key and the key's exclusive lock is
-  free without waiting, Kuru MUST first build and publish the template on one
-  engine, running the schema chain once, and then copy this project's stage
-  from the template it built, or from the build's verified stage when
-  publication failed, before the same adoption start and active start: three
-  engine starts in all, and the schema chain runs once for the machine and
-  key.
-- The cold staged build keeps its own engine starts.
+#### Scenario: Run the selected creation path
+- **WHEN** the memory layer hands store creation to a worker
+- **THEN** A creation worker MUST perform the copy, the build and the stage's engine
+  start.
+- **AND** It MUST own the project's startup lock for that work, and the
+  template key's lock while a copy or build runs (the build's exclusive lock as
+  the build engine's reap guard, and every copy's lock held by the thread that
+  writes it), in the ownership shape of the migration worker: the opening frame
+  MUST NOT hold either lock while that work is in flight, a cancelled open MUST
+  leave the worker to finish, and the startup lock MUST return only after the
+  engine started on the project's stage has been reaped.
+- **AND** The template build
+  engine runs on the key's build store, never on the project's stage, and the
+  key's exclusive lock, not the startup lock, is its reap guard: when that
+  engine's supervisor overruns its reap allowance, the guard passes to the
+  background reaper and MAY be released after the startup lock has returned. No product opener waits on that guard.
+- **AND** A later opener of the same project
+  waits for the startup lock within its own startup deadline, then reuses the
+  stage the worker left ready or finds it preserved.
 
-A creation worker MUST perform the copy, the build and the stage's engine
-start. It MUST own the project's startup lock for that work, and the
-template key's lock while a copy or build runs (the build's exclusive lock as
-the build engine's reap guard, and every copy's lock held by the thread that
-writes it), in the ownership shape of the migration worker: the opening frame
-MUST NOT hold either lock while that work is in flight, a cancelled open MUST
-leave the worker to finish, and the startup lock MUST return only after the
-engine started on the project's stage has been reaped. The template build
-engine runs on the key's build store, never on the project's stage, and the
-key's exclusive lock, not the startup lock, is its reap guard: when that
-engine's supervisor overruns its reap allowance, the guard passes to the
-background reaper and MAY be released after the startup lock has returned.
-No product opener waits on that guard. A later opener of the same project
-waits for the startup lock within its own startup deadline, then reuses the
-stage the worker left ready or finds it preserved.
-
-Kuru MUST create the store cold instead, in a new staging directory and
-without surfacing an error, when a template this open did not build cannot be
-used now: the key lock is held by another process, the template root or the
-key's lock file cannot be opened, locked or verified, the published template
-fails its structural check (it is then quarantined, identity-bound and
-best-effort), or the copy from that template fails with a verdict against the
-template's bytes or an I/O error. This cold fallback MUST NOT apply to the
-copy from a template, or verified build stage, that this open's own build
-produced; that copy fails the open as described below. A copy that wrote
-anything MUST first be preserved under the interrupted-stage protocol without
-an engine start; only a verdict quarantines the template. A different project
-opened while a build for the same key is in progress MUST take the cold path
-at once and MUST NOT read any unpublished build or capture stage.
-
-Any failure of a template build the open started (its engine, its own
-validation and shape assertions, its capture and byte scan, or its
-publication when no verified stage remains to copy from), any failure of the
-copy of this project's stage from the template that build published or from
-the build's verified stage, and any failure of the copied stage's own engine
-start, MUST fail the open with its error and MUST NOT be retried in that open,
-on the template path or the cold path, so the schema chain never runs twice
-in one open. The error MUST name the phase that failed: a failed copy after a
-successful build MUST NOT be reported as a failed build. When that
-failure is a verdict against the template's bytes (the copy's byte
-verification, adoption's placeholder, working-set or rewrite comparison, or
-the template shape), Kuru MUST also quarantine the published template the
-copy was taken from, bound to the identity it had when it was judged; a copy
-taken from the build's unpublished verified stage quarantines nothing and
-leaves that stage to the key's next sweep. Every other failure, including an
-I/O error during the copy and a mismatched compiled template key, MUST leave
-every template untouched. The unready stage is preserved: a copy remnant
-under the interrupted-stage protocol without an engine start, by the creation
-worker when the copy fails and otherwise by the next open's recovery, when
-the failure came before the stage's engine was serving, and by the staging
-job itself after.
+#### Scenario: Recover from an unusable template
+- **WHEN** the selected template path encounters a failure
+- **THEN** Kuru MUST create the store cold instead, in a new staging directory and
+  without surfacing an error, when a template this open did not build cannot be
+  used now: the key lock is held by another process, the template root or the
+  key's lock file cannot be opened, locked or verified, the published template
+  fails its structural check (it is then quarantined, identity-bound and
+  best-effort), or the copy from that template fails with a verdict against the
+  template's bytes or an I/O error.
+- **AND** This cold fallback MUST NOT apply to the
+  copy from a template, or verified build stage, that this open's own build
+  produced; that copy fails the open as described below. A copy that wrote
+  anything MUST first be preserved under the interrupted-stage protocol without
+  an engine start; only a verdict quarantines the template.
+- **AND** A different project
+  opened while a build for the same key is in progress MUST take the cold path
+  at once and MUST NOT read any unpublished build or capture stage.
+- **AND** Any failure of a template build the open started (its engine, its own
+  validation and shape assertions, its capture and byte scan, or its
+  publication when no verified stage remains to copy from), any failure of the
+  copy of this project's stage from the template that build published or from
+  the build's verified stage, and any failure of the copied stage's own engine
+  start, MUST fail the open with its error and MUST NOT be retried in that open,
+  on the template path or the cold path, so the schema chain never runs twice
+  in one open.
+- **AND** The error MUST name the phase that failed: a failed copy after a
+  successful build MUST NOT be reported as a failed build.
+- **AND** When that
+  failure is a verdict against the template's bytes (the copy's byte
+  verification, adoption's placeholder, working-set or rewrite comparison, or
+  the template shape), Kuru MUST also quarantine the published template the
+  copy was taken from, bound to the identity it had when it was judged; a copy
+  taken from the build's unpublished verified stage quarantines nothing and
+  leaves that stage to the key's next sweep.
+- **AND** Every other failure, including an
+  I/O error during the copy and a mismatched compiled template key, MUST leave
+  every template untouched.
+- **AND** The unready stage is preserved: a copy remnant
+  under the interrupted-stage protocol without an engine start, by the creation
+  worker when the copy fails and otherwise by the next open's recovery, when
+  the failure came before the stage's engine was serving, and by the staging
+  job itself after.
 
 #### Scenario: An ordinary new project copies a warm template in two starts
 
@@ -1072,11 +1221,15 @@ job itself after.
 Kuru SHALL maintain a durable table of publication records on `main`,
 versioned with the schema, naming for every recorded main-registry step its
 target version, exact branch name, exact base commit, receipt operation and
-definition digest. The schema-authority join SHALL treat this table as
-authority, exempt from the zero-rows rule that an otherwise-empty template or
-store enforces on project-data tables. A record for an in-progress attempt
-SHALL be checked against that attempt's own branch, base, receipt and
-definition before the attempt is treated as complete.
+definition digest.
+
+#### Scenario: Record a migration transition
+- **WHEN** a schema migration attempts publication or recovery
+- **THEN** The schema-authority join SHALL treat this table as
+  authority, exempt from the zero-rows rule that an otherwise-empty template or
+  store enforces on project-data tables. A record for an in-progress attempt
+  SHALL be checked against that attempt's own branch, base, receipt and
+  definition before the attempt is treated as complete.
 
 #### Scenario: Attempt validation checks its own record
 
@@ -1193,16 +1346,20 @@ Each pool's lifetime SQLx acquisition ceiling MUST equal the statement interval.
 ### Requirement: Atomic revision-conditional state publication
 
 Current writable memory SHALL expose state row versions and atomically compare
-all requested expectations before publishing any values in a batch. Expectations
-SHALL distinguish an absent key from an existing version, each expected key MUST
-be written, and duplicate, malformed, oversized or empty conditional requests
-MUST fail without mutation or receipt. Every actual overwrite of a state row
-SHALL advance its nonnegative version, including unconditional checkpoints;
-new rows SHALL start at zero. Overflow MUST fail without partial publication.
-A stale expectation SHALL return a typed key/expected/actual refusal and create
-neither a durable receipt nor a revision. Accepted work SHALL retain the ordinary
-exact receipt and uncertain-write recovery guarantees. Versioned operations MUST
-refuse historical schemas without mutating them.
+all requested expectations before publishing any values in a batch.
+
+#### Scenario: Write state against a known revision
+- **WHEN** a caller supplies the expected revision for a state publication
+- **THEN** Expectations
+  SHALL distinguish an absent key from an existing version, each expected key MUST
+  be written, and duplicate, malformed, oversized or empty conditional requests
+  MUST fail without mutation or receipt. Every actual overwrite of a state row
+  SHALL advance its nonnegative version, including unconditional checkpoints;
+  new rows SHALL start at zero.
+- **AND** Overflow MUST fail without partial publication. A stale expectation SHALL return a typed key/expected/actual refusal and create
+  neither a durable receipt nor a revision. Accepted work SHALL retain the ordinary
+  exact receipt and uncertain-write recovery guarantees. Versioned operations MUST
+  refuse historical schemas without mutating them.
 
 #### Scenario: Concurrent compare and publish
 - **WHEN** two writers publish against the same observed version
@@ -1229,19 +1386,23 @@ refuse historical schemas without mutating them.
 ### Requirement: Bounded consistent state batch reads
 
 Memory SHALL return one consistent SELECT batch in requested order, including
-explicit missing values, for at most 256 distinct validated state keys. Empty
-reads SHALL return an empty batch. A current-schema versioned batch SHALL return
-each value and its version from that same snapshot. Historical value-only batch
-reads SHALL remain supported; versioned batches MUST refuse historical schemas
-without effects. Invalid or excessive input MUST fail before mutation; exports
-SHALL remain value-only. Small batch reads SHALL retain their 16 MiB cumulative
-stored-JSON bound with streamed consumption and SQL suppression of individually
-oversized values. Scalar APIs SHALL retain their existing size behavior.
+explicit missing values, for at most 256 distinct validated state keys.
 
-Conditional publication SHALL retain its key/count/expectation constraints and
-validate the exact complete request against the existing 100 MiB managed service
-envelope before mutation or receipt; it SHALL NOT inherit the small-read byte
-bound as a membership or graph limit.
+#### Scenario: Read related state values together
+- **WHEN** a caller requests a batch of state keys
+- **THEN** Empty
+  reads SHALL return an empty batch. A current-schema versioned batch SHALL return
+  each value and its version from that same snapshot. Historical value-only batch
+  reads SHALL remain supported; versioned batches MUST refuse historical schemas
+  without effects. Invalid or excessive input MUST fail before mutation; exports
+  SHALL remain value-only.
+- **AND** Small batch reads SHALL retain their 16 MiB cumulative
+  stored-JSON bound with streamed consumption and SQL suppression of individually
+  oversized values. Scalar APIs SHALL retain their existing size behavior.
+- **AND** Conditional publication SHALL retain its key/count/expectation constraints and
+  validate the exact complete request against the existing 100 MiB managed service
+  envelope before mutation or receipt; it SHALL NOT inherit the small-read byte
+  bound as a membership or graph limit.
 
 #### Scenario: Ordered keys and a missing row
 - **WHEN** a bounded batch requests existing keys out of database order and an absent key
@@ -1262,12 +1423,17 @@ bound as a membership or graph limit.
 ### Requirement: Immutable selected-view state read cuts
 
 Memory SHALL expose a checked committed-revision state cut for the selected live
-or candidate view. All versioned point reads and ordered binary-prefix pages
-SHALL use that same immutable revision. No SQL transaction or writer lock SHALL
-be held between requests. Pages MUST bound row count and encoded reply bytes,
-allowing one larger row when it fits the exact existing service envelope; no
-small-batch limit SHALL become a new retained graph or scalar limit. Explicit
-close MUST release this cut's resources without closing another shared reader.
+or candidate view.
+
+#### Scenario: Pin a selection for subsequent reads
+- **WHEN** a caller obtains or uses a read cut in a selected memory view
+- **THEN** All versioned point reads and ordered binary-prefix pages
+  SHALL use that same immutable revision. No SQL transaction or writer lock SHALL
+  be held between requests. Pages MUST bound row count and encoded reply bytes,
+  allowing one larger row when it fits the exact existing service envelope; no
+  small-batch limit SHALL become a new retained graph or scalar limit.
+- **AND** Explicit
+  close MUST release this cut's resources without closing another shared reader.
 
 #### Scenario: Updates occur between pages
 - **WHEN** membership, session or reports change after a cut is captured and before later pages
@@ -1285,14 +1451,19 @@ close MUST release this cut's resources without closing another shared reader.
 
 The next schema migration SHALL split the then-latest canonical legacy topology
 into membership and every per-identity report inside its existing staged build
-transaction before version advancement. Membership SHALL contain parts and
-relationships using `membership.v1`; report keys SHALL use lowercase SHA-256 of
-exact identity UTF-8 with `state_report.v1` records retaining that identity and
-raw report. Migration MUST preserve original topology bytes and raw copied
-member/report fields, including archived and extra report identities. Ambiguous
-legacy project focus SHALL remain unassigned. Malformed sources, identity/hash
-mismatches and conflicting destinations MUST refuse atomically without partial
-live publication. Historical branches SHALL remain inspectable without rewrite.
+transaction before version advancement.
+
+#### Scenario: Read the stored topology
+- **WHEN** the runtime reconstructs parts and relationships for a selected view
+- **THEN** Membership SHALL contain parts and
+  relationships using `membership.v1`; report keys SHALL use lowercase SHA-256 of
+  exact identity UTF-8 with `state_report.v1` records retaining that identity and
+  raw report. Migration MUST preserve original topology bytes and raw copied
+  member/report fields, including archived and extra report identities.
+- **AND** Ambiguous
+  legacy project focus SHALL remain unassigned. Malformed sources, identity/hash
+  mismatches and conflicting destinations MUST refuse atomically without partial
+  live publication. Historical branches SHALL remain inspectable without rewrite.
 
 #### Scenario: Legacy extra report identities
 - **WHEN** valid legacy state maps contain archived, slash-containing or long extra identities
@@ -1304,7 +1475,12 @@ live publication. Historical branches SHALL remain inspectable without rewrite.
 
 ### Requirement: Clean private candidate merge proof
 
-Candidate reconciliation SHALL preserve immutable creation/reconciliation provenance separately from its effective checked promotion base. The owner MUST compare only exact committed revisions, require candidate/live schema parity, and keep existing default conflict/constraint refusal. Any merge failure or explicit overlap MUST leave the original candidate head and live head unchanged and the private working set clean, or retain uncertainty until cleanup is proved. Committed reconciliation MUST retain versions and rows from disjoint write sets, with exact request-bound target/parent evidence sufficient for restart recovery. Historical candidates MUST remain inspectable and SHALL NOT be merged across schema generations. No row conflict may be resolved automatically and no later state version may be reset by reconciliation.
+Candidate reconciliation SHALL preserve immutable creation/reconciliation provenance separately from its effective checked promotion base.
+
+#### Scenario: Check a proposed merge
+- **WHEN** Kuru evaluates evidence for incorporating candidate changes into live memory
+- **THEN** The owner MUST compare only exact committed revisions, require candidate/live schema parity, and keep existing default conflict/constraint refusal. Any merge failure or explicit overlap MUST leave the original candidate head and live head unchanged and the private working set clean, or retain uncertainty until cleanup is proved.
+- **AND** Committed reconciliation MUST retain versions and rows from disjoint write sets, with exact request-bound target/parent evidence sufficient for restart recovery. Historical candidates MUST remain inspectable and SHALL NOT be merged across schema generations. No row conflict may be resolved automatically and no later state version may be reset by reconciliation.
 
 #### Scenario: Clean merge retains both sides
 - **WHEN** a current-schema candidate and live contain disjoint committed changes
@@ -1320,7 +1496,12 @@ Candidate reconciliation SHALL preserve immutable creation/reconciliation proven
 
 ### Requirement: Restored storage authority and historical scope
 
-A verified restored activation SHALL distinguish target canonical storage identity from retained historical namespace and SQL-origin provenance. Its backward-compatible activation/identity records MUST bind the checked backup/root, source instance/scope and authorized target remap. Fresh external credentials/store instance/generation SHALL own the target; copied SQL-origin rows and durable receipts remain historical data, not source attachment authority. Runtime/CLI namespace consumers and owner session-mutation checks SHALL use the checked retained history scope while attachment, native driver and maintenance checks retain target-canonical identity. Ordinary unrestored format-1 stores MUST remain compatible. Stale source/target handles MUST NOT open, recreate or mutate the other store through matching namespace text.
+A verified restored activation SHALL distinguish target canonical storage identity from retained historical namespace and SQL-origin provenance.
+
+#### Scenario: Resume after restoration
+- **WHEN** a restored project is opened for active work or historical inspection
+- **THEN** Its backward-compatible activation/identity records MUST bind the checked backup/root, source instance/scope and authorized target remap. Fresh external credentials/store instance/generation SHALL own the target; copied SQL-origin rows and durable receipts remain historical data, not source attachment authority.
+- **AND** Runtime/CLI namespace consumers and owner session-mutation checks SHALL use the checked retained history scope while attachment, native driver and maintenance checks retain target-canonical identity. Ordinary unrestored format-1 stores MUST remain compatible. Stale source/target handles MUST NOT open, recreate or mutate the other store through matching namespace text.
 
 #### Scenario: Resume a remapped restored session
 

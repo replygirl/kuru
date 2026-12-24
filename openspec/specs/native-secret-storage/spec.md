@@ -7,7 +7,11 @@ Define Kuru's exact, generation-checked MCP credential records in each supported
 
 ### Requirement: MCP credentials use the native operating-system secret store
 
-Kuru SHALL store MCP access tokens, refresh tokens, dynamically registered client secrets and their nonsecret binding metadata behind one `kuru-platform` native secret-store interface backed by the canonical user credential facility on each supported operating system. Records MUST be service-namespaced to Kuru, keyed by a domain-separated opaque alias/binding identity, owner accessible, bounded and redacted from Debug, errors and projections. Kuru MUST NOT write this material to configuration, the workspace, Dolt, catalog caches, logs, command output or a plaintext fallback.
+Kuru SHALL store MCP access tokens, refresh tokens, dynamically registered client secrets and their nonsecret binding metadata behind one `kuru-platform` native secret-store interface backed by the canonical user credential facility on each supported operating system.
+
+#### Scenario: Access an MCP login secret
+- **WHEN** the MCP credential service needs to store or recover a secret
+- **THEN** Records MUST be service-namespaced to Kuru, keyed by a domain-separated opaque alias/binding identity, owner accessible, bounded and redacted from Debug, errors and projections. Kuru MUST NOT write this material to configuration, the workspace, Dolt, catalog caches, logs, command output or a plaintext fallback.
 
 #### Scenario: Credential is published on a supported host
 - **WHEN** a valid login completes and the supported operating-system secret store is available
@@ -19,7 +23,12 @@ Kuru SHALL store MCP access tokens, refresh tokens, dynamically registered clien
 
 ### Requirement: Secret replacement is generation checked and cancellation safe
 
-The native secret-store interface SHALL support exact existing-only read, expected-absence create, generation-checked replace and generation-checked delete operations with a caller-supplied binding and generation. Create MUST fail stale if the exact record already exists; replace and delete MUST fail stale unless the existing record has the expected generation. Connector publication MUST prevent an older refresh or login from overwriting a newer credential or resurrecting a logged-out alias, and once a rotating token response is accepted it MUST settle the bounded store replacement before reporting cancellation.
+The native secret-store interface SHALL support exact existing-only read, expected-absence create, generation-checked replace and generation-checked delete operations with a caller-supplied binding and generation.
+
+#### Scenario: Replace a stored credential
+- **WHEN** the client updates an existing generation of a native secret
+- **THEN** Create MUST fail stale if the exact record already exists; replace and delete MUST fail stale unless the existing record has the expected generation.
+- **AND** Connector publication MUST prevent an older refresh or login from overwriting a newer credential or resurrecting a logged-out alias, and once a rotating token response is accepted it MUST settle the bounded store replacement before reporting cancellation.
 
 #### Scenario: Concurrent first login wins creation
 - **WHEN** two first-login operations both observe absence and one creates the exact alias record first
@@ -37,7 +46,11 @@ The native secret-store interface SHALL support exact existing-only read, expect
 
 Each supported native implementation SHALL validate that it is addressing Kuru's exact service/account record, map not-found separately from denied/unavailable/corrupt outcomes, and avoid broad enumeration or import of credentials belonging to other applications. Test implementations MAY use isolated fake stores with synthetic secrets but MUST exercise the same record, generation, redaction and failure contract.
 
-Logical MCP credentials larger than one native item SHALL use generation-named native chunks behind one versioned manifest. The logical binary envelope MUST derive its maximum from every accepted client-ID, scope and secret field without escaping growth; every native item MUST remain within the supported cross-platform item bound. The manifest MUST bind the complete byte length, digest, generation and chunk count, MUST be the sole publication point, and MUST retain the prior committed descriptor alongside enough intent to complete or roll back an interrupted replace or delete under the connector's nonsecret cross-process lock. Readers MUST reject partial, mixed-generation, oversized or digest-mismatched credentials and MUST NOT fall back to plaintext files or process memory.
+#### Scenario: Identify a credential on the host
+- **WHEN** a supported operating system provides the credential backend
+- **THEN** Logical MCP credentials larger than one native item SHALL use generation-named native chunks behind one versioned manifest. The logical binary envelope MUST derive its maximum from every accepted client-ID, scope and secret field without escaping growth; every native item MUST remain within the supported cross-platform item bound.
+- **AND** The manifest MUST bind the complete byte length, digest, generation and chunk count, MUST be the sole publication point, and MUST retain the prior committed descriptor alongside enough intent to complete or roll back an interrupted replace or delete under the connector's nonsecret cross-process lock.
+- **AND** Readers MUST reject partial, mixed-generation, oversized or digest-mismatched credentials and MUST NOT fall back to plaintext files or process memory.
 
 #### Scenario: Publication is interrupted at a native item boundary
 - **WHEN** a process stops after publishing an intent, after any credential chunk, after the stable manifest, or while deleting retired chunks
