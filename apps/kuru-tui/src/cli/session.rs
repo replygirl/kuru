@@ -332,6 +332,7 @@ impl Launcher {
         )
         .await?;
         harness.continue_metrics(&self.metrics);
+        crate::parents::bind(&mut harness, self.data.clone(), interactive)?;
         Ok(Box::new(Ready {
             memory,
             root,

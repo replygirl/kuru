@@ -163,14 +163,18 @@ impl MemoryStore {
         )
     }
 
+    pub(crate) fn checked_data_root(&self) -> Result<&Path> {
+        match &self.backend {
+            Backend::Local(local) => local.driver_data_root(),
+            Backend::Remote(remote) => Ok(&remote.session.options.data_dir),
+        }
+    }
+
     /// Bind a conversation driver using this checked store's own data root.
     /// This performs no provider/tool launch and grants no selected session.
     pub async fn bind_project_driver(&self, project: &Path) -> Result<(Self, SessionDriver)> {
-        let data = match &self.backend {
-            Backend::Local(local) => local.driver_data_root()?.to_path_buf(),
-            Backend::Remote(remote) => remote.session.options.data_dir.clone(),
-        };
-        self.bind_session_driver(&data, project).await
+        self.bind_session_driver(self.checked_data_root()?, project)
+            .await
     }
 
     /// Derive an independently authenticated driver from a settled main view.

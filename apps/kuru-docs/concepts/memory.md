@@ -80,6 +80,25 @@ stores in the same data directory, nearest first, and tells you which
 directories it could read. Linked worktrees use the parents of the matching
 project directory in the main checkout.
 
+In a child directory, a part or relationship can use its own notes and
+summaries from the same mode in a parent. It can also use shared stores
+declared in both places if the mode lets it read them. Transcripts, private
+histories, reports, membership and preferences stay where they were written.
+Each inherited record names its directory. When space is short, Kuru keeps
+local context first and then favors nearer parents.
+
+After a check, `/status` shows how many parents are in use. Run `/parents`
+to review the destination and directory names. For example, if the first
+parent needs confirmation, `/parents approve 1` lets the displayed ChatGPT
+account or Responses endpoint receive that parent's eligible records.
+Other children can reuse this choice for the same destination. The offline
+demo needs no confirmation. A headless run leaves out unconfirmed parents
+and tells you on standard error.
+
+Kuru releases each parent before making provider requests and checks again
+on the next turn. An unreadable or changing parent is left out with a reason.
+New project records, dreams and undo stay in the project you opened.
+
 Use `kuru memory parents stop` or `/parents stop` to stop looking above the
 current directory. The limit also applies to projects below it. For example,
 a stop at `work` lets `work/app` see memory in `work` and excludes everything

@@ -23,6 +23,7 @@ use serde_json::json;
 use crate::{Harness, RequestContext};
 
 mod grants;
+mod parents;
 
 fn config() -> Config {
     Config {
@@ -125,6 +126,10 @@ impl ProviderSink for MeasurementSink<'_> {
 
 #[async_trait]
 impl Provider for RecordingDemo {
+    fn destination(&self) -> Option<kuru_connectors::ContextDestination> {
+        DemoProvider.destination()
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         DemoProvider.models().await
     }
@@ -681,6 +686,59 @@ async fn visibility_delivery_veto_has_truthful_refusal_and_no_mail_or_recipient_
     .await
 }
 
+async fn seed_summary(
+    memory: &MemoryStore,
+    namespace: &str,
+    session: &str,
+    actor: &str,
+    raw: &str,
+    summary: &str,
+    private_reasoning: &str,
+) {
+    memory
+        .append_session_message(namespace, session, &Message::text("user", raw))
+        .await
+        .unwrap();
+    let snapshot = memory
+        .session_source_snapshot(namespace, session, namespace, 0, 1_024)
+        .await
+        .unwrap();
+    let through = snapshot.through_inclusive.unwrap();
+    let operation_id = format!("cross-session-operation-{session}-{actor}");
+    let invocation_id = format!("cross-session-invocation-{session}-{actor}");
+    memory
+        .checkpoint_context_summary(&ContextSummaryCheckpoint {
+            record: ContextSummaryRecord {
+                actor_namespace: namespace.into(),
+                session_id: session.into(),
+                source_namespace: namespace.into(),
+                summary_namespace: crate::context_compaction::summary_namespace(namespace),
+                source_view: snapshot.view,
+                source_revision: snapshot.revision,
+                after_sequence: 0,
+                through_sequence: through,
+                turn_id: None,
+                operation_id: Some(operation_id.clone()),
+                producer_actor_id: Some(actor.into()),
+                invocation_id: invocation_id.clone(),
+                summary: summary.into(),
+            },
+            private_reasoning: vec![ReasoningSummaryRecord {
+                session_id: session.into(),
+                turn_id: None,
+                operation_id: Some(operation_id),
+                actor_id: actor.into(),
+                invocation_id,
+                item_id: Some("private-item".into()),
+                output_index: Some(0),
+                summary_index: 0,
+                text: private_reasoning.into(),
+            }],
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn own_history_admits_only_typed_same_actor_cross_session_summaries() {
     kuru_memory::test_support::closing(async {
@@ -706,59 +764,6 @@ async fn own_history_admits_only_typed_same_actor_cross_session_summaries() {
         let namespace = harness.namespace(&actor);
         let other_namespace = harness.namespace(&other_actor);
         let current_session = harness.session.id.clone();
-
-        async fn seed_summary(
-            memory: &MemoryStore,
-            namespace: &str,
-            session: &str,
-            actor: &str,
-            raw: &str,
-            summary: &str,
-            private_reasoning: &str,
-        ) {
-            memory
-                .append_session_message(namespace, session, &Message::text("user", raw))
-                .await
-                .unwrap();
-            let snapshot = memory
-                .session_source_snapshot(namespace, session, namespace, 0, 1_024)
-                .await
-                .unwrap();
-            let through = snapshot.through_inclusive.unwrap();
-            let operation_id = format!("cross-session-operation-{session}-{actor}");
-            let invocation_id = format!("cross-session-invocation-{session}-{actor}");
-            memory
-                .checkpoint_context_summary(&ContextSummaryCheckpoint {
-                    record: ContextSummaryRecord {
-                        actor_namespace: namespace.into(),
-                        session_id: session.into(),
-                        source_namespace: namespace.into(),
-                        summary_namespace: crate::context_compaction::summary_namespace(namespace),
-                        source_view: snapshot.view,
-                        source_revision: snapshot.revision,
-                        after_sequence: 0,
-                        through_sequence: through,
-                        turn_id: None,
-                        operation_id: Some(operation_id.clone()),
-                        producer_actor_id: Some(actor.into()),
-                        invocation_id: invocation_id.clone(),
-                        summary: summary.into(),
-                    },
-                    private_reasoning: vec![ReasoningSummaryRecord {
-                        session_id: session.into(),
-                        turn_id: None,
-                        operation_id: Some(operation_id),
-                        actor_id: actor.into(),
-                        invocation_id,
-                        item_id: Some("private-item".into()),
-                        output_index: Some(0),
-                        summary_index: 0,
-                        text: private_reasoning.into(),
-                    }],
-                })
-                .await
-                .unwrap();
-        }
 
         seed_summary(
             &memory,

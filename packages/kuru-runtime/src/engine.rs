@@ -666,6 +666,7 @@ pub struct Harness {
     report_inventory: Option<ReportInventory>,
     activation: selection::TurnActivation,
     pub(crate) memory: MemoryStore,
+    pub(crate) parents: Option<crate::parents::Parents>,
     driver: SessionDriver,
     pending_selection: Option<PreparedSessionSelection>,
     reopening_driver: Option<(MemoryStore, SessionDriver)>,
@@ -1048,8 +1049,18 @@ impl Harness {
         authority: ConstructorAuthority,
     ) -> Result<Self> {
         let driver = admission.driver.clone();
-        let result =
-            Self::construct_inner(config, cwd, instructions, admission, provider, authority).await;
+        // Keep session construction out of each enclosing admission
+        // future. Otherwise an unoptimized caller retaining a prior turn
+        // while reopening a session can overflow the native thread stack.
+        let result = Box::pin(Self::construct_inner(
+            config,
+            cwd,
+            instructions,
+            admission,
+            provider,
+            authority,
+        ))
+        .await;
         match result {
             Ok(harness) => Ok(harness),
             Err(error) => match driver.close().await {
@@ -1207,6 +1218,7 @@ impl Harness {
             instructions,
             events,
             compaction_notices: CompactionNotices::default(),
+            parents: None,
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
             metrics: OperationMetrics::default(),
@@ -4234,6 +4246,17 @@ impl Harness {
         Ok(())
     }
 
+    fn profile_for(&self, mode: Mode) -> ModeProfile {
+        if mode == self.profile.mode {
+            return self.profile.clone();
+        }
+        self.configured_profile
+            .as_ref()
+            .filter(|profile| profile.mode == mode)
+            .cloned()
+            .unwrap_or_else(|| ModeProfile::builtin(mode))
+    }
+
     /// Human inspection only. Claims are never projected into an actor request.
     pub fn mode_inspection(&self) -> &kuru_core::declaration::ModeInspection {
         &self.profile.inspection
@@ -4246,17 +4269,6 @@ impl Harness {
                 notice,
             });
         }
-    }
-
-    fn profile_for(&self, mode: Mode) -> ModeProfile {
-        if mode == self.profile.mode {
-            return self.profile.clone();
-        }
-        self.configured_profile
-            .as_ref()
-            .filter(|profile| profile.mode == mode)
-            .cloned()
-            .unwrap_or_else(|| ModeProfile::builtin(mode))
     }
 
     pub async fn set_mode(&mut self, mode: Mode) -> Result<()> {
@@ -4960,6 +4972,7 @@ impl Harness {
         let (instructions, shared_instruction_prefix_bytes) =
             self.instruction_parts(control.topology, id, phase)?;
         let work = Work {
+            parents: self.inherited(access.grant()),
             memory: access,
             metrics: self.metrics(),
             compaction_notices: self.compaction_notices.clone(),
@@ -5385,6 +5398,7 @@ impl Harness {
             .instrument(span.clone()),
         )
         .await;
+        self.release_parents();
         // A cancelled turn dropped its hook futures; their owned trees finish
         // cleanup before the turn is recorded or returned.
         self.await_hook_cleanup().await;
@@ -5494,6 +5508,19 @@ impl Harness {
         let (effective_prompt, rewriting_hooks) = self
             .checked_user_input((&hook_host, &hook_budget), turn_id, prompt, cancellation)
             .await?;
+        if self.parents.is_some() {
+            self.prepare_parents(
+                self.memory.clone(),
+                &live.into_iter().collect::<Vec<_>>(),
+                &[
+                    ActorPhase::Deliberate,
+                    ActorPhase::Consult,
+                    ActorPhase::Speak,
+                ],
+                cancellation,
+            )
+            .await?;
+        }
         let public_input_override = if effective_prompt != prompt {
             let page = self
                 .memory

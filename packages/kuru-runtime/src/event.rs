@@ -759,7 +759,6 @@ impl Event {
 
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
-            "input-added" => Self::InputAdded { actor, detail },
             "mode-policy" => serde_json::from_str(&detail)
                 .map(|notice| Self::ModePolicy {
                     actor: actor.clone(),
@@ -810,6 +809,7 @@ impl Event {
                     Err(_) => Self::Withheld { kind, actor },
                 }
             }
+            "input-added" => Self::InputAdded { actor, detail },
             "compaction" => serde_json::from_str::<CompactionNotice>(&detail)
                 .ok()
                 .filter(CompactionNotice::valid)

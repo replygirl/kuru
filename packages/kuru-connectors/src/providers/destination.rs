@@ -1,0 +1,106 @@
+//! Identity for disclosing private context. Neither credentials nor the full
+//! endpoint belong in application state, diagnostics or serialized requests.
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Eq, PartialEq)]
+pub struct ContextDestination(Route);
+
+#[derive(Clone, Eq, PartialEq)]
+enum Route {
+    Local,
+    ChatGpt { account: String, login: [u8; 32] },
+    Responses { digest: [u8; 32], origin: String },
+}
+
+impl ContextDestination {
+    pub(super) fn local() -> Self {
+        Self(Route::Local)
+    }
+
+    pub(super) fn subscription(account: &str, login: [u8; 32]) -> Self {
+        Self(Route::ChatGpt {
+            account: account.into(),
+            login,
+        })
+    }
+
+    pub(super) fn responses(base: &str) -> Option<Self> {
+        let url = crate::http::endpoint(base).ok()?;
+        Some(Self(Route::Responses {
+            digest: Sha256::digest(url.as_str().as_bytes()).into(),
+            origin: url.origin().ascii_serialization(),
+        }))
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self.0, Route::Local)
+    }
+
+    pub fn label(&self) -> String {
+        match &self.0 {
+            Route::Local => "offline demo".into(),
+            Route::ChatGpt { account, .. } => format!("ChatGPT account {}", account.escape_debug()),
+            Route::Responses { origin, digest } => {
+                let id = u64::from_be_bytes(digest[..8].try_into().expect("fixed digest"));
+                format!("Responses at {origin} ({id:016x})")
+            }
+        }
+    }
+
+    /// Existing project confirmations last across rotations and logins to the
+    /// same account. The live destination itself also binds the specific login.
+    pub fn account_key(project: &str, account: &str) -> [u8; 32] {
+        Sha256::digest(format!("kuru/chatgpt/v1/{project}/{account}")).into()
+    }
+
+    pub fn approval_key(&self, project: &str) -> Option<[u8; 32]> {
+        match &self.0 {
+            Route::Local => None,
+            Route::ChatGpt { account, .. } => Some(Self::account_key(project, account)),
+            Route::Responses { digest, .. } => Some(
+                Sha256::new()
+                    .chain_update(format!("kuru/responses/v1/{project}/"))
+                    .chain_update(digest)
+                    .finalize()
+                    .into(),
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DemoProvider, Provider, ResponsesProvider};
+
+    #[test]
+    fn route_identity_covers_the_endpoint_and_store_without_exposing_the_path_or_key() {
+        let route = |base, variable| {
+            ResponsesProvider::new(base, variable)
+                .unwrap()
+                .destination()
+                .unwrap()
+        };
+        let initial = route("https://example.test/private-route/", "API_KEY_ONE");
+        let rotated = route("https://example.test/private-route", "API_KEY_TWO");
+        let other = route("https://example.test/other", "API_KEY_ONE");
+        assert!(initial == rotated && initial != other);
+        let label = initial.label();
+        assert!(label.contains("example.test"));
+        assert!(!label.contains("private-route") && !label.contains("API_KEY"));
+        assert_ne!(label, other.label());
+        let confirmed = initial.approval_key("project");
+        assert_eq!(confirmed, rotated.approval_key("project"));
+        assert_ne!(confirmed, other.approval_key("project"));
+        assert_ne!(confirmed, rotated.approval_key("replacement"));
+        assert_ne!(
+            confirmed,
+            Some(ContextDestination::account_key("project", "private-route"))
+        );
+        assert!(!initial.is_local());
+        let demo = DemoProvider.destination().unwrap();
+        assert!(demo.is_local());
+        assert_eq!(demo.approval_key("project"), None);
+        assert!(demo.label().contains("offline"));
+    }
+}

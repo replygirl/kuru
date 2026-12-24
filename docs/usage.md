@@ -67,7 +67,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-candidate-status BRANCH` | Recheck one exact retained candidate ref |
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate |
 | `/memory-status` | Inspect the project's managed memory status |
-| `/parents [stop\|allow]` | List parent stores or set a private limit at the current directory |
+| `/parents [stop\|allow\|approve N]` | List [parent stores](memory.md#parent-directories), limit inheritance or approve a displayed parent for this destination |
 | `/memory-history` | Inspect committed memory revisions |
 | `/cost` | Inspect this session's reported usage and estimated API cost |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
@@ -138,8 +138,8 @@ it. Take back a command only into an empty draft. The queue and draft share
 128 KiB. Wait for any review prompt to clear before submitting text.
 
 `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
-Session changes, `/login`, `/logout`, `/parents` and pickers such as `/dreams` and
-`/undo-dream` must wait until idle. Other commands join the queue.
+Session changes, `/login`, `/logout`, `/parents` and pickers including `/relationships`,
+`/dreams` and `/undo-dream` require idle submission. Other commands join the queue.
 Each result, even a limited answer, starts the next entry with its
 own permission checks. Cancellation, failure, switching sessions or opening
 a session picker restores queued messages above your draft and lists withdrawn
@@ -409,10 +409,10 @@ kuru --continue --provider demo run "Continue the latest active session."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn." --turn-id TURN_ID
 kuru memory notes ID --limit 100
+kuru memory parents
 kuru memory edit ID --note SEQUENCE --text "Replacement wording"
 kuru memory edits ID --note SEQUENCE --limit 20
 kuru memory forget ID --note SEQUENCE
-kuru memory parents
 kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD

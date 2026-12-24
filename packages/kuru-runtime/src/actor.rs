@@ -8,9 +8,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::{
-    Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence, ProviderSink,
-    STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion, largest_fitting_context_prefix,
-    measure_provider_context,
+    ContextDestination, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence,
+    ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion_for,
+    largest_fitting_context_prefix, measure_provider_context_for,
 };
 use kuru_core::{
     ActorPhase, Completion, CompletionRequest, ContentBlock, ContextBudget,
@@ -140,6 +140,16 @@ pub(crate) async fn bounded_completion(
     observer: &mut dyn ProviderSink,
     call: &str,
 ) -> Result<Completion> {
+    bounded_completion_for(provider, request, observer, call, None).await
+}
+
+async fn bounded_completion_for(
+    provider: &dyn Provider,
+    request: CompletionRequest,
+    observer: &mut dyn ProviderSink,
+    call: &str,
+    destination: Option<&ContextDestination>,
+) -> Result<Completion> {
     let last_progress = LastProgress::now();
     let mut window = ProgressWindow {
         observer,
@@ -147,7 +157,7 @@ pub(crate) async fn bounded_completion(
     };
     tokio::select! {
         biased;
-        result = collect_completion(provider, request, Some(&mut window)) => result,
+        result = collect_completion_for(provider, request, Some(&mut window), destination) => result,
         () = last_progress.silence() => Err(ProviderSilence(format!(
             "{call}: no provider progress for {} s",
             NO_PROGRESS_WINDOW.as_secs()
@@ -217,6 +227,7 @@ fn stall_reason(error: &anyhow::Error) -> Option<ActorLoss> {
 }
 
 pub(crate) struct Work {
+    pub parents: Option<crate::parents::ParentInput>,
     pub memory: ActorMemory,
     pub metrics: OperationMetrics,
     pub compaction_notices: CompactionNotices,
@@ -443,7 +454,7 @@ impl WorkerSource {
         let worker_started_work = self.started_work.clone();
         let task = tokio::spawn(async move {
             while let Some(command) = rx.recv().await {
-                let (work, mut reply) = match command {
+                let (mut work, mut reply) = match command {
                     ActorCommand::Work(work, reply) => (*work, reply),
                     ActorCommand::Drain(reply) => {
                         let _ = reply.send(());
@@ -452,6 +463,7 @@ impl WorkerSource {
                 };
                 #[cfg(test)]
                 worker_started_work.fetch_add(1, Ordering::SeqCst);
+                let parent_input = work.parents.take();
                 let span = work.span.clone();
                 let started = Instant::now();
                 let run = async {
@@ -482,6 +494,14 @@ impl WorkerSource {
                         },
                         &namespace,
                     )?;
+                    let mut parents = ParentBudget::default();
+                    let parent_rows = if let Some(input) = parent_input {
+                        let (target, rows) = input.open(grant)?;
+                        parents.destination = Some(target);
+                        rows
+                    } else {
+                        Vec::new()
+                    };
                     if let Some(override_input) = &work.public_input_override {
                         ensure!(
                             override_input.session_id == work.invocation.session_id
@@ -603,7 +623,11 @@ impl WorkerSource {
                     )?;
                     let full_estimate = work
                         .cancellation
-                        .wait(measure_provider_context(provider.as_ref(), &full_request))
+                        .wait(measure_provider_context_for(
+                            provider.as_ref(),
+                            &full_request,
+                            parents.destination.as_ref(),
+                        ))
                         .await?;
                     let threshold_reached =
                         work.compaction_policy.threshold_reached(&full_estimate)?;
@@ -667,6 +691,12 @@ impl WorkerSource {
                         reasoning_summaries_seen: false,
                         refusal_seen: false,
                     };
+                    parents.append(
+                        parent_rows,
+                        &mut optional_notes,
+                        &mut optional_shared_summaries,
+                        &mut observer,
+                    );
                     // Context fitting can retry the same logical request.
                     let mut admitted = None;
                     let completion_result = loop {
@@ -683,9 +713,41 @@ impl WorkerSource {
                         observer.runtime_sources = sources;
                         let estimate = work
                             .cancellation
-                            .wait(measure_provider_context(provider.as_ref(), &request))
+                            .wait(measure_provider_context_for(
+                                provider.as_ref(),
+                                &request,
+                                parents.destination.as_ref(),
+                            ))
                             .await?;
                         if let Err(error) = estimate.ensure_fits() {
+                            if !parents.cuts.is_empty() {
+                                let keep = parents
+                                    .fit(
+                                        provider.as_ref(),
+                                        &work.cancellation,
+                                        |notes, summaries| {
+                                            ordinary_request(
+                                                &work,
+                                                &namespace,
+                                                &optional_public,
+                                                &optional_notes[..notes],
+                                                retained_summary.as_ref(),
+                                                &optional_shared_summaries[..summaries],
+                                                &optional_private,
+                                                &required,
+                                            )
+                                            .map(|(request, _)| request)
+                                        },
+                                    )
+                                    .await?;
+                                parents.trim(
+                                    keep,
+                                    &mut optional_notes,
+                                    &mut optional_shared_summaries,
+                                    &mut observer,
+                                );
+                                continue;
+                            }
                             if !optional_shared_summaries.is_empty() {
                                 optional_shared_summaries.remove(0);
                                 observer.omitted_summary_rows += 1;
@@ -720,17 +782,29 @@ impl WorkerSource {
                         }
                         let result = work
                             .cancellation
-                            .wait(bounded_completion(
+                            .wait(bounded_completion_for(
                                 provider.as_ref(),
                                 request,
                                 &mut observer,
                                 MODEL_CALL,
+                                parents.destination.as_ref(),
                             ))
                             .await;
                         if let Err(error) = &result
                             && error.downcast_ref::<ContextTooLarge>().is_some()
                             && observer.sequence == 0
                         {
+                            // An endpoint disagreed with local sizing. Retry
+                            // without inherited rows once, not once per row.
+                            if !parents.cuts.is_empty() {
+                                parents.trim(
+                                    0,
+                                    &mut optional_notes,
+                                    &mut optional_shared_summaries,
+                                    &mut observer,
+                                );
+                                continue;
+                            }
                             if !optional_shared_summaries.is_empty() {
                                 optional_shared_summaries.remove(0);
                                 observer.omitted_summary_rows += 1;
@@ -854,7 +928,11 @@ impl WorkerSource {
                             )?;
                             let required = work
                                 .cancellation
-                                .wait(measure_provider_context(provider.as_ref(), &next))
+                                .wait(measure_provider_context_for(
+                                    provider.as_ref(),
+                                    &next,
+                                    parents.destination.as_ref(),
+                                ))
                                 .await?;
                             // Automatic compaction before the continuation can produce a
                             // new mandatory summary after all receipts have settled.
@@ -1054,9 +1132,10 @@ impl Actor {
         })
     }
 
-    /// Hold every admission slot without exposing a replaceable worker.
+    /// Hold the entire FIFO without holding the worker lock. A later drain
+    /// must wait for the sender permits, just as it would for accepted work.
     #[cfg(test)]
-    pub(crate) async fn hold_mailbox(&self) -> impl Send + use<> {
+    pub(crate) async fn hold_mailbox(&self) -> impl Drop + use<> {
         let tx = self.worker.lock().await.as_ref().unwrap().tx.clone();
         let mut held = Vec::with_capacity(tx.max_capacity());
         for _ in 0..tx.max_capacity() {
@@ -1086,6 +1165,83 @@ impl Actor {
 impl Worker {
     fn ended(&self) -> bool {
         self.task.is_finished() || self.tx.is_closed()
+    }
+}
+
+/// Prefix lengths before each inherited row, in nearest-directory order.
+/// Keep notes and summaries in their normal request fields. Search for the
+/// largest fitting prefix only if the complete optional set overflowed.
+#[derive(Default)]
+struct ParentBudget {
+    cuts: Vec<(usize, usize)>,
+    // A private continuation can still reference a previous request even
+    // after all optional rows are omitted from the next one.
+    destination: Option<ContextDestination>,
+}
+
+impl ParentBudget {
+    fn append(
+        &mut self,
+        rows: Vec<kuru_memory::project::ParentRows>,
+        notes: &mut Vec<Message>,
+        summaries: &mut Vec<Message>,
+        observer: &mut AccountingObserver,
+    ) {
+        for parent in rows {
+            observer.omitted_note_rows += parent.omitted_notes;
+            observer.omitted_summary_rows += parent.omitted_summaries;
+            for note in parent.notes {
+                self.cuts.push((notes.len(), summaries.len()));
+                notes.push(note);
+            }
+            for summary in parent.summaries {
+                self.cuts.push((notes.len(), summaries.len()));
+                summaries.push(summary);
+            }
+        }
+    }
+
+    async fn fit(
+        &self,
+        provider: &dyn Provider,
+        cancellation: &CancellationToken,
+        project: impl Fn(usize, usize) -> Result<CompletionRequest>,
+    ) -> Result<usize> {
+        let mut low = 0;
+        let mut high = self.cuts.len();
+        while high - low > 1 {
+            let middle = low + (high - low) / 2;
+            let (notes, summaries) = self.cuts[middle];
+            let request = project(notes, summaries)?;
+            let estimate = cancellation
+                .wait(measure_provider_context_for(
+                    provider,
+                    &request,
+                    self.destination.as_ref(),
+                ))
+                .await?;
+            if estimate.ensure_fits().is_ok() {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Ok(low)
+    }
+
+    fn trim(
+        &mut self,
+        keep: usize,
+        notes: &mut Vec<Message>,
+        summaries: &mut Vec<Message>,
+        observer: &mut AccountingObserver,
+    ) {
+        let (note_count, summary_count) = self.cuts[keep];
+        observer.omitted_note_rows += (notes.len() - note_count) as u64;
+        observer.omitted_summary_rows += (summaries.len() - summary_count) as u64;
+        notes.truncate(note_count);
+        summaries.truncate(summary_count);
+        self.cuts.truncate(keep);
     }
 }
 

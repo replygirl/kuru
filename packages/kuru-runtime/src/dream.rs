@@ -134,6 +134,7 @@ impl Harness {
             validate_topology_with_profile(&snapshot.topology, &self.config, &self.profile)?;
             let (plan, development) = self.dream_plan(&memory, &snapshot.topology).await?;
             self.prepare_candidate_actors(&snapshot.topology)?;
+            self.prepare_parents(memory.clone(), &plan.participants, &[ActorPhase::Dream], cancellation).await?;
             self.emit_event(Event::Dream { actor: "pool".into(), detail: "parts are consolidating their own memories".into() });
             let ids = &plan.participants;
             let offers = ids.iter().map(|id| self.finding_tools(id, &dream_tools)).collect::<Vec<_>>();
@@ -302,6 +303,7 @@ impl Harness {
             Ok(report)
         }
         .await;
+        self.release_parents();
         // Hook trees whose callers were cancelled finish cleanup first.
         self.await_hook_cleanup().await;
         self.resolve_candidate_outcome(candidate, outcome).await

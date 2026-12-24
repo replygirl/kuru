@@ -29,6 +29,8 @@ use crate::{
 mod canary;
 mod catalog;
 pub use catalog::{CatalogObservation, observe_responses_catalog, observe_subscription_catalog};
+mod destination;
+pub use destination::ContextDestination;
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod sse;
@@ -148,6 +150,26 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// An absent destination withholds optional cross-project context.
+    fn destination(&self) -> Option<ContextDestination> {
+        None
+    }
+
+    /// Dispatch on the exact route admitted for context disclosure. Providers
+    /// with a replaceable route must hold it from this check through dispatch.
+    async fn stream_to(
+        &self,
+        expected: &ContextDestination,
+        request: CompletionRequest,
+        sink: &mut dyn ProviderSink,
+    ) -> Result<()> {
+        ensure!(
+            self.destination().as_ref() == Some(expected),
+            "context destination changed before dispatch"
+        );
+        self.stream(request, sink).await
+    }
+
     /// Measure the request that this connector would dispatch without sending
     /// it. Provider-private continuation state remains inside the connector.
     /// Implementations MUST preserve whole-message prefix monotonicity: when
@@ -158,6 +180,21 @@ pub trait Provider: Send + Sync {
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {
         estimate_demo_context(request)
     }
+
+    /// Size locally for the exact recipient. Keep replaceable routes bound
+    /// through this check and the local probe, as for `stream_to`.
+    async fn estimate_context_for(
+        &self,
+        expected: &ContextDestination,
+        request: &CompletionRequest,
+    ) -> Result<ContextEstimate> {
+        ensure!(
+            self.destination().as_ref() == Some(expected),
+            "context destination changed before sizing"
+        );
+        self.estimate_context(request).await
+    }
+
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()>;
 
     async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
@@ -180,10 +217,21 @@ pub async fn measure_provider_context(
     provider: &dyn Provider,
     request: &CompletionRequest,
 ) -> Result<ContextEstimate> {
-    tokio::time::timeout(
-        crate::STREAM_IDLE_TIMEOUT,
-        provider.estimate_context(request),
-    )
+    measure_provider_context_for(provider, request, None).await
+}
+
+/// Retain an optional disclosure decision through all local sizing probes.
+pub async fn measure_provider_context_for(
+    provider: &dyn Provider,
+    request: &CompletionRequest,
+    expected: Option<&ContextDestination>,
+) -> Result<ContextEstimate> {
+    tokio::time::timeout(crate::STREAM_IDLE_TIMEOUT, async {
+        match expected {
+            Some(target) => provider.estimate_context_for(target, request).await,
+            None => provider.estimate_context(request).await,
+        }
+    })
     .await
     .map_err(|_| crate::ProviderSilence("provider context estimate made no progress".into()))?
 }
@@ -339,13 +387,29 @@ pub async fn collect_completion<P: Provider + ?Sized>(
     request: CompletionRequest,
     observer: Option<&mut dyn ProviderSink>,
 ) -> Result<Completion> {
+    collect_completion_for(provider, request, observer, None).await
+}
+
+/// Collect a response while keeping approved context bound to its recipient.
+pub async fn collect_completion_for<P: Provider + ?Sized>(
+    provider: &P,
+    request: CompletionRequest,
+    observer: Option<&mut dyn ProviderSink>,
+    expected: Option<&ContextDestination>,
+) -> Result<Completion> {
     let mut collector = CompletionCollector {
         observer,
         completion: None,
         failed: None,
         usage: Usage::default(),
     };
-    provider.stream(request, &mut collector).await?;
+    if let Some(expected) = expected {
+        provider
+            .stream_to(expected, request, &mut collector)
+            .await?;
+    } else {
+        provider.stream(request, &mut collector).await?;
+    }
     ensure!(
         collector.failed.is_none(),
         "provider stream ended after failure"
@@ -524,6 +588,10 @@ fn estimate_demo_context(request: &CompletionRequest) -> Result<ContextEstimate>
 
 #[async_trait]
 impl Provider for DemoProvider {
+    fn destination(&self) -> Option<ContextDestination> {
+        Some(ContextDestination::local())
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![ModelInfo {
             id: "demo".into(),
@@ -1289,6 +1357,16 @@ fn usage(value: &Value) -> Usage {
 
 #[async_trait]
 impl Provider for ResponsesProvider {
+    fn destination(&self) -> Option<ContextDestination> {
+        match &self.auth {
+            Authentication::Environment(_) => ContextDestination::responses(&self.base),
+            Authentication::Subscription { initial, .. } => Some(ContextDestination::subscription(
+                initial.account_id()?,
+                self.login_binding()?,
+            )),
+        }
+    }
+
     fn login_binding(&self) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         let Authentication::Subscription { initial, .. } = &self.auth else {

@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use kuru_connectors::ContextDestination;
 use kuru_memory::MemoryStore;
 use kuru_platform::fs::{Directory, regular_file_info};
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,26 @@ pub(super) struct Access {
     pub reserved: bool,
 }
 
+/// Inherited records never get the empty-project exception. A first visit
+/// without an explicit decision leaves the parent unapproved.
+pub(crate) async fn parent(
+    data: Arc<Directory>,
+    parent: &kuru_memory::project::ParentDirectory,
+    destination: &ContextDestination,
+    action: kuru_runtime::ParentDecision,
+) -> Result<bool> {
+    let instance = parent.instance().context("parent identity unavailable")?;
+    let store = Destinations::new(data, parent.scope(), instance);
+    let key = destination
+        .approval_key(&store.project)
+        .context("no external recipient")?;
+    let decision = match action {
+        kuru_runtime::ParentDecision::Check => Decision::Open { empty: false },
+        kuru_runtime::ParentDecision::Approve => Decision::Confirm,
+    };
+    Ok(store.check_key(Some(key), decision).await?.known)
+}
+
 impl Destinations {
     pub(super) fn new(data: Arc<Directory>, scope: &str, instance: &str) -> Self {
         Self {
@@ -58,12 +79,13 @@ impl Destinations {
     }
 
     pub(super) async fn check(&self, account: Option<&str>, decision: Decision) -> Result<Access> {
-        let destination = account.map(|account| {
-            hex(&Sha256::digest(format!(
-                "kuru/chatgpt/v1/{}/{account}",
-                self.project
-            )))
-        });
+        let destination =
+            account.map(|account| ContextDestination::account_key(&self.project, account));
+        self.check_key(destination, decision).await
+    }
+
+    async fn check_key(&self, destination: Option<[u8; 32]>, decision: Decision) -> Result<Access> {
+        let destination = destination.map(|key| hex(&key));
         let store = self.clone();
         tokio::task::spawn_blocking(move || store.update(destination, decision))
             .await
