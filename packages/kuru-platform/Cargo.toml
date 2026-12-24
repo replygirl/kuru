@@ -70,6 +70,9 @@ keyring = { workspace = true, features = ["v1", "zbus-secret-service-keyring-sto
 landlock = { workspace = true, optional = true }
 seccompy = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dev-dependencies]
+flatbuffers.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

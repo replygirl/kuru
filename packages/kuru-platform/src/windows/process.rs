@@ -9,6 +9,8 @@ use super::pipe;
 use super::pipe::Pipe;
 mod command;
 mod image;
+#[cfg(test)]
+mod security_probe;
 pub use command::{
     configured_command, environment_key_eq, merge_environment, resolve_executable, system_directory,
 };
@@ -163,6 +165,8 @@ pub enum CommandSyntax {
 /// Complete creation intent. Arguments/environment are deliberately not Debug:
 /// they can contain caller credentials. Environment never inherits implicitly.
 pub struct NativeSpawnSpec {
+    #[cfg(test)]
+    security: Option<security_probe::Environment>,
     pub executable: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
@@ -179,6 +183,8 @@ pub struct NativeSpawnSpec {
 impl NativeSpawnSpec {
     pub fn new(executable: PathBuf, cwd: PathBuf) -> Self {
         Self {
+            #[cfg(test)]
+            security: None,
             executable,
             args: Vec::new(),
             cwd,
@@ -262,7 +268,14 @@ impl NativeSpawnSpec {
             Lifetime::FixtureBreakawayJob => Some(create_job(true)?),
             Lifetime::TrustedSupervisor | Lifetime::IndependentService => None,
         };
-        let attributes = Attributes::new(if job.is_some() { 2 } else { 1 })?;
+        let count = if job.is_some() { 2 } else { 1 };
+        #[cfg(test)]
+        let count = count + u32::from(self.security.is_some());
+        let attributes = Attributes::new(count)?;
+        #[cfg(test)]
+        if let Some(environment) = &self.security {
+            environment.bind(&attributes)?;
+        }
         attributes.add(
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             handles.as_ptr().cast(),
@@ -358,6 +371,8 @@ impl NativeSpawnSpec {
         // is returned. Closing inherited parent endpoints permits genuine EOF.
         drop(inherited);
         Ok(NativeChild {
+            #[cfg(test)]
+            _security: self.security,
             process: process_handle,
             job,
             id: process.dwProcessId,
@@ -383,6 +398,8 @@ pub struct NativeChild {
     stdin: Option<Pipe>,
     stdout: Option<Pipe>,
     stderr: Option<Pipe>,
+    #[cfg(test)]
+    _security: Option<security_probe::Environment>,
 }
 
 impl NativeChild {
