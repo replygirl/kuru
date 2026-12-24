@@ -46,11 +46,31 @@ impl NativeTool {
     }
 }
 
+/// A tool offered by this application to an external MCP client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServedTool {
+    PoolState,
+    AskPool,
+    Remember,
+}
+
+impl ServedTool {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PoolState => "pool_state",
+            Self::AskPool => "ask_pool",
+            Self::Remember => "remember",
+        }
+    }
+}
+
 /// Stable identity, independent of provider-facing MCP name hashing.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PermissionSelector {
     Native { name: NativeTool },
+    McpServer { name: ServedTool },
     Mcp { alias: String, tool: String },
     A2a { alias: String },
 }
@@ -79,7 +99,7 @@ impl PermissionSelector {
 
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Native { .. } => Ok(()),
+            Self::Native { .. } | Self::McpServer { .. } => Ok(()),
             Self::Mcp { alias, tool } => {
                 validate_alias(alias)?;
                 ensure!(
@@ -312,7 +332,8 @@ pub fn decide(
         }
         PermissionSelector::Native {
             name: NativeTool::WebFetch,
-        } => PermissionAction::Ask,
+        }
+        | PermissionSelector::McpServer { .. } => PermissionAction::Ask,
         _ => PermissionAction::Allow,
     })
 }

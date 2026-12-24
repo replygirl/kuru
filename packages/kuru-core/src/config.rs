@@ -2207,7 +2207,7 @@ impl Config {
                         "permission A2A alias is not configured"
                     );
                 }
-                PermissionSelector::Native { .. } => {}
+                PermissionSelector::Native { .. } | PermissionSelector::McpServer { .. } => {}
             }
         }
         ensure!(

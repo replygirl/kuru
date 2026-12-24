@@ -527,6 +527,21 @@ action = "ask"
 selector = { kind = "a2a", alias = "research_peer" }
 ```
 
+Tools served by `kuru mcp serve` have their own `mcp_server` selector.
+For example, `selector = { kind = "mcp_server", name = "pool_state" }`
+controls public roster inspection. Use `name = "ask_pool"` in a separate
+rule for journaled conversation turns. That grant can spend provider quota
+and exercise independently allowed hooks and tools. Review the server
+workspace for the same authority as `kuru run`.
+
+Use `name = "remember"` to allow delivery of a private outside message
+to one active part or relationship. The recipient controls its notes.
+An unmatched inbound call asks. Without
+a matching saved grant the client receives `permission_required`. An explicit
+deny also removes the tool from discovery. The client’s name has no authority.
+
+See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
+
 Selectors use exact native names (`file_read`, `file_list`, `grep`, `glob`,
 `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP configuration alias and original server tool
 name, or an outbound A2A configuration alias. MCP's provider-facing hashed tool

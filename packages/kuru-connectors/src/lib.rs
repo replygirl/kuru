@@ -10,6 +10,7 @@ mod hooks;
 mod http;
 mod instruction_review;
 mod mcp;
+pub use mcp::server as mcp_server;
 mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;

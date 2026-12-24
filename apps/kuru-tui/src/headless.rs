@@ -262,7 +262,7 @@ impl Drop for OutputWriter {
     }
 }
 
-fn public_text(input: &str, limit: usize) -> (String, bool) {
+pub(crate) fn public_text(input: &str, limit: usize) -> (String, bool) {
     let projected = project_text(input).unwrap_or_else(|_| "[unavailable]".into());
     let mut text = String::new();
     let mut truncated = false;

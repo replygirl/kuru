@@ -343,6 +343,21 @@ action = "ask"
 selector = { kind = "a2a", alias = "research_peer" }
 ```
 
+Tools served by `kuru mcp serve` have their own `mcp_server` selector.
+For example, `selector = { kind = "mcp_server", name = "pool_state" }`
+controls public roster inspection. Use `name = "ask_pool"` in a separate
+rule for journaled conversation turns. That grant can spend provider quota
+and exercise independently allowed hooks and tools. Review the server
+workspace for the same authority as `kuru run`.
+
+Use `name = "remember"` to allow delivery of a private outside message
+to one active part or relationship. The recipient controls its notes.
+An unmatched inbound call asks. Without
+a matching saved grant the client receives `permission_required`. An explicit
+deny also removes the tool from discovery. The client’s name has no authority.
+
+See [serving a pool](./mcp#serve-a-pool-over-stdio) for an example.
+
 Selectors name a native tool exactly (`file_read`, `file_list`, `grep`, `glob`, `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
 
 **Any matching `deny` wins, then `ask`, then `allow` — independent of rule order.** Only when no rule matches a call at all do the legacy `allow_write`/`allow_shell` booleans apply, and only to the tools they name: `file_write`/`file_delete` fall back to `allow_write`, `shell` falls back to `allow_shell`, and `web_fetch` falls back to ask. Unmatched reads, listing, and configured MCP/A2A calls stay allowed regardless of those booleans.

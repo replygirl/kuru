@@ -21,6 +21,8 @@ mod personal_memory;
 
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
+#[path = "support/mcp_serve.rs"]
+mod mcp_serve;
 use mcp_oauth_https::HttpsMcpFixture;
 
 #[cfg(unix)]
@@ -564,6 +566,7 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
         "echo hello | kuru --provider demo run --json",
         "kuru memory history --limit 5",
         "kuru tool file_list --args",
+        "kuru mcp serve",
         "Internal Family Systems roles include self, manager, firefighter, exile",
     ] {
         assert!(manual.contains(expected), "manual missing {expected}");

@@ -2045,6 +2045,9 @@ fn grant_scope_label(scope: &GrantScope) -> String {
             NativeTool::WebFetch => "native web fetch (whole tool)".to_owned(),
         },
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool} (whole tool)"),
+        PermissionSelector::McpServer { name } => {
+            format!("served MCP {} (whole tool)", name.name())
+        }
         PermissionSelector::A2a { alias } => format!("external agent {alias} (whole tool)"),
     };
     let raw = match scope.target() {

@@ -19,6 +19,7 @@ Examples
 pub(super) const TOOL_EXAMPLES: &str = "\
 Examples
   kuru tools
+  kuru mcp serve
   kuru tool file_list --args '{\"path\":\".\"}'";
 
 // Keep parsing delegated to Mode, including whitespace and ASCII case.

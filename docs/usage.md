@@ -747,7 +747,7 @@ use `kuru memory --personal` before `status`, `history`, `notes`, `forget`,
 `store/NAME` with the selected mode. Personal controls default to `ifs` and
 do not load workspace settings. Project purge leaves personal records in place.
 The project choice and the current recipient must both permit personal
-context before a mode can use it. A2A clients have no such permission.
+context before a mode can use it. A2A and MCP clients have no such permission.
 
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.
@@ -851,6 +851,13 @@ A later target with a different checked identity or
 bytes causes undo to conflict instead of overwriting it.
 
 ## Authentication and service commands
+
+To connect an MCP client, launch
+[`kuru mcp serve`](protocols.md#serve-a-pool-over-stdio) from that client.
+After workspace review, allow `pool_state` to share the public roster,
+`ask_pool` to run ordinary conversation turns or `remember` to deliver
+outside mail to one part or relationship. Each tool needs its own
+permission. Close stdin or interrupt the process to stop it.
 
 When the subscription is signed out, local commands still work. If you
 submit a prompt, type `/login` at the prompt to keep that text while you

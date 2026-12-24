@@ -194,10 +194,85 @@ pub enum RelationshipContent {
     Note(String),
     MatchesPublicAnswer(String),
     PrivateInput,
+    OutsideInput(String),
     PrivateReply,
     ToolRequest,
     ToolReceipt,
     Withheld,
+}
+
+/// Inspect the selected membership row without loading session, activation,
+/// relationship activity, or private messages. An absent row is the declared
+/// roster, with no initialization writes.
+pub async fn public_pool(
+    memory: Option<&MemoryStore>,
+    project: &Project,
+    config: &Config,
+) -> Result<kuru_core::PublicPool> {
+    use kuru_core::{PublicPart, PublicPool, PublicRelationship};
+    let profile = ModeProfile::builtin(config.mode);
+    let record = if let Some(memory) = memory {
+        let scope = project.scope();
+        let keys = checked_state_keys(memory.history_scope(&scope)?, &profile)?;
+        memory
+            .get(&keys.membership)
+            .await?
+            .map(|value| MembershipRecord::decode(value, false))
+            .transpose()?
+    } else {
+        None
+    };
+    let (parts, relationships, changes) = match record {
+        Some(row) => (row.parts, row.relationships, row.changes),
+        None => (profile.roles.seeds(), Vec::new(), BTreeMap::new()),
+    };
+    let topology = Topology {
+        parts,
+        relationships,
+        changes,
+        states: BTreeMap::new(),
+        focus: None,
+    };
+    ensure!(
+        topology.parts.len() <= 1024 && topology.relationships.len() <= 1024,
+        "public pool inventory exceeds row limit"
+    );
+    validate_topology_with_profile(&topology, config, &profile)?;
+    let mut remaining = 256 * 1024usize;
+    let mut count = |value: &str| -> Result<()> {
+        ensure!(value.len() <= 4096, "public pool field too long");
+        remaining = remaining
+            .checked_sub(value.len())
+            .context("public pool inventory exceeds byte limit")?;
+        Ok(())
+    };
+    let mut parts = Vec::with_capacity(topology.parts.len());
+    for part in topology.parts {
+        count(&part.id)?;
+        count(&part.name)?;
+        count(&part.role)?;
+        parts.push(PublicPart {
+            id: part.id,
+            name: part.name,
+            role: part.role,
+            active: part.active,
+        });
+    }
+    let mut relationships = Vec::with_capacity(topology.relationships.len());
+    for edge in topology.relationships {
+        for member in &edge.members {
+            count(member)?;
+        }
+        relationships.push(PublicRelationship {
+            kind: edge.kind,
+            members: edge.members,
+        });
+    }
+    Ok(PublicPool {
+        mode: config.mode,
+        parts,
+        relationships,
+    })
 }
 
 fn visible_report(report: &StateReport) -> StateReport {
@@ -382,6 +457,9 @@ fn inspect_content(
         }
         (_, "assistant") => Row::PrivateReply,
         (_, "user") => Row::PrivateInput,
+        (_, outside::ROLE) => outside::client_name(message)
+            .and_then(|name| project_text(&name).ok())
+            .map_or(Row::Withheld, Row::OutsideInput),
         (_, "tool") => Row::ToolReceipt,
         _ => Row::Withheld,
     }

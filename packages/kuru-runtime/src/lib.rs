@@ -35,8 +35,8 @@ pub use engine::{
     RevisionDetail, Session, SessionSummary, SessionWorkspace, Showing, Topology, TurnInbox,
     TurnInputMismatch, TurnOutput, UnitChange, UserShellEvidence, WordingComparison,
     WorkspaceStatus, apply_revert, compare_revisions, compare_wording, edit_note, forget_note,
-    inspect_revision, preview_revert, project_scope, read_note_edits, read_notes, record_origin,
-    turn_was_cancelled,
+    inspect_revision, preview_revert, project_scope, public_pool, read_note_edits, read_notes,
+    record_origin, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,

@@ -30,6 +30,39 @@ fn write(path: impl AsRef<Path>, text: &str) {
 }
 
 #[test]
+fn served_tool_requires_its_own_authority() {
+    use PermissionAction::{Allow, Ask, Deny};
+    let inbound = PermissionSelector::McpServer {
+        name: kuru_core::ServedTool::PoolState,
+    };
+    let outbound = PermissionSelector::mcp("local", "pool_state").unwrap();
+    let mut config = Config {
+        allow_shell: true,
+        allow_write: true,
+        permissions: vec![rule(Allow, outbound, None)],
+        ..Config::default()
+    };
+    assert_eq!(config.permission_decision(&inbound, None), Ask);
+    config.permissions.push(rule(Allow, inbound.clone(), None));
+    assert_eq!(config.permission_decision(&inbound, None), Allow);
+    let question = PermissionSelector::McpServer {
+        name: kuru_core::ServedTool::AskPool,
+    };
+    assert_eq!(config.permission_decision(&question, None), Ask);
+    config.permissions.push(rule(Allow, question.clone(), None));
+    assert_eq!(config.permission_decision(&question, None), Allow);
+    let delivery = PermissionSelector::McpServer {
+        name: kuru_core::ServedTool::Remember,
+    };
+    assert_eq!(config.permission_decision(&delivery, None), Ask);
+    config.permissions.push(rule(Allow, delivery.clone(), None));
+    assert_eq!(config.permission_decision(&delivery, None), Allow);
+    config.permissions.push(rule(Deny, inbound.clone(), None));
+    assert_eq!(config.permission_decision(&inbound, None), Deny);
+    assert!(rule(Allow, inbound, Some("**")).validate().is_err());
+}
+
+#[test]
 fn overlapping_rules_ignore_array_order_and_legacy_flags_are_only_fallbacks() {
     let file = PermissionSelector::native(NativeTool::FileWrite);
     let path = target("src/nested/main.rs");

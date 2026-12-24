@@ -17,6 +17,7 @@ use kuru_connectors::{
 };
 use kuru_core::UiConfig;
 
+mod mcp;
 mod personal;
 mod separate;
 pub(crate) mod session;
@@ -248,7 +249,7 @@ pub enum Command {
     },
     /// List available workspace and MCP tools.
     Tools,
-    /// Sign in, inspect, or sign out of one configured MCP server.
+    /// Serve the local pool over stdio or manage an external MCP sign-in.
     Mcp {
         #[command(subcommand)]
         command: McpCommand,
@@ -481,6 +482,8 @@ mod shell_support_tests {
 
 #[derive(Debug, Subcommand)]
 pub enum McpCommand {
+    /// Serve pool inspection, journaled turns and outside mail to an MCP client over stdio.
+    Serve,
     /// Sign in to one configured OAuth-enabled MCP server.
     Login {
         /// Server alias from the configured MCP table.
@@ -1068,6 +1071,14 @@ pub fn validate_effort(models: &[ModelInfo], model: &str, effort: Option<&str>) 
     .validate_effort(models)
 }
 
+async fn legacy_present(data: &Path) -> Result<bool> {
+    match tokio::fs::symlink_metadata(data.join("memory.sqlite3")).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("cannot inspect legacy memory"),
+    }
+}
+
 async fn open_memory(
     options: MemoryOptions,
     project: &Path,
@@ -1526,7 +1537,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(Command::Mcp { command }) = &cli.command {
         let config = snapshot.finalize(&ProjectPreferences::default())?;
         let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, false)?;
-        let result = run_mcp_command(&host, command, &config.ui).await;
+        let result =
+            run_mcp_command(&host, command, &config.ui, root, exclusion, &snapshot, &cli).await;
         let cleanup = host.shutdown().await;
         return finish(result, cleanup, "tool host");
     }
@@ -1763,12 +1775,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if memory_control && !exists {
         bail!("this project has no memory yet; start a conversation first");
     }
-    let legacy_path = data.join("memory.sqlite3");
-    let legacy = match tokio::fs::symlink_metadata(&legacy_path).await {
-        Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error).context("cannot inspect legacy memory"),
-    };
+    let legacy = legacy_present(&data).await?;
     let migrate = legacy && !exists;
     if !purge && (writer || migrate) {
         let _retained_data = retain_data()?;
@@ -2458,8 +2465,19 @@ pub(crate) fn finish<T>(primary: Result<T>, cleanup: Result<()>, what: &str) -> 
     }
 }
 
-async fn run_mcp_command(host: &ToolHost, command: &McpCommand, ui: &UiConfig) -> Result<()> {
+async fn run_mcp_command(
+    host: &ToolHost,
+    command: &McpCommand,
+    ui: &UiConfig,
+    root: Arc<Directory>,
+    exclusion: Arc<DirectoryExclusion>,
+    snapshot: &ConfigSnapshot,
+    cli: &Cli,
+) -> Result<()> {
     match command {
+        McpCommand::Serve => {
+            return mcp::run(root, exclusion, snapshot, host.permission_service(), cli).await;
+        }
         McpCommand::Status { alias } => {
             println!(
                 "{}",
@@ -2650,7 +2668,10 @@ fn command_claim_categories(
             Category::McpStdio,
             Category::McpHttp,
         ],
-        Some(Command::Mcp { .. }) => &[Category::McpHttp],
+        Some(Command::Mcp {
+            command:
+                McpCommand::Login { .. } | McpCommand::Status { .. } | McpCommand::Logout { .. },
+        }) => &[Category::McpHttp],
         Some(Command::Tool { .. }) => &[
             Category::WorkspaceWrite,
             Category::Shell,
@@ -2660,7 +2681,15 @@ fn command_claim_categories(
             Category::MemoryDoltBinary,
             Category::MemoryCacheDir,
         ],
-        None | Some(Command::Run { .. } | Command::Dream | Command::Serve { .. }) => &[
+        None
+        | Some(
+            Command::Run { .. }
+            | Command::Dream
+            | Command::Serve { .. }
+            | Command::Mcp {
+                command: McpCommand::Serve,
+            },
+        ) => &[
             Category::WorkspaceWrite,
             Category::Shell,
             Category::ToolPermissions,
@@ -2691,7 +2720,13 @@ fn command_claim_categories(
     let mut categories: std::collections::BTreeSet<_> = categories.iter().copied().collect();
     if matches!(
         command,
-        None | Some(Command::Run { .. } | Command::Serve { .. })
+        None | Some(
+            Command::Run { .. }
+                | Command::Serve { .. }
+                | Command::Mcp {
+                    command: McpCommand::Serve
+                }
+        )
     ) {
         categories.insert(Category::ProjectProfiles);
     }
@@ -3285,7 +3320,13 @@ mod permission_tests {
     }
 
     #[test]
-    fn mcp_commands_parse_and_activate_only_http_mcp_authority() {
+    fn mcp_commands_review_only_authority_for_their_direction() {
+        let server = Cli::try_parse_from(["kuru", "mcp", "serve"]).unwrap();
+        let run = Cli::try_parse_from(["kuru", "run", "question"]).unwrap();
+        assert_eq!(
+            command_claim_categories(server.command.as_ref()),
+            command_claim_categories(run.command.as_ref()),
+        );
         for arguments in [
             vec!["kuru", "mcp", "login", "server"],
             vec!["kuru", "mcp", "login", "server", "--device"],
