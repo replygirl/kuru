@@ -250,6 +250,21 @@ fn identity<'a>(prefix: &str, namespace: &'a str) -> Result<(&'a str, &'a str)> 
     Ok((kind, owner))
 }
 
+/// Reports are addressed by a hash of their identity and the dream log by its
+/// mode. Neither has an owner to look up or a location for a layout to change.
+fn outside_layout(prefix: &str, namespace: &str) -> bool {
+    let Some(tail) = namespace.strip_prefix(prefix) else {
+        return false;
+    };
+    tail == "dream-log"
+        || tail
+            .strip_prefix("state/")
+            .and_then(|report| report.strip_suffix("/timeline"))
+            .is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+}
+
 async fn check_inventory(
     tx: &mut Transaction<'_, MySql>,
     prefix: &str,
@@ -265,6 +280,9 @@ async fn check_inventory(
     .fetch(Observed(tx));
     while let Some(raw) = rows.try_next().await? {
         let namespace = std::str::from_utf8(&raw)?;
+        if outside_layout(prefix, namespace) {
+            continue;
+        }
         let (kind, owner) = identity(prefix, namespace)?;
         let retained = match kind {
             "stores" => {
