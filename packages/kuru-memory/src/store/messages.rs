@@ -168,6 +168,9 @@ impl std::error::Error for MessageRefusal {}
 impl MessageNamespace {
     pub(super) async fn location(&self, pool: &MemoryPool, commit: &str) -> Result<String> {
         let scope = &self.history_scope;
+        if scope.starts_with("personal/") {
+            return crate::personal::message_address(scope, self);
+        }
         let (mode, owner) = match &self.stream {
             MessageStream::Named { name } => {
                 identifier("message namespace", name, 1024)?;
@@ -175,6 +178,7 @@ impl MessageNamespace {
                 // layout resolution, including after a history/notes swap.
                 ensure!(
                     layout::private_owner(name).is_none()
+                        && !name.starts_with("personal/")
                         && (!name.starts_with("project/")
                             || name == scope
                             || name.strip_prefix(scope).is_some_and(|s| s.starts_with('/'))),

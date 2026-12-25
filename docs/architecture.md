@@ -195,6 +195,23 @@ and retained inactive parts. The runtime checks owner, scope and length before
 granting access. Public transcripts, shared stores and bookkeeping keep
 separate fixed locations.
 
+The optional `memory.personal` declaration changes where durable notes
+and named stores live. For example, a mode can name one seed part in
+`parts`, a canonical relationship in `relationships` and a previously
+declared store in `stores`. The default is project-only. Each recipient
+still needs its existing visibility grant. The runtime checks seed identity
+and relationship membership before using the independent store. Retired
+parts and a new principal reusing an old ID cannot inherit those records.
+
+Personal names use the data directory's identity, mode and owner or store.
+The project layout never moves them. Conversation histories, context
+summaries, membership and session state stay in the project. Changing
+placement leaves prior rows where they were. A personal append records
+the checked writer, mode generation and originating project in its own
+revision. Only that store's receipt can settle an uncertain append.
+See [personal memory](memory.md#choose-personal-memory-here) for the
+project switch, recipient approval and separate removal operations.
+
 At profile admission, a changed layout requires the sole session driver and
 no pending dream. The memory owner checks membership and layout versions and
 validates each stored location. It moves the affected message namespaces and
@@ -445,11 +462,43 @@ relationship replaces the previous focus. The session saves those automatic
 changes and counts down the lifetime on completed turns. See the
 [policy contract](../packages/kuru-core/README.md) for the declaration.
 
-Dolt persists namespaces in versioned transactions. Project identity derives from a
-canonical path hash. Workspace file tools and automatic configuration and prompt discovery exclude
-the private data directory.
-Jungian collective memory is project-scoped in v1. A future explicit policy can
-add cross-project scope without treating all user projects as one memory.
+Dolt persists namespaces in versioned transactions. Workspace file tools and
+automatic discovery of configuration and prompts exclude the private data
+directory. A canonical project path selects `project/<digest>`. Sessions,
+transcripts, private histories, topology and state stay in that scope, as
+does the built-in Jungian collective memory.
+
+Kuru also recognizes `personal/<digest>` for durable notes and named stores.
+The digest comes from a random [local identity](memory.md#personal-identity)
+in the selected private data directory. Within that scope, the mode and
+declared owner or store name determine a stable address. Moving a project's
+layout cannot move these records. Session grants reject personal addresses.
+Knowing an address supplies no authority to open it or send content to a provider.
+
+The [personal switch](memory.md#choose-personal-memory-here) shares the
+canonical project's private memory-choice record and lock with its
+independent parent limit. An enabled choice records the exact personal
+scope and physical instance. Updating a stale choice fails. An external
+approval also binds the project and recipient. The first-use offer can
+authorize a named destination only from a complete terminal frame.
+An unanswered or disabled launch has no reason to open the personal
+service. The project session remains usable.
+
+The personal service reuses the project service's authenticated local
+transport and receipt recovery. Its checked root comes from the marker and
+retained private directory. It has a separate database, native locks and
+endpoint. A personal view admits bounded durable reads and writes with
+session attribution. The owner refuses project driver, transcript, state
+and private history requests. Opening this store skips legacy project import
+and uses the bundled engine independently of repository configuration.
+
+Explicit [personal maintenance](memory.md#inspect-remove-and-recover-personal-records)
+selects the existing identity before workspace startup. Active controls
+bind the inspected store instance. Backup records the personal scope as
+its source locator, so moving the private data directory preserves that
+identity. Project images keep their canonical path proof. Verification and
+restore reject mixed origins. Purge holds the native maintenance permit
+through removal of the recorded store trees and retains the marker.
 
 Each admitted turn writes one user transcript row together with a session-scoped
 journal entry. A local CLI or TUI admission also replaces the session's single

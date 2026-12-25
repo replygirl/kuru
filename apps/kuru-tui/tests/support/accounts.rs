@@ -1130,3 +1130,151 @@ async fn parent_approval_names_the_store_rechecks_the_list_and_follows_the_accou
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn personal_choice_is_interactive_worktree_wide_and_bound_to_the_shown_recipient()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::test_support;
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        let cache = test_support::warmed_cache_dir().await?;
+        // Personal memory uses its own bundled cache and template under
+        // the private data root. Keep this fixture’s extra depth local.
+        let mut sandbox = Sandbox::in_root(test_support::tempdir()?.with_depth_budget(15), &cache)?;
+        let issuer = Issuer::start().await?;
+        let main = sandbox.project.canonicalize()?;
+        let linked = test_support::linked_checkout(&main)?;
+        let result = (|| {
+            let login = |env: &Sandbox| -> Result<()> {
+                ensure!(issuer.cli(env, &["login", "--device"])?.status.success());
+                Ok(())
+            };
+            login(&sandbox)?;
+            let first = issuer.cli(&sandbox, &["run", "/personal on", "--json"])?;
+            ensure!(
+                first.status.success(),
+                "{}",
+                String::from_utf8_lossy(&first.stderr)
+            );
+            ensure!(!String::from_utf8_lossy(&first.stderr).contains("Personal memory here?"));
+            ensure!(!sandbox.data.join("personal").exists());
+            let sent = issuer.provider.calls();
+            ensure!(sent > 0);
+            let mut terminal = issuer.terminal(
+                &sandbox,
+                "personal-choice",
+                "codex",
+                &[],
+                &[
+                    "Personal memory here?",
+                    FIRST,
+                    "/personal on",
+                    "/personal off",
+                    "↵ send",
+                ],
+            )?;
+            terminal.send(b"/personal on\r")?;
+            let enabled = &["Personal memory on in this project", "0 turns", "↵ send"];
+            #[cfg(unix)]
+            terminal.wait_composer_frame(enabled, sandbox.startup_timeout)?;
+            #[cfg(windows)]
+            terminal.frame_text(enabled, sandbox.startup)?;
+            ensure!(!terminal.screen().contains("Personal memory here?"));
+            ensure!(sandbox.data.join("personal/identity.json").is_file());
+            close(terminal)?;
+
+            let mut main_session = issuer.terminal(
+                &sandbox,
+                "personal-reopen",
+                "codex",
+                &[],
+                &["Personal memory on", "↵ send"],
+            )?;
+            ensure!(!main_session.screen().contains("Personal memory here?"));
+            sandbox.project = linked.workspace().to_owned();
+            let mut second = issuer.terminal(
+                &sandbox,
+                "personal-linked",
+                "codex",
+                &[],
+                &["Personal memory on", "↵ send"],
+            )?;
+            ensure!(!second.screen().contains("Personal memory here?"));
+            second.send(b"/personal off\r")?;
+            frame(
+                &mut second,
+                &["Personal memory off in this project", "↵ send"],
+                "",
+            )?;
+            close(second)?;
+            main_session.send(b"/personal on\r")?;
+            frame(
+                &mut main_session,
+                &[
+                    "personal memory choice changed",
+                    "Personal memory off",
+                    "↵ send",
+                ],
+                "",
+            )?;
+            main_session.send(b"/personal\r")?;
+            frame(
+                &mut main_session,
+                &[FIRST, "Use /personal on", "↵ send"],
+                "",
+            )?;
+            sandbox.project = main;
+            issuer.provider.second.store(true, SeqCst);
+            login(&sandbox)?;
+            main_session.send(b"/personal on\r")?;
+            frame(
+                &mut main_session,
+                &["destination changed", "Personal memory off", "↵ send"],
+                "",
+            )?;
+            close(main_session)?;
+
+            let mut changed = issuer.terminal(
+                &sandbox,
+                "personal-account",
+                "codex",
+                &[],
+                &["Share this project's", SECOND, "[No]"],
+            )?;
+            approve(&mut changed, "")?;
+            frame(&mut changed, &["Personal memory off", "↵ send"], "")?;
+            changed.send(b"/personal on\r")?;
+            frame(
+                &mut changed,
+                &["Personal memory withheld", "Inspect /personal", "↵ send"],
+                "",
+            )?;
+            changed.send(b"/personal approve\r")?;
+            frame(
+                &mut changed,
+                &["Inspect /personal before approving a destination", "↵ send"],
+                "",
+            )?;
+            changed.send(b"/personal\r")?;
+            frame(
+                &mut changed,
+                &[SECOND, "Use /personal approve", "↵ send"],
+                "",
+            )?;
+            changed.send(b"/personal approve\r")?;
+            frame(
+                &mut changed,
+                &["Personal memory on in this project", "↵ send"],
+                "",
+            )?;
+            close(changed)?;
+            ensure!(issuer.provider.calls() == sent);
+            Ok(())
+        })();
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}

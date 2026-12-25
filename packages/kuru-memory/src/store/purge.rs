@@ -1,4 +1,5 @@
 use super::*;
+use crate::service::OwnerRoot;
 use std::io::Read;
 
 const CONTROL_FORMAT: u32 = 1;
@@ -59,17 +60,26 @@ impl MemoryStore {
 
     pub(crate) async fn purge_selected(
         options: OpenOptions,
-        separate: Option<&crate::project::Project>,
+        selected: Option<OwnerRoot>,
     ) -> Result<PurgeOutcome> {
         options.config.validate()?;
         ensure!(
             !options.read_only,
             "cannot purge through a read-only memory inspection option"
         );
-        let project = project_directory(&options.data_dir, &options.project_scope)?;
-        private_dir(&options.data_dir)?;
-        let memory = project.parent().context("project store has no parent")?;
-        private_dir(memory)?;
+        let project = storage_directory(&options.data_dir, &options.project_scope)?;
+        let memory = project.parent().context("memory store has no parent")?;
+        if let Some(OwnerRoot::Personal(person)) = &selected {
+            ensure!(
+                options.project_scope == person.scope() && memory == person.directory(),
+                crate::PersonalRefusal::Mismatched
+            );
+            person.revalidate_async().await?;
+        } else {
+            project_directory(&options.data_dir, &options.project_scope)?;
+            private_dir(&options.data_dir)?;
+            private_dir(memory)?;
+        }
         let name = project.file_name().context("project store has no name")?;
         let locks = memory.join("locks");
         private_dir(&locks)?;
@@ -83,7 +93,7 @@ impl MemoryStore {
         )
         .await?;
         lock_directory.verify(name, &startup_lock)?;
-        if let Some(workspace) = separate {
+        if let Some(OwnerRoot::Project(workspace)) = &selected {
             workspace
                 .check_separate_scope(&options.project_scope)
                 .await?;
@@ -96,10 +106,15 @@ impl MemoryStore {
             None => {
                 let operation = Uuid::new_v4();
                 let targets = inventory_targets(memory, &options.project_scope, operation)?;
-                ensure!(
-                    separate.is_none() || !targets.is_empty(),
-                    "this worktree has no separate memory store"
-                );
+                if targets.is_empty() {
+                    match &selected {
+                        Some(OwnerRoot::Project(_)) => {
+                            bail!("this worktree has no separate memory store")
+                        }
+                        Some(OwnerRoot::Personal(_)) => bail!("no personal store to remove"),
+                        None => {}
+                    }
+                }
                 let pending = PendingPurge { operation, targets };
                 // Every target is checked and quiescent before publishing intent.
                 let leases = acquire_all_leases(
@@ -116,8 +131,8 @@ impl MemoryStore {
                     suppress_legacy_import: true,
                     pending: Some(pending.clone()),
                 };
-                if let Some(workspace) = separate {
-                    workspace.revalidate_async().await?;
+                if let Some(owner) = &selected {
+                    owner.revalidate_async().await?;
                 }
                 write_control(&control_path, &next)?;
                 // The record is durable before the first move/removal. Keep all
@@ -143,8 +158,8 @@ impl MemoryStore {
             Duration::from_secs(options.config.startup_timeout_secs),
         )
         .await?;
-        if let Some(workspace) = separate {
-            workspace.revalidate_async().await?;
+        if let Some(owner) = &selected {
+            owner.revalidate_async().await?;
         }
         complete_pending(memory, control_path, next, leases, startup_lock).await
     }
@@ -160,11 +175,16 @@ impl MemoryStore {
 }
 
 pub(super) fn ensure_open_allowed(data_dir: &Path, project_scope: &str) -> Result<()> {
-    let project = project_directory(data_dir, project_scope)?;
+    let project = storage_directory(data_dir, project_scope)?;
     let memory = project.parent().context("project store has no parent")?;
     if load_control(&control_path(memory, project_scope)?, project_scope)?
         .is_some_and(|control| control.pending.is_some())
     {
+        if project_scope.starts_with("personal/") {
+            bail!(
+                "personal purge is incomplete. Resume `kuru memory --personal purge --yes` before opening memory"
+            );
+        }
         bail!(
             "project purge is incomplete; resume `kuru memory purge --yes` before opening memory"
         );
@@ -296,11 +316,8 @@ async fn acquire_all_leases(
 }
 
 fn inventory_targets(memory: &Path, scope: &str, operation: Uuid) -> Result<Vec<PurgeTarget>> {
-    let project = project_directory(memory.parent().context("memory has no data parent")?, scope)?;
-    let hash = project
-        .file_name()
-        .context("project store has no name")?
-        .to_string_lossy();
+    let hash = store_name(scope)?;
+    let project = memory.join(hash);
     let mut locations = Vec::new();
     match fs::symlink_metadata(&project) {
         Ok(_) => {
@@ -311,12 +328,12 @@ fn inventory_targets(memory: &Path, scope: &str, operation: Uuid) -> Result<Vec<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    inventory_staging(memory, &hash, scope, false, &mut locations)?;
+    inventory_staging(memory, hash, scope, false, &mut locations)?;
     let interrupted = memory.join("interrupted");
     match fs::symlink_metadata(&interrupted) {
         Ok(_) => {
             files::directory(&interrupted)?;
-            inventory_staging(&interrupted, &hash, scope, true, &mut locations)?;
+            inventory_staging(&interrupted, hash, scope, true, &mut locations)?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
@@ -392,19 +409,15 @@ fn inventory_staging(
 }
 
 fn source_path(memory: &Path, scope: &str, source: &SourceLocation) -> Result<PathBuf> {
-    let hash = project_directory(memory.parent().context("memory has no data parent")?, scope)?
-        .file_name()
-        .context("project store has no name")?
-        .to_string_lossy()
-        .into_owned();
+    let hash = store_name(scope)?;
     match source {
-        SourceLocation::Active => Ok(memory.join(&hash)),
+        SourceLocation::Active => Ok(memory.join(hash)),
         SourceLocation::Staging { name } => {
-            validate_stage_name(name, &hash)?;
+            validate_stage_name(name, hash)?;
             Ok(memory.join(name))
         }
         SourceLocation::Interrupted { name } => {
-            validate_stage_name(name, &hash)?;
+            validate_stage_name(name, hash)?;
             Ok(memory.join("interrupted").join(name))
         }
     }
@@ -427,9 +440,7 @@ fn validate_quarantine_name(
     scope: &str,
     targets: &[PurgeTarget],
 ) -> Result<()> {
-    let hash = scope
-        .strip_prefix("project/")
-        .context("memory project scope must start with project/")?;
+    let hash = store_name(scope)?;
     let index = targets
         .iter()
         .position(|candidate| candidate.quarantine_name == target.quarantine_name)
@@ -475,10 +486,7 @@ fn read_activation_checked(directory: &Directory, scope: &str) -> Result<Activat
     directory.verify(std::ffi::OsStr::new("ready.json"), &marker)?;
     directory.revalidate()?;
     let activation: Activation = serde_json::from_slice(&bytes)?;
-    ensure!(
-        activation.format == 1 && activation.project_scope == scope,
-        "project memory activation identity does not match"
-    );
+    validate_activation(&activation, scope)?;
     Ok(activation)
 }
 
@@ -490,12 +498,17 @@ fn ensure_absent(path: &Path, message: &str) -> Result<()> {
     }
 }
 
+fn store_name(scope: &str) -> Result<&str> {
+    let scope = kuru_core::MemoryScope::parse(scope)?;
+    Ok(match scope.kind() {
+        kuru_core::MemoryScopeKind::Personal => "store",
+        kuru_core::MemoryScopeKind::Project => scope.digest(),
+    })
+}
+
 fn control_path(memory: &Path, scope: &str) -> Result<PathBuf> {
-    let project = project_directory(memory.parent().context("memory has no data parent")?, scope)?;
-    let hash = project.file_name().context("project store has no name")?;
-    Ok(memory
-        .join("controls")
-        .join(format!("{}.json", hash.to_string_lossy())))
+    let hash = store_name(scope)?;
+    Ok(memory.join("controls").join(format!("{hash}.json")))
 }
 
 fn purge_directory(memory: &Path) -> Result<PathBuf> {

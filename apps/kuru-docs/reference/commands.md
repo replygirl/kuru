@@ -192,7 +192,7 @@ Queue controls pause during an instruction or permission review.
 - `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
 - Use `/drivers`, `/face` and `/observe` while idle.
-- While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents` and
+- While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents`, `/personal` and
   pickers including `/relationships`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
 - Other commands and custom prompts wait alongside messages. A queued
@@ -286,6 +286,7 @@ the session and select the saved text.
 | `/condition signal NAME VALUE CONFIDENCE`    | Supply one declared signal while idle                                                                               |
 | `/condition frame NAME`                      | Choose an available frame while idle                                                                                |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
+| `/personal [on\|off\|approve]`               | Choose [personal memory](../concepts/memory#personal-identity) for this project or review a recipient               |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
 | `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                               |
 | `/undo-dream`                                | Review and confirm undo of the latest membership, stage or value change                                             |
@@ -695,6 +696,12 @@ rewrite history outside Kuru's managed store, and is not secure erasure. After
 memory removal it removes the selected bounded diagnostics ring. If an earlier
 purge recorded incomplete work, rerun the same command; it only resumes the
 recorded remaining identities.
+
+Project purge leaves [personal memory](../concepts/memory.md#personal-identity)
+in place. Use `kuru memory --personal` before `status`, `history`, `notes`,
+`forget`, `export`, `backup`, `verify`, `restore` or `purge`. These commands
+ignore workspace configuration. `kuru memory --personal purge --yes`
+removes the personal store across projects and keeps the identity marker.
 
 Use `kuru memory --separate-store DIRECTORY` before `status`, `history`,
 `export`, `backup` or `purge` to select a linked checkout's

@@ -1,0 +1,353 @@
+//! Capture what the selected actor actually receives, including the second
+//! completion after a tool. No provider account or network is involved.
+use super::*;
+use crate::{DestinationDecision, PersonalApprovals, PersonalCommand, PersonalState};
+use anyhow::Context;
+use kuru_connectors::{ContextDestination, ResponsesProvider};
+use kuru_core::{DeclaredMemory, PersonalMemory, visibility::SharedStore};
+use kuru_memory::{
+    OpenOptions, PersonalIdentity,
+    project::{ParentDirectories, PersonalChoice, PersonalSelection},
+    test_support,
+};
+use kuru_platform::fs::Directory;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+enum Action {
+    Write,
+    Revoke,
+    Replace,
+    Disable(Box<(ParentDirectories, PersonalChoice)>),
+}
+
+struct Recorder {
+    target: ContextDestination,
+    changed: ContextDestination,
+    approved: AtomicBool,
+    replace: AtomicBool,
+    action: Mutex<Option<Action>>,
+    captured: Mutex<Vec<CompletionRequest>>,
+}
+
+impl Recorder {
+    fn new() -> Result<Self> {
+        let recipient = |base| {
+            ResponsesProvider::new(base, "")?
+                .destination()
+                .context("fixture endpoint")
+        };
+        Ok(Self {
+            target: recipient("https://first.test/")?,
+            changed: recipient("https://changed.test/")?,
+            approved: AtomicBool::new(true),
+            replace: AtomicBool::new(false),
+            action: Mutex::default(),
+            captured: Mutex::default(),
+        })
+    }
+
+    fn take(&self) -> Vec<CompletionRequest> {
+        std::mem::take(&mut *self.captured.lock().unwrap())
+    }
+}
+
+impl PersonalApprovals for Recorder {
+    fn permission<'a>(
+        &'a self,
+        project: &'a str,
+        store: &'a PersonalSelection,
+        target: &'a ContextDestination,
+        decision: DestinationDecision,
+    ) -> futures::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            assert!(project.starts_with("project/"));
+            assert!(store.scope().starts_with("personal/"));
+            assert!(!store.instance().is_empty());
+            assert!(matches!(decision, DestinationDecision::Check));
+            Ok(self.approved.load(Ordering::Acquire) && *target == self.target)
+        })
+    }
+}
+
+#[async_trait]
+impl Provider for Recorder {
+    fn destination(&self) -> Option<ContextDestination> {
+        Some(
+            if self.replace.load(Ordering::Acquire) {
+                &self.changed
+            } else {
+                &self.target
+            }
+            .clone(),
+        )
+    }
+
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(Vec::new())
+    }
+
+    async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        let action = if speaking(&request) {
+            self.action.lock().unwrap().take()
+        } else {
+            None
+        };
+        self.captured.lock().unwrap().push(request);
+        let remember = |id: &str, arguments| ToolCall {
+            id: id.into(),
+            name: "remember".into(),
+            arguments,
+        };
+        let calls = match action {
+            Some(Action::Write) => vec![
+                remember("forgot-scope", json!({"text":"UNSCOPED"})),
+                remember("wrong-scope", json!({"scope":"project","text":"MISPLACED"})),
+                remember("mine", json!({"scope":"personal","text":"PERSONAL-OWNER"})),
+                remember(
+                    "store",
+                    json!({"store":"habits","scope":"personal","text":"PERSONAL-HABITS"}),
+                ),
+            ],
+            Some(action) => {
+                match action {
+                    Action::Revoke => self.approved.store(false, Ordering::Release),
+                    Action::Replace => self.replace.store(true, Ordering::Release),
+                    Action::Disable(approval) => {
+                        let (tree, on) = *approval;
+                        tree.set_personal(Some(on), PersonalChoice::Off).await?;
+                    }
+                    Action::Write => unreachable!(),
+                }
+                vec![remember(
+                    "revoked",
+                    json!({"scope":"personal","text":"UNAPPROVED"}),
+                )]
+            }
+            None => Vec::new(),
+        };
+        sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+            "ordinary response",
+            calls,
+            1,
+            1,
+        )))
+        .await
+    }
+}
+
+fn speaking(request: &CompletionRequest) -> bool {
+    request.instructions.contains("Phase: speak and act")
+}
+
+fn profile() -> ModeProfile {
+    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let parts = profile.roles.seeds();
+    profile.memory = Arc::new(DeclaredMemory {
+        stores: vec![SharedStore {
+            name: "habits".into(),
+            readers: [parts[1].id.clone()].into(),
+            writers: [parts[0].id.clone()].into(),
+        }],
+        personal: Some(PersonalMemory {
+            parts: [parts[0].id.clone()].into(),
+            stores: ["habits".into()].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    profile
+}
+
+async fn open(
+    data: &Arc<Directory>,
+    project: &Path,
+    options: OpenOptions,
+    provider: Arc<Recorder>,
+) -> Result<(Harness, MemoryStore, ParentDirectories)> {
+    let memory = MemoryStore::open(options).await?;
+    let mut active = Harness::new_with_test_profile(
+        config(),
+        project,
+        memory.clone(),
+        provider.clone(),
+        None,
+        profile(),
+    )
+    .await?;
+    let tree = ParentDirectories::for_test(active.workspace_project().clone(), data.clone());
+    active.bind_personal_memory(tree.clone(), provider, false)?;
+    Ok((active, memory, tree))
+}
+
+async fn asks(
+    harness: &mut Harness,
+    recorder: &Recorder,
+    actor: &str,
+    prompt: &str,
+) -> Result<Vec<CompletionRequest>> {
+    harness.run_for(prompt, Some(actor)).await?;
+    let requests = recorder.take();
+    assert!(
+        requests.iter().any(speaking),
+        "missing speaking request for {prompt}"
+    );
+    Ok(requests)
+}
+
+fn withheld(requests: &[CompletionRequest]) {
+    for request in requests {
+        assert!(!request.instructions.contains("PERSONAL-"));
+        assert!(
+            request
+                .tools
+                .iter()
+                .all(|tool| tool.parameters["properties"].get("scope").is_none())
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_projects_require_independent_personal_choices_and_a_live_recipient() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let state = test_support::tempdir()?.with_depth_budget(12);
+        let root = tempfile::tempdir()?;
+        let data = Arc::new(Directory::ensure_private(state.path())?);
+        let a = root.path().join("first");
+        let b = root.path().join("second");
+        std::fs::create_dir(&a)?;
+        std::fs::create_dir(&b)?;
+        let identity = PersonalIdentity::initialize(data.clone()).await?;
+        let options = |scope| test_support::warmed_open_options(data.path().to_owned(), scope);
+        let person = options(identity.scope().into()).await?;
+        let first = options(crate::project_scope(&a)?).await?;
+        let second = options(crate::project_scope(&b)?).await?;
+        let body = tokio::time::timeout(
+            test_support::fixture_deadline(3, 12),
+            Box::pin(async {
+                let parts = profile().roles.seeds();
+                let owner = &parts[0].id;
+                let reader = &parts[1].id;
+                let peer = &parts[2].id;
+                let provider = Arc::new(Recorder::new()?);
+                let (mut active, memory, tree) = open(&data, &a, first, provider.clone()).await?;
+                let selected = tree.prepare_personal(None).await?;
+                let on = PersonalChoice::On(selected.clone());
+                tree.set_personal(None, on.clone()).await?;
+                *provider.action.lock().unwrap() = Some(Action::Write);
+                let sent = asks(&mut active, &provider, owner, "write in project A").await?;
+                let speak = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
+                assert!(speak.len() >= 2);
+                let tools = &speak[0].tools;
+                let remember = tools.iter().find(|tool| tool.name == "remember").unwrap();
+                assert_eq!(
+                    remember.parameters["properties"]["scope"]["enum"],
+                    json!(["project", "personal"])
+                );
+                assert_eq!(
+                    remember.parameters["properties"]["store"]["enum"],
+                    json!(["habits"])
+                );
+                let followup = serde_json::to_string(&speak[1])?;
+                assert!(followup.contains("requires explicit personal scope"));
+                assert!(followup.contains("stored in the selected personal memory location"));
+                let access = active
+                    .actor_memory(&memory, owner, ActorPhase::Speak)
+                    .await?;
+                assert_eq!(
+                    memory
+                        .history_window(access.grant().notes_namespace(), 16)
+                        .await?
+                        .total_rows,
+                    0
+                );
+                assert!(active.dream().await.is_err());
+                active.shutdown(false).await?;
+                memory.close().await?;
+                drop((active, tree));
+                let (mut active, memory, tree) = open(&data, &b, second, provider.clone()).await?;
+                withheld(&asks(&mut active, &provider, owner, "unanswered project B").await?);
+                assert!(tree.personal_choice().await?.is_none());
+                assert!(
+                    active
+                        .personal_command(PersonalCommand::On {
+                            recipient_shown: true
+                        })
+                        .await
+                        .is_err()
+                );
+                tree.set_personal(None, on.clone()).await?;
+                let records = asks(
+                    &mut active,
+                    &provider,
+                    owner,
+                    "same person, another project",
+                )
+                .await?;
+                assert_eq!(active.personal_report().unwrap().state, PersonalState::On);
+                let private = &records.iter().find(|r| speaking(r)).unwrap().instructions;
+                assert!(private.contains("Personal note: PERSONAL-OWNER"));
+                for marker in ["PERSONAL-HABITS", "UNSCOPED", "MISPLACED"] {
+                    assert!(!private.contains(marker));
+                }
+                let records = asks(&mut active, &provider, reader, "store reader").await?;
+                let shared = &records.iter().find(|r| speaking(r)).unwrap().instructions;
+                assert!(shared.contains("Personal store habits: PERSONAL-HABITS"));
+                assert!(!shared.contains("PERSONAL-OWNER"));
+                let records = asks(&mut active, &provider, peer, "unrelated").await?;
+                withheld(&records);
+                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+                    .await?;
+                withheld(&asks(&mut active, &provider, owner, "private switch off").await?);
+                tree.set_personal(Some(PersonalChoice::Off), on.clone())
+                    .await?;
+
+                for action in [
+                    Action::Revoke,
+                    Action::Replace,
+                    Action::Disable(Box::new((tree.clone(), on.clone()))),
+                ] {
+                    let disabled = matches!(action, Action::Disable(_));
+                    *provider.action.lock().unwrap() = Some(action);
+                    let _ = active
+                        .run_for("change before continuation", Some(owner))
+                        .await;
+                    let sent = provider.take();
+                    let speaks = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
+                    assert_eq!(speaks.len(), 1, "a stale continuation left the runtime");
+                    assert!(speaks[0].instructions.contains("PERSONAL-OWNER"));
+                    withheld(&asks(&mut active, &provider, owner, "unapproved destination").await?);
+                    let report = active.personal_report().unwrap().state;
+                    if disabled {
+                        assert_eq!(report, PersonalState::Off);
+                        tree.set_personal(Some(PersonalChoice::Off), on.clone())
+                            .await?;
+                    } else {
+                        assert_eq!(report, PersonalState::NeedsApproval);
+                    }
+                    provider.approved.store(true, Ordering::Release);
+                    provider.replace.store(false, Ordering::Release);
+                }
+                let records =
+                    asks(&mut active, &provider, owner, "read after grants return").await?;
+                let final_input = &records.iter().find(|r| speaking(r)).unwrap().instructions;
+                assert!(final_input.contains("PERSONAL-OWNER"));
+                assert!(!final_input.contains("UNAPPROVED"));
+                active.withhold_personal_context();
+                withheld(&asks(&mut active, &provider, owner, "third-party client").await?);
+                assert_eq!(tree.personal_choice().await?, Some(on));
+                active.shutdown(false).await?;
+                memory.close().await?;
+                Ok::<_, anyhow::Error>(())
+            }),
+        )
+        .await
+        .context("timed out observing personal actor routing");
+        let quiesced = test_support::await_managed_quiescence(&person).await;
+        drop((data, identity));
+        state.release(body.and_then(|r| r).and(quiesced))
+    })
+    .await
+}

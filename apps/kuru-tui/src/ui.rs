@@ -448,6 +448,7 @@ pub struct View {
     /// Escaped managed memory directory reported by `/status`.
     memory_directory: Option<String>,
     parent_report: kuru_runtime::ParentReport,
+    personal: Option<kuru_runtime::PersonalReport>,
     completion_locked: bool,
     notification_pending: bool,
     targets: pointer::Targets,
@@ -570,6 +571,7 @@ impl View {
             memory_notice: None,
             memory_directory: None,
             parent_report: kuru_runtime::ParentReport::default(),
+            personal: None,
             completion_locked: false,
             notification_pending: false,
             targets: pointer::Targets::default(),
@@ -701,7 +703,7 @@ impl View {
             .as_ref()
             .map_or_else(|| "Usage: unavailable".to_owned(), format_session_usage);
         format!(
-            "Session: {}\nProject: {}\n{}{}\nModel: {}\nEffort: {}\nMode: {}\nProfile: {}\nFocus: {}\nTurns: {}\n{}",
+            "Session: {}\nProject: {}\n{}{}{}\nModel: {}\nEffort: {}\nMode: {}\nProfile: {}\nFocus: {}\nTurns: {}\n{}",
             self.session,
             self.project,
             self.memory_directory.as_deref().map_or_else(
@@ -709,6 +711,10 @@ impl View {
                 crate::memory_notice::status_line
             ),
             crate::parents::indicator(&self.parent_report),
+            self.personal
+                .as_ref()
+                .map(|report| format!("\n{} · /personal", crate::personal::status(report)))
+                .unwrap_or_default(),
             self.model,
             self.effort,
             self.mode,
@@ -3477,6 +3483,10 @@ async fn apply_completion(
                 None => harness.session_usage().await?,
             });
         }
+        if view.personal.as_ref() != harness.personal_report() {
+            view.targets.personal_recipient = false;
+            view.personal = harness.personal_report().cloned();
+        }
         if let Some(report) = harness.parent_report()
             && report != &view.parent_report
         {
@@ -3576,7 +3586,7 @@ where
 )]
 async fn run_loop_with_stream_and_notice<B, S>(
     terminal: &mut Terminal<B>,
-    harness: Harness,
+    mut harness: Harness,
     models: Vec<ModelInfo>,
     mut streams: impl Iterator<Item = S>,
     mut notice: Option<MemoryNotice>,
@@ -3628,6 +3638,7 @@ where
     // Only `/status` reads this; a failed status read must not stop the chat.
     view.memory_directory = memory_directory(harness.memory().status().await);
     view.memory_notice = notice.as_ref().map(MemoryNotice::indicator);
+    view.personal = harness.preview_personal().await;
     let mut events = harness.subscribe();
     let mut progress = harness.subscribe_progress();
     let mut context = harness.subscribe_context();
@@ -4131,7 +4142,12 @@ where
                         let token = CancellationToken::new();
                         cancellation = Some(token.clone());
                         job = Some(tokio::spawn(async move {
-                            let feedback = account.run(action, &mut *harness.lock().await, &token, guide).await;
+                            let feedback = {
+                                let mut harness = harness.lock().await;
+                                let feedback = account.run(action, &mut harness, &token, guide).await;
+                                harness.preview_personal().await;
+                                feedback
+                            };
                             let _ = tx.send((generation, Ok(DispatchOutcome::Account(feedback)))).await;
                         }));
                     }
@@ -4399,6 +4415,7 @@ where
                     let boundary_cut = view.boundary_cut.take();
                     let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
                     let inspection = view.review.take().and_then(|panel| panel.request);
+                    let personal_recipient = view.targets.personal_recipient;
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -4420,6 +4437,7 @@ where
                                 &operation_cancellation,
                                 turn_id.as_deref(),
                                 DispatchReviews {
+                                    personal_recipient,
                                     inbox,
                                     boundary_cut,
                                     note_update,
@@ -4495,6 +4513,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    personal_recipient: bool,
     inspection: Option<inspection::Request>,
     note_update: Option<Box<notes::Panel>>,
     inbox: Option<kuru_runtime::TurnInbox>,
@@ -4794,6 +4813,7 @@ async fn dispatch_command(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        personal_recipient,
         inspection,
         note_update,
         boundary_cut,
@@ -4813,6 +4833,7 @@ async fn dispatch_command(
     let independent_recovery = matches!(
         request.id,
         CommandId::Parents
+                | CommandId::Personal
                 | CommandId::MemoryCandidateAbandon
                 | CommandId::MemoryCandidateStatus
                 | CommandId::MemoryCandidates
@@ -4912,6 +4933,7 @@ async fn dispatch_command(
         }
         CommandId::Memory => serde_json::to_string_pretty(&harness.memory_for(args).await?)?,
         CommandId::Parents => crate::parents::terminal(harness, args).await?,
+        CommandId::Personal => crate::personal::terminal(harness, args, personal_recipient).await?,
         CommandId::MemoryCandidates => serde_json::to_string_pretty(
             &harness
                 .candidate_inventory(
@@ -6032,6 +6054,7 @@ mod tests {
     #[test]
     fn account_commands_complete_and_refuse_mutations_while_busy() {
         for (prefix, command) in [
+            ("/pers", "/personal"),
             ("/aut", "/auth"),
             ("/logi", "/login"),
             ("/logo", "/logout"),
@@ -6057,6 +6080,72 @@ mod tests {
             }
             assert_eq!(view.queue.len(), 0);
         }
+    }
+
+    #[test]
+    fn personal_offer_uses_only_complete_recipient_frames_and_leaves_the_composer_ready() {
+        use kuru_runtime::{PersonalReport, PersonalState};
+        let mut view = fixture();
+        let target = "ChatGPT account 8c2933e3-1874-4000-8000-000000000001";
+        view.personal = Some(PersonalReport {
+            state: PersonalState::Unanswered,
+            recipient: Some(target.into()),
+        });
+        let frame = |view: &mut View, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut targets = Default::default();
+            terminal
+                .draw(|frame| render::draw_with_targets(frame, view, &mut targets))
+                .unwrap();
+            view.targets = targets;
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        for (width, height) in [(80, 24), (120, 35)] {
+            let text = frame(&mut view, width, height);
+            for item in [
+                "Personal memory here?",
+                "/personal on",
+                "/personal off",
+                target,
+                "Profile",
+                "↵ send",
+            ] {
+                assert!(
+                    text.contains(item),
+                    "missing {item} at {width}x{height}: {text}"
+                );
+            }
+            assert!(view.targets.personal_recipient);
+            assert!(!format!("{view:?}").contains(target));
+            view.terminal_event(TerminalEvent::Resize(40, 15));
+            assert!(!view.targets.personal_recipient);
+        }
+        let narrow = frame(&mut view, 40, 15);
+        assert!(narrow.contains("/personal to review"));
+        assert!(!narrow.contains("ChatGPT"));
+        assert!(!view.targets.personal_recipient);
+        view.personal.as_mut().unwrap().state = PersonalState::NeedsApproval;
+        frame(&mut view, 120, 35);
+        assert!(view.targets.personal_recipient);
+        frame(&mut view, 40, 15);
+        assert!(!view.targets.personal_recipient);
+        view.personal = Some(PersonalReport {
+            state: PersonalState::On,
+            recipient: None,
+        });
+        let text = frame(&mut view, 80, 24);
+        assert!(text.contains("Personal memory on"));
+        assert!(!text.contains("Personal memory here?"));
+        assert!(view.current_session_status().contains("Personal memory on"));
+        assert!(!view.targets.personal_recipient);
+        view.paste("keep talking");
+        assert_eq!(view.submit_input().as_deref(), Some("keep talking"));
     }
 
     #[test]

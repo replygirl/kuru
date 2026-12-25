@@ -304,6 +304,16 @@ impl MemoryStore {
                 session_id,
                 ..
             } => {
+                if self.shared.project_scope.starts_with("personal/") {
+                    // The session is attribution in this separate store.
+                    // No project driver, claim or transcript can live here.
+                    ensure!(session_id.is_some(), "personal note is missing attribution");
+                    return crate::personal::check_namespace(&self.shared.project_scope, namespace);
+                }
+                ensure!(
+                    !namespace.starts_with("personal/"),
+                    "personal note sent to a project store"
+                );
                 if let Some(session) = session_id {
                     self.check_session_claim(session)?;
                 }

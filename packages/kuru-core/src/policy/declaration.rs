@@ -429,6 +429,7 @@ impl Reader<'_> {
     }
 
     fn scoped_memory(&mut self, seeds: &[Part], limit: usize) -> DeclaredMemory {
+        let personal = self.choice("memory.personal", "project_only", None, Some(None));
         let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
         let consolidation: Option<ConsolidationPlan> =
             self.choice("memory.consolidation", "own_history", None, Some(None));
@@ -483,6 +484,7 @@ impl Reader<'_> {
             ));
         }
         DeclaredMemory {
+            personal,
             stores,
             consolidation,
             development,
@@ -576,7 +578,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "layout.outside" => matches!(rule, "runtime.current_signal" | "runtime.equal_peers"),
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
-        "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
+        "memory.personal" | "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
         "memory.development" => matches!(
             rule,
             "runtime.development" | "runtime.membership" | "runtime.role_coverage"
@@ -993,6 +995,15 @@ impl ModeDeclaration {
                 .map(|store| store.name.as_str())
                 .collect()
         });
+        if let Some(personal) = memory.personal()
+            && let Err(error) = personal.validate(&actors, &names)
+        {
+            reader.errors.push(Refusal::new(
+                "memory.personal",
+                "runtime.isolation",
+                &error.to_string(),
+            ));
+        }
         if let Err(error) = visibility::validate_rules(&withhold, &names, &actors) {
             reader.errors.push(Refusal::new(
                 "visibility.withhold",

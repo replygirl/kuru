@@ -66,12 +66,39 @@ pub(crate) async fn inspect(
 
 pub(crate) fn bind(harness: &mut Harness, data: Arc<Directory>, interactive: bool) -> Result<()> {
     let tree = ParentDirectories::new(harness.workspace_project().clone(), data.clone());
-    harness.bind_parent_memory(tree, Arc::new(Approvals { data, interactive }))
+    let approvals = Arc::new(Approvals { data, interactive });
+    harness.bind_personal_memory(tree.clone(), approvals.clone(), interactive)?;
+    harness.bind_parent_memory(tree, approvals)
 }
 
 struct Approvals {
     data: Arc<Directory>,
     interactive: bool,
+}
+
+impl kuru_runtime::PersonalApprovals for Approvals {
+    fn permission<'a>(
+        &'a self,
+        project: &'a str,
+        store: &'a kuru_memory::project::PersonalSelection,
+        destination: &'a ContextDestination,
+        decision: kuru_runtime::DestinationDecision,
+    ) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            anyhow::ensure!(
+                self.interactive || matches!(decision, kuru_runtime::DestinationDecision::Check),
+                "personal memory confirmation requires an interactive session"
+            );
+            crate::authentication::destinations::personal(
+                self.data.clone(),
+                project,
+                store,
+                destination,
+                decision,
+            )
+            .await
+        })
+    }
 }
 
 impl ParentApprovals for Approvals {

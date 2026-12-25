@@ -24,7 +24,10 @@ pub use version::ModeVersion;
 const MAX_PROPOSALS: usize = 2;
 pub mod development;
 mod layout;
-pub use layout::{ActorLocations, MemoryLayout, NoteRevision};
+pub use layout::{
+    ActorLocations, DurableLocation, MemoryLayout, MemoryScope, MemoryScopeKind, NoteRevision,
+    PersonalMemory,
+};
 pub mod visibility;
 use visibility::{SharedStore, VisibilityRule, VisibilityRules};
 
@@ -211,6 +214,9 @@ pub struct ConsolidationPlan {
 }
 
 pub trait MemoryPolicy: Send + Sync {
+    fn personal(&self) -> Option<&PersonalMemory> {
+        None
+    }
     fn layout(&self) -> MemoryLayout {
         MemoryLayout::default()
     }
@@ -416,6 +422,10 @@ pub fn validate_identity_namespace(
     identity: &str,
     namespace: &str,
 ) -> Result<()> {
+    ensure!(
+        !scope.starts_with("personal/"),
+        "personal memory cannot hold private actor history"
+    );
     ensure!(
         !identity.is_empty()
             && !identity.contains('/')
@@ -777,6 +787,8 @@ impl VisibilityPolicy for ReferenceVisibility {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeclaredMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<PersonalMemory>,
     #[serde(default)]
     pub layout: MemoryLayout,
     #[serde(default)]
@@ -796,6 +808,9 @@ pub struct DeclaredMemory {
 }
 
 impl MemoryPolicy for DeclaredMemory {
+    fn personal(&self) -> Option<&PersonalMemory> {
+        self.personal.as_ref()
+    }
     fn layout(&self) -> MemoryLayout {
         self.layout.clone()
     }

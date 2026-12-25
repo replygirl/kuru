@@ -710,6 +710,7 @@ pub struct Harness {
     activation: selection::TurnActivation,
     pub(crate) memory: MemoryStore,
     pub(crate) parents: Option<crate::parents::Parents>,
+    pub(crate) personal: Option<Box<crate::personal::Personal>>,
     driver: SessionDriver,
     pending_selection: Option<PreparedSessionSelection>,
     reopening_driver: Option<(MemoryStore, SessionDriver)>,
@@ -1268,6 +1269,7 @@ impl Harness {
             events,
             compaction_notices: CompactionNotices::default(),
             parents: None,
+            personal: None,
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
             metrics: OperationMetrics::default(),
@@ -1642,7 +1644,8 @@ impl Harness {
         for actor in actors.values_mut() {
             actor.wait().await;
         }
-        let memory_cleanup = self.reconcile().await;
+        let personal_cleanup = Box::pin(self.release_personal()).await;
+        let memory_cleanup = self.reconcile().await.and(personal_cleanup);
         self.tool_results = ToolResults::default();
         let tool_cleanup = match self.driver.retain_for_cleanup() {
             Ok(hold) => self.tools.shutdown_with_lifetime(hold).await,
@@ -5134,8 +5137,15 @@ impl Harness {
         for (source, rule) in access.grant().withheld() {
             self.withhold(id, source, rule);
         }
-        let stores = access.grant().writable_stores().collect::<Vec<_>>();
-        if self.profile.memory.note_revision().is_some() && !access.grant().can_revise_notes() {
+        let grant = access.grant();
+        let personal = self.personal_for(grant, control.topology.unwrap_or(&self.topology));
+        let stores = grant
+            .writable_stores()
+            .filter(|name| personal.is_some() || !grant.personal_store(name))
+            .collect::<Vec<_>>();
+        if grant.personal_notes()
+            || self.profile.memory.note_revision().is_some() && !grant.can_revise_notes()
+        {
             tools.retain(|tool| tool.name != "revise_note");
         }
         if !stores.is_empty()
@@ -5158,6 +5168,9 @@ impl Harness {
                 tool.description.push_str(" To choose the only text to pass to a future peer for a named division or succession, set share_for without store. Use at most 1024 bytes or an empty string to share nothing.");
                 tool.parameters["properties"]["share_for"] = json!({"type":"string","enum":events});
             }
+        }
+        if grant.uses_personal() {
+            crate::personal::describe_memory(&mut tools, grant, personal.is_some(), &stores);
         }
         let metadata = control
             .cancellation
@@ -5253,6 +5266,7 @@ impl Harness {
             .await?;
         let work = Work {
             parents: self.inherited(access.grant()),
+            personal,
             received,
             memory: access,
             writer: writer.clone(),
@@ -5690,6 +5704,7 @@ impl Harness {
         )
         .await;
         self.release_parents();
+        let personal_cleanup = Box::pin(self.release_personal()).await;
         // A cancelled turn dropped its hook futures; their owned trees finish
         // cleanup before the turn is recorded or returned.
         self.await_hook_cleanup().await;
@@ -5724,6 +5739,7 @@ impl Harness {
         };
         let elapsed_ms = measurement.finish(outcome);
         tracing::info!(target: "kuru.runtime", parent: &span, status = outcome.label(), elapsed_ms, "turn finished");
+        personal_cleanup?;
         result
     }
 
@@ -5829,6 +5845,10 @@ impl Harness {
         let (effective_prompt, rewriting_hooks) = self
             .checked_user_input((&hook_host, &hook_budget), turn_id, prompt, cancellation)
             .await?;
+        if self.personal.is_some() {
+            Box::pin(self.prepare_personal()).await?;
+            cancellation.check()?;
+        }
         if self.parents.is_some() {
             self.prepare_parents(
                 self.memory.clone(),
@@ -6657,7 +6677,10 @@ impl Harness {
                     .tool_batches
                     .grant(sender)
                     .context("missing private note grant")?;
-                ensure!(grant.can_revise_notes(), "private note revision denied");
+                ensure!(
+                    grant.can_revise_notes() && !grant.personal_notes(),
+                    "private note revision denied"
+                );
                 let access = self
                     .memory
                     .for_actor(grant)?
@@ -6673,8 +6696,9 @@ impl Harness {
             "remember" => {
                 if call.arguments.get("share_for").is_some() {
                     ensure!(
-                        call.arguments.get("store").is_none(),
-                        "share_for and store are mutually exclusive"
+                        call.arguments.get("store").is_none()
+                            && call.arguments.get("scope").is_none(),
+                        "share_for and a store or scope are mutually exclusive"
                     );
                     let cause = string_arg(&call.arguments, "share_for")?;
                     let text = call
@@ -6706,6 +6730,43 @@ impl Harness {
                     .get("store")
                     .map(|_| string_arg(&call.arguments, "store"))
                     .transpose()?;
+                let scope = call
+                    .arguments
+                    .get("scope")
+                    .map(|_| string_arg(&call.arguments, "scope"))
+                    .transpose()?;
+                let grant = access.grant();
+                if target.map_or_else(|| grant.personal_notes(), |name| grant.personal_store(name))
+                {
+                    ensure!(
+                        scope == Some("personal"),
+                        "this target requires explicit personal scope"
+                    );
+                    access.check_personal_write(target)?;
+                    let active = self
+                        .personal_for(grant, &self.topology)
+                        .context("personal memory unavailable for this actor")?;
+                    active.check_recipient(self.provider.as_ref()).await?;
+                    active.access.check().await?;
+                    cancellation.check()?;
+                    self.tool_batches
+                        .serial_effect(sender)
+                        .store(true, Ordering::Release);
+                    if let Err(error) =
+                        Box::pin(access.remember_personal(&active.access, target, text)).await
+                    {
+                        match active.access.reconcile_append().await {
+                            Ok(Some(true)) => {}
+                            Ok(Some(false) | None) => return Err(error),
+                            Err(_) => return Err(error.context(ToolStop::Unknown)),
+                        }
+                    }
+                    return Ok("stored in the selected personal memory location".into());
+                }
+                ensure!(
+                    matches!(scope, None | Some("project")),
+                    "this target belongs to the project"
+                );
                 if let Some(name) = target {
                     access.grant().shared_store(name, true)?;
                 }

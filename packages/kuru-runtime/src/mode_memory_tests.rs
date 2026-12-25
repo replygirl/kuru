@@ -533,6 +533,7 @@ fn builtin_memory_namespaces_and_consolidation_plans_remain_exact() {
     const PHASE: &str = "dream: consolidate your own memory, optionally propose membership changes";
     for mode in Mode::ALL {
         let profile = ModeProfile::builtin(mode);
+        assert!(profile.memory.personal().is_none());
         let scope = "project/golden";
         let active = profile.roles.authored_order();
         assert_eq!(

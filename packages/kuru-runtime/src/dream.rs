@@ -111,6 +111,7 @@ impl Harness {
         #[cfg(test)]
         self.step_timings.mark("reconcile finished");
         self.profile.validate(self.config.max_parts)?;
+        Box::pin(self.check_personal_dream()).await?;
         cancellation.check()?;
         let _dream_lease = cancellation.wait(self.memory.acquire_dream_lease()).await?;
         #[cfg(test)]
@@ -154,7 +155,7 @@ impl Harness {
                     Ok((reply, invocation_id, writer)) => {
                         let access = self.actor_memory(&memory, &id, ActorPhase::Dream).await?;
                         let summary = reply.text_projection();
-                        if !summary.trim().is_empty() {
+                        if !summary.trim().is_empty() && !access.grant().personal_notes() {
                             cancellation.check()?;
                             access.authored(&writer)?
                                 .note(

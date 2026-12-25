@@ -57,13 +57,36 @@ pub(crate) async fn parent(
     action: kuru_runtime::ParentDecision,
 ) -> Result<bool> {
     let instance = parent.instance().context("parent identity unavailable")?;
-    let store = Destinations::new(data, parent.scope(), instance);
+    disclosed(data, parent.scope(), instance, destination, action).await
+}
+
+pub(crate) async fn personal(
+    data: Arc<Directory>,
+    project: &str,
+    store: &kuru_memory::project::PersonalSelection,
+    destination: &ContextDestination,
+    action: kuru_runtime::DestinationDecision,
+) -> Result<bool> {
+    // A previous answer for this person in a different project, or a
+    // project-only login, confers no permission to send these records.
+    let scope = format!("{project}/{}", store.scope());
+    disclosed(data, &scope, store.instance(), destination, action).await
+}
+
+async fn disclosed(
+    data: Arc<Directory>,
+    scope: &str,
+    instance: &str,
+    destination: &ContextDestination,
+    action: kuru_runtime::DestinationDecision,
+) -> Result<bool> {
+    let store = Destinations::new(data, scope, instance);
     let key = destination
         .approval_key(&store.project)
         .context("no external recipient")?;
     let decision = match action {
-        kuru_runtime::ParentDecision::Check => Decision::Open { empty: false },
-        kuru_runtime::ParentDecision::Approve => Decision::Confirm,
+        kuru_runtime::DestinationDecision::Check => Decision::Open { empty: false },
+        kuru_runtime::DestinationDecision::Approve => Decision::Confirm,
     };
     Ok(store.check_key(Some(key), decision).await?.known)
 }

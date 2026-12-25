@@ -6,6 +6,7 @@ mod facade;
 mod files;
 mod migration;
 mod open_timeline;
+mod personal;
 pub mod pool;
 mod progress;
 pub mod project;
@@ -24,11 +25,12 @@ pub use facade::{
     CandidateReconciliationRecovery, CandidateReconciliationResolution,
     CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
     DriverPresence, ExportCursor, ExportPage, LegacyImportOutcome, LegacyInventoryScope,
-    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, SelectedAbandonResolution,
-    SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key,
-    pre_turn_rewrite_key,
+    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView, PersonalStore,
+    SelectedAbandonResolution, SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger,
+    addition_rewrite_key, pre_turn_rewrite_key,
 };
 pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal};
+pub use personal::{PersonalIdentity, PersonalRefusal};
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};
 pub use store::composer::{ComposerHistory, ComposerPrompt, MAX_COMPOSER_INPUT_BYTES};
 pub use store::history::{

@@ -101,6 +101,7 @@ impl LastProgress {
 /// records the provider's progress.
 struct ProgressWindow<'a> {
     observer: &'a mut dyn ProviderSink,
+    personal: Option<&'a crate::personal::Active>,
     last_progress: &'a LastProgress,
     attempts: &'a mut Vec<u64>,
     active: Option<Attempt>,
@@ -130,6 +131,10 @@ impl Drop for ProgressWindow<'_> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn dispatch_check(&mut self) -> Option<futures::future::BoxFuture<'_, Result<()>>> {
+        Some(Box::pin(self.personal?.dispatch_check()))
+    }
+
     fn retry(&mut self, outcome: kuru_connectors::ProviderRetryOutcome, elapsed: Duration) {
         self.observer.retry(outcome, elapsed);
     }
@@ -190,7 +195,15 @@ pub(crate) async fn bounded_completion(
     call: &str,
     attempts: &mut Vec<u64>,
 ) -> Result<Completion> {
-    bounded_completion_for(provider, request, observer, call, attempts, None).await
+    bounded_completion_for(
+        provider,
+        request,
+        observer,
+        call,
+        attempts,
+        &ParentBudget::default(),
+    )
+    .await
 }
 
 async fn bounded_completion_for(
@@ -199,11 +212,12 @@ async fn bounded_completion_for(
     observer: &mut dyn ProviderSink,
     call: &str,
     attempts: &mut Vec<u64>,
-    destination: Option<&ContextDestination>,
+    context: &ParentBudget,
 ) -> Result<Completion> {
     let last_progress = LastProgress::now();
     let mut window = ProgressWindow {
         observer,
+        personal: context.personal.as_deref(),
         last_progress: &last_progress,
         attempts,
         active: None,
@@ -213,7 +227,7 @@ async fn bounded_completion_for(
     }
     tokio::select! {
         biased;
-        result = collect_completion_for(provider, request, Some(&mut window), destination) => result,
+        result = collect_completion_for(provider, request, Some(&mut window), context.destination.as_ref()) => result,
         () = last_progress.silence() => Err(ProviderSilence(format!(
             "{call}: no provider progress for {} s",
             NO_PROGRESS_WINDOW.as_secs()
@@ -291,6 +305,7 @@ pub(crate) struct CompactModel {
 
 pub(crate) struct Work {
     pub parents: Option<crate::parents::ParentInput>,
+    pub personal: Option<Arc<crate::personal::Active>>,
     pub memory: ActorMemory,
     pub writer: kuru_memory::Writer,
     pub metrics: OperationMetrics,
@@ -574,6 +589,7 @@ impl WorkerSource {
                 #[cfg(test)]
                 worker_started_work.fetch_add(1, Ordering::SeqCst);
                 let parent_input = work.parents.take();
+                let personal_input = work.personal.take();
                 let span = work.span.clone();
                 let started = Instant::now();
                 let run = async {
@@ -711,8 +727,24 @@ impl WorkerSource {
                         };
                         return Ok(Completion::from_legacy(notice, vec![], 0, 0));
                     }
-                    let (mut optional_notes, omitted_note_rows) =
-                        read_notes(&work.memory, &work.cancellation).await?;
+                    if let Some(personal) = personal_input {
+                        ensure!(
+                            parents
+                                .destination
+                                .as_ref()
+                                .is_none_or(|target| target == &personal.target),
+                            "personal and parent memory recipients differ"
+                        );
+                        parents.destination = Some(personal.target.clone());
+                        parents.personal = Some(personal);
+                    }
+                    let (mut optional_notes, omitted_note_rows) = read_notes(
+                        &work.memory,
+                        &work.cancellation,
+                        provider.as_ref(),
+                        parents.personal.as_deref(),
+                    )
+                    .await?;
                     if !work.received.is_empty() {
                         optional_notes.splice(..0, work.received.iter().cloned());
                     }
@@ -905,7 +937,7 @@ impl WorkerSource {
                                     &mut observer,
                                     MODEL_CALL,
                                     &mut attempts,
-                                    parents.destination.as_ref(),
+                                    &parents,
                                 ))
                                 .await;
                             if let Err(error) = &result
@@ -1311,6 +1343,7 @@ impl Worker {
 #[derive(Default)]
 struct ParentBudget {
     cuts: Vec<(usize, usize)>,
+    personal: Option<Arc<crate::personal::Active>>,
     // A private continuation can still reference a previous request even
     // after all optional rows are omitted from the next one.
     destination: Option<ContextDestination>,
@@ -1385,15 +1418,27 @@ impl ParentBudget {
 async fn read_notes(
     memory: &ActorMemory,
     cancellation: &CancellationToken,
+    provider: &dyn Provider,
+    personal: Option<&crate::personal::Active>,
 ) -> Result<(Vec<Message>, u64)> {
     let mut notes = Vec::new();
     let mut omitted = 0;
     let grant = memory.grant();
     let own = grant.notes().then_some(None);
     for store in own.into_iter().chain(grant.readable_stores().map(Some)) {
+        let private =
+            store.map_or_else(|| grant.personal_notes(), |name| grant.personal_store(name));
+        if private && personal.is_none() {
+            continue;
+        }
         let window = cancellation
             .wait(async {
                 match store {
+                    _ if private => {
+                        let active = personal.context("personal memory unavailable")?;
+                        active.check_recipient(provider).await?;
+                        memory.personal_window(&active.access, store, 16).await
+                    }
                     Some(name) => memory.shared(name, 16).await,
                     None => memory.notes(16).await,
                 }
@@ -1404,7 +1449,16 @@ async fn read_notes(
         omitted += window
             .total_rows
             .saturating_sub(window.messages.len() as u64);
-        if let Some(name) = store {
+        if private {
+            let (role, source) = store.map_or_else(
+                || ("note", "Personal note".to_owned()),
+                |name| ("shared", format!("Personal store {name}")),
+            );
+            for entry in window.messages {
+                let text = entry.plain_text().context("personal record is not text")?;
+                notes.push(Message::text(role, format!("{source}: {text}")));
+            }
+        } else if let Some(name) = store {
             for entry in window.messages {
                 let text = entry.plain_text().context("shared entry is not text")?;
                 notes.push(Message::text(

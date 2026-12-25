@@ -57,11 +57,12 @@ pub use policy::facing::{
 };
 pub use policy::{
     ActorLocations, ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory,
-    FacingDecision, FacingInput, FacingPolicy, FlowPolicy, MemoryLayout, MemoryPolicy, ModeProfile,
-    ModeVersion, NoteRevision, PeeringPolicy, RelationshipOrigin, RolesPolicy, StateKeys,
-    VisibilityPolicy, validate_consolidation_plan, validate_context_sources,
-    validate_contributions, validate_facing, validate_identity_namespace, validate_peer_edge,
-    validate_recipients, validate_relationship_members,
+    DurableLocation, FacingDecision, FacingInput, FacingPolicy, FlowPolicy, MemoryLayout,
+    MemoryPolicy, MemoryScope, MemoryScopeKind, ModeProfile, ModeVersion, NoteRevision,
+    PeeringPolicy, PersonalMemory, RelationshipOrigin, RolesPolicy, StateKeys, VisibilityPolicy,
+    validate_consolidation_plan, validate_context_sources, validate_contributions, validate_facing,
+    validate_identity_namespace, validate_peer_edge, validate_recipients,
+    validate_relationship_members,
 };
 pub use policy::{
     arrangement, attention, condition, development, edges, expression, interaction, participation,

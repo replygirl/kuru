@@ -164,6 +164,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `visibility.history`, `visibility.notes`, `visibility.transcript` | Independent switches for own history, own notes and the public transcript, each on by default | Omit that optional source |
 | `visibility.withhold` | Ordered source or attribution restrictions by actor and completed-turn interval, default empty | No additional restrictions |
 | `memory.stores` | Named shared stores with explicit readers and writers, default empty | Keep stores private |
+| `memory.personal` | Personal durable notes for named seed `parts`, canonical `relationships`, and named `stores` with their existing grants | Keep durable notes and stores in the project |
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
 | `memory.development` | Named tracks, conditions, optional plans and ordered membership effects, default empty | No stage changes |

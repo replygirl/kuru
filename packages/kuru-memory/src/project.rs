@@ -11,6 +11,7 @@ mod parents;
 pub use origin::WorkspaceOrigin;
 pub use parents::{
     ParentDirectories, ParentDirectory, ParentList, ParentRows, ParentSnapshot, ParentStop,
+    PersonalAccess, PersonalChoice, PersonalSelection,
 };
 
 /// The retained directories cover one resolution. Callers still have to

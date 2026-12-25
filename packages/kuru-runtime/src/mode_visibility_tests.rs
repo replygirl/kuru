@@ -24,6 +24,7 @@ use crate::{Harness, RequestContext};
 
 mod grants;
 mod parents;
+mod personal;
 
 fn config() -> Config {
     Config {

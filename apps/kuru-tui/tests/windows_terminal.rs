@@ -135,7 +135,13 @@ impl Sandbox {
     }
 
     fn with_cache(cache: &std::path::Path) -> Result<Self> {
-        let temporary = kuru_memory::test_support::tempdir()?;
+        Self::in_root(kuru_memory::test_support::tempdir()?, cache)
+    }
+
+    fn in_root(
+        temporary: kuru_memory::test_support::TempDir,
+        cache: &std::path::Path,
+    ) -> Result<Self> {
         let parent = Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
         let root = parent
             .create_private_directory("terminal 日本語".as_ref())?

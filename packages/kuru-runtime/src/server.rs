@@ -197,6 +197,7 @@ async fn dispatch(
     let (mut reply, received) = oneshot::channel();
     tokio::spawn(async move {
         let cancellation = CancellationToken::new();
+        harness.withhold_personal_context();
         let run = harness.run_controlled(&prompt, identity.as_deref(), &message_id, &cancellation);
         tokio::pin!(run);
         tokio::select! {

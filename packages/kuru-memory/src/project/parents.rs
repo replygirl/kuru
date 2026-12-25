@@ -11,7 +11,9 @@ use std::{
     sync::Arc,
 };
 
+mod personal;
 mod sources;
+pub use personal::{PersonalAccess, PersonalChoice, PersonalSelection};
 pub use sources::{ParentRows, ParentSnapshot};
 
 #[derive(Clone)]
@@ -171,6 +173,17 @@ impl ParentDirectories {
     /// A change affects only the current memory project. It is independent
     /// of the presence or version of that project's database.
     pub async fn set_stop(&self, stop: bool) -> Result<()> {
+        self.update_choice(move |choice, _| {
+            choice.stop_parents = stop;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn update_choice(
+        &self,
+        edit: impl FnOnce(&mut DirectoryChoice, &Arc<Directory>) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
         let tree = self.clone();
         tokio::task::spawn_blocking(move || {
             let scope = tree.project.scope();
@@ -183,15 +196,12 @@ impl ParentDirectories {
                 .context("memory choices are being changed")?;
             let result = (|| {
                 data.verify(lock_name, &lock)?;
-                let mut current = DirectoryChoice::load(data, &scope)?;
-                if current.stop_parents != stop {
-                    current.stop_parents = stop;
+                let current = DirectoryChoice::load(data, &scope)?;
+                let mut next = current.clone();
+                edit(&mut next, data)?;
+                if current != next {
                     tree.project.revalidate()?;
-                    files::write_in(
-                        data,
-                        OsStr::new(&current.name()),
-                        &serde_json::to_vec(&current)?,
-                    )?;
+                    files::write_in(data, OsStr::new(&next.name()), &serde_json::to_vec(&next)?)?;
                 }
                 data.revalidate()?;
                 tree.project.revalidate()
@@ -203,12 +213,14 @@ impl ParentDirectories {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct DirectoryChoice {
     version: u8,
     scope: String,
     stop_parents: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    personal: Option<PersonalChoice>,
 }
 
 impl DirectoryChoice {
@@ -224,6 +236,7 @@ impl DirectoryChoice {
             version: 1,
             scope: scope.to_owned(),
             stop_parents: false,
+            personal: None,
         };
         let name = default.name();
         let file = match data.read(OsStr::new(&name)).map_err(anyhow::Error::from) {

@@ -63,13 +63,21 @@ fn lock_digest(scope: &str) -> Result<&str> {
 
 impl NativeMaintenanceLease {
     pub(crate) fn acquire(data: &Path, scope: &str) -> Result<Self> {
-        let digest = lock_digest(scope)?;
-        let directory = files::ensure_private_directory(&data.join("locks"))?;
-        let name = OsString::from(format!("{digest}.lock"));
+        let (locks, name) = if scope.starts_with("personal/") {
+            let store = crate::store::storage_directory(data, scope)?;
+            (
+                store.with_file_name("locks"),
+                OsString::from("maintenance.lock"),
+            )
+        } else {
+            let digest = lock_digest(scope)?;
+            (data.join("locks"), OsString::from(format!("{digest}.lock")))
+        };
+        let directory = files::ensure_private_directory(&locks)?;
         let file = directory.lock_file(&name)?;
         file.try_lock()
             .map_err(maintenance_lock_error)
-            .context("acquire native project maintenance barrier")?;
+            .context("acquire native memory maintenance barrier")?;
         if let Err(error) = directory.verify(&name, &file) {
             files::release_lock(file);
             return Err(error.into());

@@ -3026,10 +3026,10 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
         terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
 
         terminal.send(b"/mem\t")?;
-        terminal.wait_composer_frame(&["› /memory", "1/7", "Tab fill"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["› /memory", "1/8", "Tab fill"], READY_TIMEOUT)?;
         terminal.send(b"\t")?;
         terminal.wait_composer_frame(
-            &["› /memory-candidate-abandon", "2/7", "Tab fill"],
+            &["› /memory-candidate-abandon", "2/8", "Tab fill"],
             READY_TIMEOUT,
         )?;
         terminal.send(&[127; 25])?;

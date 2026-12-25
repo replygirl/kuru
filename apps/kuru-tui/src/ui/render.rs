@@ -315,6 +315,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     ])
     .split(area);
     draw_header(frame, view, rows[0]);
+    targets.personal_recipient = draw_personal(frame, view, rows[0]);
     let welcome = view.show_scene && view.transcript.is_empty();
     let sidebar = !welcome && area.width >= 108 && rows[1].height >= 17;
     if welcome {
@@ -344,6 +345,9 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     }
     let covered = draw_palette(frame, view, area, bottom);
     targets.overlay = Rect::new(area.x, bottom - covered, area.width, covered);
+    if targets.overlay.intersects(rows[0]) || view.picker.is_some() {
+        targets.personal_recipient = false;
+    }
     if let Some(picker) = view.picker {
         // Leave the draft, status and provisional response visible so their
         // colors can be evaluated while previewing, even in a short window.
@@ -690,12 +694,61 @@ fn body_area(view: &View, mut area: Rect) -> Rect {
     area
 }
 
+const PERSONAL_OFFER: &str = "Personal memory here? /personal on to share · /personal off";
+
 fn header_rows(view: &View, area: Rect) -> u16 {
-    if area.height >= 16 && view.active_program().is_none() {
+    if area.height >= 12
+        && let Some(report) = &view.personal
+    {
+        let overflow = report.recipient.as_ref().is_some_and(|label| {
+            PERSONAL_OFFER.width() + label.width() + 7 > usize::from(area.width)
+        });
+        if area.height >= 16 && overflow { 3 } else { 2 }
+    } else if area.height >= 16 && view.active_program().is_none() {
         2
     } else {
         1
     }
+}
+
+/// A clipped recipient cannot grant access. The submitted command receives
+/// this flag from the completed viewport together with its other targets.
+fn draw_personal(frame: &mut Frame<'_>, view: &View, area: Rect) -> bool {
+    let Some(report) = &view.personal else {
+        return false;
+    };
+    if area.height < 2 {
+        return false;
+    }
+    let width = usize::from(area.width.saturating_sub(4));
+    let offer = report.state == kuru_runtime::PersonalState::Unanswered;
+    let mut line = if offer {
+        PERSONAL_OFFER.to_owned()
+    } else {
+        format!("{} · /personal", crate::personal::status(report))
+    };
+    let mut shown = false;
+    if let Some(recipient) = &report.recipient {
+        if line.width() + recipient.width() + 3 <= width {
+            line.push_str(" · ");
+            line.push_str(recipient);
+            shown = true;
+        } else if area.height >= 3 && line.width() <= width && recipient.width() + 3 <= width {
+            line.push_str("\nTo ");
+            line.push_str(recipient);
+            shown = true;
+        }
+    }
+    if !shown && offer && (line.width() > width || report.recipient.is_some()) {
+        line = "Personal memory? /personal to review".into();
+    } else if !shown && report.recipient.is_some() {
+        line = "Widen to review · /personal".into();
+    }
+    frame.render_widget(
+        Paragraph::new(line).style(style(&view.theme, if offer { MINT } else { MUTED })),
+        Rect::new(area.x + 2, area.y + 1, width as u16, area.height - 1),
+    );
+    shown
 }
 
 fn draw_program(

@@ -445,3 +445,214 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
     })
     .await
 }
+
+#[tokio::test]
+async fn personal_choice_follows_worktrees_and_checks_the_exact_store() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let state = test_support::tempdir()?.with_depth_budget(12);
+        let root = tempfile::tempdir()?;
+        let project = root.path().canonicalize()?;
+        let linked = test_support::linked_checkout(&project)?;
+        let child = project.join("child");
+        fs::create_dir(&child)?;
+        let main = tree(&project, state.path())?;
+        let other = tree(linked.workspace(), state.path())?;
+        let below = tree(&child, state.path())?;
+        main.set_stop(true).await?;
+        let name = state
+            .path()
+            .join(DirectoryChoice::load(&main.data, &scope(&project))?.name());
+        assert!(!fs::read_to_string(&name)?.contains("personal"));
+        assert_eq!(main.personal_choice().await?, None);
+        assert_eq!(other.personal_choice().await?, None);
+        other.set_personal(None, PersonalChoice::Off).await?;
+        assert!(main.prepare_personal(None).await.is_err());
+        assert!(!state.path().join("personal").exists());
+        assert!(main.discover().await?.stop.is_some());
+        let off = Some(PersonalChoice::Off);
+        assert_eq!(main.personal_choice().await?, off);
+
+        let identity = crate::PersonalIdentity::initialize(main.data.clone()).await?;
+        let options = test_support::warmed_open_options(
+            identity.data_path().to_owned(),
+            identity.scope().into(),
+        )
+        .await?;
+        let deadline = test_support::FixtureDeadline::start(
+            test_support::fixture_deadline(1, 1),
+            "personal memory project choice",
+        );
+        let _gate = crate::spawn_gate::spawning().await;
+        let body = deadline
+            .run(Box::pin(async {
+                let selected = main.prepare_personal(off.as_ref()).await?;
+                assert_eq!(selected.scope(), identity.scope());
+                let on = PersonalChoice::On(selected.clone());
+                assert!(main.set_personal(None, on.clone()).await.is_err());
+                main.set_personal(off.clone(), on.clone()).await?;
+                assert_eq!(below.personal_choice().await?, None);
+                below.set_personal(None, PersonalChoice::Off).await?;
+                assert_eq!(other.personal_choice().await?, Some(on.clone()));
+                assert!(main.discover().await?.stop.is_some());
+                other.set_stop(false).await?;
+                assert!(main.discover().await?.stop.is_none());
+                main.check_personal(&selected).await?;
+                let mut foreign = serde_json::to_value(&selected)?;
+                foreign["instance"] = uuid::Uuid::new_v4().to_string().into();
+                let foreign = PersonalChoice::On(serde_json::from_value(foreign)?);
+                assert!(main.set_personal(Some(on.clone()), foreign).await.is_err());
+                assert_eq!(other.personal_choice().await?, Some(on.clone()));
+                other.set_personal(Some(on), PersonalChoice::Off).await?;
+                assert!(main.check_personal(&selected).await.is_err());
+                assert_eq!(main.personal_choice().await?, off);
+                files::write(&name, b"{")?;
+                assert!(other.personal_choice().await.is_err());
+                assert!(other.set_personal(None, PersonalChoice::Off).await.is_err());
+                assert_eq!(fs::read(name)?, b"{");
+                Ok(())
+            }))
+            .await;
+        let body =
+            test_support::settle(body, test_support::await_managed_quiescence(&options)).await;
+        drop((identity, main, other, below));
+        state.release(body)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn personal_actor_store_is_disjoint_and_rechecks_selection() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use crate::{WriteProvenance, Writer};
+        use kuru_core::{
+            ActorPhase, DeclaredMemory, Mode, ModeProfile, PersonalMemory,
+            visibility::{Request, SharedStore},
+        };
+        let state = test_support::tempdir()?.with_depth_budget(12);
+        let root = tempfile::tempdir()?;
+        let project = root.path().canonicalize()?;
+        let main = tree(&project, state.path())?;
+        let identity = crate::PersonalIdentity::initialize(main.data.clone()).await?;
+        let personal = test_support::warmed_open_options(
+            identity.data_path().to_owned(),
+            identity.scope().into(),
+        )
+        .await?;
+        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let parts = profile.roles.seeds();
+        let actor = &parts[0].id;
+        let other = &parts[1].id;
+        profile.memory = Arc::new(DeclaredMemory {
+            stores: vec![SharedStore {
+                name: "habits".into(),
+                readers: [other.clone()].into(),
+                writers: [actor.clone()].into(),
+            }],
+            personal: Some(PersonalMemory {
+                parts: [actor.clone()].into(),
+                stores: ["habits".into()].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let scope = scope(&project);
+        let mut writes = WriteProvenance::runtime(profile.version([0; 32]), Some("session".into()));
+        writes.project = Some(scope.clone());
+        let project_options = options(&project, state.path()).await?;
+        let _gate = crate::spawn_gate::spawning().await;
+        let deadline = test_support::FixtureDeadline::start(
+            test_support::fixture_deadline(1, 1),
+            "personal actor placement and authorised store",
+        );
+        let body = deadline
+            .run(Box::pin(async {
+                let selected = main.prepare_personal(None).await?;
+                assert!(main.open_personal(&selected).await.is_err());
+                let on = PersonalChoice::On(selected.clone());
+                main.set_personal(None, on.clone()).await?;
+                let access = main.open_personal(&selected).await?;
+                assert_eq!(access.selection(), &selected);
+                let store = MemoryStore::open(project_options)
+                    .await?
+                    .with_provenance(writes.clone());
+                let grant = |owner: &str| {
+                    profile
+                        .grant(Request {
+                            scope: &scope,
+                            session: "session",
+                            view: "main",
+                            actor: owner,
+                            phase: ActorPhase::Speak,
+                            completed_turns: 1,
+                        })
+                        .map(Arc::new)
+                };
+                let writer = Writer::Part {
+                    id: actor.clone(),
+                    instruction_sha256: "a".repeat(64),
+                };
+                let owner = store.for_actor(grant(actor)?)?;
+                let peer = store.for_actor(grant(other)?)?;
+                assert!(
+                    owner
+                        .remember_personal(&access, None, "unstamped")
+                        .await
+                        .is_err()
+                );
+                writes.project = Some(format!("project/{}", "e".repeat(64)));
+                let wrong = store
+                    .with_provenance(writes)
+                    .for_actor(grant(actor)?)?
+                    .authored(&writer)?;
+                assert!(
+                    wrong
+                        .remember_personal(&access, None, "foreign")
+                        .await
+                        .is_err()
+                );
+                let owner = owner.authored(&writer)?;
+                let named = Some("habits");
+                assert!(owner.notes(1).await.is_err());
+                assert!(owner.note("note", "wrong scope").await.is_err());
+                assert!(owner.write_shared("habits", "wrong scope").await.is_err());
+                assert!(peer.shared("habits", 1).await.is_err());
+                assert!(owner.revise_note("no", "edit").await.is_err());
+                assert!(owner.personal_window(&access, named, 1).await.is_err());
+                assert!(owner.personal_window(&access, None, 17).await.is_err());
+                assert!(peer.personal_window(&access, None, 1).await.is_err());
+                assert!(peer.check_personal_write(named).is_err());
+                assert!(owner.check_personal_write(Some("tasks")).is_err());
+                owner.check_personal_write(None)?;
+                owner.check_personal_write(named)?;
+                let before = store.revision().await?;
+                owner.remember_personal(&access, None, "old").await?;
+                owner.remember_personal(&access, None, "latest").await?;
+                owner.remember_personal(&access, named, "shared").await?;
+                assert_eq!(store.revision().await?, before);
+                let mine = owner.personal_window(&access, None, 1).await?;
+                assert_eq!(mine.total_rows, 2);
+                assert_eq!(mine.messages[0].plain_text(), Some("latest"));
+                let shared = peer.personal_window(&access, named, 16).await?;
+                assert_eq!(shared.total_rows, 1);
+                assert_eq!(shared.messages[0].plain_text(), Some("shared"));
+                assert!(access.reconcile_append().await?.is_none());
+                main.set_personal(Some(on), PersonalChoice::Off).await?;
+                assert!(
+                    owner
+                        .remember_personal(&access, None, "revoked")
+                        .await
+                        .is_err()
+                );
+                assert!(peer.personal_window(&access, named, 1).await.is_err());
+                drop((owner, wrong, peer));
+                store.close().await?;
+                access.close().await
+            }))
+            .await;
+        let body =
+            test_support::settle(body, test_support::await_managed_quiescence(&personal)).await;
+        drop((identity, main));
+        state.release(body)
+    })
+    .await
+}
