@@ -13,6 +13,8 @@
 
 - [x] 3.1 @regression (agent) run adjacent relationship, selection and grant cases and static checks, and read the author guide -> The final focused runtime task passed all 70 cases, including earlier baseline request boundaries for four modes, visibility, conditions, activation, interaction, work, participation, public replay and card privacy. The 46 core library and joint cases passed after adding declaration refusals for incompatible contribution choices. Core and runtime lint and typecheck, Windows-target runtime lint, workspace format checks, docs build, artifacts and link checks passed. The author guide now describes the three choices, bidding, delivery and direct targets. The planning gate was clear before implementation.
 
+- [x] 3.2 @regression (agent) rank the members of a joint voice and let them agree -> A review found that a group could never answer an undirected ranked turn, because a relationship has no tier of its own. A new real-store case failed with an individual speaker before the correction. A group whose members share the open tier now answers at their agreed level, also after a reopened session. A group with one member in a later tier stays silent.
+
 
 ### Verification boundary
 

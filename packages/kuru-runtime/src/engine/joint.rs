@@ -173,11 +173,8 @@ impl Harness {
             let id = &relation.id;
             if live.contains(id)
                 && self.profile.eligible.allows(id, &self.topology.parts)
-                && self
-                    .activation
-                    .opportunity
-                    .as_ref()
-                    .is_none_or(|turn| self.profile.arrangement.tier(id) == turn.tier)
+                // Tiers rank parts. The candidates are already limited to
+                // the open tier, so the members carry the group's place.
                 && relation.members.iter().all(|id| candidates.contains(id))
                 && let Some((_, current)) = self.joint_support(relation, live)
             {

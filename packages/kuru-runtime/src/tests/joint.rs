@@ -344,3 +344,44 @@ async fn check_withdrawal() -> Result<()> {
     h.shutdown(false).await?;
     memory.close().await
 }
+
+/// Tiers rank parts. A group has no place of its own, so it competes when
+/// its members hold the opportunity and stays out when one of them does not.
+#[tokio::test]
+async fn a_group_can_speak_from_its_members_tier() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(ranked())).await
+}
+
+async fn ranked() -> Result<()> {
+    let memory = MemoryStore::temporary().await?;
+    let edge = alliance()?;
+    for (together, tiers) in [
+        (true, json!([{"region":"front"},{"unit":"c"}])),
+        (false, json!([{"unit":"a"},{"unit":"b"},{"unit":"c"}])),
+    ] {
+        let root = tempfile::tempdir()?;
+        let fake = provider(&edge.id);
+        let policy = mode(
+            "joint",
+            &[
+                ("layout.regions", json!({"front":["a","b"]})),
+                ("layout.order", json!({"tiers":tiers,"return_after":1})),
+            ],
+        )?;
+        let mut h = open(&root, &memory, policy.clone(), fake.clone(), None).await?;
+        h.relate(edge.kind, edge.members.clone()).await?;
+        h.focus(None).await?;
+        let speaker = if together { edge.id.as_str() } else { "a" };
+        assert_eq!(h.run("agree").await?.speaker, speaker);
+        assert!(take(&fake).iter().all(|r| actor(r) != "c"));
+        let session = h.session.id.clone();
+        h.shutdown(false).await?;
+        drop(h);
+        // The settled layout must accept a group as the last speaker.
+        let mut h = open(&root, &memory, policy, fake.clone(), Some(&session)).await?;
+        assert_eq!(h.run("quiet").await?.speaker, "a");
+        assert_eq!(h.run("agree").await?.speaker, speaker);
+        h.shutdown(false).await?;
+    }
+    memory.close().await
+}
