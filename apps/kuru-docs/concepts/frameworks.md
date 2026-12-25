@@ -274,7 +274,8 @@ favors Self, Planner and Witness. After a missed discussion, a waiting
 part can take the last ordinary place even if the same request keeps
 coming up. Longer waits come first, then the order in the table.
 A permitted handoff or active relationship can bring another part into a
-later round under the same budget.
+later round under the same budget. That includes the members of a focused
+group that the first round had no place for.
 
 - In a **protection**, put the protector first. While focused, the link
   carries messages from that part toward the protected stake. It grants

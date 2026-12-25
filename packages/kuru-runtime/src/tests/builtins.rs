@@ -446,3 +446,50 @@ async fn upgrade() -> Result<()> {
     h.shutdown(false).await?;
     memory.close().await
 }
+
+/// The opening has three places and a group can have four members. Focus still
+/// has to reach the fourth, or an alliance could never gather its agreement.
+#[tokio::test]
+async fn ifs_focus_reaches_every_member_of_a_four_part_group() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(four_members())).await
+}
+
+async fn four_members() -> Result<()> {
+    use RelationshipKind::{Alliance, Polarization, Protection};
+    let ids = cast(Mode::Ifs);
+    let names = ["Guardian", "Restorer", "Witness", "Hope"];
+    let parties = names.map(|name| ids[name].clone()).to_vec();
+    for kind in [Alliance, Protection, Polarization] {
+        let link = kuru_core::Relationship::new(kind, parties.clone())?;
+        let (group, members) = (link.id.clone(), parties.clone());
+        let provider = Fake::new(move |r| {
+            if kind != Alliance || !drafting(r) || !members.iter().any(|id| id == actor(r)) {
+                return answer("answer");
+            }
+            answer("private draft").with_calls(vec![call(
+                "joint_bid",
+                json!({"relationship":group,"statement":SAFETY,"level":0.7}),
+            )])
+        });
+        let (_project, mut h) = fixture(Mode::Ifs, provider.clone()).await;
+        h.relate(kind, parties.clone()).await?;
+        // The focus holds for three turns, whoever missed the one before.
+        for _ in 0..2 {
+            let output = h.run("together").await?;
+            assert_eq!(invited(&output).len(), 3);
+            let drafted = take(&provider)
+                .iter()
+                .filter(|r| drafting(r))
+                .map(|r| actor(r).to_owned())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(drafted, parties.iter().cloned().collect(), "{kind:?}");
+            assert_eq!(output.speaker == link.id, kind == Alliance, "{kind:?}");
+        }
+        // Naming one part leaves the rest of the group out of that turn.
+        let direct = h.run_for("only you", Some("Hope")).await?;
+        assert_eq!(direct.speaker, ids["Hope"]);
+        assert_eq!(take(&provider).len(), 1);
+        h.shutdown(false).await?;
+    }
+    Ok(())
+}
