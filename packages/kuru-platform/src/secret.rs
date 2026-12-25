@@ -782,6 +782,89 @@ mod tests {
         );
     }
 
+    /// Leftover records accumulate until Credential Manager refuses every
+    /// write for this user, so remove them even when an assertion fails.
+    #[cfg(windows)]
+    struct NativeRecords(Vec<NativeSecretAccount>);
+
+    #[cfg(windows)]
+    impl NativeRecords {
+        fn new(count: u16) -> Self {
+            let run = uuid::Uuid::new_v4();
+            Self(
+                (0..count)
+                    .map(|index| {
+                        let mut digest = [0; 32];
+                        digest[..16].copy_from_slice(run.as_bytes());
+                        digest[16..18].copy_from_slice(&index.to_be_bytes());
+                        NativeSecretAccount::from_digest(digest)
+                    })
+                    .collect(),
+            )
+        }
+
+        fn stored(&self) -> usize {
+            let store = NativeSecretStore::new();
+            self.0
+                .iter()
+                .filter(|account| store.get(account).is_ok())
+                .count()
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for NativeRecords {
+        fn drop(&mut self) {
+            let store = NativeSecretStore::new();
+            for account in &self.0 {
+                if let Ok(record) = store.get(account) {
+                    let _ = store.delete(account, record.generation());
+                }
+            }
+        }
+    }
+
+    /// Each worker owns its records, as each alias lock holder does. Only the
+    /// facility's handling of simultaneous calls can make one of them fail.
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_changes_to_different_native_records_all_take_effect() {
+        const WORKERS: u16 = 10;
+        const RECORDS_PER_WORKER: u16 = 40;
+
+        fn change(account: &NativeSecretAccount) -> Result<(), (&'static str, NativeSecretError)> {
+            let store = NativeSecretStore::new();
+            let first = record(1, &[1; 1024]);
+            let second = record(2, &[2; 1024]);
+            store.create(account, &first).map_err(|e| ("create", e))?;
+            store
+                .replace(account, first.generation(), &second)
+                .map_err(|e| ("replace", e))?;
+            store
+                .delete(account, second.generation())
+                .map_err(|e| ("delete", e))
+        }
+
+        let records = NativeRecords::new(WORKERS * RECORDS_PER_WORKER);
+        // A worker stops at its first failure, which keeps leftovers few.
+        let failures: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = records
+                .0
+                .chunks(usize::from(RECORDS_PER_WORKER))
+                .map(|accounts| scope.spawn(move || accounts.iter().try_for_each(change)))
+                .collect();
+            workers
+                .into_iter()
+                .filter_map(|worker| worker.join().unwrap().err())
+                .collect()
+        });
+        assert_eq!(
+            (format!("{failures:?}"), records.stored()),
+            ("[]".to_owned(), 0),
+            "failed operations and records left after every worker finished"
+        );
+    }
+
     mod record_admission_contracts {
         use super::*;
 
