@@ -132,14 +132,7 @@ impl CompactionNotice {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "kebab-case")]
-/// A concrete resource limit reached while producing a turn.
-pub enum TurnLimitReason {
-    ToolCalls,
-    PeerRounds,
-    LegacyUnspecified,
-}
+pub use kuru_core::TurnLimitReason;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

@@ -2,6 +2,127 @@
 
 Kuru connects to MCP tools over stdio or Streamable HTTP. Configure a named server, then use `kuru tools` to discover its tools alongside the built-ins.
 
+## Serve a pool over stdio
+
+Point the MCP client's executable at `kuru` with arguments
+`["-C", "/absolute/path/to/project", "mcp", "serve"]`. The client owns
+the child process. Kuru reads newline-delimited JSON-RPC from stdin,
+writes only protocol messages to stdout and opens no port. Close stdin or
+interrupt the server to stop it. Pending work drains before exit.
+
+The read-only `pool_state` tool takes an empty object. It returns the
+selected mode, active and archived parts (ID, name, role and active flag),
+and each relationship's kind and member IDs. A new workspace returns the
+mode's initial roster. The tool starts no session or model request. Private
+notes, modeled state, instructions, reasoning and conversation history stay
+out of the result. A response beyond the inventory or frame limits fails
+without yielding a partial roster.
+
+Allow inspection only for clients you trust with these names and roles.
+Add the following rule to your existing permission array to enable it.
+
+```toml
+[[permissions]]
+action = "allow"
+selector = { kind = "mcp_server", name = "pool_state" }
+```
+
+Review project configuration with `kuru trust status` and approve the
+workspace separately before starting the child. An unmatched rule asks.
+The client cannot grant its own request, so an ask without a saved grant
+returns `permission_required`. A deny hides the tool and blocks direct
+calls, even with a prior grant. Outbound MCP aliases confer no inbound
+authority. Restart the child after changing rules.
+
+An independent rule for `ask_pool` lets a client start a real conversation.
+Grant it only to a client you trust to spend provider quota and run a turn
+in this project. The usual hooks, instructions, budgets and tool permissions
+apply. Review the same workspace authority you would for `kuru run` before
+starting the server. A tool that still needs approval inside the turn
+remains unavailable to the unattended caller.
+
+```toml
+[[permissions]]
+action = "allow"
+selector = { kind = "mcp_server", name = "ask_pool" }
+```
+
+Call `ask_pool` with `{"prompt":"What changed in the migration?"}`.
+A nonblank prompt may contain up to 131072 UTF-8 bytes. Add `part` with
+an active part's name or ID to address it. Omit `session` for a new
+conversation. Pass back the returned `session` to continue it in this
+checkout, including after restarting the client. Local conversations and
+sessions already being driven are unavailable.
+
+A completed turn returns `answer`, `speaker`, `session`, `turn`,
+`response_outcome`, `limited`, `limit_reasons`, `input_tokens` and
+`output_tokens`. The answer uses the public text filter. Its `truncated`
+flag indicates clipping at 128 KiB. The result omits the private event trace.
+
+To hand one part or relationship a message, allow `remember` separately.
+Any client you launch under that permission can send outside mail. The
+recipient alone can decide to keep a note. Granting delivery allows new
+private history entries even when conversation turns are disabled.
+
+```toml
+[[permissions]]
+action = "allow"
+selector = { kind = "mcp_server", name = "remember" }
+```
+
+For example, if `pool_state` lists Ego in your Freudian pool, send these
+arguments to `remember`.
+
+```json
+{
+  "recipient": "Ego",
+  "message": "The migration stopped while copying index 17.",
+  "delivery_id": "migration-042-index-17"
+}
+```
+
+Use an active ID, a unique part name or a whole relationship object
+(`kind` and `members`) from the roster. Include a nonblank `message` of
+up to 32768 UTF-8 bytes and a unique `delivery_id` of up to 128 bytes.
+Pass an earlier MCP `session` or omit it to open a conversation for the
+delivery. A successful result contains only `delivered: true` and the
+`session`. Use that session with `ask_pool` for a follow-up. Delivery
+itself calls no model and makes no promise that a note will be kept.
+
+The recipient sees an untrusted outside message with the client's
+self-reported name. Private history and full memory exports retain both.
+Give the name and version in `clientInfo` during initialization or in
+`params._meta["io.modelcontextprotocol/clientInfo"]` on each stateless
+delivery. The name never grants access.
+
+If a reply is lost or uncertain, retry with the same client name and
+identical arguments, including the original presence or absence of
+`session`. Kuru checks the delivery record and returns the existing
+receipt without another copy. Reusing a delivery ID for different mail
+in that conversation fails. A new ID requests a new delivery.
+
+Wait for a call to settle before submitting another. To cancel, send
+`notifications/cancelled` with the outstanding request ID. Interrupting or
+closing the client also cancels work. Kuru drains the turn and its owned
+processes before releasing the session. An interrupted call may already have
+caused external effects. Check the conversation before repeating a request.
+
+Clients using the [per-request protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+include `io.modelcontextprotocol/protocolVersion` set to `2026-07-28`
+and an object under `io.modelcontextprotocol/clientCapabilities` in
+`params._meta` on each request. Use `server/discover`, `tools/list`
+and `tools/call`. Results include `resultType` and the tool response
+carries both structured data and a text rendition.
+
+Clients using `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`
+start with `initialize` and send `notifications/initialized`. Use one
+protocol form per connection. Unsupported revisions return `-32022`
+with the requested and supported versions. Each frame fits 2 MiB including
+its newline. Use distinct string or integer request IDs. The server admits
+one tool call at a time and honours `notifications/cancelled` for the
+matching request. Each roster has at most 1,024 parts and 1,024 relationships,
+with up to 4 KiB per supplied text field and 256 KiB of field data overall.
+
 ## Configure a transport
 
 For a local process:
@@ -154,7 +275,7 @@ Enabling a server grants access to its tools. Its own permissions are independen
 
 ## Current scope
 
-This is a tools client. It does not provide prompts/resources UI, elicitation,
+The outbound tools client does not provide prompts/resources UI, elicitation,
 sampling, hot reload, or periodic background refresh. MCP OAuth credentials are
 separate from ChatGPT browser credentials and `OPENAI_API_KEY`. Logout always
 deletes the selected local MCP credential. It reports advertised remote

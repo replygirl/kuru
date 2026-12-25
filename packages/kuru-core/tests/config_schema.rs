@@ -807,12 +807,15 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[[permissions]]\naction='ask'\nselector={kind='native',name='file_write'}\npath='src/**'\n",
         "[[permissions]]\naction='deny'\nselector={kind='native',name='shell'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='mcp',alias='local_service',tool='write_document'}\n",
+        "[[permissions]]\naction='allow'\nselector={kind='mcp_server',name='pool_state'}\n",
+        "[[permissions]]\naction='ask'\nselector={kind='mcp_server',name='ask_pool'}\n",
+        "[[permissions]]\naction='deny'\nselector={kind='mcp_server',name='remember'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='a2a',alias='research_peer'}\n",
         "[mcp.local_service]\ncommand='runner'\n",
         "[external_agents]\nresearch_peer='https://example.test/a2a'\n"
     );
     assert!(validator.is_valid(&json_from_toml(documented)));
-    assert_eq!(parse_config(documented).unwrap().permissions.len(), 4);
+    assert_eq!(parse_config(documented).unwrap().permissions.len(), 7);
 
     for rule in [
         "action='permit'\nselector={kind='native',name='file_write'}",
@@ -824,6 +827,8 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "action='allow'\nselector={kind='native',name='file_write'}\npath='src/a**b'",
         "action='allow'\nselector={kind='native',name='file_write'}\npath='src/[ab]'",
         "action='allow'\nselector={kind='native',name='shell'}\npath='src/**'",
+        "action='allow'\nselector={kind='mcp_server',name='unlisted'}",
+        "action='allow'\nselector={kind='mcp_server',name='pool_state',alias='local'}",
     ] {
         let text = format!("[[permissions]]\n{rule}");
         assert!(

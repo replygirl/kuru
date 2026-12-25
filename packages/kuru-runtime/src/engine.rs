@@ -15,7 +15,7 @@ mod interaction;
 pub use inspection::{
     ActivityPage, OlderActivity, PartReview, PoolReview, RelationshipActivity, RelationshipContent,
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
-    RelationshipStream,
+    RelationshipStream, public_pool,
 };
 mod membership;
 mod models;
@@ -78,6 +78,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 mod notes;
+pub(crate) mod outside;
 mod revision;
 pub use revision::{
     InstructionEvidence, InstructionWording, RevertReceipt, RevisionDetail, apply_revert,
@@ -254,13 +255,7 @@ pub struct TurnOutput {
     pub events: Vec<Event>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-/// Whether the provider supplied user-facing text before fallback presentation.
-pub enum ResponseOutcome {
-    Text,
-    Empty,
-}
+pub use kuru_core::ResponseOutcome;
 
 #[derive(Debug, Clone)]
 /// A controlled local result and whether it came from an ended journal entry.
@@ -874,6 +869,50 @@ struct ConstructorAuthority {
     profile: Option<ModeProfile>,
 }
 
+enum SessionRequest<'a> {
+    Local(Option<&'a str>),
+    Served(Option<&'a str>),
+    /// The same outside delivery must find the same conversation after
+    /// reconnect. A caller-supplied conversation always requires a match.
+    Delivery(String),
+}
+
+impl SessionRequest<'_> {
+    async fn target(&self, memory: &MemoryStore, project: &Project) -> Result<SessionDriverTarget> {
+        let id = match self {
+            Self::Local(None) => {
+                return Ok(SessionDriverTarget::Absent(Uuid::new_v4().to_string()));
+            }
+            Self::Served(None) => {
+                return Ok(SessionDriverTarget::Absent(format!(
+                    "mcp-{}",
+                    Uuid::new_v4()
+                )));
+            }
+            Self::Local(Some(id)) | Self::Served(Some(id)) => *id,
+            Self::Delivery(id) => id.as_str(),
+        };
+        let Some(catalog) = memory.session_catalog_record(id).await? else {
+            ensure!(
+                matches!(self, Self::Delivery(_)),
+                "session is absent from the durable catalog"
+            );
+            return Ok(SessionDriverTarget::Absent(id.to_owned()));
+        };
+        ensure!(
+            catalog.lifecycle_state == SessionLifecycleState::Active,
+            "session is removed; restore it before resuming"
+        );
+        if !matches!(self, Self::Local(_)) {
+            ensure!(
+                memory.session_in_workspace(project, &catalog)?,
+                "conversation belongs to another checkout"
+            );
+        }
+        Ok(SessionDriverTarget::Catalog(Box::new(catalog)))
+    }
+}
+
 /// An accepted session claim held before provider authentication or model
 /// discovery. Dropping it releases its dedicated presence and native barrier.
 pub struct HarnessAdmission {
@@ -938,25 +977,44 @@ impl Harness {
         cwd: &Path,
         resume: Option<&str>,
     ) -> Result<HarnessAdmission> {
-        let project = Project::from_cwd(cwd).await?;
+        Self::admit_in(
+            memory,
+            Project::from_cwd(cwd).await?,
+            SessionRequest::Local(resume),
+        )
+        .await
+    }
+
+    /// Reserve an independent conversation in the reviewed checkout. The
+    /// external client cannot select an unrelated local session by ID.
+    pub async fn admit_mcp_session(
+        memory: MemoryStore,
+        project: Project,
+        resume: Option<&str>,
+    ) -> Result<HarnessAdmission> {
+        const PREFIX: &str = "mcp-";
+        if let Some(id) = resume {
+            ensure!(
+                id.strip_prefix(PREFIX).is_some_and(
+                    |uuid| Uuid::parse_str(uuid).is_ok_and(|parsed| parsed.to_string() == uuid)
+                ),
+                "expected an MCP conversation ID"
+            );
+        }
+        project.revalidate_async().await?;
+        Self::admit_in(memory, project, SessionRequest::Served(resume)).await
+    }
+
+    async fn admit_in(
+        memory: MemoryStore,
+        project: Project,
+        request: SessionRequest<'_>,
+    ) -> Result<HarnessAdmission> {
         let cwd = project.workspace().to_owned();
         let history_scope = memory.history_scope(&project.scope())?.to_owned();
         let (memory, driver) = memory.bind_project_driver(&cwd).await?;
         let selection = async {
-            let target = match resume {
-                Some(id) => {
-                    let catalog = memory
-                        .session_catalog_record(id)
-                        .await?
-                        .context("session is absent from the durable catalog")?;
-                    ensure!(
-                        catalog.lifecycle_state == SessionLifecycleState::Active,
-                        "session is removed; restore it before resuming"
-                    );
-                    SessionDriverTarget::Catalog(Box::new(catalog))
-                }
-                None => SessionDriverTarget::Absent(Uuid::new_v4().to_string()),
-            };
+            let target = request.target(&memory, &project).await?;
             driver.select(target.clone()).await?;
             Ok::<_, anyhow::Error>(target)
         }

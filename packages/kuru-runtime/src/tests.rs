@@ -48,6 +48,7 @@ mod facing;
 mod fixture_mode;
 mod interaction;
 mod metrics;
+mod outside;
 mod participation;
 mod relationships;
 mod tool_results;

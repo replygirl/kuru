@@ -771,7 +771,7 @@ independently. Kuru saves both settings privately. Repository configuration
 cannot enable personal memory. Local headless, piped and scheduled runs
 use the answer in their selected data directory. A first headless run
 leaves the question open. Requests sent by other clients through A2A
-cannot use a local session's personal memory permission.
+or MCP cannot use a local session's personal memory permission.
 
 Enabling creates the local identity and its own store if needed. When
 the question shows the current recipient in full, your answer also

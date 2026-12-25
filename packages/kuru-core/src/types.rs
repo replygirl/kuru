@@ -1,6 +1,82 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+/// Whether the provider supplied user-facing text before fallback presentation.
+pub enum ResponseOutcome {
+    Text,
+    Empty,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+/// A concrete resource limit reached while producing a turn.
+pub enum TurnLimitReason {
+    ToolCalls,
+    PeerRounds,
+    LegacyUnspecified,
+}
+
+/// Mail addressed by an outside client. Its declared name is kept separate
+/// from the arguments checked by the permission service.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutsideMessage {
+    pub recipient: MailRecipient,
+    pub message: String,
+    pub delivery_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// A relationship can be addressed directly using a pool_state row.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MailRecipient {
+    Identity(String),
+    Relationship(crate::PublicRelationship),
+}
+
+impl OutsideMessage {
+    pub fn validate(&self, client: &str) -> anyhow::Result<()> {
+        let identity = |value: &str, max: usize| {
+            !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+        };
+        anyhow::ensure!(
+            identity(client, 256)
+                && match &self.recipient {
+                    MailRecipient::Identity(id) => identity(id, 4096),
+                    MailRecipient::Relationship(edge) =>
+                        edge.members.iter().all(|id| identity(id, 4096))
+                            && crate::Relationship::new(edge.kind, edge.members.clone()).is_ok(),
+                }
+                && identity(&self.delivery_id, 128)
+                && self.session.as_deref().is_none_or(|s| identity(s, 128))
+                && !self.message.trim().is_empty()
+                && self.message.len() <= 32_768,
+            "invalid outside delivery"
+        );
+        Ok(())
+    }
+}
+
+/// A settled answer safe to return to a client. Keep the full event trace
+/// and the participants' private context on the runtime side.
+#[derive(Debug, Serialize)]
+pub struct PublicTurn {
+    pub session: String,
+    pub turn: String,
+    pub speaker: String,
+    pub answer: String,
+    pub truncated: bool,
+    pub response_outcome: Option<ResponseOutcome>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub limited: bool,
+    pub limit_reasons: Option<Vec<TurnLimitReason>>,
+}
+
 /// One ordered piece of model-visible content. Unknown tags are refused rather
 /// than silently omitted from provider requests or persistent history.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

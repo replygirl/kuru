@@ -429,6 +429,7 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru cancel-dream ID`                                         | Cancel one finishing exit dream using the ID in its closing notice and wait for cleanup                                     |
 | `kuru undo-dream`                                              | Restore prior membership, stages and learned values                                                                         |
 | `kuru tools`                                                   | Inspect filtered tools and disabled/live/stale/degraded MCP aliases                                                         |
+| `kuru mcp serve`                                               | [Serve pool inspection, turns and outside mail](./mcp#serve-a-pool-over-stdio) to an MCP client over stdio                  |
 | `kuru mcp login ALIAS`                                         | Sign in to one OAuth-enabled MCP alias with a loopback browser callback                                                     |
 | `kuru mcp login ALIAS --no-browser`                            | Print browser and same-host/forwarded-callback guidance                                                                     |
 | `kuru mcp login ALIAS --device`                                | Use an advertised device authorization flow                                                                                 |

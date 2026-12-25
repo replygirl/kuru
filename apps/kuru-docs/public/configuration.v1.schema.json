@@ -329,6 +329,15 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": { "const": "mcp_server" },
+            "name": { "enum": ["pool_state", "ask_pool", "remember"] }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["kind", "alias", "tool"],
           "properties": {
             "kind": { "const": "mcp" },

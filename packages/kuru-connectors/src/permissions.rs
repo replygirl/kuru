@@ -688,6 +688,7 @@ fn selector_label(selector: &PermissionSelector) -> String {
     match selector {
         PermissionSelector::Native { name } => format!("native {}", native_label(*name)),
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool}"),
+        PermissionSelector::McpServer { name } => format!("served MCP {}", name.name()),
         PermissionSelector::A2a { alias } => format!("external agent {alias}"),
     }
 }
@@ -837,6 +838,49 @@ mod tests {
         let (_directory, _root, mut config, binding) = fixture();
         config.allow_shell = true;
         assert!(PermissionService::new(config, binding, Arc::new(MemoryStore::default())).is_err());
+    }
+
+    #[tokio::test]
+    async fn served_mcp_requires_a_grant_for_the_checked_selector_and_root() {
+        let (_directory, _root, config, binding) = fixture();
+        let store = Arc::new(MemoryStore::default());
+        let service = PermissionService::new(config, binding.clone(), store.clone()).unwrap();
+        for (name, arguments) in [
+            (kuru_core::ServedTool::PoolState, serde_json::json!({})),
+            (
+                kuru_core::ServedTool::AskPool,
+                serde_json::json!({"prompt":"question"}),
+            ),
+            (
+                kuru_core::ServedTool::Remember,
+                serde_json::json!({"recipient":"a","message":"message","delivery_id":"d"}),
+            ),
+        ] {
+            let selector = PermissionSelector::McpServer { name };
+            let invocation = PermissionInvocation::new(selector.clone(), None, &arguments).unwrap();
+            assert!(service.advertises(&selector));
+            assert_eq!(
+                service.authorize(&invocation, None).await.unwrap(),
+                PermissionOutcome::PermissionRequired
+            );
+            let grant = PersistentGrant {
+                binding: binding.clone(),
+                scope: GrantScope::WholeTool { selector },
+            };
+            let encoded = serde_json::to_vec(&grant).unwrap();
+            store
+                .add(&serde_json::from_slice(&encoded).unwrap())
+                .unwrap();
+            assert_eq!(
+                service.authorize(&invocation, None).await.unwrap(),
+                PermissionOutcome::Authorized
+            );
+            assert!(store.revoke(&grant).unwrap());
+            assert_eq!(
+                service.authorize(&invocation, None).await.unwrap(),
+                PermissionOutcome::PermissionRequired
+            );
+        }
     }
 
     #[tokio::test]

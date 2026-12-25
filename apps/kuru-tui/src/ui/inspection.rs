@@ -179,6 +179,10 @@ impl Panel {
                             ("Matches public answer", Some(text))
                         }
                         RelationshipContent::PrivateInput => ("Private input", None),
+                        RelationshipContent::OutsideInput(client) => (
+                            "Outside MCP input",
+                            Some(format!("Client {client:?} · Private content withheld")),
+                        ),
                         RelationshipContent::PrivateReply => ("Private reply", None),
                         RelationshipContent::ToolRequest => ("Tool request", None),
                         RelationshipContent::ToolReceipt => ("Tool receipt", None),

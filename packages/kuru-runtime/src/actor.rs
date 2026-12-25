@@ -1674,6 +1674,7 @@ async fn read_private_context(
         .into_iter()
         .map(|row| row.message)
         .filter(|message| !crate::engine::is_pre_turn_rewrite_record(message))
+        .map(crate::engine::outside::for_provider)
         .collect();
     // A continuation carries its own mandatory receipts in proposal order.
     // Their durable copies may be in settlement order, interleaved with hook
@@ -1797,6 +1798,7 @@ fn provider_visible(messages: &[Message]) -> Vec<Message> {
         .iter()
         .filter(|message| !crate::engine::is_pre_turn_rewrite_record(message))
         .cloned()
+        .map(crate::engine::outside::for_provider)
         .collect()
 }
 
@@ -1929,7 +1931,12 @@ async fn run_context_compaction(
         .rows
         .iter()
         .filter(|row| !crate::engine::is_pre_turn_rewrite_record(&row.message))
-        .map(|row| (row.sequence, row.message.clone()))
+        .map(|row| {
+            (
+                row.sequence,
+                crate::engine::outside::for_provider(row.message.clone()),
+            )
+        })
         .unzip();
     let fit = work
         .cancellation

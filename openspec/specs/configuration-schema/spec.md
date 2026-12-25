@@ -330,3 +330,12 @@ The native parser and schema SHALL accept one closed optional Codex deliberation
 #### Scenario: A malformed or prohibited setting
 - **WHEN** a tier contains an extra field, a positional array or an effective pair that conflicts with managed limits
 - **THEN** Kuru rejects it before provider dispatch.
+
+### Requirement: Served MCP selector parity
+
+The parser and published schema SHALL accept `mcp_server` selectors for the implemented served tool names without a client alias, path or other fields. Unknown names and incompatible forms MUST be rejected.
+
+#### Scenario: Outbound and inbound tools cannot alias
+
+- **WHEN** a rule grants an external MCP client alias bearing the same tool name
+- **THEN** it grants no authority to invoke a served tool and cannot be serialized as an inbound selector

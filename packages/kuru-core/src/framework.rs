@@ -353,6 +353,30 @@ pub struct Relationship {
     pub members: Vec<String>,
 }
 
+/// The complete set of fields suitable for public pool discovery. Never
+/// serialize part instructions, modeled state, or the active conversation.
+#[derive(Debug, Serialize)]
+pub struct PublicPool {
+    pub mode: Mode,
+    pub parts: Vec<PublicPart>,
+    pub relationships: Vec<PublicRelationship>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PublicPart {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicRelationship {
+    pub kind: RelationshipKind,
+    pub members: Vec<String>,
+}
+
 impl Relationship {
     /// Canonical membership is unordered. Direction belongs to the activation.
     /// The runtime is responsible for checking that these members exist and are active.

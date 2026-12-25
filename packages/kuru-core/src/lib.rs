@@ -41,8 +41,8 @@ pub use context::{
     MAX_CONFIGURED_OUTPUT_RESERVE_TOKENS, estimated_tokens_for_bytes,
 };
 pub use framework::{
-    Framework, Mode, Part, Relationship, RelationshipKind, canonical_peer_instruction,
-    screen_dream_addition,
+    Framework, Mode, Part, PublicPart, PublicPool, PublicRelationship, Relationship,
+    RelationshipKind, canonical_peer_instruction, screen_dream_addition,
 };
 pub use model_catalog::{
     ModelCatalog, ModelRoute, TokenizerEncoding, advertised_metadata, enrich_model,
@@ -50,6 +50,7 @@ pub use model_catalog::{
 };
 pub use permissions::{
     NativeTool, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
+    ServedTool,
 };
 pub use policy::declaration;
 pub use policy::facing::{
@@ -71,8 +72,9 @@ pub use policy::{
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,
-    Message, ModelInfo, ModelMetadata, PriceBasis, PriceSchedule, SourceCitation, Sourced,
-    ToolCall, ToolSpec, Usage,
+    MailRecipient, Message, ModelInfo, ModelMetadata, OutsideMessage, PriceBasis, PriceSchedule,
+    PublicTurn, ResponseOutcome, SourceCitation, Sourced, ToolCall, ToolSpec, TurnLimitReason,
+    Usage,
 };
 pub use work::{
     BackgroundAccess, Handoffs, SpeakerInputs, TurnOrder, WorkPolicy, WorkResults, WorkspaceTools,

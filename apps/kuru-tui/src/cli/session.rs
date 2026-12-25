@@ -228,19 +228,54 @@ impl Launcher {
         expected: Option<&SessionCatalogRecord>,
         cold: bool,
     ) -> Result<Box<Ready>> {
+        workspace
+            .start(
+                &self.cli,
+                &self.data,
+                Some(&self.metrics),
+                resume,
+                expected,
+                cold,
+            )
+            .await
+    }
+}
+
+impl Workspace {
+    pub(super) async fn start(
+        self,
+        cli: &Cli,
+        data: &Arc<Directory>,
+        metrics: Option<&kuru_runtime::OperationMetrics>,
+        resume: Option<&str>,
+        expected: Option<&SessionCatalogRecord>,
+        cold: bool,
+    ) -> Result<Box<Ready>> {
         let Workspace {
             project,
             snapshot,
             mut config,
             preferences,
             memory,
-        } = workspace;
+        } = self;
         project.revalidate_async().await?;
         let root = project.workspace_root();
         let scope = project.scope();
-        let cli = &self.cli;
+        let exclusion = snapshot
+            .directory_exclusion()
+            .context("session needs a checked state directory")?;
         let interactive = cli.command.is_none();
-        let admission = Harness::admit_session(memory.clone(), root.path(), resume).await?;
+        let served = matches!(
+            cli.command,
+            Some(Command::Mcp {
+                command: McpCommand::Serve
+            })
+        );
+        let admission = if served {
+            Harness::admit_mcp_session(memory.clone(), project.clone(), resume).await?
+        } else {
+            Harness::admit_session(memory.clone(), root.path(), resume).await?
+        };
         let setup = async {
             ensure!(
                 expected.is_none_or(|selected| admission.matches_session(selected)),
@@ -261,8 +296,8 @@ impl Launcher {
                 admission.check_model_choices(&config).await?;
             }
             let launch = crate::authentication::session::Launch {
-                data: self.data.clone(),
-                exclusion: self.exclusion.clone(),
+                data: data.clone(),
+                exclusion: exclusion.clone(),
                 memory: &memory,
                 scope: &scope,
                 cold: cold && resume.is_none(),
@@ -272,11 +307,13 @@ impl Launcher {
             let (provider, models, accounts) = launch.prepare(&mut config).await?;
             project.revalidate_async().await?;
             let notice = MemoryNotice::pending(memory.clone()).await?;
-            let separate = MemoryNotice::separate(&memory, &project, self.data.path()).await?;
-            if matches!(
-                cli.command,
-                Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
-            ) {
+            let separate = MemoryNotice::separate(&memory, &project, data.path()).await?;
+            if served
+                || matches!(
+                    cli.command,
+                    Some(Command::Run { .. } | Command::Dream | Command::Serve { .. })
+                )
+            {
                 for message in notice.iter().chain(&separate) {
                     message.announce().await?;
                 }
@@ -304,20 +341,14 @@ impl Launcher {
             };
             let prompt_gate = Arc::new(crate::instruction_gate::NestedInstructionGate::new(
                 root.clone(),
-                self.data.path().to_owned(),
+                data.path().to_owned(),
                 snapshot.clone(),
                 expected.is_none() && cli.trust_workspace_once,
             ));
             let has_skills = snapshot.prompt_catalog().skills().next().is_some();
-            let tools = permission_host(
-                self.exclusion.clone(),
-                root.clone(),
-                &config,
-                &snapshot,
-                true,
-            )?
-            .with_instruction_gate(prompt_gate.clone())
-            .with_skill_gate(prompt_gate, has_skills);
+            let tools = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, true)?
+                .with_instruction_gate(prompt_gate.clone())
+                .with_skill_gate(prompt_gate, has_skills);
             Ok::<_, anyhow::Error>((provider, tools, stored, controls, models))
         }
         .await;
@@ -334,8 +365,13 @@ impl Launcher {
             tools,
         )
         .await?;
-        harness.continue_metrics(&self.metrics);
-        crate::parents::bind(&mut harness, self.data.clone(), interactive)?;
+        if let Some(metrics) = metrics {
+            harness.continue_metrics(metrics);
+        }
+        crate::parents::bind(&mut harness, data.clone(), interactive)?;
+        if served {
+            harness.withhold_personal_context();
+        }
         harness.use_reviewed_profiles(snapshot.prompt_catalog());
         harness.use_model_catalog(&models);
         if let Some(controls) = &mut controls {

@@ -1,3 +1,4 @@
+pub mod server;
 mod stream;
 
 use std::{
