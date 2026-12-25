@@ -61,16 +61,20 @@ A continuity margin between zero and one allows the previous completed
 speaker to continue when its positive current score falls within that
 distance of the lead. The reference peer rule uses the current maximum and
 the previous speaker to resolve ties. Direction follows `facing.precedence`.
+The margin also holds under `target_then_bids`, on a current bid from that
+speaker, although plain ties there ignore who spoke last.
 A designation changes neither the available sources nor the tool policy.
 Set visibility and contribution rules separately.
 
 A Rust `FacingPolicy` receives the applicable target and focus, live identities,
 eligible candidates, current scores, last completed speaker and authored
-order. Return a `FacingDecision` with a speaker, a private reason and a static
-public rule. Give the policy a stable public ID. Both public labels start
-with a lowercase ASCII letter and use up to 48 lowercase letters, digits
-and hyphens. The runtime checks the decision against liveness, direction,
-admission and current signals before a hook can observe or stop it.
+order. Under `target_then_bids` the last speaker is present only with a
+positive current bid. Return a `FacingDecision` with a speaker, a private
+reason and a static public rule. Give the policy a stable public ID. Both
+public labels start with a lowercase ASCII letter and use up to 48 lowercase
+letters, digits and hyphens. The runtime checks the decision against
+liveness, direction, admission and current signals before a hook can observe
+or stop it.
 A stopped hook has a live observation only. A dispatched choice records the
 labels and fallback cause in the existing selection event. See
 [architecture](../../docs/architecture.md) for persistence and replay.
@@ -318,7 +322,8 @@ access and stays in the current session and mode.
 
 `target_then_bids` gives an explicit address priority. Live focus
 breaks a tie between present leaders. Other ties use the normal
-fallback without previous-speaker priority. A `bid` uses `state_report`
+fallback without previous-speaker priority. A declared continuity margin
+still applies to the current bids. A `bid` uses `state_report`
 and requires a nonblank note. A direct address counts as a current
 bid without creating a stored state report. Choose `before_text` to
 permit a fresh report to move the voice before any reply text.

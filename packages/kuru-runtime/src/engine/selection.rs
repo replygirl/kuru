@@ -1,7 +1,9 @@
 //! Only fresh signals can establish activation. A mode that explicitly
 //! requests recent reports can weight current evidence from that same actor.
 use super::*;
-use kuru_core::{Contribution, FacingDecision, PriorActivation, SilentChoice, SpeakerInputs};
+use kuru_core::{
+    Contribution, FacingDecision, FacingPolicy, PriorActivation, SilentChoice, SpeakerInputs,
+};
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
@@ -190,18 +192,20 @@ impl Harness {
                 "all peers failed to produce a contribution; inspect provider/model configuration and event errors"
             );
         }
+        // Where current bids decide, ties ignore the previous speaker. A
+        // continuity margin or a mode's own rule may still weigh that
+        // speaker, but only on a positive bid of its own for this turn.
         let mut decision = dynamic.choose(FacingInput {
             target,
             focus,
             live: &live,
             candidates: &candidates,
             activation: &activation,
-            previous_completed: if policy.precedence == kuru_core::DirectionPriority::TargetThenBids
-            {
-                None
-            } else {
-                self.session.last_completed_speaker.as_deref()
-            },
+            previous_completed: self.session.last_completed_speaker.as_deref().filter(|id| {
+                policy.precedence != kuru_core::DirectionPriority::TargetThenBids
+                    || (dynamic.public_id() != kuru_core::FacingDynamic::Peers.public_id()
+                        && activation.get(*id).is_some_and(|level| *level > 0.0))
+            }),
             authored_order: &authored_order,
         })?;
         validate_facing(&decision, &live)?;
