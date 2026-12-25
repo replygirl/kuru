@@ -20,6 +20,7 @@ pub use inspection::{
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
     RelationshipStream, public_pool,
 };
+pub(crate) use transfer::HeldRoutes;
 mod membership;
 mod models;
 pub use membership::UnitChange;
@@ -4789,11 +4790,12 @@ impl Harness {
         resolve_voiced_identity(&self.topology, &self.profile, identity)
     }
 
+    fn addressable(&self, actor: &str, id: &str) -> bool {
+        self.profile.units.voiced(id) && self.profile.knowledge(actor, self.session.turns).knows(id)
+    }
+
     fn resolve_for_actor(&self, actor: &str, identity: &str) -> Result<String> {
-        let knowledge = self.profile.knowledge(actor, self.session.turns);
-        resolve_visible_identity(&self.topology, identity, |id| {
-            self.profile.units.voiced(id) && knowledge.knows(id)
-        })
+        resolve_visible_identity(&self.topology, identity, |id| self.addressable(actor, id))
     }
 
     pub async fn focus(&mut self, identity: Option<&str>) -> Result<()> {
@@ -5599,6 +5601,7 @@ impl Harness {
             model_origin: selection.origin,
             actor_name: selection.name,
             tools,
+            held_routes: self.held_routes(id),
             history_limit,
             cancellation: control.cancellation.clone(),
             progress: control.progress,

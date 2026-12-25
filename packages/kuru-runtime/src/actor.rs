@@ -334,6 +334,7 @@ pub(crate) struct Work {
     pub model_origin: kuru_core::ModelOrigin,
     pub actor_name: String,
     pub tools: Vec<ToolSpec>,
+    pub held_routes: Option<Box<crate::engine::HeldRoutes>>,
     pub history_limit: usize,
     pub cancellation: CancellationToken,
     pub progress: Option<ProgressDescriptor>,
@@ -1059,8 +1060,9 @@ impl WorkerSource {
                             && calls.iter().map(|call| call.id.len()).sum::<usize>() <= 32_768,
                         "provider call identifiers exceed the bounded replay budget"
                     );
-                    let durable_blocks =
-                        durable_completion_blocks(&completion, HistoryPrivacy::for_grant(grant))?;
+                    let privacy =
+                        HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
+                    let durable_blocks = durable_completion_blocks(&completion, privacy)?;
                     if !personal_dream && !durable_blocks.is_empty() {
                         work.cancellation.check()?;
                         let message = Message {
@@ -2306,28 +2308,41 @@ pub(crate) fn truncate_text(text: &str, max_bytes: usize) -> String {
 // Retain the call/result pairing without duplicating the report or a
 // protected note as a second source of private text.
 #[derive(Clone, Copy, Default)]
-struct HistoryPrivacy {
+struct HistoryPrivacy<'a> {
     notes: bool,
     mail: bool,
+    /// Narrows `mail` to the messages that may have to wait. Without it, all
+    /// of the sender's mail is withheld.
+    routes: Option<&'a crate::engine::HeldRoutes>,
 }
 
-impl HistoryPrivacy {
+impl<'a> HistoryPrivacy<'a> {
     const ALL: Self = Self {
         notes: true,
         mail: true,
+        routes: None,
     };
+
+    fn on_routes(self, routes: Option<&'a crate::engine::HeldRoutes>) -> Self {
+        Self { routes, ..self }
+    }
 
     fn for_grant(grant: &kuru_core::visibility::NamespaceGrant) -> Self {
         Self {
             notes: grant.items().is_some() || grant.uses_personal() || !grant.offers().is_empty(),
             mail: !grant.holds().is_empty(),
+            routes: None,
         }
     }
 }
 
 fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> bool {
     matches!(name, "state_report" | "pass_carried" | "release_carried")
-        || (privacy.mail && name == "peer_send")
+        || (privacy.mail
+            && name == "peer_send"
+            && privacy
+                .routes
+                .is_none_or(|routes| routes.may_hold(arguments)))
         || (privacy.notes && matches!(name, "remember" | "revise_note"))
         || (name == "remember"
             && (arguments["scope"] == "personal"
@@ -2360,9 +2375,9 @@ fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy)
 }
 
 // Old memory calls lack audience evidence. Apply this projection to both
-// ordinary private context and each raw row selected for compaction. Mail that
-// a mode may hold was scrubbed when its row was written, so any wording left in
-// a peer_send is what the author chose to send and keeps knowing.
+// ordinary private context and each raw row selected for compaction. Mail on a
+// route that may have to wait was scrubbed when its row was written, so any
+// wording left in a peer_send is what the author chose to send and keeps knowing.
 fn historical_message(mut message: Message) -> Message {
     let privacy = HistoryPrivacy {
         mail: false,
@@ -2568,6 +2583,7 @@ mod tool_receipt_tests {
             let privacy = HistoryPrivacy {
                 notes: protected && name != "peer_send",
                 mail: protected && name == "peer_send",
+                ..Default::default()
             };
             let saved = durable_completion_blocks(&reply, privacy).unwrap();
             let recovered = historical_message(Message {

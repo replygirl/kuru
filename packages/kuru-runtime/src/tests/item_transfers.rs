@@ -288,6 +288,19 @@ fn sent(to: &str, message: &str) -> ToolCall {
     call("peer_send", json!({"to":to,"message":message}))
 }
 
+/// The author's own earlier call and the words beside it, not the recipient's
+/// copy or a receipt.
+fn rereads(r: &CompletionRequest, sent: &str, beside: &str) -> bool {
+    r.messages.iter().any(|message| {
+        message.role == "assistant"
+            && message.blocks.iter().any(|block| {
+                matches!(block, kuru_core::ContentBlock::ToolUse { name, arguments, .. }
+                    if name == "peer_send" && arguments["message"] == sent)
+            })
+            && message.text_projection().contains(beside)
+    })
+}
+
 /// A mode without holds keeps what a peer chose to send. Its author must still
 /// see that wording in the same turn's continuation and on a later request.
 #[tokio::test]
@@ -310,18 +323,7 @@ async fn author_rereads_mail() -> Result<()> {
         answer("done")
     });
     let (_project, mut h) = fixture(Mode::Freudian, provider.clone()).await;
-    // The author's own earlier call and the words beside it, not the
-    // recipient's copy or a receipt.
-    let recalled = |r: &CompletionRequest| {
-        r.messages.iter().any(|message| {
-            message.role == "assistant"
-                && message.blocks.iter().any(|block| {
-                    matches!(block, kuru_core::ContentBlock::ToolUse { name, arguments, .. }
-                        if name == "peer_send" && arguments["message"] == "WHICH-DATE")
-                })
-                && message.text_projection().contains("asking about the date")
-        })
-    };
+    let recalled = |r: &CompletionRequest| rereads(r, "WHICH-DATE", "asking about the date");
     h.run("ask").await?;
     let asked = take(&provider);
     let mut own = asked
@@ -340,6 +342,87 @@ async fn author_rereads_mail() -> Result<()> {
     assert!(own.all(recalled), "a later request lost the sent mail");
     h.shutdown(false).await?;
     Ok(())
+}
+
+/// One waiting route withholds the mail that takes it, not what the same peer
+/// sends to everyone else.
+#[tokio::test]
+async fn a_waiting_route_withholds_only_the_mail_that_takes_it() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(author_keeps_other_mail())).await
+}
+
+async fn author_keeps_other_mail() -> Result<()> {
+    let [frames, _] = waiting();
+    let mut peers = profile(&[])?.roles.seeds();
+    for (part, name, role) in [(1, "Keeper", "archivist"), (2, "Planner", "scheduler")] {
+        peers[part].name = name.into();
+        peers[part].role = role.into();
+    }
+    let mode = profile(&[
+        ("roles.seeds", json!(peers)),
+        frames,
+        (
+            "peering.holds",
+            json!([{"name":"reply","sender":"a","recipient":"b","until":{"kind":"frame","name":"open"}}]),
+        ),
+    ])?;
+    let provider = Fake::new(|r| {
+        if drafting(r) && actor(r) == "a" {
+            match current(r).as_str() {
+                "ask" => {
+                    return answer("asking about the date")
+                        .with_calls(vec![sent("planner", "WHICH-DATE")]);
+                }
+                // The held peer goes by its ID, its name and its role. An
+                // address that reaches nobody could have meant that peer.
+                "mixed" => {
+                    return answer("COMPANION-SENTINEL").with_calls(vec![
+                        sent("c", "WHICH-ROOM"),
+                        sent("keeper", "HELD-SENTINEL"),
+                        sent("b", "REFUSED-SENTINEL"),
+                        sent("Archivist", "REFUSED-SENTINEL"),
+                        sent("Keepr", "REFUSED-SENTINEL"),
+                    ]);
+                }
+                _ => {}
+            }
+        }
+        answer("done")
+    });
+    let project = tempfile::tempdir()?;
+    let memory = MemoryStore::temporary().await?;
+    let mut h = open(&project, &memory, mode, provider.clone(), None).await?;
+    h.run("ask").await?;
+    let asked = take(&provider);
+    let mut own = asked
+        .iter()
+        .filter(|r| actor(r) == "a" && r.messages.iter().any(|m| m.role == "tool"))
+        .peekable();
+    assert!(own.peek().is_some(), "the author never saw its receipt");
+    let recalled = |r: &CompletionRequest| rereads(r, "WHICH-DATE", "asking about the date");
+    assert!(own.all(recalled), "a continuation lost the sent mail");
+
+    h.run("mixed").await?;
+    let mixed = take(&provider);
+    assert!(mixed.iter().any(|r| actor(r) == "a" && recalled(r)));
+    let stored = serde_json::to_string(&h.memory_for("a").await?)?;
+    assert!(!stored.contains("-SENTINEL"), "{stored}");
+    assert!(stored.contains("WHICH-ROOM"), "{stored}");
+    let pending = h.notes_for("a", 10).await?.notes;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].content.contains("HELD-SENTINEL"));
+
+    h.run("next").await?;
+    let later = take(&provider);
+    let mut own = later
+        .iter()
+        .filter(|r| actor(r) == "a" && drafting(r))
+        .peekable();
+    assert!(own.peek().is_some());
+    assert!(own.all(|r| recalled(r) && rereads(r, "WHICH-ROOM", "")));
+    assert!(!serde_json::to_string(&later)?.contains("-SENTINEL"));
+    h.shutdown(false).await?;
+    memory.close().await
 }
 
 #[tokio::test]

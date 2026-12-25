@@ -5,7 +5,57 @@ use crate::{InteractionNotice, TransferStatus};
 use kuru_core::{condition::Ability, items::Transfer};
 use kuru_memory::{ActiveTransfer, ActorMemory};
 
+/// The routes on which one sender's mail may have to wait. A reply is stored
+/// before its calls are dispatched, so this answers in advance where each
+/// message would go, with the same resolution the dispatch uses.
+#[derive(Debug)]
+pub(crate) struct HeldRoutes {
+    topology: Topology,
+    visible: BTreeSet<String>,
+    recipients: BTreeSet<String>,
+}
+
+impl HeldRoutes {
+    /// An address that reaches no known peer may have been meant for a held
+    /// one, so its wording is withheld as well.
+    pub(crate) fn may_hold(&self, arguments: &Value) -> bool {
+        arguments["to"]
+            .as_str()
+            .and_then(|to| {
+                resolve_visible_identity(&self.topology, to, |id| self.visible.contains(id)).ok()
+            })
+            .is_none_or(|recipient| self.recipients.contains(&recipient))
+    }
+}
+
 impl Harness {
+    pub(super) fn held_routes(&self, sender: &str) -> Option<Box<HeldRoutes>> {
+        let recipients = self
+            .profile
+            .peering
+            .holds()
+            .iter()
+            .filter(|hold| hold.sender == sender)
+            .map(|hold| hold.recipient.clone())
+            .collect::<BTreeSet<_>>();
+        if recipients.is_empty() {
+            return None;
+        }
+        let topology = self.topology.clone();
+        let parts = topology.parts.iter().map(|part| &part.id);
+        let groups = topology.relationships.iter().map(|group| &group.id);
+        let visible = parts
+            .chain(groups)
+            .filter(|id| self.addressable(sender, id))
+            .cloned()
+            .collect();
+        Some(Box::new(HeldRoutes {
+            topology,
+            visible,
+            recipients,
+        }))
+    }
+
     pub(super) fn is_carrier(&self, id: &str) -> bool {
         self.profile
             .memory
