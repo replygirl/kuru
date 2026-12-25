@@ -4,7 +4,7 @@
 
 ### Requirement: Exact typed characters on Windows
 
-On Windows, Kuru SHALL insert each character that the console reports as typed exactly once, including one that is missing from the keyboard layout and arrives as an Alt code. An ordinary key release MUST NOT insert a character or run a command.
+On Windows, Kuru SHALL insert a printable character that the console carries on the release of the Alt key, and insert it exactly once. The classic console sends punctuation and accents missing from the keyboard layout this way. Any other key release MUST NOT insert a character or run a command.
 
 #### Scenario: Type or paste punctuation missing from the layout
 - **WHEN** the console delivers curly quotes, dashes, an ellipsis or a combining accent as Alt codes

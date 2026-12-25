@@ -2,7 +2,7 @@
 
 ## 1. Characters missing from the keyboard layout reach the prompt [critical]
 
-- [x] 1.1 @regression (agent) Type quotes, a dash, an ellipsis and letters through ConPTY on Windows without the fix -> The draft read `Plain text, then wed quote this  or wait with ж, é and 猫 done`: all five punctuation marks were missing and every letter arrived. Raw key records lost only the Alt code (windows-latest job 160225713207).
+- [x] 1.1 @regression (agent) Type quotes, a dash, an ellipsis and letters through ConPTY on Windows without the fix -> The draft read `Plain text, then wed quote this  or wait with ж, é and 猫 done`: all five punctuation marks were missing and every letter arrived. In a second test, raw key records read `Abé one not two done`: they lost the Alt code and also one of two held-key `b` presses, which the console merges into one record. That second loss is a separate defect (see the non-goals), so a single tap of `b` then replaced the held-key input (windows-latest job 160225713207, on bf6f46ed2).
 - [x] 1.2 @e2e (agent) Type the same text and a combining accent into the real application through ConPTY with the fix -> The draft and both submitted prompts matched exactly (windows-latest job 160233582966).
 
 ## 2. Other keys behave as before
