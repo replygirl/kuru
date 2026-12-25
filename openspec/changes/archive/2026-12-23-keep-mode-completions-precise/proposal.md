@@ -17,6 +17,9 @@ Describe the parts panel directly and keep the exact mode and model narrowing as
 ## Impact
 
 Only the built-in command description and the native palette fixture in kuru-tui change.
+The new description reached main with the parts panel (#409) and the fixture
+with the per-part model selector (#416). The change this archive is filed
+with edits neither file. It records the check.
 
 ## Surfaces
 
