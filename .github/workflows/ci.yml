@@ -492,7 +492,10 @@ jobs:
     # the same package tests through the distinct uninstrumented test task, as
     # separately named behavioral evidence that never reports or satisfies
     # coverage, until a pinned toolchain carries the fix for rust-lang/rust#150123.
-    name: ${{ matrix.mode == 'coverage' && 'Native platform primitives' || 'Native platform behavior' }} (${{ matrix.target }})
+    # The x64 Ubuntu coverage partitions already run the Linux launch proof with
+    # the rest of this package. The Arm64 leg runs the suite that holds it, so
+    # both architectures exercise their own system call policy.
+    name: ${{ matrix.mode == 'coverage' && 'Native platform primitives' || matrix.mode == 'launch-proof' && 'Native Linux launch proof' || 'Native platform behavior' }} (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -505,6 +508,9 @@ jobs:
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             mode: behavior
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            mode: launch-proof
     env:
       MISE_LOCKED: "1"
       MISE_NO_HOOKS: "1"
@@ -539,6 +545,9 @@ jobs:
       - name: Test native platform primitives uninstrumented as behavioral evidence
         if: matrix.mode == 'behavior'
         run: mise run //packages/kuru-platform:test
+      - name: Test the Linux launch proof on native Arm64
+        if: matrix.mode == 'launch-proof'
+        run: mise run //packages/kuru-platform:test:launch-proof
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock Cargo.lock
       - name: Upload native platform coverage

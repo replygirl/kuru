@@ -1,5 +1,13 @@
 #![cfg(unix)]
 
+#[cfg(all(
+    feature = "linux-proof",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[path = "unix_process_group/linux.rs"]
+mod linux;
+
 use kuru_platform::unix::{
     GroupPresence, OwnedProcessGroup, PreReap, Reap, RootState, StdioPlan, StdioSlot, Termination,
 };

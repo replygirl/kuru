@@ -80,6 +80,8 @@ cap-std = "=4.0.3"
 cap-fs-ext = "=4.0.3"
 nix = { version = "=0.31.3", features = ["signal", "process", "term", "poll", "fs", "user"] }
 rustix = { version = "=1.1.5", features = ["termios"] }
+landlock = "=0.4.8"
+seccompy = "=0.1.1"
 vt100 = "=0.16.2"
 tar = "=0.4.46"
 flate2 = "=1.1.10"

@@ -45,6 +45,11 @@ run = "cargo build -p kuru-platform --release --locked"
 env.RUST_TEST_THREADS = "2"
 run = "cargo test -p kuru-platform --all-targets --all-features --locked --no-fail-fast"
 
+[tasks."test:launch-proof"]
+description = "Test owned Unix process groups, including the Linux launch proof on a Linux host"
+env.RUST_TEST_THREADS = "2"
+run = "cargo test -p kuru-platform --test unix_process_group --all-features --locked"
+
 [tasks.typecheck]
 run = "cargo check -p kuru-platform --all-targets --all-features --locked"
 

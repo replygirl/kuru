@@ -1,7 +1,74 @@
 //! Native fixture executable; never a product entrypoint.
 
-#[cfg(not(windows))]
+#[cfg(not(any(
+    windows,
+    all(
+        feature = "linux-proof",
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
 fn main() {}
+
+#[cfg(all(
+    feature = "linux-proof",
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+    use kuru_platform::unix::linux_proof;
+    let mut args = std::env::args().skip(1);
+    let code = match args.next().as_deref() {
+        Some("enter") => linux_proof::enter(&args.next().ok_or("missing source")?)?,
+        Some("exercise") => {
+            let source = args.next().ok_or("missing source")?;
+            let writes = args.next().ok_or("missing write selection")?.parse()?;
+            let network = args.next().ok_or("missing network selection")?.parse()?;
+            linux_proof::run(&source, writes, network)
+                .map_err(|err| format!("launch refused: {err}"))?
+        }
+        Some("thread") => {
+            match std::thread::Builder::new().spawn(|| {}) {
+                Ok(child) => {
+                    child.join().map_err(|_| "child panicked")?;
+                    println!("started");
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    println!("refused");
+                }
+                Err(error) => return Err(error.into()),
+            }
+            0
+        }
+        Some("probe") => {
+            use nix::unistd::{getpgrp, getpid, setpgid, setsid};
+            use rustix::net::{AddressFamily, SocketType, connect, socket};
+            let group = getpgrp();
+            let pid = getpid();
+            assert_ne!(pid, group);
+            assert_eq!(setsid(), Err(nix::errno::Errno::EPERM));
+            assert_eq!(setpgid(pid, pid), Err(nix::errno::Errno::EPERM));
+            assert_eq!(getpgrp(), group);
+            let port: u16 = args.next().ok_or("missing port")?.parse()?;
+            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+            let local: std::net::SocketAddr = args.next().ok_or("missing interface")?.parse()?;
+            assert!(std::net::TcpStream::connect(local).is_err());
+            assert!(std::os::unix::net::UnixStream::connect("local.sock").is_err());
+            // UDP route selection only. No data is sent to this address.
+            let address: std::net::SocketAddrV4 = "192.0.2.1:9".parse()?;
+            let route = socket(AddressFamily::INET, SocketType::DGRAM, None)
+                .and_then(|sock| connect(sock, &address));
+            match route {
+                Ok(()) => println!("route enabled"),
+                Err(rustix::io::Errno::PERM) => println!("route denied"),
+                Err(err) => return Err(err.into()),
+            }
+            0
+        }
+        _ => return Err("missing fixture role".into()),
+    };
+    Ok(std::process::ExitCode::from(code as u8))
+}
 
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
