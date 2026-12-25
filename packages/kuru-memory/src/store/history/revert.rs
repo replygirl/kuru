@@ -341,7 +341,7 @@ impl MemoryStore {
             .context("revert preview stalled")??;
         let mut preview = RevertPreview {
             owner, target, current, records,
-            warning: "Replaces changed notes unless kept. Later notes leave current memory only if individually forgotten. Missing notes stay forgotten unless individually restored. Other parts, conversations, summaries, unrelated later work and earlier revisions stay intact.".into(),
+            warning: "Replaces changed notes unless kept. Later notes leave current memory only if individually forgotten. Missing notes stay forgotten unless individually restored. Other parts, transfers, conversations, summaries, unrelated later work and earlier revisions stay intact.".into(),
             confirmation: String::new(),
         };
         preview.confirmation = provenance::sha(&serde_json::to_string(&(

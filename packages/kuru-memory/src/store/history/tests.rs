@@ -938,3 +938,179 @@ async fn forgetting_the_only_report_leaves_comparison_and_note_revert_available(
     );
     memory.close().await
 }
+
+#[tokio::test]
+async fn note_revert_leaves_every_transfer_where_it_is() -> Result<()> {
+    use items::transfer::{Action, Step};
+    use kuru_core::items::{Disposition, Gate, Origin, Transfer};
+
+    let mut memory = MemoryStore::temporary().await?;
+    let scope = memory.history_scope().to_owned();
+    let mode = Mode::Ifs;
+    let profile = kuru_core::ModeProfile::builtin(mode);
+    let parts = profile.roles.seeds();
+    let ids = [&parts[0].id, &parts[1].id, &parts[2].id];
+    let mut notes = Vec::new();
+    for id in ids {
+        notes.push(profile.locations(&scope, id)?.notes);
+    }
+    memory
+        .put(
+            &profile.memory.state_keys(&scope, mode).membership,
+            &serde_json::json!({"record_format":"membership.v1", "parts":parts,"relationships":[]}),
+        )
+        .await?;
+    memory.create_session_catalog("one", mode, "one").await?;
+    let (driver, _claim) = layout::claim(&memory, "one").await?;
+    for name in &notes {
+        memory.append(name, "note", "original").await?;
+    }
+    let before = main(&memory).await?;
+    let write = async |holder: usize, origin: &Origin, action: Action| {
+        driver
+            .write_item(items::Write {
+                namespace: notes[holder].clone(),
+                session: "one".into(),
+                origin: origin.clone(),
+                action,
+            })
+            .await
+    };
+    let origin = |kind: &str, transfer| Origin {
+        owner: ids[0].clone(),
+        kind: kind.into(),
+        tie: None,
+        transfer: Some(Box::new(transfer)),
+        state: Default::default(),
+    };
+    let held = origin(
+        "reply",
+        Transfer::Held {
+            session: "one".into(),
+            recipient: ids[1].clone(),
+            until: Gate::Frame {
+                name: "open".into(),
+            },
+            delivered: false,
+        },
+    );
+    let carried = origin(
+        "token",
+        Transfer::Carried {
+            session: "one".into(),
+            holder: ids[1].clone(),
+            disposition: Disposition::Borrowed,
+            released: false,
+        },
+    );
+    let offer = |text: &str| Action::Offer { text: text.into() };
+    write(0, &held, offer("waiting words")).await?;
+    write(1, &carried, offer("carried words")).await?;
+    let offered = main(&memory).await?;
+
+    // Deliver the waiting message and pass the carried one to a third peer.
+    for (holder, origin, step) in [
+        (0, &held, Step::Deliver {}),
+        (
+            1,
+            &carried,
+            Step::Pass {
+                holder: ids[2].clone(),
+            },
+        ),
+    ] {
+        let key = items::transfer::key(&scope, mode, "one", &origin.kind)?;
+        let marker = memory.get_versioned(&key).await?.unwrap();
+        let slot: items::transfer::Slot = serde_json::from_value(marker.value)?;
+        write(
+            holder,
+            origin,
+            Action::Advance {
+                sequence: slot.sequence,
+                version: marker.version,
+                step,
+            },
+        )
+        .await?;
+    }
+    let mut writes = WriteProvenance::runtime(profile.version([0x44; 32]), None);
+    writes.project = Some(scope.clone());
+    memory.writes = Some(Arc::new(writes));
+    let mut edited = Vec::new();
+    for (id, name) in ids.into_iter().zip(&notes) {
+        let row = memory
+            .notes(name, 4)
+            .await?
+            .into_iter()
+            .find(|row| row.role == "note")
+            .context("missing ordinary note")?;
+        memory
+            .revise_note(layout::RevisionRequest {
+                scope: scope.clone(),
+                mode,
+                actor: id.clone(),
+                namespace: name.clone(),
+                text: "edited".into(),
+                editor: layout::Editor::Person {
+                    sequence: row.sequence,
+                    expected: None,
+                },
+            })
+            .await?;
+        edited.push(row.sequence);
+    }
+    let transfers = async || {
+        let mut found = Vec::new();
+        for name in &notes {
+            for row in memory.notes(name, 4).await? {
+                if row.role == "transfer" {
+                    found.push((name.clone(), row));
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(found)
+    };
+    let settled = transfers().await?;
+    assert_eq!(settled.len(), 2);
+
+    // The three holders cover a row which was added or changed in place, one
+    // which left for another holder and one which arrived from another holder.
+    for (id, sequence) in ids.into_iter().zip(&edited) {
+        let owner = HistoryOwner {
+            mode,
+            identity: id.clone(),
+        };
+        for target in [&before, &offered] {
+            let preview = memory
+                .preview_revert(owner.clone(), target.hash().to_owned())
+                .await?;
+            assert_eq!(preview.records.len(), 1, "{id}");
+            assert_eq!(preview.records[0].sequence, *sequence);
+            assert_eq!(preview.records[0].action, RevertAction::Replace);
+            assert!(preview.warning.contains("transfers"));
+        }
+    }
+    let diff = memory
+        .compare_revisions(before.clone(), offered.clone(), None, 10)
+        .await?;
+    assert_eq!(diff.total, 2, "inspection still lists the transfers");
+
+    // Forgetting the delivered copy cannot be reversed by a note revert.
+    let owner = HistoryOwner {
+        mode,
+        identity: ids[0].clone(),
+    };
+    memory.forget_note(&notes[0], settled[0].1.sequence).await?;
+    let preview = memory
+        .preview_revert(owner, offered.hash().to_owned())
+        .await?;
+    assert_eq!(preview.records.len(), 1);
+    let request = preview.confirm(&preview.confirmation, RevertChoices::default())?;
+    memory.apply_revert(&request).await?;
+    let first = memory.notes(&notes[0], 4).await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].content, "original");
+    assert_eq!(transfers().await?, settled[1..]);
+    drop(driver);
+    memory.close().await
+}

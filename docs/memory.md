@@ -260,7 +260,8 @@ stays absent until you explicitly restore it.
 
 Kuru adds one revision and reports the previous, requested and resulting
 hashes, each decision and individual forget receipts. Other parts and
-later unrelated work stay intact. Conversations, compactions, state,
+later unrelated work stay intact. So do transfers held by this part: the
+preview leaves them out, and a revert neither moves nor restores them. Conversations, compactions, state,
 development, membership and relationships can still reflect the prior
 wording. Candidate revisions are available for inspection only.
 
