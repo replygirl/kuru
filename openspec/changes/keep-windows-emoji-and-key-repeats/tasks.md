@@ -2,7 +2,7 @@
 
 ## 1. Show the defects
 
-- [ ] 1.1 Add ConPTY tests for an emoji and for held keys, and verify a Windows CI job fails on both.
+- [x] 1.1 Add ConPTY tests for an emoji and for held keys, and verify a Windows CI job fails on both.
 
 ## 2. Keep emoji and repeats
 
