@@ -1022,9 +1022,17 @@ fn source_update_builds_through_mise_and_publishes_after_the_trusted_build() {
     let before = regular_file_info(&File::open(&binary).unwrap())
         .unwrap()
         .identity;
+    let mut invalid = command(root.path(), &binary);
+    invalid
+        .args(["update", "--version", "0.2.0", "--source"])
+        .arg(&checkout);
+    let output = launch(&mut invalid, "step: update --version with --source");
+    assert!(!output.status.success());
+    assert!(!root.path().join("actions.jsonl").exists());
+    let release = env!("CARGO_BIN_EXE_kuru-cli-windows-fixture");
     let mut update = command(root.path(), &binary);
     update
-        .env("KURU_CLI_FIXTURE_BINARY", env!("CARGO_BIN_EXE_kuru"))
+        .env("KURU_CLI_FIXTURE_BINARY", release)
         .env("KURU_CLI_FIXTURE_TARGET", &target)
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_BUILD_TARGET", "host")
@@ -1069,23 +1077,15 @@ fn source_update_builds_through_mise_and_publishes_after_the_trusted_build() {
             host
         ]
     );
-    success(
+    assert!(fs::read(&binary).unwrap() == fs::read(release).unwrap());
+    let reported = launch(
         command(root.path(), &binary).arg("--version"),
         "step: updated executable --version",
     );
-    let mut invalid = command(root.path(), &binary);
-    invalid
-        .args(["update", "--version", "0.2.0", "--source"])
-        .arg(&checkout);
-    let output = launch(&mut invalid, "step: update --version with --source");
-    assert!(!output.status.success());
+    assert!(reported.status.success());
     assert_eq!(
-        fs::read_to_string(root.path().join("actions.jsonl"))
-            .unwrap()
-            .lines()
-            .count(),
-        2,
-        "invalid invocation must not build or update"
+        std::str::from_utf8(&reported.stdout).unwrap().trim(),
+        "source update fixture"
     );
 }
 

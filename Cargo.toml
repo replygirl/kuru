@@ -112,8 +112,8 @@ codegen-units = 1
 [profile.dev.package."sha2:0.11.0"]
 opt-level = 3
 
-# Keep the instrumented native installer fixture within the same archive
-# limit as an update from an older release. Retain test assertions and counters.
+# Bound the instrumented application's compiler snapshot while retaining all
+# assertions and counters. Actual releases also have the older updater limit.
 # Optimize external dependencies for size once per toolchain and feature set.
 # Keep application and integration-test edits on the ordinary fast test path.
 [profile.test.package."*"]

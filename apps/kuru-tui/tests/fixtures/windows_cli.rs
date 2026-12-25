@@ -9,6 +9,10 @@ fn main() -> anyhow::Result<()> {
         path::PathBuf,
     };
     let arguments: Vec<_> = std::env::args().skip(1).collect();
+    if arguments == ["--version"] {
+        println!("source update fixture");
+        return Ok(());
+    }
     if matches!(arguments.as_slice(), [directory, _, action, task]
         if directory == "-C" && action == "run" && task == "//apps/kuru-tui:install")
     {
