@@ -10,9 +10,10 @@
 ## 2. The lock covers every caller and always ends
 
 - [x] 2.1 @integration (agent) Probe the lock from another thread and from another process while it is held -> Both found it held (windows-latest job 160023961441).
-- [x] 2.2 @integration (agent) Let a process exit while it holds the lock -> The next caller acquired it (windows-latest job 160023961441).
+- [x] 2.2 @integration (agent) Let a process exit while it holds the lock -> Windows reported the mutex abandoned, and the next caller acquired it (windows-latest job 160107878816).
 - [x] 2.3 @unit (agent) Lint the platform package for macOS, Windows x64 and Windows on Arm -> Clippy reported nothing on any of the three.
-- [x] 2.4 @benchmark (agent) Time 100 creates and deletes on Windows with and without the lock -> One thread took 2,672 ms without and 2,663 ms with it. Ten threads took 341 ms without, leaving 5 deleted records behind, and 2,821 ms with it, leaving none. 1,000 uncontended locks took 17 ms (run 51769332482).
+- [x] 2.4 @benchmark (agent) On Windows, time 60 rounds of create, replace and delete on one thread, with and without the lock -> 1,401 ms without and 1,443 ms with it. With 300 other records stored, 15,262 ms and 15,387 ms. Twenty threads took 10,209 ms locking each call and 10,520 ms locking each operation (windows-latest job 160107878816).
+- [x] 2.5 @integration (agent) On Windows with no other credential activity and no lock, write, replace and delete on one thread and read each result from a different thread -> 3,000 rounds gave 9,000 correct reads and left no record behind: 1,500 with a new thread for every call and 1,500 alternating between two threads (windows-latest job 160107878816).
 
 ## 3. Other hosts are unchanged
 
@@ -21,4 +22,4 @@
 
 ## 4. Windows on Arm
 
-- [~] 4.1 @integration (agent) Run the OAuth tests on windows-11-arm, where main failed -> defer: pull request checks have no Windows on Arm job. Main's full CI runs these tests there after the merge.
+- [~] 4.1 @integration (agent) Run the OAuth tests on windows-11-arm, where main failed -> defer: pull request checks have no Windows on Arm job. One dispatched full CI run covers it before the merge, and the pull request records the result.
