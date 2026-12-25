@@ -15,6 +15,8 @@
 
 CI run 51750175817 dispatched the full workflow on this change's code, and its three `native-platform` jobs passed: x64 in 159981040439, Windows Arm64 in 159981040472 and Linux Arm64 in 159981040379. The x64 coverage gate measured 8,252 of 8,670 lines, or 95.18%.
 
+Run 51751217367 repeated them on head 7cdbd0aa8 with the same coverage: x64 in 159984366843, Windows Arm64 in 159984366948 and Linux Arm64 in 159984366820. Later commits rebase this change and correct its records. They leave `packages/kuru-platform` identical to that head.
+
 Earlier runs of the same workflow failed on defects that no pull request job had shown:
 
 - The probe's own assertions sat behind discovery, so hosted x64 never ran them. Review estimated that the coverage gate would fail.
