@@ -175,17 +175,10 @@ async fn native_held_keys_type_every_reported_press_and_no_more() -> Result<()> 
     types_exactly(&keys, "> xxxyykeep done").await
 }
 
-// TEMPORARY DIAGNOSTIC: what does a bracketed paste become on Windows?
+/// crossterm has no paste event on Windows. A terminal that marks a paste
+/// still gets its text typed, without the marks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diagnostic_native_bracketed_paste_report() -> Result<()> {
-    let _serial = SERIAL.lock().await;
-    let sandbox = Sandbox::warmed().await?;
-    let outcome = async {
-        let (mut terminal, _requests, _server) = launch(&sandbox).await?;
-        let screen = draft(&mut terminal, "typed \x1b[200~pasted we’d\x1b[201~ done")?;
-        let row = screen.lines().find(|line| line.contains(" done"));
-        anyhow::bail!("DIAGNOSTIC paste row {row:?}")
-    }
-    .await;
-    sandbox.release(outcome)
+async fn native_marked_paste_types_only_its_text() -> Result<()> {
+    let keys = "typed \x1b[200~pasted we’d\x1b[201~ done";
+    types_exactly(keys, "typed pasted we’d done").await
 }
