@@ -4,6 +4,7 @@
 pub mod attached;
 pub mod browser;
 pub mod console;
+pub(crate) mod credential_lock;
 pub mod pipe;
 pub mod process;
 pub(crate) mod security;

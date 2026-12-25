@@ -2,9 +2,11 @@
 
 ## Context
 
-`Vault::create` holds the alias lock and makes its calls in order on one thread, so nothing else in Kuru touches those records. It still saw one of its own records missing, or a deleted one present. `NativeSecretErrorKind::NotFound` and `Stale` both become `ItemError::Stale`, so the message says "changed" for either.
+Kuru's alias lock already gives each alias one owner at a time, and logout returns only after its delete is verified. Even so, an owner could find its own record missing, back after a delete, or in an older version. `NotFound` and `Stale` both become `ItemError::Stale`, so the message says "changed" for all of these.
 
-The Windows backend's maintainers measured the same loss against the Win32 API in [windows-native-keyring-store #20](https://github.com/open-source-cooperative/windows-native-keyring-store/issues/20). Ten threads on 400 different credentials left 38 to 54 behind after successful deletes, and ten processes left more. One thread left none, and neither did any run that held one named mutex around every call. Their fix, #21, is merged but unreleased: 1.1.0 is the latest version and the one Kuru pins.
+The loss is in Credential Manager. Repeating the OAuth tests that failed in CI on one Windows runner, three processes at a time, gave 109 credential mismatches in 348 runs without the lock, including all three CI messages. The same number of runs with the lock gave none. Within a single process, 6 to 20 of 400 deleted records came back although every operation had succeeded.
+
+The Windows backend's maintainers measured the same loss against the Win32 API in [windows-native-keyring-store #20](https://github.com/open-source-cooperative/windows-native-keyring-store/issues/20) and stopped it with one named mutex. Their fix, #21, is merged but unreleased: 1.1.0 is the latest version and the one Kuru pins. They also report that every write for the user fails once enough leftovers build up.
 
 ## Goals / Non-Goals
 
@@ -14,7 +16,7 @@ The Windows backend's maintainers measured the same loss against the Win32 API i
 
 ## Decisions
 
-- **Lock each backend call.** The measurement shows this is enough. Holding the lock for a whole login or logout would block other aliases during network requests.
+- **Lock each backend call.** Both measurements show this is enough. Holding the lock for a whole login or logout would block other aliases during network requests.
 - **Use a named mutex, not a lock file.** The credential set belongs to the Windows user, while Kuru's data directory can be configured. A mutex is also released when its holder exits.
 - **Reuse the upstream mutex name.** Kuru then also excludes other programs that use the fixed crate, and older Kuru versions keep working beside a later one that relies on the crate's own lock. Windows mutexes are recursive on a thread, so holding both is safe.
 - **Grant the user explicitly.** A mutex made by an elevated process can otherwise refuse the same user's ordinary process.
@@ -27,5 +29,7 @@ The Windows backend's maintainers measured the same loss against the Win32 API i
 
 ## Risks / Trade-offs
 
+- [Calls that used to overlap now queue] → A free lock costs about 17 microseconds. Credential Manager itself needs about 26 ms to create and delete one record, so only simultaneous logins wait noticeably.
 - [A suspended process holds the lock] → Other Kuru credential calls wait until it resumes or exits. The lock covers one local call, so the window is short.
+- [An elevated program using the fixed crate creates the mutex first] → An ordinary Kuru process may be refused during that one call. It reports the store as unavailable and changes nothing.
 - [Other software writes credentials at the same moment] → Generation checks still stop a lost update from being reported as success.

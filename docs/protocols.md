@@ -702,6 +702,10 @@ login, refresh and revocation. If the issuer does not advertise
 without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
+On Windows, Credential Manager can lose changes that programs make at the same
+moment. Kuru makes its own calls one at a time across all of your sessions, but
+it cannot hold back other programs.
+
 Refresh rotates the stored generation before use. An invalid-token discovery may
 refresh and retry discovery once; tool calls and ambiguous rotating refreshes are
 never replayed. Static authorization headers and OAuth are mutually exclusive on
