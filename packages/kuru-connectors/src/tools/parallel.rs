@@ -242,10 +242,11 @@ pub struct ParallelReadTestGate {
 #[cfg(any(test, feature = "test-support"))]
 struct ParallelReadTestGateInner {
     expected: usize,
-    entered: std::sync::atomic::AtomicUsize,
     entered_changed: Notify,
     release_all: AtomicBool,
     released: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Callers enter from blocking workers. This list is also the entered
+    /// count, so a waiter cannot see a caller whose context is not recorded.
     contexts: std::sync::Mutex<Vec<(String, ToolInvocationContext)>>,
     release_changed: Notify,
 }
@@ -257,7 +258,6 @@ impl ParallelReadTestGate {
         Self {
             inner: Arc::new(ParallelReadTestGateInner {
                 expected,
-                entered: std::sync::atomic::AtomicUsize::new(0),
                 entered_changed: Notify::new(),
                 release_all: AtomicBool::new(false),
                 released: std::sync::Mutex::new(std::collections::BTreeSet::new()),
@@ -272,7 +272,7 @@ impl ParallelReadTestGate {
             let changed = self.inner.entered_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.inner.entered.load(Ordering::Acquire) >= self.inner.expected {
+            if self.contexts().len() >= self.inner.expected {
                 return;
             }
             changed.await;
@@ -296,24 +296,27 @@ impl ParallelReadTestGate {
 
     /// Exact actor provenance observed at the checked execution boundary.
     pub fn entered_contexts(&self) -> Vec<(String, ToolInvocationContext)> {
+        self.contexts().clone()
+    }
+
+    fn contexts(&self) -> std::sync::MutexGuard<'_, Vec<(String, ToolInvocationContext)>> {
         self.inner
             .contexts
             .lock()
             .expect("parallel gate context set is poisoned")
-            .clone()
     }
 
     pub(super) async fn enter(&self, name: &str, context: &ToolInvocationContext) {
-        let entry = self.inner.entered.fetch_add(1, Ordering::AcqRel);
-        assert!(
-            entry < self.inner.expected,
-            "too many parallel gate callers"
-        );
-        self.inner
-            .contexts
-            .lock()
-            .expect("parallel gate context set is poisoned")
-            .push((name.to_owned(), context.clone()));
+        let admitted = {
+            let mut contexts = self.contexts();
+            let admitted = contexts.len() < self.inner.expected;
+            if admitted {
+                contexts.push((name.to_owned(), context.clone()));
+            }
+            admitted
+        };
+        // Released first, so an unexpected caller cannot poison the record.
+        assert!(admitted, "too many parallel gate callers");
         self.inner.entered_changed.notify_waiters();
         loop {
             let changed = self.inner.release_changed.notified();
@@ -878,4 +881,48 @@ impl std::error::Error for ParallelReadCancelled {}
 
 fn cancelled_read() -> ToolFailure {
     ToolFailure::built_in(ParallelReadCancelled.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checked reads enter from blocking workers while the test waits on
+    /// another thread, so every return must already include both contexts.
+    #[tokio::test]
+    async fn waiter_that_sees_every_gated_caller_sees_every_context() {
+        for round in 0..5_000 {
+            let gate = ParallelReadTestGate::new(2);
+            let callers = ["first", "second"].map(|name| {
+                let gate = gate.clone();
+                tokio::task::spawn_blocking(move || {
+                    let context = ToolInvocationContext {
+                        session_id: "session".into(),
+                        turn_id: "turn".into(),
+                        actor_id: "actor".into(),
+                        invocation_id: "invocation".into(),
+                        call_id: name.into(),
+                    };
+                    tokio::runtime::Handle::current().block_on(gate.enter(name, &context));
+                })
+            });
+            gate.wait_until_entered().await;
+            let mut entered = gate
+                .entered_contexts()
+                .into_iter()
+                .map(|(name, context)| (name, context.call_id))
+                .collect::<Vec<_>>();
+            // Free the blocking workers before an assertion can unwind.
+            gate.release();
+            for caller in callers {
+                caller.await.unwrap();
+            }
+            entered.sort();
+            assert_eq!(
+                entered,
+                ["first", "second"].map(|name| (name.to_owned(), name.to_owned())),
+                "round {round}"
+            );
+        }
+    }
 }
