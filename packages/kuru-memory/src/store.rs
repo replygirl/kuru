@@ -12520,6 +12520,10 @@ mod tests {
 
             let error = MemoryStore::open(options.clone()).await.unwrap_err();
             let rendered = format!("{error:#}");
+            let newer = format!(
+                "project memory schema version {}",
+                migrations::CURRENT_VERSION + 1
+            );
             let expected = match (target, future_schema) {
                 (None, false) => "uncommitted changes",
                 (Some(2), false) => "attempt newer than its schema",
@@ -12529,7 +12533,7 @@ mod tests {
                 (Some(6), false) => "attempt newer than its schema",
                 (Some(7), false) => "attempt newer than its schema",
                 (Some(8), false) => "attempt newer than its schema",
-                (None, true) => "project memory schema version 13",
+                (None, true) => newer.as_str(),
                 _ => unreachable!(),
             };
             assert!(rendered.contains(expected), "{case}: {rendered}");
