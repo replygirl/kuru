@@ -268,8 +268,9 @@ not ask the provider for an update.
 
 On a wide terminal, Activity shows how the mode starts a turn. **All**
 asks the active pool unless you target one part. **Shortlist** asks up to
-the mode's limit. **Facing only** goes straight to a speaker. The four
-reference modes start with all. A skipped part receives no draft request.
+the mode's limit. **Facing only** goes straight to a speaker. IFS starts
+with up to three peers or goes directly to an addressed part.
+A skipped part receives no draft request.
 It keeps its identity, private memory and messages. When the mode allows,
 a message, a new relationship or a peer task can bring it in later.
 The activity entry names the cause and leaves the private text out.
