@@ -1,12 +1,21 @@
 use super::*;
 
+#[cfg(unix)]
+const OCCUPIED: &str = "address already in use";
+#[cfg(windows)]
+const OCCUPIED: &str =
+    "Only one usage of each socket address (protocol/network address/port) is normally permitted.";
+
 #[test]
 fn port_collision_requires_an_exact_local_endpoint() {
-    let collision = |log| reports_port_collision(log, 45821);
+    let collision = |log: &str| reports_port_collision(log, 45821);
     assert!(collision("Port 45821 already in use."));
     assert!(collision(
         "Starting server\r\nPort 127.0.0.1:45821 already in use.\r\n"
     ));
+    assert!(collision(&format!(
+        "Starting server\nlisten tcp 127.0.0.1:45821: bind: {OCCUPIED}\n"
+    )));
     for message in [
         "Port 127.0.0.1:45820 already in use.",
         "Port 127.0.0.2:45821 already in use.",
@@ -15,9 +24,115 @@ fn port_collision_requires_an_exact_local_endpoint() {
         "Port 127.0.0.1:45821 already in use",
         "Earlier error: Port 45821 already in use.",
         "Port 45821 already in use. More details",
+        "listen tcp 127.0.0.1:45821: bind: permission denied",
+        "listen tcp 127.0.0.1:45821: bind: ",
     ] {
         assert!(!collision(message), "{message}");
     }
+    for message in [
+        format!("listen tcp 127.0.0.1:45820: bind: {OCCUPIED}"),
+        format!("listen tcp 127.0.0.2:45821: bind: {OCCUPIED}"),
+        format!("listen tcp 0.0.0.0:45821: bind: {OCCUPIED}"),
+        format!("listen tcp 127.0.0.1:458210: bind: {OCCUPIED}"),
+        format!("listen udp 127.0.0.1:45821: bind: {OCCUPIED}"),
+        format!("Earlier error: listen tcp 127.0.0.1:45821: bind: {OCCUPIED}"),
+        format!("listen tcp 127.0.0.1:45821: bind: {OCCUPIED} More details"),
+    ] {
+        assert!(!collision(&message), "{message}");
+    }
+}
+
+/// Go falls back to the system language, which this library reads as well.
+#[cfg(windows)]
+#[test]
+fn the_system_text_for_an_occupied_address_is_a_collision() {
+    let system = std::io::Error::from_raw_os_error(10048).to_string();
+    let cause = system.strip_suffix(" (os error 10048)").unwrap();
+    assert!(reports_port_collision(
+        &format!("listen tcp 127.0.0.1:45821: bind: {cause}"),
+        45821
+    ));
+}
+
+/// A socket that is bound but accepts nothing refuses the engine's own dial
+/// probes, so only its bind can report the taken port. This runs the bundled
+/// engine on every platform, because the cause it prints is the system's text.
+#[tokio::test]
+async fn a_port_held_without_a_listener_retries_the_bundled_engine() -> Result<()> {
+    let root = crate::test_support::tempdir()?;
+    let config = kuru_core::MemoryConfig {
+        offline: true,
+        ..Default::default()
+    };
+    let binary = {
+        let _gate = crate::spawn_gate::spawning().await;
+        crate::provision::provision(&config, &crate::store::test_cache()).await?
+    };
+    let directory = root.path().join("silent-holder");
+    prepare_directory(&directory, false)?;
+    let directory = fs::canonicalize(directory)?;
+    let request = Request {
+        observe_progress: false,
+        expected_instance: None,
+        binary,
+        directory: directory.clone(),
+        project_scope: "project/silent-holder".into(),
+        timeout_millis: config.startup_timeout_secs * 1000,
+        read_only: false,
+        lifecycle_root: cfg!(windows).then(|| root.path().join("leases")),
+    };
+    let lifecycle_root = request.lifecycle_root.clone();
+    let log = directory.join("server.log");
+    let mut held = None;
+    let mut ports = Vec::new();
+    let mut refused = String::new();
+    let (parent, mut input) = tokio::io::duplex(1024);
+    let (output, mut response) = tokio::io::duplex(4096);
+    let supervisor = async {
+        // Held across the real Dolt spawns; see `crate::spawn_gate`.
+        let _gate = crate::spawn_gate::spawning().await;
+        // The channel ends with the supervisor, so a refused start is read as
+        // its end instead of being waited for.
+        let mut output = output;
+        supervise_with_port_hook(request, &mut input, &mut output, |port| {
+            if ports.is_empty() {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind(([127, 0, 0, 1], port).into())?;
+                held = Some(socket);
+            } else {
+                refused = fs::read_to_string(&log)?;
+            }
+            ports.push(port);
+            Ok(())
+        })
+        .await
+    };
+    let opened = async {
+        let ready = read_frame::<_, Response>(&mut response).await;
+        drop(parent);
+        ready
+    };
+    let (supervised, ready) = tokio::join!(supervisor, opened);
+    crate::test_support::await_store_quiescence(&directory, lifecycle_root.as_deref()).await?;
+    let last = fs::read_to_string(&log)?;
+    supervised.with_context(|| format!("engine log: {last}"))?;
+    let Response::Ready { endpoint, owned } = ready? else {
+        bail!("the supervisor did not report its engine: {last}");
+    };
+    assert!(owned);
+    assert_eq!(ports.len(), 2, "{refused}");
+    assert_ne!(ports[0], ports[1]);
+    assert_eq!(endpoint.port, ports[1]);
+    assert!(
+        refused
+            .lines()
+            .any(|line| line.starts_with(&format!("listen tcp 127.0.0.1:{}: bind: ", ports[0]))),
+        "{refused}"
+    );
+    let held = held.context("the unrelated socket was never bound")?;
+    assert_eq!(held.local_addr()?.port(), ports[0]);
+    assert!(std::net::TcpListener::bind(("127.0.0.1", ports[0])).is_err());
+    Ok(())
 }
 
 fn legacy_startup_request() -> Request {
