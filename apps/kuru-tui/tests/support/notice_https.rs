@@ -1,6 +1,7 @@
 //! Isolated release-manifest TLS peer. Requests and held-response EOF are
 //! observed causally; no fixture environment is installed in the test runner.
 use std::{
+    io::ErrorKind,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -8,7 +9,7 @@ use std::{
 
 use anyhow::Result;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     sync::Notify,
     task::JoinHandle,
 };
@@ -20,51 +21,60 @@ pub struct NoticeHttps {
     failures: Arc<Mutex<Vec<String>>>,
     pub held: Arc<Notify>,
     pub disconnected: Arc<Notify>,
+    closing: Arc<Notify>,
     task: JoinHandle<()>,
+}
+
+/// A TLS server for `localhost` and the file holding its synthetic CA.
+pub fn acceptor(root: &Path) -> Result<(tokio_rustls::TlsAcceptor, PathBuf)> {
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
+        ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
+    };
+    use tokio_rustls::rustls::{
+        ServerConfig,
+        pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    };
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.distinguished_name = DistinguishedName::new();
+    ca.distinguished_name
+        .push(DnType::CommonName, "Kuru synthetic notice test CA");
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate()?)?;
+    let key = KeyPair::generate()?;
+    let mut leaf = CertificateParams::new(vec!["localhost".into()])?;
+    leaf.distinguished_name = DistinguishedName::new();
+    leaf.distinguished_name
+        .push(DnType::CommonName, "localhost");
+    leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let leaf = leaf.signed_by(&key, &issuer)?;
+    let ca = root.join("notice-fixture-ca.pem");
+    std::fs::write(&ca, issuer.pem())?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
+        ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )?,
+    ));
+    Ok((acceptor, ca))
 }
 
 impl NoticeHttps {
     pub async fn start(root: &Path) -> Result<Self> {
-        use rcgen::{
-            BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, DnType,
-            ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
-        };
-        use tokio_rustls::rustls::{
-            ServerConfig,
-            pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
-        };
-        let mut ca = CertificateParams::default();
-        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        ca.distinguished_name = DistinguishedName::new();
-        ca.distinguished_name
-            .push(DnType::CommonName, "Kuru synthetic notice test CA");
-        ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        let issuer = CertifiedIssuer::self_signed(ca, KeyPair::generate()?)?;
-        let key = KeyPair::generate()?;
-        let mut leaf = CertificateParams::new(vec!["localhost".into()])?;
-        leaf.distinguished_name = DistinguishedName::new();
-        leaf.distinguished_name
-            .push(DnType::CommonName, "localhost");
-        leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        let leaf = leaf.signed_by(&key, &issuer)?;
-        let ca = root.join("notice-fixture-ca.pem");
-        std::fs::write(&ca, issuer.pem())?;
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(
-            ServerConfig::builder()
-                .with_no_client_auth()
-                .with_single_cert(
-                    vec![leaf.der().clone()],
-                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
-                )?,
-        ));
+        let (acceptor, ca) = acceptor(root)?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let base = format!("https://localhost:{}", listener.local_addr()?.port());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let failures = Arc::new(Mutex::new(Vec::new()));
         let held = Arc::new(Notify::new());
         let disconnected = Arc::new(Notify::new());
+        let closing = Arc::new(Notify::new());
         let task = tokio::spawn({
+            let closing = closing.clone();
             let (requests, failures, held, disconnected, base) = (
                 requests.clone(),
                 failures.clone(),
@@ -134,17 +144,14 @@ impl NoticeHttps {
                                 } else {
                                     format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}", body.len())
                                 };
-                                if let Err(error) = stream.write_all(reply.as_bytes()).await {
-                                    record_failure(&failures, format!("response write: {error}"));
-                                }
-                                if let Err(error) = stream.shutdown().await {
-                                    record_failure(&failures, format!("TLS shutdown: {error}"));
-                                }
+                                respond(&mut stream, reply.as_bytes(), &failures).await;
                             });
                         }
                         _ = children.join_next(), if !children.is_empty() => {}
+                        () = closing.notified() => break,
                     }
                 }
+                while children.join_next().await.is_some() {}
             }
         });
         Ok(Self {
@@ -154,6 +161,7 @@ impl NoticeHttps {
             failures,
             held,
             disconnected,
+            closing,
             task,
         })
     }
@@ -166,9 +174,47 @@ impl NoticeHttps {
         self.failures.lock().unwrap().clone()
     }
 
-    pub async fn close(mut self) {
-        self.task.abort();
-        let _ = (&mut self.task).await;
+    /// Stop accepting, let every accepted connection end, then report what
+    /// failed. Reading the list earlier can miss the last connection.
+    pub async fn close(mut self) -> Vec<String> {
+        self.closing.notify_one();
+        if let Err(error) = (&mut self.task).await {
+            record_failure(&self.failures, format!("fixture server: {error}"));
+        }
+        self.failures()
+    }
+}
+
+/// Send one whole response, then end the connection.
+pub async fn respond(
+    stream: &mut (impl AsyncWrite + Unpin),
+    reply: &[u8],
+    failures: &Mutex<Vec<String>>,
+) {
+    // A TLS write can return with records still buffered. Flush them here, or
+    // a lost response would look like a client that left during the close.
+    let sent = async {
+        stream.write_all(reply).await?;
+        stream.flush().await
+    };
+    if let Err(error) = sent.await {
+        record_failure(failures, format!("response write: {error}"));
+        return;
+    }
+    end_connection(stream, failures).await;
+}
+
+/// A client may close once it has the response it needs, without waiting for
+/// the server's closing alert (RFC 9112, section 9.8). The alert can then find
+/// the connection gone, which the host reports in one of these three ways.
+pub async fn end_connection(stream: &mut (impl AsyncWrite + Unpin), failures: &Mutex<Vec<String>>) {
+    if let Err(error) = stream.shutdown().await
+        && !matches!(
+            error.kind(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+        )
+    {
+        record_failure(failures, format!("TLS shutdown: {error}"));
     }
 }
 

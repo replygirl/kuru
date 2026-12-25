@@ -1,11 +1,13 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    pin::Pin,
     process::Output,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU16, Ordering},
     },
+    task::{self, Poll},
 };
 
 use anyhow::{Result, ensure};
@@ -15,9 +17,25 @@ use axum::{
     routing::any,
 };
 use kuru_connectors::AuthManager;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::{
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+};
+use tokio_rustls::{
+    TlsConnector,
+    rustls::{
+        ClientConfig, RootCertStore,
+        pki_types::{CertificateDer, pem::PemObject},
+    },
+    server::TlsStream,
+};
 
-use super::{Command, assert_private_human_report, check, notice_https::NoticeHttps, report};
+use super::{
+    Command, assert_private_human_report, check,
+    notice_https::{self, NoticeHttps},
+    report,
+};
 
 struct Request {
     method: Method,
@@ -164,8 +182,7 @@ impl Peers {
     async fn close(self) -> Result<()> {
         self.server.abort();
         ensure!(self.server.await.unwrap_err().is_cancelled());
-        let failures = self.release.failures();
-        self.release.close().await;
+        let failures = self.release.close().await;
         ensure!(failures.is_empty(), "{failures:?}");
         Ok(())
     }
@@ -365,4 +382,112 @@ async fn online_doctor_skips_unapproved_routes_and_expired_grants() -> Result<()
         peers.close().await
     })
     .await
+}
+
+/// A TLS server connection whose client has read one complete response and
+/// then reset the connection. The reset has already arrived.
+async fn reset_after_response(root: &Path) -> Result<TlsStream<TcpStream>> {
+    const REPLY: &[u8] = b"HTTP/1.1 503 Fixture\r\nContent-Length: 2\r\n\r\nno";
+    let (acceptor, ca) = notice_https::acceptor(root)?;
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_file(ca)?)?;
+    let connector = TlsConnector::from(Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let (mut client, mut server) = tokio::try_join!(
+        async {
+            let socket = TcpStream::connect(address).await?;
+            connector
+                .connect("localhost".try_into().unwrap(), socket)
+                .await
+        },
+        async { acceptor.accept(listener.accept().await?.0).await },
+    )?;
+    server.write_all(REPLY).await?;
+    server.flush().await?;
+    let mut reply = vec![0; REPLY.len()];
+    client.read_exact(&mut reply).await?;
+    ensure!(reply == REPLY);
+    let (socket, _) = client.into_inner();
+    socket.set_zero_linger()?;
+    drop(socket);
+    // Nothing else was sent, so this returns only once the reset arrives.
+    let end = server.get_ref().0.peek(&mut [0]).await;
+    ensure!(end.is_err(), "client did not reset the connection: {end:?}");
+    Ok(server)
+}
+
+#[tokio::test]
+async fn release_peer_accepts_a_client_that_left_after_its_response() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut server = reset_after_response(root.path()).await?;
+    let closing = server.shutdown().await;
+    ensure!(
+        closing.is_err(),
+        "the reset did not reach the closing alert"
+    );
+    let mut server = reset_after_response(root.path()).await?;
+    let failures = Mutex::new(Vec::new());
+    notice_https::end_connection(&mut server, &failures).await;
+    let failures = failures.into_inner().unwrap();
+    ensure!(failures.is_empty(), "{failures:?}; raw close: {closing:?}");
+    Ok(())
+}
+
+/// Accepts writes into a buffer, then fails where the test asks.
+struct Failing {
+    flush: Option<io::ErrorKind>,
+    shutdown: Option<io::ErrorKind>,
+}
+
+impl AsyncWrite for Failing {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut task::Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut task::Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.flush.map_or(Ok(()), |kind| Err(kind.into())))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut task::Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.shutdown.map_or(Ok(()), |kind| Err(kind.into())))
+    }
+}
+
+#[tokio::test]
+async fn release_peer_records_lost_responses_and_other_closing_errors() -> Result<()> {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, InvalidData};
+    for (flush, shutdown, expected) in [
+        (None, None, None),
+        (None, Some(ConnectionReset), None),
+        (None, Some(ConnectionAborted), None),
+        (None, Some(BrokenPipe), None),
+        (None, Some(InvalidData), Some("TLS shutdown: ")),
+        // A buffered response that never left is not an ordinary close.
+        (
+            Some(ConnectionReset),
+            Some(ConnectionReset),
+            Some("response write: "),
+        ),
+    ] {
+        let failures = Mutex::new(Vec::new());
+        notice_https::respond(&mut Failing { flush, shutdown }, b"reply", &failures).await;
+        let failures = failures.into_inner().unwrap();
+        ensure!(
+            failures.len() == usize::from(expected.is_some())
+                && failures
+                    .iter()
+                    .all(|row| row.starts_with(expected.unwrap())),
+            "flush {flush:?}, shutdown {shutdown:?}: {failures:?}"
+        );
+    }
+    Ok(())
 }
