@@ -11,4 +11,7 @@ When attached sessions began sharing the driver, the picker moved each session l
 
 ## Impact
 
-No extra test invocation or change to session behavior.
+No extra test invocation or change to session behavior. The change this record
+is filed with makes no edit to `apps/kuru-tui/src/ui.rs`. The complete sequences
+arrived with the picker itself, when sessions began resuming against a checked
+checkout (#394).
