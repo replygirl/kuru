@@ -821,37 +821,46 @@ async fn persistent_selected_port_takeovers_exhaust_three_owned_attempts() -> Re
 
 #[tokio::test]
 async fn unrelated_premature_exit_does_not_retry_or_publish() -> Result<()> {
+    check_premature_exit(|_| "controlled noncollision exit".into(), 1).await
+}
+
+#[tokio::test]
+async fn address_qualified_port_collision_uses_existing_retry_budget() -> Result<()> {
+    check_premature_exit(|port| format!("Port 127.0.0.1:{port} already in use."), 3).await
+}
+
+async fn check_premature_exit(report: fn(u16) -> String, expected: usize) -> Result<()> {
     let root = fixture()?;
-    let binary = root.path().join("controlled-noncollision-exit");
+    let binary = root.path().join("controlled-exit");
     fs::write(
         &binary,
-        b"#!/bin/sh\nprintf 'controlled noncollision exit\\n' >&2\nexit 7\n",
+        b"#!/bin/sh\nIFS= read -r line < report\nprintf '%s\\n' \"$line\" >&2\nexit 7\n",
     )?;
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
     let request = collision_request(root.path(), binary)?;
     let directory = request.directory.clone();
     let mut attempts = 0;
+    let mut diagnostic = String::new();
     let (_parent, mut input) = tokio::io::duplex(1024);
     let mut output = Vec::new();
     let error = {
-        // Held across the spawn of the controlled noncollision-exit binary;
-        // see `crate::spawn_gate`.
+        // Held across the controlled child spawns. See `crate::spawn_gate`.
         let _gate = crate::spawn_gate::spawning().await;
-        supervise_with_port_hook(request, &mut input, &mut output, |_| {
+        supervise_with_port_hook(request, &mut input, &mut output, |port| {
             attempts += 1;
+            diagnostic = report(port);
+            fs::write(directory.join("report"), format!("{diagnostic}\n"))?;
             Ok(())
         })
         .await
         .unwrap_err()
     };
-    assert_eq!(attempts, 1);
+    assert_eq!(attempts, expected);
     assert!(
         format!("{error:#}").contains("Dolt exited before readiness"),
         "{error:#}"
     );
-    assert!(
-        fs::read_to_string(directory.join("server.log"))?.contains("controlled noncollision exit")
-    );
+    assert!(fs::read_to_string(directory.join("server.log"))?.contains(&diagnostic));
     assert!(output.is_empty());
     assert!(!directory.join("endpoint.json").exists());
     Ok(())
