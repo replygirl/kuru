@@ -21,10 +21,9 @@ use kuru_memory::{
     test_budgets, test_support,
 };
 use sqlx::Row;
-use tokio::{
-    sync::Semaphore,
-    time::{Instant, sleep},
-};
+#[cfg(unix)]
+use tokio::time::sleep;
+use tokio::{sync::Semaphore, time::Instant};
 
 static SERVERS: Semaphore = Semaphore::const_new(1);
 
@@ -66,6 +65,21 @@ async fn open(options: ServerOptions) -> Result<Server> {
     })
 }
 
+/// Check a retained root once its owner's reaper has finished with it.
+async fn reaper_removed(root: &Path) -> Result<()> {
+    test_support::await_dropped_owners(root).await?;
+    ensure!(
+        !root
+            .try_exists()
+            .with_context(|| format!("observe owned memory fixture removal: {}", root.display()))?,
+        "the reaper left the owned memory fixture: {}",
+        root.display()
+    );
+    Ok(())
+}
+
+/// Another process removes this path, so there is no report to await.
+#[cfg(unix)]
 async fn wait_removed(path: &Path) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     while path
@@ -256,7 +270,8 @@ async fn retained_fixture_is_deleted_only_after_drop_reaps_the_supervisor() -> R
     for iteration in 1..=iterations {
         let root = tempfile::tempdir()
             .with_context(|| format!("retained fixture iteration {iteration}: create root"))?;
-        let path = root.path().to_path_buf();
+        let path = fs::canonicalize(root.path())
+            .with_context(|| format!("retained fixture iteration {iteration}: name root"))?;
         let binary = engine()
             .await
             .with_context(|| format!("retained fixture iteration {iteration}: warm engine"))?;
@@ -271,7 +286,7 @@ async fn retained_fixture_is_deleted_only_after_drop_reaps_the_supervisor() -> R
         })?;
         drop(pool);
         drop(server);
-        wait_removed(&path).await.with_context(|| {
+        reaper_removed(&path).await.with_context(|| {
             format!("retained fixture iteration {iteration}: observe removal after owner drop")
         })?;
     }
@@ -519,7 +534,7 @@ async fn wrong_credentials_directory_and_sql_identity_fail_without_server_takeov
 async fn cancelled_start_retains_its_directory_until_supervisor_cleanup() -> Result<()> {
     let _permit = SERVERS.acquire().await?;
     let root = Arc::new(tempfile::tempdir()?);
-    let path = root.path().to_path_buf();
+    let path = fs::canonicalize(root.path())?;
     let mut opts = options(root.path(), engine().await?);
     opts.retained = Some(root.clone());
     let mut opening = Box::pin(Server::open(opts));
@@ -533,7 +548,44 @@ async fn cancelled_start_retains_its_directory_until_supervisor_cleanup() -> Res
     .await;
     drop(root);
     drop(opening);
-    wait_removed(&path).await
+    reaper_removed(&path).await
+}
+
+/// Why removal is awaited and not polled. Rust deletes a directory by marking
+/// it deleted and closing the handle. Between the two, Windows refuses to open
+/// it, and `try_exists` reports that refusal as an error.
+#[cfg(windows)]
+#[test]
+fn a_directory_partway_through_deletion_cannot_be_observed_by_opening_it() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("retained");
+    fs::create_dir(&path)?;
+    // Closing the second handle marks the directory deleted, and the first
+    // one keeps the deletion from completing.
+    let deleting = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&path)?;
+    drop(
+        fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE)
+            .open(&path)?,
+    );
+    let refused = path.try_exists();
+    ensure!(
+        matches!(&refused, Err(error) if error.raw_os_error() == Some(5)),
+        "{refused:?}"
+    );
+    drop(deleting);
+    ensure!(!path.try_exists()?, "the deletion did not complete");
+    Ok(())
 }
 
 #[tokio::test]

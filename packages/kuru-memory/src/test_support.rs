@@ -1198,6 +1198,47 @@ pub fn unawaited_supervisors(mark: &SupervisorMark) -> Vec<String> {
     engine_ledger::with(|ledger| ledger.unawaited_since(mark.first, &mark.label))
 }
 
+/// Wait, without polling, until the reaper thread of every owner dropped live
+/// beneath `root` has finished: its supervisor has exited, and the directory
+/// it retained is released, which removes an ephemeral one. Drop the owner
+/// first, and pass the canonical root named before that drop.
+///
+/// Check a retained directory only after this returns. While Windows deletes
+/// a directory it refuses to open it, so a poll of the path can fail with
+/// access denied although the deletion succeeds.
+///
+/// The bound is an owner's own close budget. At that backstop the test fails,
+/// and the thread still waiting ends with the process.
+pub async fn await_dropped_owners(root: &Path) -> Result<()> {
+    let pending = engine_ledger::with(|ledger| ledger.pending_reaps(root)).with_context(|| {
+        format!(
+            "no memory owner was dropped live beneath {}",
+            root.display()
+        )
+    })?;
+    let (sender, reaped) = tokio::sync::oneshot::channel();
+    let waiter = std::thread::Builder::new()
+        .name("kuru-fixture-reaper-wait".into())
+        .spawn(move || {
+            let outcome = pending
+                .into_iter()
+                .try_for_each(engine_ledger::PendingReap::wait);
+            let _ = sender.send(outcome);
+        })
+        .context("spawn the dropped-owner waiter")?;
+    let budget = crate::server::close_budget();
+    let outcome = tokio::time::timeout(budget, reaped)
+        .await
+        .with_context(|| {
+            format!(
+                "the reaper of a memory owner dropped beneath {} did not finish within {budget:?}",
+                root.display()
+            )
+        })?;
+    ensure!(waiter.join().is_ok(), "the dropped-owner waiter panicked");
+    outcome?.context("a dropped memory owner's reaper ended without a report")
+}
+
 /// Wait, without polling, until the managed owner for `options` has released
 /// its owner lock: it retires its endpoint, reaps Dolt and only then unlocks,
 /// so this observes the owner's exit from another process. Use it after the

@@ -347,6 +347,11 @@ names any async test outside the scope. Close a store explicitly mid-test
 data directory, before a `kuru` child uses it, or at the end of a loop
 iteration: the scope keeps a dropped store's Dolt live until the test ends.
 
+A test that drops an owner on purpose and expects its reaper to remove a
+retained directory first awaits `test_support::await_dropped_owners(&root)`,
+then checks the directory once. Polling the path is not safe on Windows,
+which refuses to open a directory while it is being deleted.
+
 The merge refuses a receipt without that digest or an export that differs from
 it or from its totals. It requires every partition to report the same files,
 instantiations, group locations and mapped lines, unions each instantiation's
