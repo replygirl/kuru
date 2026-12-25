@@ -416,6 +416,29 @@ impl Ledger {
         owners
     }
 
+    /// The reports still to come for owners dropped live beneath `root`
+    /// (canonical), or `None` when no owner was. A reap already recorded has
+    /// none to wait for.
+    pub(crate) fn pending_reaps(&mut self, root: &Path) -> Option<Vec<PendingReap>> {
+        self.dropped
+            .iter()
+            .any(|owner| owner.directory.starts_with(root))
+            .then(|| {
+                self.live
+                    .iter_mut()
+                    .filter(|(_, owner)| owner.directory.starts_with(root))
+                    .filter_map(|(id, owner)| {
+                        let (receiver, origin) = owner.reaper.take()?;
+                        Some(PendingReap {
+                            id: *id,
+                            receiver,
+                            origin,
+                        })
+                    })
+                    .collect()
+            })
+    }
+
     /// Live owners whose store lies beneath `root` (canonical), for a failure
     /// message.
     pub(crate) fn live_under(&self, root: &Path) -> Vec<String> {
@@ -558,6 +581,31 @@ impl Reaper {
     }
 }
 
+/// A dropped owner's report, taken out of the ledger so that waiting for it
+/// does not hold the ledger.
+pub(crate) struct PendingReap {
+    id: u64,
+    receiver: mpsc::Receiver<Reaped>,
+    origin: String,
+}
+
+impl PendingReap {
+    /// Block until the reaper reports, then return the report to the ledger
+    /// for its next reader to record. Fails when the reaper ended without one.
+    pub(crate) fn wait(self) -> Result<(), mpsc::RecvError> {
+        let report = self.receiver.recv()?;
+        let (sender, receiver) = mpsc::channel();
+        // Cannot fail: the receiver is held here.
+        let _ = sender.send(report);
+        with(|ledger| {
+            if let Some(owner) = ledger.live.get_mut(&self.id) {
+                owner.reaper = Some((receiver, self.origin));
+            }
+        });
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for LiveEngine {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -644,6 +692,48 @@ mod tests {
             "the reap, not the read, is recorded"
         );
         record(&store);
+        drop(root);
+    }
+
+    /// Awaiting a dropped owner ends at its reaper's report and not before,
+    /// and the report still reaches the ledger.
+    #[tokio::test]
+    async fn awaiting_a_dropped_owner_ends_at_its_reapers_report() {
+        let root = TempDir::new("kuru-engine-ledger-", None).unwrap();
+        let canonical = fs::canonicalize(root.path()).unwrap();
+        let store = stopped_store(root.path());
+        let refused = super::super::await_dropped_owners(&canonical).await;
+        assert!(format!("{:#}", refused.unwrap_err()).contains("no memory owner was dropped"));
+
+        let reaper = Reaper::handoff(Some(register(&store)));
+        let mut waiting = Box::pin(super::super::await_dropped_owners(&canonical));
+        assert!(
+            futures::poll!(waiting.as_mut()).is_pending(),
+            "the wait ended before the reaper reported"
+        );
+        reaper.report();
+        waiting.await.unwrap();
+        let (live, recorded) = with(|ledger| {
+            (
+                ledger.live_under(&canonical),
+                ledger.recorded(&key(&store).unwrap()).cloned(),
+            )
+        });
+        assert_eq!(live, Vec::<String>::new());
+        assert_eq!(recorded, Some(snapshot(&store)));
+        // The reap is already recorded, so nothing is left to wait for.
+        super::super::await_dropped_owners(&canonical)
+            .await
+            .unwrap();
+
+        drop(Reaper::handoff(Some(register(&store))));
+        let lost = super::super::await_dropped_owners(&canonical).await;
+        assert!(format!("{:#}", lost.unwrap_err()).contains("ended without a report"));
+        with(|ledger| {
+            ledger
+                .live
+                .retain(|_, owner| !owner.directory.starts_with(&canonical));
+        });
         drop(root);
     }
 
