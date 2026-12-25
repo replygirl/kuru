@@ -278,7 +278,8 @@ answer pings and reject requests to sample a model.
 
 ## Bounds and permissions
 
-A call can run longer than 60 seconds while its response progresses. Kuru
+A call can run longer than 60 seconds while its response progresses or the
+server keeps logging. Progress reports are optional. Kuru
 stops after 60 seconds of silence on an HTTP read or a stdio read, write, or
 flush. HTTP connection setup has a ten-second stall limit. Protocol messages
 remain limited to 2 MiB. A stdio request can receive up to 1,024 unrelated

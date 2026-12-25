@@ -856,10 +856,12 @@ server alias and original tool name. Its description retains both names. This
 prevents collisions with built-ins and between servers. A server must advertise
 tools capability and valid input schemas. Kuru detects 60 seconds of silence
 on each HTTP read or stdio read, write or flush. HTTP connection setup has
-its own 10-second stall limit. A progressing call can last longer. The 2 MiB
+its own 10-second stall limit. A call can last longer while it reports
+progress, logs or sends the client requests. The 2 MiB
 protocol limit still applies. At most 1,024 unrelated notifications and
 server requests can arrive on stdio between advances of one request.
-Stale or duplicate progress cannot renew a stalled call indefinitely.
+A call that repeats an old progress number stops once 60 seconds have
+passed without an advance. Other messages do not count as a stall.
 Pagination is bounded and repeated
 cursors are rejected. Tool mutations are not retried automatically after
 transport failure. Discovery validates and publishes each configured alias

@@ -223,7 +223,7 @@ async fn progress_on_sse_is_current_monotone_and_absent_from_settled_content() {
 }
 
 #[tokio::test]
-async fn only_advancing_progress_sustains_a_resumed_tool_without_reposting() {
+async fn repeated_progress_alone_ends_a_resumed_tool_without_reposting() {
     use crate::test_support::advance_gap;
 
     #[derive(Clone, Copy)]
@@ -231,14 +231,25 @@ async fn only_advancing_progress_sustains_a_resumed_tool_without_reposting() {
         Advancing,
         Duplicate,
         Requests,
+        Logs,
+        LongStep,
     }
-    for traffic in [Traffic::Advancing, Traffic::Duplicate, Traffic::Requests] {
+    for traffic in [
+        Traffic::Advancing,
+        Traffic::Duplicate,
+        Traffic::Requests,
+        Traffic::Logs,
+        Traffic::LongStep,
+    ] {
         let sample = move |cursor: u8| {
-            let event = match traffic {
-                Traffic::Requests if cursor == 2 => {
+            let event = match (traffic, cursor) {
+                (Traffic::Requests, 2) => {
                     json!({"id":82,"method":"sampling/createMessage"})
                 }
-                Traffic::Requests => json!({"id":81,"method":"ping"}),
+                (Traffic::Requests, _) => json!({"id":81,"method":"ping"}),
+                (Traffic::Logs, _) | (Traffic::LongStep, 2..) => {
+                    json!({"method":"notifications/message","params":{"data":"still working"}})
+                }
                 _ => {
                     let step = if matches!(traffic, Traffic::Duplicate) {
                         1
@@ -303,20 +314,23 @@ async fn only_advancing_progress_sustains_a_resumed_tool_without_reposting() {
         .unwrap();
         task.abort();
         assert!(posted.load(Ordering::Relaxed));
-        if !matches!(traffic, Traffic::Advancing) {
+        let advances = match traffic {
+            Traffic::Advancing => 3,
+            Traffic::Duplicate | Traffic::LongStep => 1,
+            Traffic::Requests | Traffic::Logs => 0,
+        };
+        assert_eq!(preview.snapshot().sequence, advances);
+        if matches!(traffic, Traffic::Duplicate) {
             assert!(
                 result
                     .unwrap_err()
                     .to_string()
                     .contains("stopped making progress")
             );
-            assert_eq!(
-                preview.snapshot().sequence,
-                u64::from(matches!(traffic, Traffic::Duplicate))
-            );
         } else {
+            // Progress is optional, so a server that logs or asks the client
+            // something for longer than one read interval is still at work.
             assert_eq!(result.unwrap(), json!({}));
-            assert_eq!(preview.snapshot().sequence, 3);
         }
     }
 }

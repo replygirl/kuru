@@ -99,12 +99,15 @@ impl Notifications {
             return Ok(false);
         };
         let params = &message["params"];
-        if message.get("id").is_none()
+        let reported = message.get("id").is_none()
             && message["method"] == "notifications/progress"
-            && token == &params["progressToken"]
-            && let Some(progress) = params["progress"].as_f64()
-            && self.latest.is_none_or(|last| progress > last)
-        {
+            && token == &params["progressToken"];
+        let Some(progress) = params["progress"].as_f64().filter(|_| reported) else {
+            // Progress is optional. Logs, pings and requests say nothing about
+            // how far the work has come. Each transport bounds what it reads.
+            return Ok(false);
+        };
+        if self.latest.is_none_or(|last| progress > last) {
             self.latest = Some(progress);
             self.last_advance = Some(Instant::now());
             if let Some(preview) = &self.preview {
@@ -115,10 +118,11 @@ impl Notifications {
             }
             return Ok(true);
         }
-        // Repeated notices and requests can keep the transport readable after work
-        // has stopped. Do not give stale traffic a fresh inactivity window.
+        // An old number repeated for a whole read window reports a stall. Do not
+        // give stale progress a fresh inactivity window.
         ensure!(
-            self.last_advance.get_or_insert_with(Instant::now).elapsed() < crate::IO_TIMEOUT,
+            self.last_advance
+                .is_none_or(|advance| advance.elapsed() < crate::IO_TIMEOUT),
             "MCP tool stopped making progress"
         );
         Ok(false)
@@ -147,4 +151,38 @@ pub(crate) async fn client_reply(message: &Value, active: Option<&Notifications>
     } else {
         json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Client capability not supported"}})
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::{Duration, advance};
+
+    #[tokio::test(start_paused = true)]
+    async fn only_repeated_progress_counts_as_a_stall() {
+        let progress = |step: u8| json!({"method":"notifications/progress","params":{"progressToken":7,"progress":step}});
+        let other = [
+            json!({"method":"notifications/message","params":{"data":"still working"}}),
+            json!({"method":"notifications/progress","params":{"progressToken":6,"progress":1}}),
+            json!({"id":1,"method":"ping"}),
+            json!({"id":2,"method":"sampling/createMessage"}),
+        ];
+        let past = crate::IO_TIMEOUT + Duration::from_secs(1);
+        let (_, mut call) = Request::tool("build", json!({}), None).frame(&json!(7));
+        // A tool need not report progress at all, or for the length of a step.
+        for reported in [false, true] {
+            if reported {
+                assert!(call.receive(&progress(1)).unwrap());
+            }
+            for message in &other {
+                advance(past).await;
+                assert!(!call.receive(message).unwrap(), "{message}");
+            }
+        }
+        assert!(call.receive(&progress(2)).unwrap());
+        assert!(!call.receive(&progress(2)).unwrap());
+        advance(past).await;
+        let error = call.receive(&progress(2)).unwrap_err().to_string();
+        assert!(error.contains("stopped making progress"), "{error}");
+    }
 }
