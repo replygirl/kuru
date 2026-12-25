@@ -260,6 +260,9 @@ mod notifications;
 mod palette;
 #[path = "themes.rs"]
 mod themes;
+#[cfg(windows)]
+#[path = "typed_characters.rs"]
+mod typed_characters;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -> Result<()> {
