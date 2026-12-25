@@ -126,7 +126,7 @@ guessed attribution.
 ### Requirement: Stable speaker selection
 
 The runtime SHALL apply the mode's declared precedence for a caller target,
-a live focus and automatic selection. The four original profiles SHALL prefer
+a live focus and automatic selection. The four reference profiles SHALL prefer
 the caller target, then the live focus. In automatic selection they SHALL
 consider only successful deliberators. Current activation outranks an absent
 report even at zero. Tied maxima SHALL favor the previous completed speaker.
@@ -150,8 +150,12 @@ With no current activation the built-ins SHALL use authored order.
   authority.
 
 #### Scenario: Equal activations across turns and resume
-- **WHEN** the same eligible peers share the highest activation across completed turns or after resuming the session
+- **WHEN** a reference profile's same eligible peers share the highest activation across completed turns or after resuming the session
 - **THEN** the previous completed speaker remains selected independently of turn count.
+
+#### Scenario: Fresh bids outrank focus where declared
+- **WHEN** a profile such as the shipped IFS declares target, then bids, and no caller target is set
+- **THEN** the highest fresh bid speaks, a live focus only settles a tie it is part of, and any other tie follows authored order with no preference for the previous completed speaker.
 
 #### Scenario: A different peer has greater activation
 - **WHEN** an eligible peer has strictly greater activation than the previous speaker
@@ -174,7 +178,7 @@ With no current activation the built-ins SHALL use authored order.
 - **THEN** it does not replace the session's last completed speaker.
 
 #### Scenario: Existing target and focus behavior
-- **WHEN** an existing caller target or valid active focus selects the identity
+- **WHEN** a caller target, or a valid active focus in a reference profile, selects the identity
 - **THEN** that precedence remains effective and its reason is observable without requiring a new command or setting.
 
 ### Requirement: Projected semantic turn events

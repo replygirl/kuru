@@ -22,6 +22,7 @@ None.
 
 - `mode-policy-contract` — deliberate seed compatibility and the complete IFS declaration.
 - `mode-policy-dispatch` — earned group speech, selection, upgrade behavior and golden turns.
+- `peer-cognition` — which profiles prefer a live focus and the previous speaker.
 
 ## Impact
 
