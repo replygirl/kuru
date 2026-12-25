@@ -7,7 +7,10 @@ mod launch;
 use crate::cli::{finish, project_startup_lease};
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::{ToolHost, provider_for_private_state};
-use kuru_core::{Config, PermissionSelector};
+use kuru_core::{
+    Config, PermissionSelector,
+    authored::{Catalog, Handoff},
+};
 use kuru_memory::{MemoryStore, OpenOptions, SessionCatalogRecord, project::Project};
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{CancellationToken, Harness, turn_was_cancelled};
@@ -24,6 +27,8 @@ pub(crate) type Sender = tokio::sync::oneshot::Sender<Plan>;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     config: Config,
+    /// The configuration never serializes its captured mode files.
+    modes: Handoff,
     session: SessionCatalogRecord,
     instructions: String,
 }
@@ -74,6 +79,7 @@ pub(crate) async fn shutdown(
         config.hooks.speaker_selected.clear();
         sender
             .send(Plan {
+                modes: config.modes.handoff(config.mode),
                 config,
                 session,
                 instructions,
@@ -102,7 +108,8 @@ impl Request {
         state: &Arc<Directory>,
         exclusion: Arc<DirectoryExclusion>,
     ) -> Result<Harness> {
-        let plan = self.plan;
+        let mut plan = self.plan;
+        plan.config.modes = Catalog::receive(plan.modes, plan.config.mode, plan.config.max_parts)?;
         let admission =
             Harness::admit_session(memory, root.path(), Some(&plan.session.session_id)).await?;
         let setup = async {
@@ -264,7 +271,16 @@ mod tests {
                 let _spawning = crate::spawn_gate::spawning().await;
                 MemoryStore::temporary().await?
             };
+            let folder = project.path().join(".kuru/modes");
+            std::fs::create_dir_all(&folder)?;
+            let source = folder.join("team.toml");
+            std::fs::write(
+                &source,
+                include_str!("../../kuru-docs/public/workshop.toml"),
+            )?;
             let config = Config {
+                mode: "@workshop".parse()?,
+                modes: Config::load(None, project.path(), None)?.modes,
                 provider: "demo".into(),
                 model: "demo".into(),
                 dream_every: 0,
@@ -297,6 +313,8 @@ mod tests {
             ensure!(
                 !plan.config.allow_shell && !plan.config.allow_write && plan.config.mcp.is_empty()
             );
+            // The worker must run the reviewed bytes, not what is on disk now.
+            std::fs::remove_file(source)?;
             let session = plan.session.clone();
             let encoded = serde_json::to_vec(&Request {
                 plan,
@@ -321,6 +339,13 @@ mod tests {
                     .admit(memory.clone(), root.clone(), &state, exclusion.clone())
                     .await
             };
+            let mut changed: serde_json::Value = serde_json::from_slice(&encoded)?;
+            changed["plan"]["modes"]["generation"] = "another definition".into();
+            let mode = admit(serde_json::from_value(changed)?)
+                .await
+                .err()
+                .context("changed mode accepted")?;
+            ensure!(mode.to_string().contains("file.generation"), "{mode}");
             let winner =
                 Harness::admit_session(memory.clone(), root.path(), Some(&answer.session)).await?;
             ensure!(winner.matches_session(&session));

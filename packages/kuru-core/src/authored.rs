@@ -14,7 +14,7 @@ use crate::{
 
 mod catalog;
 pub(crate) use catalog::Captured;
-pub use catalog::Catalog;
+pub use catalog::{Catalog, Handoff};
 
 pub const MAX_MODE_BYTES: usize = 256 * 1024;
 

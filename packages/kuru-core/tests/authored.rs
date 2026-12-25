@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use kuru_core::{
-    Mode,
-    authored::{Definition, MAX_MODE_BYTES},
+    Config, Mode,
+    authored::{Catalog, Definition, MAX_MODE_BYTES},
     declaration::Statement,
 };
 use serde_json::Value;
@@ -323,5 +323,38 @@ fn authored_discovery_omits_linked_and_over_limit_sources() -> Result<()> {
     let cfg = snapshot.finalize(&Default::default())?;
     assert!(cfg.modes.authored().next().is_none());
     assert_eq!(snapshot.prompt_catalog().notices().len(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_handoff_carries_the_captured_bytes_and_refuses_another_definition() -> Result<()> {
+    let project = tempfile::tempdir()?;
+    let folder = project.path().join(".kuru/modes");
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("team.toml");
+    std::fs::write(&path, EXAMPLE)?;
+    std::fs::write(folder.join("unreadable.toml"), [0xff])?;
+    let config = Config::load(None, project.path(), None)?;
+    let mode: Mode = "@workshop".parse()?;
+    let sent = serde_json::to_value(config.modes.handoff(mode))?;
+    let revised = EXAMPLE.replace("Maker", "Designer");
+    std::fs::write(&path, &revised)?;
+    let receive =
+        |sent: Value| Catalog::receive(serde_json::from_value(sent)?, mode, config.max_parts);
+    let received = receive(sent.clone())?;
+    assert_eq!(
+        received.profile(mode)?.inspection,
+        config.modes.profile(mode)?.inspection
+    );
+    assert_eq!(received.sources(mode), config.modes.sources(mode));
+    assert_eq!(config.modes.invalid_files().len(), 1);
+    let mut altered = sent.clone();
+    altered["files"][0][1] = revised.into();
+    let mut missing = sent;
+    missing["files"] = serde_json::json!([]);
+    for changed in [altered, missing] {
+        let refused = receive(changed).expect_err("another definition accepted");
+        assert!(refused.to_string().contains("file.generation"), "{refused}");
+    }
     Ok(())
 }

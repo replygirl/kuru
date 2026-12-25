@@ -12,6 +12,7 @@
 - [x] 2.2 @e2e (agent) launch the CLI and PTY with a fixture mode, select it and inspect a scripted request -> A real macOS PTY showed the reviewed title, neutral portrait, selector, dock and listing. Scripted HTTP requests carried the selected identities and canonical wrapping through a turn, dream and resumed work. No live account was involved.
 
 - [x] 2.3 @eval (agent) compare scripted provider traces across a changed facing policy and an invalid definition -> The captured loopback trace selected workshop.reader with reviewer eligibility. An invalid role and then a changed unapproved file produced no new inference. Approval with builder eligibility sent the same prompt to workshop.maker, whose speaking instructions omitted the prior reader wording.
+- [x] 2.4 @regression (agent) run an authored mode with its default exit dream and check the answer, the worker's definition and a changed handoff -> The other CLI cases disable the exit dream. With it left on, `run` saved the turn, exited 1 and printed no answer, because the worker received a configuration without its mode files. The handoff now carries the captured bytes and the expected generation. The CLI turn printed its answer and its worker reached the dream request. In the handoff test, the request resolved the mode after its file was deleted, and one naming another definition was refused before session admission. A core test refused changed and missing bytes.
 
 ## 3. Durable identity [critical]
 

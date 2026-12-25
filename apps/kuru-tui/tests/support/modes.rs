@@ -371,3 +371,68 @@ async fn authored_turn_and_dream_send_wrapped_text_and_resume_the_same_id_after_
     server.abort();
     Ok(())
 }
+
+/// Every other case here disables the exit dream. This one keeps the default,
+/// so the turn's answer depends on the worker accepting the reviewed file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authored_turn_delivers_its_answer_and_hands_the_reviewed_mode_to_its_exit_dream()
+-> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    use kuru_delivery::command::{Command, output};
+
+    let env = Sandbox::warmed().await;
+    file(&env, "team.toml", EXAMPLE);
+    let provider = super::exit_dream::HeldDream::start(env.root.path()).await?;
+    let budget = kuru_memory::test_support::fixture_deadline(1, 1);
+    let launch = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
+        #[cfg(windows)]
+        command.fixture_allow_independent_service();
+        // A headless turn reads piped input to its end. Do not lend it the
+        // test runner's own, which might stay open.
+        #[cfg(unix)]
+        command.stdin(std::process::Stdio::null());
+        command
+            .arg("-C")
+            .arg(&env.project)
+            .arg("--data-dir")
+            .arg(&env.data)
+            .args(["--trust-workspace-once", "--provider", "responses"])
+            .args(["--model", "fixture", "--config"])
+            .arg(&provider.config)
+            .args(args)
+            .env("KURU_FIXTURE_KEY", "fixture")
+            .env("XDG_CONFIG_HOME", env.root.path().join("config"))
+            .env(
+                kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                env.root.owner_diagnostic_path(),
+            );
+        command
+    };
+    let turn = output(
+        &mut launch(&["--mode", ID, "run", "How could we test this?", "--json"]),
+        budget,
+    )
+    .await?;
+    let notice = String::from_utf8(turn.stderr)?;
+    ensure!(turn.status.success(), "{notice}");
+    let answer: Value = serde_json::from_slice(&turn.stdout)?;
+    ensure!(answer["text"] == "SAVED_EXIT_ANSWER", "{answer}");
+    ensure!(answer["speaker"] == "workshop.reader", "{answer}");
+    // Only a worker that activated the same mode reaches a dream request.
+    tokio::time::timeout(budget, provider.started.notified())
+        .await
+        .context("the exit dream never reached its provider")?;
+    let id = notice
+        .split_once("kuru cancel-dream ")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .context("missing cancel notice")?
+        .0;
+    let cancelled = output(&mut launch(&["cancel-dream", id]), budget).await?;
+    ensure!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stderr)
+    );
+    Ok(())
+}

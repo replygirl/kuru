@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Config, prompt_sources::PromptSource};
+use serde::Serialize;
 use std::{fmt, sync::Arc};
 
 #[derive(Clone)]
@@ -23,6 +24,32 @@ pub struct Catalog(Arc<Entries>);
 struct Entries {
     modes: BTreeMap<Mode, Entry>,
     invalid: Vec<(String, String)>,
+    files: Vec<ModeFile>,
+}
+
+/// The exact bytes a definition was read from, by display path.
+#[derive(Clone, PartialEq, Eq)]
+struct ModeFile {
+    path: String,
+    bytes: Arc<[u8]>,
+}
+
+impl fmt::Debug for ModeFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModeFile")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reviewed mode files for another process of the same invocation. The
+/// receiver resolves these bytes and never opens the paths, so an edit made
+/// after review cannot change its instructions.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Handoff {
+    files: Vec<(String, String)>,
+    generation: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,13 +76,55 @@ impl Eq for Definition {}
 
 impl Catalog {
     pub(crate) fn resolve(files: &[Captured], limit: usize) -> Self {
+        let files = files
+            .iter()
+            .map(|file| ModeFile {
+                path: file.source.path.display().to_string(),
+                bytes: file.bytes.clone(),
+            })
+            .collect();
+        Self::read(files, limit)
+    }
+
+    /// Carry every file, since one definition can conflict with another.
+    /// Only UTF-8 can define a mode or claim its identity.
+    pub fn handoff(&self, selected: Mode) -> Handoff {
+        let files = self.0.files.iter().filter_map(|file| {
+            let text = std::str::from_utf8(&file.bytes).ok()?;
+            Some((file.path.clone(), text.to_owned()))
+        });
+        Handoff {
+            files: files.collect(),
+            generation: self.generation(selected).map(str::to_owned),
+        }
+    }
+
+    /// Resolve the same bytes again and require the definition the sender ran.
+    pub fn receive(handoff: Handoff, selected: Mode, limit: usize) -> Result<Self> {
+        let files = handoff
+            .files
+            .into_iter()
+            .map(|(path, text)| ModeFile {
+                path,
+                bytes: text.into_bytes().into(),
+            })
+            .collect();
+        let catalog = Self::read(files, limit);
+        ensure!(
+            catalog.generation(selected) == handoff.generation.as_deref(),
+            "{selected} [file.generation] the mode definition changed during handoff"
+        );
+        Ok(catalog)
+    }
+
+    fn read(files: Vec<ModeFile>, limit: usize) -> Self {
         #[derive(Deserialize)]
         struct Identifier {
             id: String,
         }
         let mut result = Entries::default();
-        for file in files {
-            let path = file.source.path.display().to_string();
+        for file in &files {
+            let path = file.path.clone();
             let definition = Definition::parse(&path, &file.bytes, limit);
             let mode = match &definition {
                 Ok(active) => active.profile.mode,
@@ -88,6 +157,7 @@ impl Catalog {
                 ));
             }
         }
+        result.files = files;
         Self(Arc::new(result))
     }
 
