@@ -47,6 +47,11 @@ impl Admitted {
             harness.session.id == self.host.session(),
             "session changed before dispatch"
         );
+        if self.local {
+            // An earlier write whose reply was lost must settle first. Until
+            // then the store refuses every new write, including this one.
+            harness.reconcile().await?;
+        }
         let prompt = if self.local {
             use anyhow::Context;
             harness

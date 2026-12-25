@@ -90,3 +90,78 @@ async fn only_explicit_solitary_quit_can_stop_the_exact_terminal_turn() -> Resul
     })
     .await
 }
+
+fn settings() -> kuru_core::Config {
+    kuru_core::Config {
+        provider: "demo".into(),
+        model: "demo".into(),
+        max_rounds: 1,
+        dream_every: 0,
+        dream_on_exit: false,
+        ..kuru_core::Config::default()
+    }
+}
+
+/// Losing the reply to one prompt's history write leaves that write in
+/// doubt. The next prompt settles it instead of being refused by it.
+#[tokio::test]
+async fn a_lost_history_reply_does_not_refuse_the_next_prompt() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(lost_history_reply())).await
+}
+
+async fn lost_history_reply() -> Result<()> {
+    use anyhow::Context as _;
+    use kuru_memory::{MemoryStore, test_support};
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let data = test_support::tempdir()?;
+    let options =
+        test_support::warmed_open_options(data.path().to_owned(), crate::project_scope(&root)?)
+            .await?;
+    let executable = options.supervisor.clone().context("fixture supervisor")?;
+    let memory = MemoryStore::open_managed_observed(options.clone(), root.clone(), executable)
+        .1
+        .await?;
+    let mut harness = Harness::new(
+        settings(),
+        &root,
+        memory.clone(),
+        Arc::new(kuru_connectors::DemoProvider),
+        None,
+    )
+    .await?;
+    let body = prompt_after_lost_reply(&mut harness).await;
+    let body = body.and(harness.shutdown(false).await);
+    drop(harness);
+    let body = body.and(memory.close().await);
+    data.release(body.and(test_support::await_managed_quiescence(&options).await))
+}
+
+async fn prompt_after_lost_reply(harness: &mut Harness) -> Result<()> {
+    use anyhow::Context as _;
+    let session = harness.session.id.clone();
+    let memory = harness.memory().clone();
+    let (_host, mut owner) = Host::new(harness).await?;
+    let input = owner.open_composer()?;
+    let barrier = kuru_memory::test_support::ReplyBarrier::default();
+    memory.fixture_pause_next_service_reply(&barrier).await?;
+    {
+        let mut lost = Box::pin(memory.append_composer_prompt(&session, "first prompt"));
+        tokio::select! {
+            ()=barrier.wait_sent()=>{},
+            result=&mut lost=>anyhow::bail!("the write settled before its reply: {result:?}"),
+        }
+    }
+    ensure!(memory.put("fenced", &json!(true)).await.is_err());
+    input.queue("second prompt".into(), None)?;
+    let second = input.take_turn().context("second admission")?;
+    let id = second.id().to_string();
+    second.run(harness, None).await?;
+    let history = memory.composer_history(&session).await?;
+    let recorded = serde_json::to_string(&history)?;
+    for text in ["first prompt", "second prompt"] {
+        ensure!(recorded.matches(text).count() == 1, "{recorded}");
+    }
+    ensure!(owner.snapshot()["settled"]["turn"] == id);
+    Ok(())
+}
