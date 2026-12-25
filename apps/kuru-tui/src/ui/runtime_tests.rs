@@ -1535,6 +1535,75 @@ async fn real_loop_detach_settles_owned_provider_unless_explicitly_cancelled() {
     .await
 }
 
+/// Esc can arrive after `/new` was accepted. The command still completes,
+/// and the composer has to follow it into the session it selected.
+#[tokio::test]
+async fn a_prompt_reaches_the_new_session_after_escape_during_the_switch() {
+    kuru_memory::test_support::closing(async {
+        let (data_root, project, _options, store) = persistent_store().await;
+        let provider = CapturingProvider::new();
+        let (project, harness, models) = Box::pin(harness_with_provider_in(
+            project,
+            store.clone(),
+            provider.clone(),
+        ))
+        .await;
+        let first = harness.session.id.clone();
+        let key = |code| {
+            Ok(TerminalEvent::Key(crossterm::event::KeyEvent::new(
+                code,
+                crossterm::event::KeyModifiers::NONE,
+            )))
+        };
+        let line = |text: &str| {
+            text.chars()
+                .map(crossterm::event::KeyCode::Char)
+                .chain([crossterm::event::KeyCode::Enter])
+                .collect::<Vec<_>>()
+        };
+        let events = line("/new")
+            .into_iter()
+            .chain([crossterm::event::KeyCode::Esc])
+            .chain(line("after the switch"))
+            .map(key)
+            .collect::<Vec<_>>();
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        // The end of input detaches, and that settles the accepted prompt.
+        let error = Box::pin(run_loop_with_stream(
+            &mut terminal,
+            harness,
+            models,
+            stream::iter(events),
+        ))
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("terminal input closed"));
+        assert!(provider.requests().iter().any(|request| {
+            request
+                .messages
+                .iter()
+                .any(|message| message.plain_text() == Some("after the switch"))
+        }));
+        let sessions = store
+            .session_catalog_page(None, None, None, 8)
+            .await
+            .unwrap()
+            .records;
+        assert_eq!(sessions.len(), 2);
+        for session in sessions {
+            let page = store
+                .public_transcript_page(&session.session_id, None, 4)
+                .await
+                .unwrap();
+            assert_eq!(page.records.len(), usize::from(session.session_id != first));
+        }
+        store.close().await.unwrap();
+        drop(project);
+        drop(data_root);
+    })
+    .await
+}
+
 #[tokio::test]
 async fn queue_stops_when_real_session_selection_or_a_picker_settles() {
     kuru_memory::test_support::closing(async {

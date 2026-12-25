@@ -4333,8 +4333,15 @@ where
                     // user's stop still applies to every waiting entry and
                     // the terminal should stay quiet.
                     view.notification_pending = false;
-                    surface.settled(&*harness.lock().await,terminal_signals.local.as_ref()).await?;
+                    {
+                        // The operation may have selected another session
+                        // before it could stop. Follow it as on completion.
+                        let active=harness.lock().await;
+                        public_source = crate::public_transcript::Source::capture(&active);
+                        surface.settled(&active,terminal_signals.local.as_ref()).await?;
+                    }
                     view.withdraw_queue();
+                    view.queue.composer=Some(surface.composer.clone());
                     if let Some((program,session,mode)) = exit {
                         Box::pin(conversation::leave(&mut view, &harness, program, Some((&session,&mode)))).await;
                     }
