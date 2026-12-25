@@ -12,7 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::{
-    InvocationOutcome, InvocationStart, Message, Mode, SessionUsage, UsageObservation,
+    InvocationOutcome, InvocationStart, Message, Mode, SessionUsage, UsageBreakdown,
+    UsageObservation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -4389,18 +4390,50 @@ impl UsageLedger {
     }
 
     pub async fn settle(&self, invocation_id: &str, outcome: InvocationOutcome) -> Result<()> {
+        self.settle_with_timing(invocation_id, outcome, None).await
+    }
+
+    pub async fn settle_with_timing(
+        &self,
+        invocation_id: &str,
+        outcome: InvocationOutcome,
+        provider_attempt_us: Option<Vec<u64>>,
+    ) -> Result<()> {
         match &self.backend {
-            LedgerBackend::Local(ledger) => ledger.settle(invocation_id, outcome).await,
+            LedgerBackend::Local(ledger) => {
+                ledger
+                    .settle_with_timing(invocation_id, outcome, provider_attempt_us)
+                    .await
+            }
             LedgerBackend::Remote(_) => unit(
                 self.call(
                     LedgerOperation::Settle {
                         invocation_id: invocation_id.into(),
                         outcome,
+                        provider_attempt_us,
                     },
                     true,
                 )
                 .await?,
             ),
+        }
+    }
+
+    pub async fn breakdown(&self, session_id: &str) -> Result<UsageBreakdown> {
+        match &self.backend {
+            LedgerBackend::Local(ledger) => ledger.breakdown(session_id).await,
+            LedgerBackend::Remote(_) => match self
+                .call(
+                    LedgerOperation::Breakdown {
+                        session_id: session_id.into(),
+                    },
+                    false,
+                )
+                .await?
+            {
+                ServiceValue::UsageBreakdown(usage) => Ok(usage),
+                _ => bail!("memory service returned the wrong usage breakdown"),
+            },
         }
     }
 
@@ -8841,6 +8874,77 @@ mod tests {
         root.release(outcome)
     }
 
+    async fn check_actor_breakdown(ledger: &UsageLedger, session: &str) -> Result<()> {
+        use kuru_core::{InvocationOutcome::*, Usage, UsagePhase::*};
+        for (index, (actor, phase, outcome, attempts)) in [
+            ("archived", Deliberate, Failed, Some(vec![10, 12])),
+            ("archived", Consult, Succeeded, Some(vec![0])),
+            ("archived", Compact, Cancelled, Some(vec![61])),
+            ("pair", Dream, Failed, None),
+            ("pair", Speak, Succeeded, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("ledger-actor-{index}");
+            ledger
+                .admit(InvocationStart {
+                    session_id: session.into(),
+                    invocation_id: id.clone(),
+                    operation_id: "turn".into(),
+                    actor_id: actor.into(),
+                    phase,
+                    route: "codex".into(),
+                    model: "unpriced".into(),
+                    effort: attempts.as_ref().map(|_| "future".into()),
+                    price_at_invocation: None,
+                })
+                .await?;
+            ledger
+                .observe(
+                    &id,
+                    UsageObservation {
+                        sequence: 1,
+                        terminal: outcome == Succeeded,
+                        usage: Usage {
+                            input_tokens: Some(index as u64 + 1),
+                            output_tokens: Some(1),
+                            cached_input_tokens: Some(0),
+                            reasoning_output_tokens: Some(0),
+                        },
+                    },
+                )
+                .await?;
+            ledger.settle_with_timing(&id, outcome, attempts).await?;
+        }
+        let totals = ledger.session(session).await?;
+        let breakdown = ledger.breakdown(session).await?;
+        ensure!(breakdown.session == totals && totals.invocation_count == 5);
+        ensure!(totals.known_usage.input_tokens == Some(15) && totals.incomplete_invocations == 3);
+        let archived = &breakdown.actors["archived"];
+        let pair = &breakdown.actors["pair"];
+        ensure!(
+            archived.provider_time_complete
+                && archived.provider_attempts == 4
+                && archived.known_provider_us == Some(83)
+        );
+        ensure!(!pair.provider_time_complete && pair.known_provider_us.is_none());
+        ensure!(
+            archived.totals.known_usage.input_tokens == Some(6)
+                && pair.totals.known_usage.input_tokens == Some(9)
+        );
+        ensure!(archived.totals.invocation_count == 3 && pair.totals.invocation_count == 2);
+        ensure!(
+            archived.totals.incomplete_invocations == 2 && pair.totals.incomplete_invocations == 1
+        );
+        ensure!(
+            archived.totals.api_equivalent == totals.api_equivalent
+                && pair.totals.api_equivalent == totals.api_equivalent
+        );
+        ensure!(totals.api_equivalent.incomplete && totals.api_equivalent.known_usd.is_none());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn usage_reply_recovery_fences_clones_until_natural_key_is_proven() -> Result<()> {
         crate::test_support::warm_runtime_cache().await?;
@@ -8899,6 +9003,7 @@ mod tests {
                         ensure!(memory.reconcile().await? == Some(true));
                         ledger.mark_new_session("after-proof").await?;
                         ensure!(ledger.session("after-proof").await?.historical_complete);
+                        check_actor_breakdown(&ledger, "after-proof").await?;
                         memory.close().await?;
                         Ok::<(), anyhow::Error>(())
                     }

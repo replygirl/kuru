@@ -495,6 +495,10 @@ impl Provider for InvalidCompactProvider {
 
 #[async_trait]
 impl Provider for ThresholdProvider {
+    fn reports_attempts(&self) -> bool {
+        true
+    }
+
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         Ok(vec![])
     }
@@ -530,6 +534,21 @@ impl Provider for ThresholdProvider {
             self.estimate_context(&request).await?,
         ))
         .await?;
+        // Keep real time through the Dolt statements. Model local request
+        // preparation and backoff separately from actual provider execution.
+        use std::time::Duration;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        if !compact {
+            sink.attempt_started();
+            tokio::time::advance(Duration::from_millis(20)).await;
+            sink.attempt_finished();
+            tokio::time::advance(Duration::from_secs(2)).await;
+        }
+        sink.attempt_started();
+        tokio::time::advance(Duration::from_millis(if compact { 10 } else { 40 })).await;
+        sink.attempt_finished();
+        tokio::time::resume();
         sink.emit(ProviderEvent::Completed(Completion::from_legacy(
             if compact {
                 "threshold rolling summary"
@@ -1126,15 +1145,51 @@ async fn automatic_compaction_observes_below_exact_and_hard_overflow_boundaries_
                 .await
                 .unwrap();
 
-            let completion = harness
-                .ask(
+            let permits = harness.permits.clone();
+            let held = permits
+                .acquire_many(permits.available_permits() as u32)
+                .await
+                .unwrap();
+            let started = harness.actors[&actor].started_work_counter();
+            let (completion, ()) = tokio::join!(
+                harness.ask(
                     &actor,
                     vec![Message::text("user", format!("{label} current input"))],
                     "speak and act: threshold boundary",
                     vec![],
-                )
+                ),
+                async {
+                    tokio::time::timeout(crate::tests::turn_admission_deadline(), async {
+                        while started.load(Ordering::SeqCst) == 0 {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("actor did not queue for a permit");
+                    tokio::time::pause();
+                    tokio::time::advance(std::time::Duration::from_secs(10)).await;
+                    tokio::time::resume();
+                    drop(held);
+                }
+            );
+            let completion = completion.unwrap();
+            let breakdown = memory
+                .usage_ledger()
+                .unwrap()
+                .breakdown(&harness.session.id)
                 .await
                 .unwrap();
+            let timed = &breakdown.actors[&actor];
+            assert_eq!(timed.provider_attempts, 2 + expected_compactions as u64);
+            assert_eq!(
+                timed.known_provider_us,
+                Some(60_000 + 10_000 * expected_compactions as u64)
+            );
+            assert!(timed.provider_time_complete);
+            assert_eq!(
+                timed.totals.invocation_count,
+                1 + expected_compactions as u64
+            );
             assert_eq!(completion.text_projection(), "threshold ordinary answer");
             assert_eq!(
                 provider.compact_streams.load(Ordering::SeqCst),
@@ -3234,6 +3289,14 @@ async fn fit_retries_same_invocation_with_whole_optional_rows_and_exact_current_
             7
         );
         assert_eq!(harness.session_usage().await.unwrap().invocation_count, 1);
+        let breakdown = memory
+            .usage_ledger()
+            .unwrap()
+            .breakdown(&harness.session.id)
+            .await
+            .unwrap();
+        assert_eq!(breakdown.actors[&actor].provider_attempts, 5);
+        assert!(breakdown.actors[&actor].provider_time_complete);
         harness.shutdown(false).await.unwrap();
         memory.close().await.unwrap();
     })

@@ -24,7 +24,7 @@
 //!
 //! 1. **Row-locality.** [`validate_owned_row`]'s verdict depends only on one
 //!    key and its value. Adding a cross-row check, or any other input, to the
-//!    scan requires bumping the `v1` stem of [`VALIDATOR`] and redoing this
+//!    scan requires bumping the `v2` stem of [`VALIDATOR`] and redoing this
 //!    argument.
 //! 2. **Same function.** Writes call [`validate_owned_row`] from
 //!    `put_state_tx`, the only statement that writes owned rows; there is no
@@ -36,8 +36,8 @@
 use super::*;
 use crate::open_timeline::{self, Event};
 use kuru_core::{
-    InvocationOutcome, InvocationStart, InvocationUsage, MoneyEstimate, PriceBasis, SessionUsage,
-    UnappliedPriceTerm, Usage, UsageCompleteness, UsageObservation,
+    ActorUsage, InvocationOutcome, InvocationStart, InvocationUsage, MoneyEstimate, PriceBasis,
+    SessionUsage, UnappliedPriceTerm, Usage, UsageBreakdown, UsageCompleteness, UsageObservation,
 };
 use sha2::{Digest, Sha256};
 
@@ -64,9 +64,9 @@ const RANGE_ANY: &str = "SELECT 1 FROM state WHERE `key` >= ? AND `key` < ? LIMI
 
 /// The identity of [`validate_owned_row`] and the decoders it calls, bound to
 /// the release: every release boundary, in either direction, costs one full
-/// scan. Bump the `v1` stem together with the golden corpus whenever a verdict
+/// scan. Bump the `v2` stem together with the golden corpus whenever a verdict
 /// changes within one version string.
-pub(crate) const VALIDATOR: &str = concat!("kuru.usage.state.v1+", env!("CARGO_PKG_VERSION"));
+pub(crate) const VALIDATOR: &str = concat!("kuru.usage.state.v2+", env!("CARGO_PKG_VERSION"));
 const RECORD_TRAILER: &str = "Kuru-Usage-State:";
 const RECORD_SUBJECT: &str = "usage ledger validation v1";
 const RECORD_MESSAGE_MAX: usize = 512;
@@ -123,10 +123,14 @@ impl UsageProof {
         })
     }
 
-    pub(crate) fn settle(invocation_id: &str, outcome: InvocationOutcome) -> Result<Self> {
+    pub(crate) fn settle(
+        invocation_id: &str,
+        outcome: InvocationOutcome,
+        attempts: Option<&[u64]>,
+    ) -> Result<Self> {
         Ok(Self::Settle {
             invocation_id: invocation_id.to_owned(),
-            digest: proof_digest(&outcome)?,
+            digest: settlement_digest(outcome, attempts)?,
         })
     }
 
@@ -154,6 +158,14 @@ impl UsageProof {
                 proof_digest_valid(digest)
             }
         }
+    }
+}
+
+fn settlement_digest(outcome: InvocationOutcome, attempts: Option<&[u64]>) -> Result<String> {
+    match attempts {
+        Some(durations) => proof_digest(&(outcome, durations)),
+        // Retain existing natural-key proofs for historical settlements.
+        None => proof_digest(&outcome),
     }
 }
 
@@ -203,7 +215,7 @@ enum Change {
     MarkNewSession(String),
     Admit(Box<InvocationStart>),
     Observe(String, UsageObservation),
-    Settle(String, InvocationOutcome),
+    Settle(String, InvocationOutcome, Option<Vec<u64>>),
 }
 
 impl UsageLedger {
@@ -235,18 +247,38 @@ impl UsageLedger {
 
     /// Record the terminal local outcome without fabricating missing usage.
     pub async fn settle(&self, invocation_id: &str, outcome: InvocationOutcome) -> Result<()> {
+        self.settle_with_timing(invocation_id, outcome, None).await
+    }
+
+    pub async fn settle_with_timing(
+        &self,
+        invocation_id: &str,
+        outcome: InvocationOutcome,
+        attempts: Option<Vec<u64>>,
+    ) -> Result<()> {
         invocation_id_valid(invocation_id)?;
-        self.change(Change::Settle(invocation_id.into(), outcome))
+        self.change(Change::Settle(invocation_id.into(), outcome, attempts))
             .await
     }
 
     /// Fold bounded invocation records on read; no mutable session total is
     /// stored, so retries and uncertain receipts cannot double count it.
     pub async fn session(&self, session_id: &str) -> Result<SessionUsage> {
+        Ok(self.read_session(session_id, false).await?.session)
+    }
+
+    /// Read both totals in the same pass. Ordinary session reads (the dock)
+    /// skip actor grouping entirely.
+    pub async fn breakdown(&self, session_id: &str) -> Result<UsageBreakdown> {
+        self.read_session(session_id, true).await
+    }
+
+    async fn read_session(&self, session_id: &str, detailed: bool) -> Result<UsageBreakdown> {
         session_id_valid(session_id)?;
         self.store.readable()?;
         let marker = read_marker(self.store.pool.as_ref(), session_id).await?;
-        let mut fold = SessionFold::new(session_id, marker);
+        let mut fold = SessionFold::new(session_id, marker.clone());
+        let mut actors = BTreeMap::new();
         let indexed = KeyRange::prefix(&session_index_prefix(session_id))?;
         let mut after: Option<Vec<u8>> = None;
         loop {
@@ -285,10 +317,22 @@ impl UsageLedger {
                     "usage session index references a mismatched invocation"
                 );
                 fold.add(&record)?;
+                if detailed {
+                    actors
+                        .entry(record.start.actor_id.clone())
+                        .or_insert_with(|| ActorFold::new(session_id, marker.clone()))
+                        .add(&record)?;
+                }
             }
             after = page.last().map(|(key, _)| key.clone());
         }
-        fold.finish()
+        Ok(UsageBreakdown {
+            session: fold.finish()?,
+            actors: actors
+                .into_iter()
+                .map(|(id, actor)| Ok((id, actor.finish()?)))
+                .collect::<Result<_>>()?,
+        })
     }
 
     /// Inspect one existing natural key after any accepted SQL session has
@@ -364,7 +408,11 @@ impl UsageLedger {
                     );
                     match record.outcome {
                         Some(outcome) => {
-                            ensure!(proof_digest(&outcome)? == *digest, LogicalReceiptConflict);
+                            ensure!(
+                                settlement_digest(outcome, record.provider_attempt_us.as_deref())?
+                                    == *digest,
+                                LogicalReceiptConflict
+                            );
                             true
                         }
                         None => false,
@@ -1078,7 +1126,7 @@ async fn apply_change(
                 true
             }
         }
-        Change::Settle(invocation_id, outcome) => {
+        Change::Settle(invocation_id, outcome, attempts) => {
             let key = record_key(&invocation_id);
             let encoded = read_state_tx(&mut transaction, &key)
                 .await?
@@ -1087,13 +1135,14 @@ async fn apply_change(
             match record.outcome {
                 Some(existing) => {
                     ensure!(
-                        existing == outcome,
+                        existing == outcome && record.provider_attempt_us == attempts,
                         "usage settlement conflicts with its durable outcome"
                     );
                     false
                 }
                 None => {
                     record.outcome = Some(outcome);
+                    record.provider_attempt_us = attempts;
                     record.incomplete = record.terminal_usage.as_ref().is_none_or(usage_missing);
                     put_state_tx(&mut transaction, &key, &record).await?;
                     true
@@ -1136,6 +1185,7 @@ fn initial_record(start: InvocationStart) -> InvocationUsage {
         last_usage_sequence: None,
         terminal_usage: None,
         outcome: None,
+        provider_attempt_us: None,
         incomplete: true,
     }
 }
@@ -1426,6 +1476,16 @@ fn decode_record(value: &str) -> Result<InvocationUsage> {
     let record: InvocationUsage =
         serde_json::from_str(value).context("usage ledger record is malformed")?;
     record.start.validate()?;
+    if let Some(attempts) = &record.provider_attempt_us {
+        ensure!(
+            attempts.len() <= kuru_core::MAX_USAGE_ATTEMPTS && record.outcome.is_some(),
+            "invalid usage attempt evidence"
+        );
+        attempts
+            .iter()
+            .try_fold(0u64, |sum, us| sum.checked_add(*us))
+            .context("usage attempt time overflows")?;
+    }
     if let Some(sequence) = record.last_usage_sequence {
         ensure!(sequence > 0, "usage ledger sequence is invalid");
     }
@@ -1478,6 +1538,55 @@ fn invocation_id_valid(value: &str) -> Result<()> {
         "usage invocation ID must not contain controls"
     );
     Ok(())
+}
+
+struct ActorFold {
+    usage: SessionFold,
+    attempts: u64,
+    known_us: Option<u64>,
+    complete: bool,
+}
+
+impl ActorFold {
+    fn new(session_id: &str, marker: Option<SessionMarker>) -> Self {
+        let usage = SessionFold::new(session_id, marker);
+        Self {
+            complete: usage.historical_complete,
+            usage,
+            attempts: 0,
+            known_us: None,
+        }
+    }
+
+    fn add(&mut self, record: &InvocationUsage) -> Result<()> {
+        self.usage.add(record)?;
+        if let Some(attempts) = &record.provider_attempt_us {
+            self.attempts = self
+                .attempts
+                .checked_add(attempts.len() as u64)
+                .context("usage attempt count overflows")?;
+            self.known_us = Some(
+                attempts
+                    .iter()
+                    .try_fold(self.known_us.unwrap_or_default(), |sum, us| {
+                        sum.checked_add(*us)
+                    })
+                    .context("usage actor time overflows")?,
+            );
+        } else {
+            self.complete = false;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<ActorUsage> {
+        Ok(ActorUsage {
+            totals: self.usage.finish()?,
+            provider_attempts: self.attempts,
+            known_provider_us: self.known_us,
+            provider_time_complete: self.complete,
+        })
+    }
 }
 
 struct SessionFold {
@@ -1760,6 +1869,7 @@ mod tests {
             actor_id: "speaker".into(),
             route: "responses".into(),
             model: "model".into(),
+            effort: None,
             price_at_invocation: None,
         }
     }
@@ -1769,7 +1879,8 @@ mod tests {
         let root = crate::test_support::tempdir()?;
         let store = reopen(&root).await?;
         let ledger = store.usage_ledger()?;
-        let admitted = start("proof-session", "proof-invocation");
+        let mut admitted = start("proof-session", "proof-invocation");
+        admitted.effort = Some("next-unknown".into());
         let observation = UsageObservation {
             sequence: 1,
             terminal: true,
@@ -1781,7 +1892,11 @@ mod tests {
         let session_proof = UsageProof::new_session("proof-session");
         let admit_proof = UsageProof::admit(&admitted)?;
         let observe_proof = UsageProof::observe("proof-invocation", &observation)?;
-        let settle_proof = UsageProof::settle("proof-invocation", InvocationOutcome::Succeeded)?;
+        let settle_proof = UsageProof::settle(
+            "proof-invocation",
+            InvocationOutcome::Succeeded,
+            Some(&[4, 8]),
+        )?;
         for proof in [&session_proof, &admit_proof, &observe_proof, &settle_proof] {
             ensure!(!ledger.inspect_proof(proof).await?);
         }
@@ -1790,9 +1905,36 @@ mod tests {
         ledger
             .observe("proof-invocation", observation.clone())
             .await?;
-        ledger
-            .settle("proof-invocation", InvocationOutcome::Succeeded)
-            .await?;
+        for _ in 0..2 {
+            ledger
+                .settle_with_timing(
+                    "proof-invocation",
+                    InvocationOutcome::Succeeded,
+                    Some(vec![4, 8]),
+                )
+                .await?;
+        }
+        for evidence in [None, Some(vec![12])] {
+            let conflict = UsageProof::settle(
+                "proof-invocation",
+                InvocationOutcome::Succeeded,
+                evidence.as_deref(),
+            )?;
+            ensure!(
+                ledger
+                    .inspect_proof(&conflict)
+                    .await
+                    .unwrap_err()
+                    .downcast_ref::<LogicalReceiptConflict>()
+                    .is_some()
+            );
+            ensure!(
+                ledger
+                    .settle_with_timing("proof-invocation", InvocationOutcome::Succeeded, evidence)
+                    .await
+                    .is_err()
+            );
+        }
         ledger
             .admit(start("proof-session", "sibling-invocation"))
             .await?;
@@ -1826,6 +1968,15 @@ mod tests {
         for proof in [&session_proof, &admit_proof, &observe_proof, &settle_proof] {
             ensure!(ledger.inspect_proof(proof).await?);
         }
+        let breakdown = ledger.breakdown("proof-session").await?;
+        ensure!(ledger.session("proof-session").await? == breakdown.session);
+        let actor = &breakdown.actors["speaker"];
+        ensure!(actor.totals == breakdown.session);
+        ensure!(actor.provider_attempts == 2 && actor.known_provider_us == Some(12));
+        ensure!(
+            !actor.provider_time_complete,
+            "unsettled sibling cannot have known time"
+        );
         drop(ledger);
         reopened.close().await
     }
@@ -2691,6 +2842,7 @@ mod tests {
             last_usage_sequence: Some(1),
             terminal_usage: None,
             outcome: Some(InvocationOutcome::Failed),
+            provider_attempt_us: None,
             incomplete: true,
         };
         let absent_usage = fold_session("fresh", marker.clone(), &[absent])?;
@@ -2715,6 +2867,7 @@ mod tests {
                 reasoning_output_tokens: Some(0),
             }),
             outcome: Some(InvocationOutcome::Succeeded),
+            provider_attempt_us: None,
             incomplete: false,
         };
         let zero_usage = fold_session("fresh", marker, &[zeroes])?;
@@ -2764,6 +2917,7 @@ mod tests {
                 reasoning_output_tokens: Some(0),
             }),
             outcome: Some(InvocationOutcome::Succeeded),
+            provider_attempt_us: None,
             incomplete: true,
         };
         let usage = fold_session(
@@ -2823,6 +2977,7 @@ mod tests {
             last_usage_sequence: Some(1),
             terminal_usage: Some(usage.clone()),
             outcome: Some(InvocationOutcome::Succeeded),
+            provider_attempt_us: None,
             incomplete: false,
         };
         let marker = Some(SessionMarker {
@@ -2902,6 +3057,7 @@ mod tests {
             last_usage_sequence: Some(1),
             terminal_usage: Some(partial_usage),
             outcome: Some(InvocationOutcome::Succeeded),
+            provider_attempt_us: None,
             incomplete: false,
         };
         let partial = fold_session("fresh", marker.clone(), &[partial])?;
@@ -2938,6 +3094,7 @@ mod tests {
                 reasoning_output_tokens: Some(0),
             }),
             outcome: Some(InvocationOutcome::Succeeded),
+            provider_attempt_us: None,
             incomplete: false,
         };
         let undecidable_record = undecidable.clone();
@@ -3634,14 +3791,14 @@ mod tests {
 
     // T18, the tripwire beside `VALIDATOR`: fixed bytes, one accepted row per
     // class and refused near-misses. A decoder or key change that flips any
-    // verdict here must update this corpus and bump the `v1` stem together,
+    // verdict here must update this corpus and bump the `v2` stem together,
     // or a recorded ledger would skip the changed check until the next
     // release.
     #[test]
     fn golden_corpus_pins_the_validator_verdicts() -> Result<()> {
         assert_eq!(
             VALIDATOR,
-            format!("kuru.usage.state.v1+{}", env!("CARGO_PKG_VERSION"))
+            format!("kuru.usage.state.v2+{}", env!("CARGO_PKG_VERSION"))
         );
         for (key, value) in [
             (GOLDEN_SESSION_KEY, GOLDEN_MARKER),
@@ -3652,8 +3809,37 @@ mod tests {
             validate_owned_row(key.as_bytes(), value)
                 .with_context(|| format!("golden row {key} was refused"))?;
         }
+        let mut settled = decode_record(GOLDEN_RECORD)?;
+        ensure!(serde_json::to_string(&settled)? == GOLDEN_RECORD);
+        settled.start.effort = Some("future".into());
+        settled.outcome = Some(InvocationOutcome::Cancelled);
+        settled.provider_attempt_us = Some(vec![0, 71]);
+        let timed = serde_json::to_string(&settled)?;
+        validate_owned_row(GOLDEN_RECORD_KEY.as_bytes(), &timed)?;
         let long_id = "x".repeat(257);
-        let refused: [(&str, Vec<u8>, String, &str); 8] = [
+        let refused: [(&str, Vec<u8>, String, &str); 11] = [
+            (
+                "timing without settlement",
+                GOLDEN_RECORD_KEY.into(),
+                with_field(GOLDEN_RECORD, "provider_attempt_us", serde_json::json!([1]))?,
+                "invalid usage attempt evidence",
+            ),
+            (
+                "unbounded timing",
+                GOLDEN_RECORD_KEY.into(),
+                with_field(&timed, "provider_attempt_us", Value::from(vec![1; 8193]))?,
+                "invalid usage attempt evidence",
+            ),
+            (
+                "overflowing timing",
+                GOLDEN_RECORD_KEY.into(),
+                with_field(
+                    &timed,
+                    "provider_attempt_us",
+                    serde_json::json!([u64::MAX, 1]),
+                )?,
+                "usage attempt time overflows",
+            ),
             (
                 "unknown field",
                 GOLDEN_SESSION_KEY.into(),
@@ -3724,7 +3910,7 @@ mod tests {
     // value (pinned by the fn-pointer type), and rows that are individually
     // valid pass whatever else the table holds or lacks: an observation and
     // an index whose record is absent are accepted. A cross-row check would
-    // fail this test and requires bumping the `v1` stem of `VALIDATOR`.
+    // fail this test and requires bumping the `v2` stem of `VALIDATOR`.
     #[test]
     fn the_row_validator_is_row_local() -> Result<()> {
         let validator: fn(&[u8], &str) -> Result<()> = validate_owned_row;

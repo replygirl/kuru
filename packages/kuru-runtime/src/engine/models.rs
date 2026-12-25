@@ -1,0 +1,309 @@
+//! Deterministic selection is local to one active identity. Model output
+//! never selects a model, a different provider or an alternate credential.
+use super::*;
+use kuru_core::{ModelOrigin, UsageBreakdown};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartModel {
+    pub id: String,
+    pub name: String,
+    pub choice: ModelPreference,
+    pub origin: ModelOrigin,
+    pub remembered: bool,
+}
+
+impl PartModel {
+    pub fn description(&self) -> String {
+        format!(
+            "{} · {} / {} ({})",
+            self.name,
+            self.choice.model,
+            self.choice.effort.as_deref().unwrap_or("default"),
+            self.origin.label()
+        )
+    }
+}
+
+/// An ID is never reinterpreted as another actor's display name. Ambiguous
+/// names also remain inactive until the person chooses an exact identity.
+fn active_name<'a>(topology: &'a Topology, id: &str) -> Option<&'a str> {
+    let name = &topology
+        .parts
+        .iter()
+        .find(|part| part.active && part.id == id)?
+        .name;
+    let ambiguous = topology.parts.iter().any(|other| {
+        other.id.eq_ignore_ascii_case(name)
+            || (other.id != id && other.active && other.name.eq_ignore_ascii_case(name))
+    }) || topology
+        .relationships
+        .iter()
+        .any(|other| other.id.eq_ignore_ascii_case(name));
+    (!ambiguous).then_some(name)
+}
+
+fn active_ids(topology: &Topology) -> impl Iterator<Item = &str> {
+    topology
+        .parts
+        .iter()
+        .filter(|part| part.active)
+        .map(|part| part.id.as_str())
+        .chain(
+            topology
+                .relationships
+                .iter()
+                .filter(|relation| {
+                    relation.members.iter().all(|id| {
+                        topology
+                            .parts
+                            .iter()
+                            .any(|part| part.active && part.id == *id)
+                    })
+                })
+                .map(|relation| relation.id.as_str()),
+        )
+}
+
+/// A stale picker must never save by a former role or resolve an archived
+/// ID against a different part. Use the file selector rules for names too.
+fn target(topology: &Topology, selector: &str) -> Result<String> {
+    active_ids(topology)
+        .find(|id| {
+            *id == selector
+                || active_name(topology, id).is_some_and(|name| name.eq_ignore_ascii_case(selector))
+        })
+        .map(str::to_owned)
+        .with_context(|| {
+            format!("unknown or ambiguous active part '{selector}'. Use /parts for IDs.")
+        })
+}
+
+/// All provider-bound paths, including candidate dreams and compaction, use
+/// this same pair before looking up context bounds or frozen prices.
+pub(super) fn resolve(
+    config: &Config,
+    profile: &ModeProfile,
+    topology: &Topology,
+    id: &str,
+) -> Result<PartModel> {
+    let mode = profile.mode;
+    let name = active_name(topology, id);
+    let codex = config.provider == "codex";
+    let personal = codex
+        .then(|| config.personal_model(mode, id, name))
+        .flatten();
+    let declared = codex.then(|| profile.codex_parts.get(id)).flatten();
+    let (choice, origin) = match personal.or_else(|| declared.map(|pair| (pair, ModelOrigin::Mode)))
+    {
+        Some((choice, origin)) => (choice.clone(), origin),
+        None => (
+            ModelPreference {
+                model: config.model.clone(),
+                effort: config.effort.clone(),
+            },
+            ModelOrigin::Project,
+        ),
+    };
+    if codex {
+        config
+            .model_settings
+            .check_part(mode, id, name, &choice)
+            .with_context(|| {
+                format!(
+                    "{} model selection conflicts with managed settings",
+                    name.unwrap_or(id)
+                )
+            })?;
+    }
+    Ok(PartModel {
+        id: id.to_owned(),
+        name: name.unwrap_or(id).to_owned(),
+        choice,
+        origin,
+        remembered: codex && config.model_settings.remembered(mode, id).is_some(),
+    })
+}
+
+pub(super) fn validate(config: &Config, profile: &ModeProfile, topology: &Topology) -> Result<()> {
+    if config.provider == "codex" && config.model_settings.constrained() {
+        for id in active_ids(topology) {
+            resolve(config, profile, topology, id)?;
+        }
+    }
+    Ok(())
+}
+
+impl HarnessAdmission {
+    /// Check the resumed mode's active holders before provider creation.
+    /// Without managed locks ordinary admission needs no extra memory read.
+    pub async fn check_model_choices(&self, config: &Config) -> Result<()> {
+        if config.provider != "codex" || !config.model_settings.constrained() {
+            return Ok(());
+        }
+        let mode = match &self.target {
+            SessionDriverTarget::Catalog(catalog) => catalog.mode,
+            SessionDriverTarget::Absent(_) => config.mode,
+        };
+        let scope = project_scope(&self.cwd)?;
+        let profile = ModeProfile::builtin(mode);
+        let topology =
+            read_topology_with_profile(&self.memory, self.memory.history_scope(&scope)?, &profile)
+                .await?;
+        validate(config, &profile, &topology)
+    }
+}
+
+impl Harness {
+    /// Reuse the catalog already discovered at launch for all affected parts.
+    pub fn use_initial_catalog(&self, models: &[ModelInfo]) {
+        let _ = self.model_infos.set(models.to_vec());
+    }
+
+    pub fn part_model(&self, identity: &str) -> Result<PartModel> {
+        let id = target(&self.topology, identity)?;
+        resolve(&self.config, &self.profile, &self.topology, &id)
+    }
+
+    pub fn part_models(&self) -> Result<Vec<PartModel>> {
+        active_ids(&self.topology)
+            .map(|id| resolve(&self.config, &self.profile, &self.topology, id))
+            .collect()
+    }
+
+    pub fn model_notices(&self, models: &[ModelInfo]) -> Result<Vec<String>> {
+        let mut notices = Vec::new();
+        let mode = self.profile.mode;
+        if self.config.provider != "codex"
+            || (self.profile.codex_parts.is_empty()
+                && !self.config.codex_parts.contains_key(&mode)
+                && !self.config.model_settings.has_remembered(mode))
+        {
+            return Ok(notices);
+        }
+        let parts = self.part_models()?;
+        if let Some(configured) = self.config.codex_parts.get(&mode) {
+            for selector in configured.keys() {
+                if !parts.iter().any(|part| {
+                    part.id == *selector
+                        || (part.name != part.id && part.name.eq_ignore_ascii_case(selector))
+                }) {
+                    notices.push(format!(
+                        "No active {mode} part matches {selector}. Its Codex setting is inactive."
+                    ));
+                }
+            }
+        }
+        for part in &parts {
+            if part.origin != ModelOrigin::Project
+                && let Err(error) = part.choice.validate_effort(models)
+            {
+                notices.push(format!(
+                    "{} · {error}. Change /effort @{} or /model @{}.",
+                    part.description(),
+                    part.id,
+                    part.id
+                ));
+            }
+            // A later clear can expose an earlier choice. Warn about a
+            // contradiction without implying that this pair is being sent.
+            for (origin, pair) in [
+                (ModelOrigin::Mode, self.profile.codex_parts.get(&part.id)),
+                (
+                    ModelOrigin::Saved,
+                    self.config.model_settings.remembered(mode, &part.id),
+                ),
+            ] {
+                if origin != part.origin
+                    && let Some(pair) = pair
+                    && let Err(error) = pair.validate_effort(models)
+                {
+                    notices.push(format!(
+                        "{} · inactive {} · {error}. Using {}.",
+                        part.name,
+                        origin.label(),
+                        part.origin.label()
+                    ));
+                }
+            }
+        }
+        Ok(notices)
+    }
+
+    /// Commit only the stable identity. Clearing it exposes the next lower
+    /// source and removes the empty entry from the saved preferences.
+    pub async fn set_part_model(
+        &mut self,
+        identity: &str,
+        choice: Option<ModelPreference>,
+    ) -> Result<PartModel> {
+        ensure!(
+            self.config.provider == "codex",
+            "individual models require the codex provider"
+        );
+        ensure!(
+            !self.active_turn.load(Ordering::Acquire),
+            "finish the current turn before changing models"
+        );
+        self.reconcile_with_refresh(false).await?;
+        let id = target(&self.topology, identity)?;
+        self.refresh_topology_for_turn().await?;
+        ensure!(
+            active_ids(&self.topology).any(|active| active == id),
+            "that part is no longer active"
+        );
+        let mode = self.profile.mode;
+        if let Some(pair) = &choice {
+            pair.validate()?;
+            self.config.model_settings.check_part(
+                mode,
+                &id,
+                active_name(&self.topology, &id),
+                pair,
+            )?;
+            self.validate_effort_choice(pair).await?;
+        }
+        let mut preferences = read_preferences(&self.memory, &self.scope).await?;
+        if let Some(choice) = choice {
+            preferences
+                .codex_parts
+                .entry(mode)
+                .or_default()
+                .insert(id.clone(), choice);
+        } else if let Some(choices) = preferences.codex_parts.get_mut(&mode) {
+            choices.remove(&id);
+            if choices.is_empty() {
+                preferences.codex_parts.remove(&mode);
+            }
+        }
+        let mut config = self.config.clone();
+        config.model_settings.load_remembered(&preferences)?;
+        config.validate()?;
+        let effective = resolve(&config, &self.profile, &self.topology, &id)?;
+        self.persist_state_with_scope(
+            config,
+            self.topology.clone(),
+            self.session.clone(),
+            vec![self.preference_update(&preferences)?],
+            PublicationScope::Session,
+        )
+        .await?;
+        Ok(effective)
+    }
+
+    pub(super) async fn validate_effort_choice(&self, choice: &ModelPreference) -> Result<()> {
+        if choice.effort.is_some() {
+            choice.validate_effort(self.model_catalog().await)?;
+        }
+        Ok(())
+    }
+
+    pub async fn usage_breakdown(&self) -> Result<UsageBreakdown> {
+        self.memory
+            .usage_ledger()?
+            .breakdown(&self.session.id)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests;

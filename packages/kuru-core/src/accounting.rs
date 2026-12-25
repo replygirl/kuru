@@ -3,10 +3,16 @@
 //! These values describe one provider invocation. They contain no prompt,
 //! request body, native continuation, tool arguments or credentials.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::{PriceSchedule, Usage};
+
+/// Covers three sends for each bounded context reduction, including
+/// both 1024-row histories, the public window and notes.
+pub const MAX_USAGE_ATTEMPTS: usize = 8192;
 
 const MAX_ID_BYTES: usize = 256;
 const MAX_ROUTE_BYTES: usize = 128;
@@ -40,6 +46,9 @@ pub struct InvocationStart {
     pub actor_id: String,
     pub route: String,
     pub model: String,
+    /// Absent on historical invocations and when using the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     pub price_at_invocation: Option<PriceSchedule>,
 }
 
@@ -65,6 +74,12 @@ impl InvocationStart {
                 && !self.route.chars().any(char::is_control),
             "usage route must be nonempty, bounded and contain no controls"
         );
+        if let Some(effort) = &self.effort {
+            ensure!(
+                !effort.is_empty() && effort.len() <= 128 && !effort.chars().any(char::is_control),
+                "usage effort must be nonempty, bounded and contain no controls"
+            );
+        }
         Ok(())
     }
 }
@@ -97,6 +112,10 @@ pub struct InvocationUsage {
     pub last_usage_sequence: Option<u64>,
     pub terminal_usage: Option<Usage>,
     pub outcome: Option<InvocationOutcome>,
+    /// Ordered dispatch attempts in microseconds. `None` is unknown, including
+    /// older settlements. An empty list records a call stopped before sending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_attempt_us: Option<Vec<u64>>,
     pub incomplete: bool,
 }
 
@@ -172,6 +191,25 @@ pub struct SessionUsage {
     pub api_equivalent: MoneyEstimate,
 }
 
+/// Same price and usage fold as the session total, plus provider execution
+/// time. Known attempt counts and times can be partial on older sessions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ActorUsage {
+    pub totals: SessionUsage,
+    pub provider_attempts: u64,
+    pub known_provider_us: Option<u64>,
+    pub provider_time_complete: bool,
+}
+
+/// On-demand projection indexed by stable part or relationship ID.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UsageBreakdown {
+    pub session: SessionUsage,
+    pub actors: BTreeMap<String, ActorUsage>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,9 +224,20 @@ mod tests {
             actor_id: "peer".into(),
             route: "responses".into(),
             model: "future-model".into(),
+            effort: None,
             price_at_invocation: None,
         };
         start.validate().unwrap();
+        for effort in [String::new(), "\r".into(), "é".repeat(65)] {
+            assert!(
+                InvocationStart {
+                    effort: Some(effort),
+                    ..start.clone()
+                }
+                .validate()
+                .is_err()
+            );
+        }
         let observed = UsageObservation {
             sequence: 1,
             terminal: false,

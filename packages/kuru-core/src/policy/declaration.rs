@@ -371,6 +371,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
         "memory.development" => rule == "runtime.development",
         "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
+        "models.codex_parts" => rule == "runtime.model_selection",
         "work.handoffs" => rule == "runtime.available_workers",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" => rule == "runtime.consolidation",
@@ -535,6 +536,21 @@ impl ModeDeclaration {
                 ));
             }
         }
+        let codex_parts = reader
+            .choice::<Option<crate::PartModels>>(
+                "models.codex_parts",
+                "no_part_override",
+                None,
+                Some(None),
+            )
+            .unwrap_or_default();
+        if let Err(error) = crate::config::selection::validate_parts(&codex_parts) {
+            reader.errors.push(Refusal::new(
+                "models.codex_parts",
+                "runtime.model_selection",
+                &error.to_string(),
+            ));
+        }
         let work = reader.work_policy();
         if !contributions && work.speaker_inputs == crate::SpeakerInputs::AllContributions {
             reader.errors.push(Refusal::new(
@@ -623,6 +639,7 @@ impl ModeDeclaration {
             flow: Arc::new(ReferenceFlow { contributions }),
             facing: Arc::new(dynamic),
             eligible,
+            codex_parts,
             work,
             activation,
             visibility: Arc::new(visibility),

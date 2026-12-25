@@ -1792,6 +1792,7 @@ fn remembered_selections_override_defaults_but_not_explicit_invocation_choices()
         "mode='polyvagal'\nmodel='project-model'",
     );
     let preferences = ProjectPreferences {
+        codex_parts: Default::default(),
         mode: Some(Mode::Jungian),
         providers: BTreeMap::from([
             (
@@ -1874,6 +1875,7 @@ fn remembered_selections_override_defaults_but_not_explicit_invocation_choices()
 fn stored_preferences_reject_malformed_choices_without_restricting_future_capabilities() {
     let dir = TempDir::new().unwrap();
     let mut preferences = ProjectPreferences {
+        codex_parts: Default::default(),
         mode: None,
         providers: BTreeMap::from([(
             "future-provider".into(),

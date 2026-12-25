@@ -34,8 +34,8 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-// Receipted private-layout transitions and session-bound note revisions.
-pub const PROTOCOL_MINOR: u16 = 11;
+// Includes ledger timings, scoped note edits, message pages and dream reviews.
+pub const PROTOCOL_MINOR: u16 = 12;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake
@@ -8181,6 +8181,7 @@ mod tests {
                 actor_id: "speaker".into(),
                 route: "responses".into(),
                 model: "model".into(),
+                effort: None,
                 price_at_invocation: None,
             };
             fx.owner
@@ -9090,6 +9091,7 @@ mod tests {
                 actor_id: "speaker".into(),
                 route: "responses".into(),
                 model: "model".into(),
+                effort: None,
                 price_at_invocation: None,
             };
             let ledger = owner.store.usage_ledger()?;

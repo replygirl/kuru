@@ -5,7 +5,8 @@ pub(crate) mod progress;
 
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::{
-    InvocationOutcome, InvocationStart, Message, Mode, SessionUsage, UsageObservation,
+    InvocationOutcome, InvocationStart, Message, Mode, SessionUsage, UsageBreakdown,
+    UsageObservation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -653,6 +654,10 @@ pub enum LedgerOperation {
     Settle {
         invocation_id: String,
         outcome: InvocationOutcome,
+        provider_attempt_us: Option<Vec<u64>>,
+    },
+    Breakdown {
+        session_id: String,
     },
     Session {
         session_id: String,
@@ -668,7 +673,7 @@ impl LedgerOperation {
             Self::Admit { .. } => C::write(Receipt::UsageProof),
             Self::Observe { .. } => C::write(Receipt::UsageProof),
             Self::Settle { .. } => C::write(Receipt::UsageProof),
-            Self::Session { .. } => C::READ,
+            Self::Session { .. } | Self::Breakdown { .. } => C::READ,
         }
     }
 
@@ -683,8 +688,13 @@ impl LedgerOperation {
             Self::Settle {
                 invocation_id,
                 outcome,
-            } => Some(UsageProof::settle(invocation_id, *outcome)?),
-            Self::Session { .. } => None,
+                provider_attempt_us,
+            } => Some(UsageProof::settle(
+                invocation_id,
+                *outcome,
+                provider_attempt_us.as_deref(),
+            )?),
+            Self::Session { .. } | Self::Breakdown { .. } => None,
         })
     }
 }
@@ -789,6 +799,7 @@ pub enum ServiceValue {
     },
     StateReadPage(crate::store::StateReadPage),
     SessionUsage(SessionUsage),
+    UsageBreakdown(UsageBreakdown),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -3588,9 +3599,15 @@ async fn dispatch_ledger(store: &MemoryStore, operation: LedgerOperation) -> Res
         LedgerOperation::Settle {
             invocation_id,
             outcome,
+            provider_attempt_us,
         } => {
-            ledger.settle(&invocation_id, outcome).await?;
+            ledger
+                .settle_with_timing(&invocation_id, outcome, provider_attempt_us)
+                .await?;
             ServiceValue::Unit
+        }
+        LedgerOperation::Breakdown { session_id } => {
+            ServiceValue::UsageBreakdown(ledger.breakdown(&session_id).await?)
         }
         LedgerOperation::Session { session_id } => {
             ServiceValue::SessionUsage(ledger.session(&session_id).await?)

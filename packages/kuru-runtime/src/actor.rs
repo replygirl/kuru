@@ -102,6 +102,31 @@ impl LastProgress {
 struct ProgressWindow<'a> {
     observer: &'a mut dyn ProviderSink,
     last_progress: &'a LastProgress,
+    attempts: &'a mut Vec<u64>,
+    active: Option<Attempt>,
+}
+
+struct Attempt {
+    since: Option<tokio::time::Instant>,
+    elapsed: Duration,
+}
+
+impl ProgressWindow<'_> {
+    fn pause(&mut self) {
+        if let Some(attempt) = &mut self.active
+            && let Some(started) = attempt.since.take()
+        {
+            attempt.elapsed += started.elapsed();
+        }
+    }
+}
+
+impl Drop for ProgressWindow<'_> {
+    fn drop(&mut self) {
+        // A cancellation, transport error or silent stream can drop the
+        // request before the connector reaches the last boundary.
+        self.attempt_finished();
+    }
 }
 
 impl ProviderSink for ProgressWindow<'_> {
@@ -119,14 +144,38 @@ impl ProviderSink for ProgressWindow<'_> {
         self.observer.request_progress(retry_wait);
     }
 
+    fn attempt_started(&mut self) {
+        self.active = Some(Attempt {
+            since: Some(tokio::time::Instant::now()),
+            elapsed: Duration::ZERO,
+        });
+    }
+
+    fn attempt_finished(&mut self) {
+        self.pause();
+        if let Some(attempt) = self.active.take()
+            // One extra entry makes an over-budget connector fail settlement
+            // without allowing a stream to grow the list indefinitely.
+            && self.attempts.len() <= kuru_core::MAX_USAGE_ATTEMPTS
+        {
+            self.attempts
+                .push(u64::try_from(attempt.elapsed.as_micros()).unwrap_or(u64::MAX));
+        }
+    }
+
     fn emit<'a>(
         &'a mut self,
         event: ProviderEvent,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
+            self.pause();
             self.last_progress.set(None);
             let _observing = Observing(self.last_progress);
-            self.observer.emit(event).await
+            let result = self.observer.emit(event).await;
+            if let Some(attempt) = &mut self.active {
+                attempt.since = Some(tokio::time::Instant::now());
+            }
+            result
         })
     }
 }
@@ -139,8 +188,9 @@ pub(crate) async fn bounded_completion(
     request: CompletionRequest,
     observer: &mut dyn ProviderSink,
     call: &str,
+    attempts: &mut Vec<u64>,
 ) -> Result<Completion> {
-    bounded_completion_for(provider, request, observer, call, None).await
+    bounded_completion_for(provider, request, observer, call, attempts, None).await
 }
 
 async fn bounded_completion_for(
@@ -148,13 +198,19 @@ async fn bounded_completion_for(
     request: CompletionRequest,
     observer: &mut dyn ProviderSink,
     call: &str,
+    attempts: &mut Vec<u64>,
     destination: Option<&ContextDestination>,
 ) -> Result<Completion> {
     let last_progress = LastProgress::now();
     let mut window = ProgressWindow {
         observer,
         last_progress: &last_progress,
+        attempts,
+        active: None,
     };
+    if !provider.reports_attempts() {
+        window.attempt_started();
+    }
     tokio::select! {
         biased;
         result = collect_completion_for(provider, request, Some(&mut window), destination) => result,
@@ -249,8 +305,8 @@ pub(crate) struct Work {
     pub context: watch::Sender<ContextSnapshot>,
     pub context_epoch: Arc<AtomicU64>,
     pub context_generation: u64,
-    pub model: String,
-    pub effort: Option<String>,
+    pub model_origin: kuru_core::ModelOrigin,
+    pub actor_name: String,
     pub tools: Vec<ToolSpec>,
     pub history_limit: usize,
     pub cancellation: CancellationToken,
@@ -258,6 +314,43 @@ pub(crate) struct Work {
     pub span: tracing::Span,
     #[cfg(test)]
     pub step_timings: crate::step_timings::StepTimings,
+}
+
+#[derive(Debug)]
+pub(crate) struct ModelCallFailure(String);
+
+impl std::fmt::Display for ModelCallFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Work {
+    fn model_failure(&self, error: anyhow::Error) -> anyhow::Error {
+        if self.invocation.route != "codex"
+            || turn_was_cancelled(&error)
+            || error.is::<AccountingFailure>()
+            || error.is::<MemoryFailure>()
+            || error.is::<ContextTooLarge>()
+            || error.is::<ProviderSilence>()
+        {
+            return error;
+        }
+        let choice = &self.invocation;
+        let id = &choice.actor_id;
+        let remedy = match self.model_origin {
+            kuru_core::ModelOrigin::Configured => format!("edit codex_parts or use /model @{id}"),
+            kuru_core::ModelOrigin::Project => "use /model or /effort".into(),
+            _ => format!("use /model @{id} or /effort @{id}"),
+        };
+        error.context(ModelCallFailure(format!(
+            "{} could not use Codex model {} with effort {} ({}). To change it, {remedy}.",
+            self.actor_name,
+            choice.model,
+            choice.effort.as_deref().unwrap_or("default"),
+            self.model_origin.label()
+        )))
+    }
 }
 
 #[derive(Clone)]
@@ -697,137 +790,144 @@ impl WorkerSource {
                         &mut optional_shared_summaries,
                         &mut observer,
                     );
-                    // Context fitting can retry the same logical request.
                     let mut admitted = None;
-                    let completion_result = loop {
-                        let (request, sources) = ordinary_request(
-                            &work,
-                            &namespace,
-                            &optional_public,
-                            &optional_notes,
-                            retained_summary.as_ref(),
-                            &optional_shared_summaries,
-                            &optional_private,
-                            &required,
-                        )?;
-                        observer.runtime_sources = sources;
-                        let estimate = work
-                            .cancellation
-                            .wait(measure_provider_context_for(
-                                provider.as_ref(),
-                                &request,
-                                parents.destination.as_ref(),
-                            ))
-                            .await?;
-                        if let Err(error) = estimate.ensure_fits() {
-                            if !parents.cuts.is_empty() {
-                                let keep = parents
-                                    .fit(
-                                        provider.as_ref(),
-                                        &work.cancellation,
-                                        |notes, summaries| {
-                                            ordinary_request(
-                                                &work,
-                                                &namespace,
-                                                &optional_public,
-                                                &optional_notes[..notes],
-                                                retained_summary.as_ref(),
-                                                &optional_shared_summaries[..summaries],
-                                                &optional_private,
-                                                &required,
-                                            )
-                                            .map(|(request, _)| request)
-                                        },
-                                    )
-                                    .await?;
-                                parents.trim(
-                                    keep,
-                                    &mut optional_notes,
-                                    &mut optional_shared_summaries,
+                    let mut attempts = Vec::new();
+                    // A retry can fail during local preparation after the
+                    // original call was admitted. Settle that call as well.
+                    let completion_result = async {
+                        loop {
+                            let (request, sources) = ordinary_request(
+                                &work,
+                                &namespace,
+                                &optional_public,
+                                &optional_notes,
+                                retained_summary.as_ref(),
+                                &optional_shared_summaries,
+                                &optional_private,
+                                &required,
+                            )?;
+                            observer.runtime_sources = sources;
+                            let estimate = work
+                                .cancellation
+                                .wait(measure_provider_context_for(
+                                    provider.as_ref(),
+                                    &request,
+                                    parents.destination.as_ref(),
+                                ))
+                                .await?;
+                            if let Err(error) = estimate.ensure_fits() {
+                                if !parents.cuts.is_empty() {
+                                    let keep = parents
+                                        .fit(
+                                            provider.as_ref(),
+                                            &work.cancellation,
+                                            |notes, summaries| {
+                                                ordinary_request(
+                                                    &work,
+                                                    &namespace,
+                                                    &optional_public,
+                                                    &optional_notes[..notes],
+                                                    retained_summary.as_ref(),
+                                                    &optional_shared_summaries[..summaries],
+                                                    &optional_private,
+                                                    &required,
+                                                )
+                                                .map(|(request, _)| request)
+                                            },
+                                        )
+                                        .await?;
+                                    parents.trim(
+                                        keep,
+                                        &mut optional_notes,
+                                        &mut optional_shared_summaries,
+                                        &mut observer,
+                                    );
+                                    continue;
+                                }
+                                if !optional_shared_summaries.is_empty() {
+                                    optional_shared_summaries.remove(0);
+                                    observer.omitted_summary_rows += 1;
+                                    continue;
+                                }
+                                if !optional_private.is_empty() {
+                                    optional_private.remove(0);
+                                    observer.omitted_private_rows += 1;
+                                    continue;
+                                }
+                                if !optional_public.is_empty() {
+                                    optional_public.remove(0);
+                                    observer.omitted_public_rows += 1;
+                                    continue;
+                                }
+                                if !optional_notes.is_empty() {
+                                    optional_notes.remove(0);
+                                    observer.omitted_note_rows += 1;
+                                    continue;
+                                }
+                                return Err(error.into());
+                            }
+                            if admitted.is_none() {
+                                work.ledger
+                                    .admit(work.invocation.clone())
+                                    .await
+                                    .map_err(AccountingFailure)?;
+                                admitted = Some(work.metrics.start(Operation::ProviderRequest));
+                                #[cfg(test)]
+                                work.step_timings.mark(format!(
+                                    "{identity}: usage ledger admitted the invocation"
+                                ));
+                            }
+                            let result = work
+                                .cancellation
+                                .wait(bounded_completion_for(
+                                    provider.as_ref(),
+                                    request,
                                     &mut observer,
-                                );
-                                continue;
+                                    MODEL_CALL,
+                                    &mut attempts,
+                                    parents.destination.as_ref(),
+                                ))
+                                .await;
+                            if let Err(error) = &result
+                                && error.downcast_ref::<ContextTooLarge>().is_some()
+                                && observer.sequence == 0
+                            {
+                                // An endpoint disagreed with local sizing. Retry
+                                // without inherited rows once, not once per row.
+                                if !parents.cuts.is_empty() {
+                                    parents.trim(
+                                        0,
+                                        &mut optional_notes,
+                                        &mut optional_shared_summaries,
+                                        &mut observer,
+                                    );
+                                    continue;
+                                }
+                                if !optional_shared_summaries.is_empty() {
+                                    optional_shared_summaries.remove(0);
+                                    observer.omitted_summary_rows += 1;
+                                    continue;
+                                }
+                                if !optional_private.is_empty() {
+                                    optional_private.remove(0);
+                                    observer.omitted_private_rows += 1;
+                                    continue;
+                                }
+                                if !optional_public.is_empty() {
+                                    optional_public.remove(0);
+                                    observer.omitted_public_rows += 1;
+                                    continue;
+                                }
+                                if !optional_notes.is_empty() {
+                                    optional_notes.remove(0);
+                                    observer.omitted_note_rows += 1;
+                                    continue;
+                                }
                             }
-                            if !optional_shared_summaries.is_empty() {
-                                optional_shared_summaries.remove(0);
-                                observer.omitted_summary_rows += 1;
-                                continue;
-                            }
-                            if !optional_private.is_empty() {
-                                optional_private.remove(0);
-                                observer.omitted_private_rows += 1;
-                                continue;
-                            }
-                            if !optional_public.is_empty() {
-                                optional_public.remove(0);
-                                observer.omitted_public_rows += 1;
-                                continue;
-                            }
-                            if !optional_notes.is_empty() {
-                                optional_notes.remove(0);
-                                observer.omitted_note_rows += 1;
-                                continue;
-                            }
-                            return Err(error.into());
+                            break result;
                         }
-                        if admitted.is_none() {
-                            work.ledger
-                                .admit(work.invocation.clone())
-                                .await
-                                .map_err(AccountingFailure)?;
-                            admitted = Some(work.metrics.start(Operation::ProviderRequest));
-                            #[cfg(test)]
-                            work.step_timings
-                                .mark(format!("{identity}: usage ledger admitted the invocation"));
-                        }
-                        let result = work
-                            .cancellation
-                            .wait(bounded_completion_for(
-                                provider.as_ref(),
-                                request,
-                                &mut observer,
-                                MODEL_CALL,
-                                parents.destination.as_ref(),
-                            ))
-                            .await;
-                        if let Err(error) = &result
-                            && error.downcast_ref::<ContextTooLarge>().is_some()
-                            && observer.sequence == 0
-                        {
-                            // An endpoint disagreed with local sizing. Retry
-                            // without inherited rows once, not once per row.
-                            if !parents.cuts.is_empty() {
-                                parents.trim(
-                                    0,
-                                    &mut optional_notes,
-                                    &mut optional_shared_summaries,
-                                    &mut observer,
-                                );
-                                continue;
-                            }
-                            if !optional_shared_summaries.is_empty() {
-                                optional_shared_summaries.remove(0);
-                                observer.omitted_summary_rows += 1;
-                                continue;
-                            }
-                            if !optional_private.is_empty() {
-                                optional_private.remove(0);
-                                observer.omitted_private_rows += 1;
-                                continue;
-                            }
-                            if !optional_public.is_empty() {
-                                optional_public.remove(0);
-                                observer.omitted_public_rows += 1;
-                                continue;
-                            }
-                            if !optional_notes.is_empty() {
-                                optional_notes.remove(0);
-                                observer.omitted_note_rows += 1;
-                                continue;
-                            }
-                        }
-                        break result;
-                    };
+                    }
+                    .await;
                     // A provider may have emitted its settled private sidecar just before a
                     // caller cancels. Recheck before settling: cancellation is terminal for
                     // this invocation and must not make that buffered sidecar durable.
@@ -845,15 +945,20 @@ impl WorkerSource {
                     };
                     if let Some(request) = admitted {
                         request.finish(outcome.into());
+                        work.ledger
+                            .settle_with_timing(
+                                &work.invocation.invocation_id,
+                                outcome,
+                                Some(attempts),
+                            )
+                            .await
+                            .map_err(AccountingFailure)?;
                     }
-                    work.ledger
-                        .settle(&work.invocation.invocation_id, outcome)
-                        .await
-                        .map_err(AccountingFailure)?;
                     if let Some(error) = cancellation_after_completion {
                         return Err(error);
                     }
-                    let completion = completion_result?;
+                    let completion =
+                        completion_result.map_err(|error| work.model_failure(error))?;
                     if let Some(turn_id) = &work.turn_id {
                         // Successful ledger settlement is the terminal cutoff for this
                         // completion. Do not observe cancellation again while publishing
@@ -1581,8 +1686,8 @@ fn ordinary_request(
             messages,
             current_message_count: Some(required.len()),
             context_budget: Some(work.context_budget.clone()),
-            model: work.model.clone(),
-            effort: work.effort.clone(),
+            model: work.invocation.model.clone(),
+            effort: work.invocation.effort.clone(),
             tools: work.tools.clone(),
         },
         source_inventory(
@@ -1619,8 +1724,8 @@ async fn run_context_compaction(
         .request_budget(work.context_budget.window.clone())?;
     let base = source.request(
         &format!("{}#compact", work.invocation.actor_id),
-        &work.model,
-        work.effort.as_deref(),
+        &work.invocation.model,
+        work.invocation.effort.as_deref(),
         budget,
     )?;
     // Compaction is a provider projection too: rewrite provenance records are
@@ -1650,6 +1755,7 @@ async fn run_context_compaction(
         actor_id: work.invocation.actor_id.clone(),
         route: work.invocation.route.clone(),
         model: work.invocation.model.clone(),
+        effort: work.invocation.effort.clone(),
         price_at_invocation: work.invocation.price_at_invocation.clone(),
     };
     invocation.validate()?;
@@ -1692,6 +1798,7 @@ async fn run_context_compaction(
         .await
         .map_err(AccountingFailure)?;
     let measurement = work.metrics.start(Operation::ProviderRequest);
+    let mut attempts = Vec::new();
     let completion_result = work
         .cancellation
         .wait(bounded_completion(
@@ -1699,6 +1806,7 @@ async fn run_context_compaction(
             request,
             &mut observer,
             COMPACTION_CALL,
+            &mut attempts,
         ))
         .await;
     let cancellation_after_completion = completion_result
@@ -1713,13 +1821,13 @@ async fn run_context_compaction(
     };
     measurement.finish(outcome.into());
     work.ledger
-        .settle(&invocation_id, outcome)
+        .settle_with_timing(&invocation_id, outcome, Some(attempts))
         .await
         .map_err(AccountingFailure)?;
     if let Some(error) = cancellation_after_completion {
         return Err(error);
     }
-    let completion = completion_result?;
+    let completion = completion_result.map_err(|error| work.model_failure(error))?;
     let summary = completion.text_projection();
     if observer.refusal_seen || !completion.calls().is_empty() || summary.trim().is_empty() {
         return Ok(None);
@@ -2071,6 +2179,7 @@ mod tool_receipt_tests {
             actor_id: "part-a".into(),
             route: "demo".into(),
             model: "demo".into(),
+            effort: None,
             price_at_invocation: None,
         };
         let records = compact_reasoning_records(

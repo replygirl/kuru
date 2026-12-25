@@ -107,6 +107,57 @@ fn omitted_supplied_and_explicit_none_round_trip_with_independent_effects() -> R
 }
 
 #[test]
+fn model_statements_are_optional_closed_and_bound_to_identity() -> Result<()> {
+    let mut declared = ModeDeclaration::empty(Mode::Freudian);
+    let profile = declared.resolve(32)?;
+    let id = profile.roles.seeds()[0].id.clone();
+    let key = "models.codex_parts";
+    assert!(profile.codex_parts.is_empty());
+    assert_eq!(profile.inspection.defaults[key].choice, Statement::None);
+    assert_eq!(
+        ModeDeclaration::builtin(Mode::Freudian).statements[key],
+        Statement::None
+    );
+    let mut select = |pair| {
+        declared
+            .statements
+            .insert(key.into(), Statement::Value(json!({(&id):pair})));
+        declared.resolve(32)
+    };
+    let chosen = select(json!({"model":"future","effort":"extensive"}))?;
+    assert_eq!(chosen.codex_parts[&id].effort.as_deref(), Some("extensive"));
+    assert_eq!(
+        select(json!({"model":"other"}))?.codex_parts[&id].effort,
+        None
+    );
+    for bad in [
+        json!({"model":"bad","provider":"responses"}),
+        json!({"model":""}),
+        json!(["bad", "effort"]),
+    ] {
+        let refusals = select(bad).err().expect("invalid model declaration");
+        assert_eq!(refusals.0[0].statement, key);
+    }
+    declared.statements.insert(key.into(), Statement::None);
+    declared.claims.insert(
+        key.into(),
+        Claim {
+            sources: vec!["Mode notes".into()],
+            disputed_because: None,
+            departure: Some(Departure {
+                rule: "runtime.model_selection".into(),
+                reason: "Use the project selection when an actor cannot have its own provider."
+                    .into(),
+            }),
+        },
+    );
+    let notice = declared.resolve(32)?.inspection.notice().unwrap();
+    assert_eq!(notice.departures[key], "runtime.model_selection");
+    assert!(notice.valid());
+    Ok(())
+}
+
+#[test]
 fn all_six_axes_report_path_rule_and_origin_before_activation() {
     let mut invalid = ModeDeclaration::empty(Mode::default());
     for (key, value) in [

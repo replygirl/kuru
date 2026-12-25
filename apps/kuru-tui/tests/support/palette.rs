@@ -48,13 +48,17 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
             &[
                 "/mode ifs|polyvagal|freudian|jungian",
                 "Choose a framework mode",
-                "/model ID",
+                "/model [@PART] [ID|clear]",
                 "Choose a model",
                 "1/2",
             ],
         )?;
         terminal.send(b"el")?;
-        draft(&mut terminal, "/model", &["1/1", "/model ID"])?;
+        draft(
+            &mut terminal,
+            "/model",
+            &["1/1", "/model [@PART] [ID|clear]"],
+        )?;
         ensure!(!terminal.screen().contains("Choose a framework mode"));
         press(&mut terminal, KeyCode::Backspace)?;
         draft(&mut terminal, "/mode", &["1/2"])?;

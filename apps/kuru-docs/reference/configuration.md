@@ -126,6 +126,22 @@ CLI flags and an explicit configuration file override saved preferences for that
 
 `--resume SESSION_ID` restores the conversation's framework even if a mode was supplied. It leaves the framework preference for future fresh conversations unchanged.
 
+## Codex choices by part
+
+To give Reality its own pair in Freudian mode, substitute a model and effort from `kuru models`.
+
+```toml
+[codex_parts.freudian.Reality]
+model = "model-id"
+effort = "medium"
+```
+
+Use an exact ID from `/parts` or a unique active name within this mode. Quote TOML keys with spaces or punctuation. An inactive selector has no effect. Names follow their active holder. Saved choices follow the stable ID through retirement and restoration. Relationships have their own IDs.
+
+The normal layer order applies to these pairs. An exact ID wins a tie with a name. A [saved pair](./commands#codex-part-settings) overrides a shared project file. A local or explicit override takes priority over a saved pair. Managed locks apply to the final choice for each part.
+
+Your pair takes precedence over a mode declaration. Otherwise the project setting applies. The four built-in modes declare no pairs. These settings apply only to `codex`. Choosing different models or efforts for two parts also separates their prompt cache keys.
+
 ## Defaults
 
 These are the default scalar values:

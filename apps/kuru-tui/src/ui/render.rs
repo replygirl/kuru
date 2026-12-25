@@ -14,7 +14,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
-    Picker, View, editor_height, editor_layout, pointer::Targets, scene, theme, transcript::Origin,
+    Picker, View, counted, editor_height, editor_layout, pointer::Targets, scene, theme,
+    transcript::Origin,
 };
 use theme::{Role, Theme};
 
@@ -834,7 +835,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &m
                 style(theme, AMBER),
                 SURFACE,
             )),
-            Rect::new(area.right() - 28, area.y, 26, 1),
+            Rect::new(area.right() - 28, area.y, 28, 1),
         );
     }
 }
@@ -1707,8 +1708,8 @@ fn draw_status(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 view.usage
                     .as_ref()
                     .map_or_else(String::new, |usage| format!(
-                        " · {} recorded calls · /cost",
-                        usage.invocation_count
+                        " · {} · /cost",
+                        counted(usage.invocation_count, "recorded call")
                     ))
             ),
             identity.accent,
@@ -1722,8 +1723,8 @@ fn draw_status(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 view.usage
                     .as_ref()
                     .map_or_else(String::new, |usage| format!(
-                        " · {} recorded calls · /cost",
-                        usage.invocation_count
+                        " · {} · /cost",
+                        counted(usage.invocation_count, "recorded call")
                     ))
             ),
             MUTED,
@@ -2286,7 +2287,12 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Some(Picker::Sessions) => ("Sessions · ↵ resume · Ctrl+F fork", MINT),
         None => unreachable!("picker rendering requires an active picker"),
     };
-    let block = panel(theme, format!(" {title} "), color)
+    let title = if let Some(part) = &view.model_target {
+        format!(" {title} · {} ", part.description())
+    } else {
+        format!(" {title} ")
+    };
+    let block = panel(theme, title, color)
         .border_style(style(theme, color))
         .style(bg(theme, style(theme, TEXT), RAISED));
     let inner = inset(block.inner(popup), 1, 0);
@@ -2326,8 +2332,8 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         .iter()
         .map(|label| {
             let current = match view.picker {
-                Some(Picker::Models) => label == &view.model,
-                Some(Picker::Efforts) => label == &view.effort,
+                Some(Picker::Models) => label == view.picker_model(),
+                Some(Picker::Efforts) => label == view.picker_effort(),
                 Some(Picker::Modes) => label == &view.mode,
                 Some(Picker::Themes) => label == view.presentation.theme.as_str(),
                 Some(Picker::NoteOwners | Picker::SessionBoundaries) => false,

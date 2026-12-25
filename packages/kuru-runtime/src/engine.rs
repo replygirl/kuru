@@ -6,6 +6,8 @@ pub use inspection::{
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
     RelationshipStream,
 };
+mod models;
+pub use models::PartModel;
 mod selection;
 mod work;
 
@@ -1455,7 +1457,11 @@ impl Harness {
     }
 
     async fn selected_model_metadata(&self) -> Result<ModelMetadata> {
-        let models = match self
+        self.metadata_for(&self.config.model).await
+    }
+
+    async fn model_catalog(&self) -> &[ModelInfo] {
+        match self
             .model_infos
             .get_or_try_init(|| async {
                 if self.model_catalog_cooling_down() {
@@ -1491,7 +1497,11 @@ impl Harness {
                 }
                 &[]
             }
-        };
+        }
+    }
+
+    async fn metadata_for(&self, model: &str) -> Result<ModelMetadata> {
+        let models = self.model_catalog().await;
         let route = match self.config.provider.as_str() {
             "codex" => ModelRoute::CodexSubscription,
             "responses"
@@ -1504,11 +1514,11 @@ impl Harness {
         };
         let info = models
             .iter()
-            .find(|info| info.id == self.config.model)
+            .find(|info| info.id == model)
             .cloned()
             .unwrap_or_else(|| ModelInfo {
-                id: self.config.model.clone(),
-                name: self.config.model.clone(),
+                id: model.to_owned(),
+                name: model.to_owned(),
                 efforts: vec![],
                 default_effort: None,
                 metadata: ModelMetadata::default(),
@@ -4320,7 +4330,6 @@ impl Harness {
     }
 
     /// Commit the provider-specific pair before exposing the new live choice.
-    /// Callers validate advertised effort capabilities; Config validates shape.
     pub async fn set_model(
         &mut self,
         model: impl Into<String>,
@@ -4331,14 +4340,16 @@ impl Harness {
         config.model = model.into();
         config.effort = effort;
         config.validate()?;
+        let choice = ModelPreference {
+            model: config.model.clone(),
+            effort: config.effort.clone(),
+        };
+        choice.validate()?;
+        self.validate_effort_choice(&choice).await?;
         let mut preferences = read_preferences(&self.memory, &self.scope).await?;
-        preferences.providers.insert(
-            config.provider.clone(),
-            ModelPreference {
-                model: config.model.clone(),
-                effort: config.effort.clone(),
-            },
-        );
+        preferences
+            .providers
+            .insert(config.provider.clone(), choice);
         self.persist_state(
             config,
             self.topology.clone(),
@@ -4892,6 +4903,12 @@ impl Harness {
     ) -> Result<(Completion, String)> {
         control.cancellation.check()?;
         let actor = self.actors.get(id).context("actor is inactive")?;
+        let selection = models::resolve(
+            &self.config,
+            &self.profile,
+            control.topology.unwrap_or(&self.topology),
+            id,
+        )?;
         let access = control
             .cancellation
             .wait(self.actor_memory(memory, id, control.phase))
@@ -4912,7 +4929,7 @@ impl Harness {
         }
         let metadata = control
             .cancellation
-            .wait(self.selected_model_metadata())
+            .wait(self.metadata_for(&selection.choice.model))
             .await?;
         #[cfg(test)]
         self.step_timings
@@ -4960,7 +4977,8 @@ impl Harness {
             phase: phase_kind,
             actor_id: id.into(),
             route: self.config.provider.clone(),
-            model: self.config.model.clone(),
+            model: selection.choice.model,
+            effort: selection.choice.effort,
             price_at_invocation: metadata.prices,
         };
         invocation.validate()?;
@@ -4998,8 +5016,8 @@ impl Harness {
             context: self.context.clone(),
             context_epoch: self.context_epoch.clone(),
             context_generation: self.context_epoch.load(Ordering::Acquire),
-            model: self.config.model.clone(),
-            effort: self.config.effort.clone(),
+            model_origin: selection.origin,
+            actor_name: selection.name,
             tools,
             history_limit,
             cancellation: control.cancellation.clone(),
@@ -5665,6 +5683,7 @@ impl Harness {
             limit_reasons: BTreeSet::new(),
         };
         let mut drafts = BTreeMap::new();
+        let mut model_failure = None;
         for round in 0..self.config.max_rounds {
             if pending.is_empty() {
                 break;
@@ -5736,6 +5755,9 @@ impl Harness {
                     }
                     Err(error) if turn_was_cancelled(&error) => return Err(error),
                     Err(error) => {
+                        if model_failure.is_none() && error.is::<crate::actor::ModelCallFailure>() {
+                            model_failure = Some(error.to_string());
+                        }
                         self.emit_event(Event::Error {
                             actor: id.clone(),
                             detail: format!("{error:#}"),
@@ -5797,7 +5819,16 @@ impl Harness {
         } else {
             drafts.keys().cloned().collect()
         };
-        let choice = self.choose_speaker(target.as_deref(), &candidates)?;
+        // A designated fallback may still be eligible without having drafted.
+        // Keep the original model refusal if the facing policy cannot proceed.
+        let choice = self
+            .choose_speaker(target.as_deref(), &candidates)
+            .map_err(|error| match model_failure {
+                Some(cause) if drafts.is_empty() => error.context(format!(
+                    "all peers failed to produce a contribution. {cause}"
+                )),
+                _ => error,
+            })?;
         let (mut speaker, mut relation, request) = self
             .start_speaking(
                 choice,
@@ -7076,7 +7107,7 @@ pub(crate) fn validate_topology_with_profile(
             "invalid stored relationship"
         );
     }
-    Ok(())
+    models::validate(config, profile, topology)
 }
 
 #[cfg(test)]

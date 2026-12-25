@@ -257,6 +257,9 @@ impl Launcher {
                 }) if resume.is_some() => admission.stored_local_turn(prompt, id).await.transpose(),
                 _ => None,
             };
+            if stored.is_none() {
+                admission.check_model_choices(&config).await?;
+            }
             let launch = crate::authentication::session::Launch {
                 data: self.data.clone(),
                 exclusion: self.exclusion.clone(),
@@ -280,7 +283,7 @@ impl Launcher {
             }
             let controls = if interactive {
                 Some(Controls {
-                    models,
+                    models: Vec::new(),
                     accounts,
                     notice,
                     separate,
@@ -315,10 +318,10 @@ impl Launcher {
             )?
             .with_instruction_gate(prompt_gate.clone())
             .with_skill_gate(prompt_gate, has_skills);
-            Ok::<_, anyhow::Error>((provider, tools, stored, controls))
+            Ok::<_, anyhow::Error>((provider, tools, stored, controls, models))
         }
         .await;
-        let (provider, tools, stored, controls) = match setup {
+        let (provider, tools, stored, mut controls, models) = match setup {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
@@ -333,6 +336,14 @@ impl Launcher {
         .await?;
         harness.continue_metrics(&self.metrics);
         crate::parents::bind(&mut harness, self.data.clone(), interactive)?;
+        harness.use_initial_catalog(&models);
+        if let Some(controls) = &mut controls {
+            controls.models = models;
+        } else if stored.is_none() {
+            for notice in harness.model_notices(&models)? {
+                human_stderr(&harness.config.ui, Role::Warning, &notice);
+            }
+        }
         Ok(Box::new(Ready {
             memory,
             root,
