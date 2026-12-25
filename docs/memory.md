@@ -293,7 +293,8 @@ newest first.
 
 Blank replies, pending work and rejected dreams leave the interval available.
 A first reflection with no attributable history may leave a plain dream
-note. Kuru never infers source turns for that note or for older summaries.
+note. So does every reflection of a participant whose mode withholds its own
+history. Kuru never infers source turns for such a note or for older summaries.
 Compaction uses an independent cursor. The usual notes grant and context
 budget apply to the text. Authorized parent notes keep the directory label
 and the child's dreams cannot advance a parent's interval.

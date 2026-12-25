@@ -161,3 +161,38 @@ async fn episode_steps() -> Result<()> {
     h.shutdown(false).await?;
     memory.close().await
 }
+
+/// A span would name rows the mode withholds from its own part. The reflection
+/// is still kept, as the plain note it was before episodes existed.
+#[tokio::test]
+async fn a_part_without_history_keeps_its_plain_dream_notes() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(plain_reflections())).await
+}
+
+async fn plain_reflections() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let memory = MemoryStore::temporary().await?;
+    let provider = Fake::new(|request| {
+        if request.instructions.contains("Phase: dream") {
+            return match actor(request) {
+                "a" => answer("The route is chosen."),
+                _ => answer("  "),
+            };
+        }
+        answer("ordinary response")
+    });
+    let mode = profile(&[("visibility.history", json!(false))])?;
+    let mut h = open(&root, &memory, mode, provider, None).await?;
+    h.run("choose").await?;
+    for dreams in 1..=2 {
+        assert_eq!(h.dream().await?.summaries, 1);
+        let notes = h.notes_for("a", 10).await?.notes;
+        assert_eq!(notes.len(), dreams);
+        assert!(notes.iter().all(|note| note.role == "dream"
+            && note.content == "The route is chosen."
+            && note.derived.is_none()));
+        assert!(h.notes_for("b", 10).await?.notes.is_empty());
+    }
+    h.shutdown(false).await?;
+    memory.close().await
+}

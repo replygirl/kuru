@@ -6,7 +6,9 @@ use crate::{
     test_support,
 };
 use kuru_core::{
-    ActorPhase, DeclaredMemory, Mode, ModeProfile, PersonalMemory, visibility::Request,
+    ActorPhase, DeclaredMemory, Mode, ModeProfile, PersonalMemory,
+    declaration::{ModeDeclaration, Statement},
+    visibility::Request,
 };
 
 async fn open(project: &Project, options: &OpenOptions) -> Result<MemoryStore> {
@@ -23,7 +25,16 @@ async fn open(project: &Project, options: &OpenOptions) -> Result<MemoryStore> {
 }
 
 fn actor(view: &MemoryStore, scope: &str, session: &str, phase: ActorPhase) -> Result<ActorMemory> {
-    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    actor_in(ModeProfile::builtin(Mode::Ifs), view, scope, session, phase)
+}
+
+fn actor_in(
+    mut profile: ModeProfile,
+    view: &MemoryStore,
+    scope: &str,
+    session: &str,
+    phase: ActorPhase,
+) -> Result<ActorMemory> {
     let id = profile.roles.seeds()[0].id.clone();
     profile.memory = Arc::new(DeclaredMemory {
         personal: Some(PersonalMemory {
@@ -208,6 +219,50 @@ async fn interrupted_summary(
     Ok(())
 }
 
+/// A part whose mode withholds its history still keeps its words. Nothing
+/// claims the rows it may not read, in either store.
+async fn withheld_history(
+    store: &MemoryStore,
+    driver: &SessionDriver,
+    access: &PersonalAccess,
+    scope: &str,
+) -> Result<()> {
+    driver
+        .select(SessionDriverTarget::Absent("withheld".into()))
+        .await?;
+    let candidate = store.begin_candidate("dream").await?;
+    let view = candidate.view();
+    let mut companion = access.begin_dream(&candidate).await?;
+    let mut mode = ModeDeclaration::reference(Mode::Ifs);
+    mode.statements.insert(
+        "visibility.history".into(),
+        Statement::Value(serde_json::json!(false)),
+    );
+    let writer = actor_in(
+        mode.resolve(32)?,
+        &view,
+        scope,
+        "withheld",
+        ActorPhase::Dream,
+    )?;
+    ensure!(!writer.grant().history());
+    let head = view.revision().await?;
+    let reflection = writer
+        .record_reflection("plain", "kept without a source")
+        .await?
+        .context("a withheld history discarded its reflection")?;
+    ensure!(view.revision().await? == head, "a hidden span was claimed");
+    // A personal candidate never discloses its text, only that it moved.
+    let empty = companion.candidate.view().revision().await?;
+    writer
+        .consolidate_personal(access, &mut companion, reflection)
+        .await?;
+    ensure!(companion.candidate.view().revision().await? != empty);
+    companion.abandon().await?;
+    candidate.abandon_exact(&head).await?;
+    Ok(())
+}
+
 async fn mixed(
     project: &Project,
     tree: &ParentDirectories,
@@ -228,6 +283,7 @@ async fn mixed(
     let actor = actor(&store, &scope, "accepted", ActorPhase::Speak)?;
     let original = (store.revision().await?, private.revision().await?);
     interrupted_summary(&store, &driver, &access, &scope).await?;
+    withheld_history(&store, &driver, &access, &scope).await?;
     assert_eq!(
         (store.revision().await?, private.revision().await?),
         original

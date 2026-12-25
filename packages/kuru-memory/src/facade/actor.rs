@@ -533,9 +533,6 @@ impl ActorMemory {
             grant.phase == kuru_core::ActorPhase::Dream,
             "a reflection requires dream authority"
         );
-        if !self.grant.history() {
-            return Ok(None);
-        }
         let history = crate::MessageNamespace {
             history_scope: grant.scope.into(),
             stream: crate::MessageStream::History {
@@ -545,6 +542,12 @@ impl ActorMemory {
         };
         let session = grant.session.to_owned();
         let window = match &self.store.backend {
+            // The mode withholds the rows a span would name. Keep the wording
+            // alone and claim neither a source nor its coverage.
+            _ if !self.grant.history() => Some(store::episodes::Window {
+                revision: self.store.revision().await?,
+                span: None,
+            }),
             Backend::Local(store) => store.episode_window(&history, &session).await?,
             Backend::Remote(remote) => match remote
                 .call(ViewOperation::EpisodeWindow {
@@ -595,6 +598,12 @@ impl ActorMemory {
         let Some(reflection) = self.prepare_reflection(dream, text).await? else {
             return Ok(None);
         };
+        if !self.grant.history() {
+            if reflection.personal.is_none() {
+                self.note("dream", text).await?;
+            }
+            return Ok(Some(reflection));
+        }
         // Only this project’s own note may enter its operation receipt.
         let note = reflection
             .personal
