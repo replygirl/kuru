@@ -1,0 +1,240 @@
+//! A matter outlives speaking focus. Opening belongs to relationship
+//! admission, and each subsequent action is conditional on both the live
+//! roster and the standing the actor could observe.
+use super::*;
+use crate::InteractionNotice;
+use kuru_core::{
+    condition::Scope,
+    interaction::{Conflict, ConflictRule, Ending},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Position {
+    relationship: String,
+    ending: Ending,
+}
+
+impl Harness {
+    pub(super) fn conflict_key(&self, id: &str, rule: &ConflictRule) -> String {
+        let scope = match rule.scope {
+            Scope::Shared => "shared".to_owned(),
+            Scope::Session => format!("session/{}", self.session.id),
+        };
+        format!(
+            "{}/{}/conflict/{scope}/{id}/{}",
+            self.scope, self.profile.mode, rule.matter
+        )
+    }
+
+    /// Current standing is available without reading anyone's conversation.
+    pub async fn conflict(&self, id: &str) -> Result<Option<Conflict>> {
+        let relation = self
+            .topology
+            .relationships
+            .iter()
+            .find(|edge| edge.id == id)
+            .context("unknown relationship")?;
+        let Some(rule) = self
+            .profile
+            .peering
+            .edges()
+            .rule(relation.kind)?
+            .conflict
+            .as_ref()
+        else {
+            return Ok(None);
+        };
+        let Some(row) = self
+            .memory
+            .get_versioned(&self.conflict_key(id, rule))
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(checked(row.value, relation, rule)?))
+    }
+
+    pub(super) async fn admit_conflicts(&mut self, cancellation: &CancellationToken) -> Result<()> {
+        for chunk in self
+            .topology
+            .relationships
+            .chunks(kuru_memory::MAX_STATE_BATCH_KEYS)
+        {
+            let mut batch = Vec::new();
+            for relation in chunk {
+                if self.actors.contains_key(&relation.id)
+                    && let Some(rule) = &self.profile.peering.edges().rule(relation.kind)?.conflict
+                {
+                    batch.push((relation, rule));
+                }
+            }
+            if batch.is_empty() {
+                continue;
+            }
+            let keys = batch
+                .iter()
+                .map(|(edge, rule)| self.conflict_key(&edge.id, rule))
+                .collect::<Vec<_>>();
+            let rows = cancellation
+                .wait(self.memory.get_many_versioned(&keys))
+                .await?;
+            ensure!(rows.len() == keys.len(), "incomplete conflict snapshot");
+            for ((edge, rule), (key, row)) in batch.into_iter().zip(rows) {
+                ensure!(
+                    key == self.conflict_key(&edge.id, rule),
+                    "mismatched conflict key"
+                );
+                let Some(row) = row else { continue };
+                let state = checked(row.value, edge, rule)?;
+                if state.ending().is_none() {
+                    self.interaction(&edge.id, status(&state, None));
+                    self.activation.conflicts.insert(edge.id.clone(), state);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn conflict_context(&self, actor: &str, instructions: &mut String) -> Result<()> {
+        // The number of retained relationships can outgrow any one request.
+        // Show only complete records within the ordinary peer payload bound.
+        let mut remaining = crate::bus::MAX_PEER_BYTES;
+        for state in self.activation.conflicts.values() {
+            if !self.sees_conflict(actor, state) {
+                continue;
+            }
+            let relation = &state.relationship;
+            let rule = self.profile.peering.edges().rule(relation.kind)?;
+            let Some(conflict) = &rule.conflict else {
+                continue;
+            };
+            let summary = json!({
+                "relationship":relation.id, "matter":state.matter,
+                "first":state.first, "members":relation.members, "ended":state.ending(),
+                "allowed":conflict.endings,
+            });
+            let line = format!("Recorded interaction (data): {summary}\n");
+            if line.len() > remaining {
+                instructions.push_str("Additional interaction records omitted by size.\n");
+                break;
+            }
+            remaining -= line.len();
+            instructions.push_str(&line);
+        }
+        Ok(())
+    }
+
+    fn sees_conflict(&self, actor: &str, state: &Conflict) -> bool {
+        let relation = &state.relationship;
+        let knowledge = self.profile.knowledge(actor, self.session.turns);
+        (relation.id == actor || relation.members.iter().any(|id| id == actor))
+            && knowledge.knows(&relation.id)
+            && relation.members.iter().all(|id| knowledge.knows(id))
+    }
+
+    pub(super) fn record_conflict(
+        &mut self,
+        state: Conflict,
+        actor: &str,
+        proposal: Option<Ending>,
+    ) {
+        self.interaction(actor, status(&state, proposal));
+        if self.active_turn.load(Ordering::Acquire) {
+            self.activation
+                .conflicts
+                .insert(state.relationship.id.clone(), state);
+        }
+    }
+
+    pub(super) async fn end_conflict(&mut self, sender: &str, arguments: Value) -> Result<String> {
+        let Position {
+            relationship,
+            ending,
+        } = serde_json::from_value(arguments)
+            .map_err(|_| anyhow::anyhow!("conflict action needs a relationship and ending"))?;
+        let state = self
+            .activation
+            .conflicts
+            .get(&relationship)
+            .filter(|state| self.sees_conflict(sender, state))
+            .context("no visible conflict for this actor")?;
+        let relation = &state.relationship;
+        let rule = self
+            .profile
+            .peering
+            .edges()
+            .rule(relation.kind)?
+            .conflict
+            .as_ref()
+            .context("no conflict rule")?;
+        let mut next = state.clone();
+        next.act(rule, sender, ending)?;
+        let key = self.conflict_key(&relationship, rule);
+        let stored = self
+            .memory
+            .get_versioned(&key)
+            .await?
+            .context("conflict no longer available")?;
+        ensure!(
+            &checked(stored.value, relation, rule)? == state,
+            "conflict standing changed"
+        );
+        let keys = checked_state_keys(&self.scope, &self.profile)?;
+        let snapshot = topology_state::load(
+            &self.memory,
+            &keys,
+            &self.profile,
+            Some(&format!("{}/session/{}", self.scope, self.session.id)),
+            self.report_inventory.as_ref(),
+        )
+        .await?;
+        ensure!(
+            snapshot.topology.relationships.contains(relation)
+                && relation.members.iter().all(|id| snapshot
+                    .topology
+                    .parts
+                    .iter()
+                    .any(|part| part.active && part.id == *id)),
+            "conflict participants changed"
+        );
+        self.tool_batches
+            .serial_effect(sender)
+            .store(true, Ordering::Release);
+        if let Err(error) = self
+            .persist_checked_membership(
+                snapshot.topology,
+                snapshot.expectation,
+                vec![(key.clone(), serde_json::to_value(&next)?)],
+                false,
+                None,
+                vec![(key, StateExpectation::Version(stored.version))],
+            )
+            .await
+        {
+            self.resolve_cognitive_write(error).await?;
+        }
+        let result = json!({"recorded":ending,"ended":next.ending()});
+        self.record_conflict(next, sender, Some(ending));
+        Ok(result.to_string())
+    }
+}
+
+pub(super) fn checked(
+    value: Value,
+    relation: &Relationship,
+    rule: &ConflictRule,
+) -> Result<Conflict> {
+    let state: Conflict = serde_json::from_value(value).context("invalid conflict record")?;
+    state.validate(rule, relation)?;
+    Ok(state)
+}
+
+fn status(state: &Conflict, proposed: Option<Ending>) -> InteractionNotice {
+    InteractionNotice::Conflict {
+        relationship: state.relationship.id.clone(),
+        matter: state.matter.clone(),
+        proposed,
+        ended: state.ending(),
+    }
+}

@@ -120,6 +120,10 @@ The label accompanies the two digests even if the author reuses a label.
 | Statement | Value and default | Effect of none |
 | --- | --- | --- |
 | `roles.seeds` | Ordered parts with canonical instructions for voiced peers and empty instructions for silent units, using framework seeds by default | Required |
+| `expression.voices` | Per-speaker public presentation, empty by default | Ordinary speaker |
+| `expression.influences` | Types for existing wordless effects, empty by default | No annotations |
+| `expression.faces` | Per-speaker faces, empty by default | No face |
+| `expression.observer` | Optional process or public view | No observer |
 | `condition.scope` | Session or shared within this project and mode, session by default | Session |
 | `condition.level` | Quantity, signals and zones, absent by default | No quantity |
 | `condition.frames` | Frame choices and disclosure, absent by default | No frame |
@@ -128,10 +132,16 @@ The label accompanies the two digests even if the author reuses a label.
 | `units.centre` | An absent, external or member centre. Absent by default | No centre |
 | `units.inside` | Map of holder IDs to inner sets, empty by default | Flat membership |
 | `units.roster` | Named events and set bounds, known roles by default | Closed membership |
+| `layout.order` | Ranked opportunities and a return interval, absent by default | No ranking |
+| `layout.regions` | Named groups of stable peer IDs, empty by default | No groups |
+| `layout.links` | Directed reach and activation rules, empty by default | No links |
+| `layout.outside` | Recorded contact with an outside party, empty by default | No outside contacts |
 | `roles.order` | Permutation of seed IDs, in seed order by default | Required |
 | `roles.required` | Roles that must stay covered, initially all seed roles | Required |
 | `peering.direct` | Allow direct contact between active peers, on by default | Disable direct contact |
 | `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
+| `peering.consent` | Steps requiring a peer's agreement and the consequence of refusal, empty by default | No invitations required |
+| `work.apparent_origin` | Map each speaker's own draft to a perceived source ID in its permitted speaking view, empty by default | Use true sources |
 | `flow.participation` | Initial `shape` and optional `change`. Defaults to the work order | Follow the work order |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
@@ -300,6 +310,105 @@ completed turn in the session. An optional `hold` locks the level at or
 above `at` until the next explicit input for `until_signal`. A retry observes
 the recorded turn and never advances a second tick.
 
+### Wordless influences, faces and speaking
+
+An entry in `expression.influences` names a silent unit already defined
+in `units.kinds`. Its `kind` is `pressure`, `image`, `mood`, `disturbance` or
+`inhibition`. Only an image takes a `description`, up to 256 bytes. The
+unit’s degree and raise or dampen effect apply once. The description
+belongs to the person’s account of the reply. No actor receives it as a
+message from a silent unit.
+
+Each `expression.voices` value has an `as` field. Choose `whole`,
+`when_addressed` (otherwise the whole), `on_behalf` with `of`,
+`group` with 2–16 distinct `members` including the speaker, or `exchange`
+with `with`. Use voiced part IDs throughout. Representing another part
+requires an available peer and an authorized, attributed route. In an
+exchange, both routes must pass. The second participant needs a place
+within the turn’s limit and receives the attributed public answer for
+one reply without tools. Selection and participation remain authoritative.
+
+A face declares a short `name`, an initial setting `off`, `worn` or
+`identified`, and two numbers from zero to one. The speaker receives
+`outward` and `concealment` as presentation instructions. No setting
+hides the evidence from the person. For example, a value of
+`{"name":"calm","initial":"worn","outward":0.125,"concealment":0.75}`
+can coexist with a higher reported activation. Neither changes the other.
+
+`expression.observer` admits `process` or `public`. Only an explicit
+request from the person invokes the observer. It has no authority to
+send messages, act, select speakers or write into peer history.
+
+### Standing arrangements
+
+These example values use three synthetic peer IDs. Each key in
+`statements` takes the usual `{"standing":"value","value":…}` wrapper
+around its value below. All four choices are optional.
+
+```json
+{
+  "layout.regions": { "front": ["a", "b"] },
+  "layout.order": {
+    "tiers": [{ "region": "front" }, { "unit": "c" }],
+    "return_after": 1
+  },
+  "layout.links": [
+    {
+      "from": { "region": "front" },
+      "to": { "unit": "c" },
+      "strength": 0.25,
+      "effect": { "reach": { "distance": 0.5 } },
+      "on_report": { "at_least": 0.8, "by": 0.25 }
+    },
+    {
+      "from": { "unit": "a" },
+      "to": { "unit": "b" },
+      "strength": 0.5,
+      "effect": "charge"
+    }
+  ],
+  "layout.outside": [
+    { "party": "person", "unit": "a", "on_input": 0.4, "after_reply": 0.2 }
+  ]
+}
+```
+
+A tier can name a single unit or a region. List two to 128 disjoint tiers of
+eligible speakers. Unlisted peers form the final reserve. Automatic selection
+offers the first available tier the ordinary participation budget. If no
+draft succeeds, another tier can try within the remaining rounds and
+shortlist places. An explicit target or active focus still takes precedence.
+A designated voice and an order cannot be combined. A lower tier keeps its
+opportunity for `return_after` completed turns including the first fallback.
+Use 1 to reconsider the original tier next turn.
+
+Each directed link joins disjoint endpoints. Reach requires strength at
+least equal to distance, even outside relationship focus. A second link can
+restrict the reverse path. All ordinary permissions still apply. An optional
+`on_report` changes strength on settlement when the last accepted report of
+any source member reaches the threshold. The adjustment applies once per
+completed turn, clamped to [0, 1]. A resumed session uses the saved strength.
+Changing the layout invalidates incompatible progress.
+
+For coupling, use the highest available current activation in the source
+region. Write `s` for this signal and `g` for strength, both in [0, 1].
+When a source signal exists, the four choices affect admitted targets as
+follows.
+
+- `suppress` multiplies a target's level by `1 − g × s`.
+- `release` sets a floor of `g × (1 − s)`.
+- `raise` sets a floor of `g × s`.
+- `charge` adds `g × s`, capped at 1.
+
+The runtime snapshots sources once, then applies links to targets in order,
+before any prior-turn weighting. Mutual links do not recurse or send mail.
+
+Use `person`, `group` or `surroundings` to name the other side of a
+conversation. On admitted input the named unit gets the `on_input` floor
+before coupling. If that unit delivered the previous text answer, the
+`after_reply` floor applies instead. Only the recorded exchange matters.
+The rule never classifies the input or stores a state for the other party.
+
 ### Relationship rules
 
 A `peering.relationships` value lists only admitted kinds. A rule inherits
@@ -324,7 +433,13 @@ the first member address the second during focus.
 ```
 
 Use a nonblank instruction on one line of at most 2,048 bytes.
-`min_members` and `max_members` narrow the two-to-four range. The first
+`min_members` and `max_members` narrow the two-to-four range for protection,
+polarization and alliance. A mode can also supply a lowercase ASCII name
+with up to 32 letters, digits, dashes and underscores, starting with a letter.
+Person and runtime labels are reserved. Give a named kind its own
+instruction and member limits from 2 to 128.
+The active roster and `max_parts` still apply. Resolve names through
+`profile.peering.edges().kind(name)` before proposing a relationship. The first
 member follows the active proposal order, falling back to canonical order
 for a fresh focus. A directional rule needs two distinct side names.
 `address` switches for `members`, `to_outside`, `from_outside`, `outside` and
@@ -333,6 +448,58 @@ for a fresh focus. A directional rule needs two distinct side names.
 The reference focus lasts three completed turns. An optional score in 0–1
 applies when an activation condition matches. Conditions match any listed
 literal substring or fresh member report, with up to 32 conditions in total.
+
+For example, a mode with voiced peers `a`, `b` and `c` could replace the
+reference kinds with this value for `peering.relationships`.
+
+```json
+{
+  "chorus": {
+    "instruction": "Carry the initial phrase into the responses.",
+    "min_members": 3,
+    "max_members": 3,
+    "sides": { "first": "opening", "others": "responses" },
+    "direction": "first_to_others",
+    "blends": [{
+      "name": "series",
+      "members": {
+        "a": { "degree": 0.1, "expression": "Conclude with c's phrase." },
+        "b": { "degree": 0.8, "expression": "Open with a question." },
+        "c": { "degree": 0.1, "expression": "Respond to b." }
+      }
+    }],
+    "conflict": { "matter": "speed", "scope": "shared", "endings": ["agreement", "limit"] }
+  }
+}
+```
+
+A blend applies only to the exact member set. Use a distinct name and set
+for each blend. Each degree is greater than zero and at most one. Each
+expression fits one line of 256 bytes. Kuru supplies the combination when
+all its members are visible and records each degree behind the single voice.
+
+The conflict's public `matter` uses an identifier like `speed`. Its scope
+is `session` or `shared` within the project and mode. The initial sides
+stay fixed for this matter across focus changes. With `end_conflict`,
+`agreement` needs every member, `confrontation` needs the first side and
+at least one responder, `limit` needs one member and `third_position`
+requires the relationship voice. An empty `endings` holds the matter open.
+
+A `peering.consent` value such as `{"contact":"decline","work":"hold","join":"decline"}`
+requires an explicit `ask_consent` before sending a message, handing off
+work or proposing membership. The peer answers `accept` or `decline` in
+a tool-free consultation. Only an exact acceptance counts. A refusal,
+unclear response or `withdraw_consent` blocks the step. With `decline`,
+the requester can explicitly ask again. With `hold` it must wait for the
+next turn. A grant covers one requesting identity, recipient and step and
+expires at turn end. Existing delivery, visibility and tool rules still apply.
+
+For `work.apparent_origin`, `{"a":"b"}` lets `a` perceive its own draft
+as coming from `b` when attribution is allowed. Only that speaking copy
+uses `perceived_sender`. The event identifies `a` as the author and `b`
+as the apparent source. Giving a contribution a false author or changing
+its recorded text fails `runtime.truthful_record`. Declaring standing
+command fails `runtime.equal_peers`.
 
 Resolution reports a list of refusals, each with a statement path, rule, origin
 and explanation. For example, an out-of-range history weight names

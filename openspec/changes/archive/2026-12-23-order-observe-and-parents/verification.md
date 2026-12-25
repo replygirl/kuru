@@ -1,0 +1,7 @@
+# Verification
+
+## 1. Registry and keyboard [critical]
+
+- [x] 1.1 @regression (agent) run the catalog sort and monochrome scroll assertions on the original and corrected registry -> The local application suite exposed both failures before the change. The typed catalog failed its sorted names assertion and the monochrome palette showed /observe where the catalog expected /parents. All six selected tests passed after restoring the two entries, including the original full scroll, input and queue checks.
+- [x] 1.2 @e2e (agent) open the real slash palette on a native terminal, narrow /mod, cycle and dispatch one entry -> The initial 100×34 native run showed four /mod matches. The /condition and /procedure summaries also contained the prefix. With those entries reworded, the captured macOS PTY displayed just /mode and /model with the current [@PART] [ID|clear] syntax and 1/2 hint. The scenario narrowed and cycled entries, dispatched /status once and kept the local provider queue empty.
+- [x] 1.3 @integration (agent) check format, lint and Cospec -> Reran both native palette cases after removing the temporary frame capture. Both passed. All six focused app tests passed again on the final summary wording. Cargo format checking for kuru, host Clippy with warnings denied on the library and terminal fixture, strict change validation and git whitespace checks passed. Native Windows and Linux terminals remain for CI. The change has no OS-specific code. No live provider or coverage run.

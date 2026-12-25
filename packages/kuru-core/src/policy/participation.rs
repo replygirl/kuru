@@ -150,10 +150,20 @@ impl Shape {
         )
     }
 
+    /// An automatic opportunity respects the same waiting rule even when
+    /// it opens after a failed draft. Direct targets and focus are separate.
+    pub fn admits_automatic(self, missed: u32) -> bool {
+        let Self::Shortlist { returns, .. } = self else {
+            return true;
+        };
+        missed == 0
+            || matches!(returns, ReturnRule::After(turns) if missed >= u32::from(turns.get()))
+    }
+
     /// Caller direction is already constrained to a single verified target.
     /// Preserve the order of unconstrained flows, including custom profiles.
     pub fn select(self, candidates: &mut Vec<String>, input: Selection<'_>) {
-        let Self::Shortlist { k, returns, .. } = self else {
+        let Self::Shortlist { k, .. } = self else {
             return;
         };
         if input.target.is_some() {
@@ -164,8 +174,7 @@ impl Shape {
                 || (self.admits_relationship() && input.focused_members.contains(id))
         };
         let missed = |id: &String| input.missed.get(id).copied().unwrap_or_default();
-        candidates.retain(|id| focus(id) || missed(id) == 0
-            || matches!(returns, ReturnRule::After(turns) if missed(id) >= u32::from(turns.get())));
+        candidates.retain(|id| focus(id) || self.admits_automatic(missed(id)));
         let activation = |id: &String| {
             input.history.get(id).copied().map_or(0.0, |prior| {
                 let weight = input.activation.prior_weight(prior, input.completed_turns);

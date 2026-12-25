@@ -12,7 +12,7 @@ pub(super) struct Plan {
 
 impl Harness {
     pub(super) async fn participation_plan(
-        &self,
+        &mut self,
         initial: &mut Vec<String>,
         eligible: &BTreeSet<String>,
         target: Option<&str>,
@@ -41,6 +41,7 @@ impl Harness {
             },
         };
         let shape = self.zone().map_or(shape, |zone| zone.restrict(shape));
+        self.begin_arrangement(initial, target, shape)?;
         if matches!(shape, Shape::Shortlist { .. }) {
             // An exhausted actor can still be in the active roster. It
             // must not consume the last shortlist place.
@@ -107,7 +108,7 @@ impl Harness {
 }
 
 impl Plan {
-    fn has_place(&self, id: &str) -> bool {
+    pub(super) fn has_place(&self, id: &str) -> bool {
         self.asked.contains(id) || self.shape.limit().is_none_or(|k| self.asked.len() < k)
     }
 
@@ -200,7 +201,12 @@ impl Plan {
         Ok(invited)
     }
 
-    pub(super) fn record(&self, session: &mut Session, eligible: &BTreeSet<String>) {
+    pub(super) fn record(
+        &self,
+        session: &mut Session,
+        eligible: &BTreeSet<String>,
+        harness: &Harness,
+    ) {
         session
             .missed_deliberations
             .retain(|id, _| eligible.contains(id) && !self.asked.contains(id));
@@ -211,6 +217,14 @@ impl Plan {
             return;
         }
         for id in eligible.difference(&self.asked) {
+            // Other tiers did not lose a shortlist place. Preserve the
+            // ordinary countdown for peers already waiting to return.
+            if let Some(order) = &harness.activation.opportunity
+                && harness.profile.arrangement.tier(id) != order.opening
+                && !session.missed_deliberations.contains_key(id)
+            {
+                continue;
+            }
             let count = session.missed_deliberations.entry(id.clone()).or_default();
             *count = count.saturating_add(1);
         }

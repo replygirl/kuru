@@ -278,6 +278,17 @@ impl Harness {
                 });
                 if instructions_refreshed {
                     Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
+                } else if matches!(call.name.as_str(), "ask_consent" | "withdraw_consent") {
+                    self.reconcile().await?;
+                    cancellation.check()?;
+                    let response = match Box::pin(self.consent_call(turn, actor, &call)).await {
+                        Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                            return Err(error);
+                        }
+                        result => result,
+                    };
+                    trace_settled_admission(&call, &response, admitted);
+                    response
                 } else if call.name == "peer_work" {
                     self.reconcile().await?;
                     cancellation.check()?;

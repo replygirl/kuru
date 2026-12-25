@@ -63,7 +63,10 @@ pub use policy::{
     validate_contributions, validate_facing, validate_identity_namespace, validate_peer_edge,
     validate_recipients, validate_relationship_members,
 };
-pub use policy::{condition, development, edges, participation, units, visibility};
+pub use policy::{
+    arrangement, condition, development, edges, expression, interaction, participation, units,
+    visibility,
+};
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,

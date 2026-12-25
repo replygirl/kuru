@@ -21,11 +21,17 @@ The runtime SHALL provide IFS, polyvagal, Freudian and Jungian modes as pools of
 
 ### Requirement: Persistent temporary relationships
 
-The runtime SHALL validate protection, polarization and alliance relationships of two to four distinct active peers, allow a relationship to speak to the user, and isolate its durable history from nonmembers.
+The runtime SHALL validate relationships among distinct active peers using the mode's admitted kinds, sizes and direction. The reference kinds protection, polarization and alliance retain their two-to-four member bounds and canonical IDs. A relationship SHALL be able to speak as one identity with durable history isolated from nonmembers. A named combination SHALL report each participating unit's degree.
 
 #### Scenario: Relationship reactivation
+
 - **WHEN** the same members reactivate the same relationship kind after another identity spoke
 - **THEN** its canonical identity and previous relationship memory are retained.
+
+#### Scenario: Several degrees behind one voice
+
+- **WHEN** a fixture activates a named group
+- **THEN** the request and events identify the declared kind, member sides and direction, and the person sees the degrees behind one outward voice.
 
 ### Requirement: Bounded reversible dreaming
 
@@ -372,3 +378,31 @@ A live unit event SHALL preserve existing identities across attribute changes, r
 #### Scenario: A succession is reversed
 - **WHEN** the person reverses a still-current succession
 - **THEN** both origins return with their previous identities and memories and the successor is archived.
+
+### Requirement: Coupled and outside activation
+
+Standing coupling SHALL derive activation from a bounded snapshot of current evidence without exchanging messages or delegating work. Effects on or from a declared outside party SHALL use recorded conversation events alone. The runtime SHALL expose applied rules to the person without sending private source material, inferring a condition or assigning control to a model.
+
+#### Scenario: A reciprocal pair
+
+- **WHEN** two coupled units report activation in a scripted turn
+- **THEN** the same initial evidence yields the same adjusted values and events in bounded work, without a peer message.
+
+#### Scenario: A person as a party
+
+- **WHEN** a fixture mode arranges a unit towards the person
+- **THEN** recorded input and a completed reply can affect the pattern, while unobserved traits and private prompt text stay out of its state.
+
+### Requirement: Conflict standing outlives focus
+
+A conflict SHALL identify the participants and matter and retain its standing across turns and, when declared, sessions. The runtime SHALL apply an allowed ending only once, based on the relevant participants' recorded actions. No expiration of focus or absence of a permitted ending SHALL settle a conflict or fail the turn.
+
+#### Scenario: The declared ending
+
+- **WHEN** the required evidence of agreement, mutual confrontation, a unilateral limit or a distinct third position is recorded
+- **THEN** only an ending declared for this matter can close it, and replay cannot close it twice.
+
+#### Scenario: An open matter
+
+- **WHEN** a shared conflict has no declared ending and the relationship's speaking focus expires
+- **THEN** a later session observes the matter still open without a fabricated conclusion or failure.

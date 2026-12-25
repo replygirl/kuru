@@ -17,8 +17,8 @@ native OAuth implementation below must not guide new work.
 Intent: Kuru is a Rust chat harness whose native unit of cognition is a pool of
 equal persistent parts. No LLM supervisor owns other actors. Frameworks define
 roles and tendencies; each part can message any peer, report modeled state,
-propose a relationship, and participate in dreaming. Temporary relationships of
-2–4 members can become the speaking identity and own separate durable memory.
+propose a relationship, and participate in dreaming. A temporary relationship
+can become the speaking identity and own separate durable memory.
 This is a computational interpretation of psychological frameworks, not a
 clinical treatment or a claim of consciousness.
 
@@ -42,10 +42,12 @@ Use anyhow::Result and serde_json::Value. IDs are strings, generated with UUID.
 `Mode`: Ifs, Polyvagal, Freudian, Jungian; Display/FromStr with lowercase names.
 `Part { id: String, name: String, role: String, instruction: String, active: bool }`
 `Framework { mode: Mode, parts: Vec<Part> }`, `Framework::builtin(mode: Mode)`.
-`RelationshipKind`: Protection, Polarization, Alliance; Display/FromStr.
+`RelationshipKind` includes Protection, Polarization, Alliance and named kinds.
+The active mode resolves offered names with `Edges::kind`.
 `Relationship { id: String, kind: RelationshipKind, members: Vec<String> }`;
-`Relationship::new(kind, members) -> Result<Self>`: 2–4 distinct members,
-canonical ID independent of input order. Membership existence checked by runtime.
+`Relationship::new(kind, members) -> Result<Self>` preserves the canonical ID
+independently of input order. Reference kinds take 2–4 distinct active
+members. The runtime checks a named kind's declared bounds and membership.
 `Message { role: String, content: String }`
 `ToolSpec { name: String, description: String, parameters: Value }`
 `ToolCall { id: String, name: String, arguments: Value }`

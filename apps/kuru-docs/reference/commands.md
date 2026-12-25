@@ -191,6 +191,7 @@ Queue controls pause during an instruction or permission review.
 
 - `/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
+- Use `/drivers`, `/face` and `/observe` while idle.
 - While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents` and
   pickers including `/relationships`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
@@ -268,6 +269,9 @@ the session and select the saved text.
 | `/status`                                    | Show the session, project, memory directory, selections, turns, and known usage locally                             |
 | `/config`                                    | Inspect the captured effective configuration, source layers, and leaf provenance locally                            |
 | `/compact [ID]`                              | Compact retained context for one or all active identities                                                           |
+| `/drivers [NUMBER]`                          | Inspect [what shaped a reply](../concepts/frameworks#what-shaped-a-reply)                                           |
+| `/face [ID wear\|drop\|identify]`            | Inspect or change a declared face                                                                                   |
+| `/observe`                                   | Ask the configured observer about the last reply                                                                    |
 | `/parts` or Ctrl+P                           | Inspect roles, activity and last modeled states, including archived parts                                           |
 | `/relationships [ID]`                        | Inspect a relationship's members, activity, retained history and notes                                              |
 | `/units`                                     | Inspect [unit standing and changes](../concepts/frameworks#when-membership-changes)                                 |
@@ -300,7 +304,7 @@ the session and select the saved text.
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
-| `/memory-history`                            | List committed memory revisions                                                                                     |
+| `/memory-history [HASH]`                     | List committed memory revisions                                                                                     |
 | `/quit`                                      | End the session                                                                                                     |
 | `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                      |
 
@@ -527,6 +531,12 @@ increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 | `gap`      | Exact broadcast omissions, observed coalescing and separately unknown watch loss                       |
 | `terminal` | Outcome/settlement and completed answer metadata, truncation and exact-retry reuse when available      |
 
+For a declared public voice or face, the final answer includes the label.
+The completed stream record also carries it in `detail.presentation`.
+It is absent for ordinary replies. The separate `expression` events in
+`--json` include the recorded influences and face settings. Those details
+stay out of streaming status and terminal metadata.
+
 A `selecting` status carries `detail.selection`. A completed terminal record
 repeats the last selection, even if statuses were coalesced or the result
 was reused. The object contains a public `speaker` UUID, `dynamic`, `rule`
@@ -534,6 +544,12 @@ and, when applicable, a `fallback` cause of `unavailable` or
 `required-draft-failed`. Private keys map to stable UUIDs. Labels are at
 most 48 ASCII bytes. Old turns without this evidence return `null`.
 Reasons, activation scores and notes stay out of the stream.
+
+An `arrangement` status carries a typed `detail.notice`. Its `rule` is
+`tier`, `blocked`, `strength`, `coupled` or `contact`. Indices start at
+zero in the declaration. The notice contains no message, report text or
+personal assessment. The completed `--json` event list preserves these
+decisions even if intermediate statuses were coalesced.
 
 A `unit-degree` status carries the public `actor` UUID, `kind` and `level`
 from 0 to 1. The `external` kind identifies a centre outside its set. The

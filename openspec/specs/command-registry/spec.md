@@ -258,3 +258,10 @@ The registry SHALL expose idle controls for inspecting the modeled condition, su
 #### Scenario: A person supplies a signal
 - **WHEN** a named signal and an explicit confidence are submitted while idle
 - **THEN** the person can inspect the signal, estimate, confidence and rule separately without creating a provider turn.
+
+### Requirement: Inspection of expression
+The terminal SHALL make the drivers of a configured reply, face state and speaking rule inspectable. Any face revision SHALL be explicit and session-local. Passive observation SHALL be available only by deliberate request where declared.
+
+#### Scenario: Inspect a prior reply
+- **WHEN** the person changes the current face and inspects an earlier reply
+- **THEN** the recorded presentation is unchanged and no actor request is made by inspection.

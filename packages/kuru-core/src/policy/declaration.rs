@@ -208,6 +208,20 @@ impl Reader<'_> {
                 {
                     return decoded;
                 }
+                if key == "expression.influences"
+                    && value.as_object().is_some_and(|list| {
+                        list.values().any(|entry| {
+                            entry.get("visible_to_user").and_then(Value::as_bool) == Some(false)
+                        })
+                    })
+                {
+                    self.errors.push(Refusal::new(
+                        key,
+                        "runtime.public_drivers",
+                        "every driver must be visible to the person",
+                    ));
+                    return default;
+                }
                 if key == "condition.level"
                     && value
                         .get("zones")
@@ -247,11 +261,31 @@ impl Reader<'_> {
                 self.errors.push(Refusal::new(
                     key,
                     match key {
+                        "expression.influences"
+                        | "expression.voices"
+                        | "expression.faces"
+                        | "expression.observer" => "runtime.public_drivers",
+                        "flow.contributions" if value.is_object() => "runtime.truthful_record",
+                        "work.apparent_origin" => "runtime.truthful_record",
+                        "peering.relationships"
+                            if value.as_object().is_some_and(|rules| {
+                                rules.values().any(|rule| {
+                                    ["command", "commands", "supervisor"]
+                                        .iter()
+                                        .any(|field| rule.get(field).is_some())
+                                })
+                            }) =>
+                        {
+                            "runtime.equal_peers"
+                        }
+                        "peering.relationships" => "runtime.valid_edges",
+                        "peering.consent" => "runtime.equal_peers",
                         "condition.level" => "runtime.restriction",
                         "condition.frames" | "condition.pace" => "runtime.condition",
                         "units.roster" => "runtime.membership",
                         "units.kinds" => "runtime.unit_kind",
-                        "units.centre" | "units.inside" => "runtime.equal_peers",
+                        "units.centre" | "units.inside" | "layout.order" | "layout.links"
+                        | "layout.regions" | "layout.outside" => "runtime.equal_peers",
                         _ => "declaration.value",
                     },
                     "unsupported statement value",
@@ -259,6 +293,44 @@ impl Reader<'_> {
             }
         }
         default
+    }
+
+    fn expression(&mut self, units: &units::Units, peers: &[Part]) -> expression::Expression {
+        let expression = expression::Expression {
+            influences: self.choice(
+                "expression.influences",
+                "no_wordless_labels",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+            voices: self.choice(
+                "expression.voices",
+                "usual_voice",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+            faces: self.choice(
+                "expression.faces",
+                "no_faces",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+            observer: self.choice("expression.observer", "no_observer", None, Some(None)),
+        };
+        for (key, result) in [
+            ("expression.influences", expression.check_influences(units)),
+            ("expression.voices", expression.check_voices(peers)),
+            ("expression.faces", expression.check_faces(peers)),
+        ] {
+            if let Err(error) = result {
+                self.errors.push(Refusal::new(
+                    key,
+                    "runtime.public_drivers",
+                    &error.to_string(),
+                ));
+            }
+        }
+        expression
     }
 
     fn conditions(&mut self, peers: &[Part]) -> condition::Conditions {
@@ -472,11 +544,20 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         ),
         "roles.required" => rule == "runtime.role_coverage",
         "units.kinds" => rule == "runtime.unit_kind",
+        "expression.influences"
+        | "expression.voices"
+        | "expression.faces"
+        | "expression.observer" => rule == "runtime.public_drivers",
         "condition.level" => rule == "runtime.restriction",
         "condition.pace" | "condition.frames" => rule == "runtime.condition",
         "units.roster" => rule == "runtime.membership",
         "units.centre" | "units.inside" => rule == "runtime.equal_peers",
         "roles.order" => rule == "runtime.order",
+        "layout.order" => matches!(rule, "runtime.order" | "runtime.equal_peers"),
+        "layout.regions" | "layout.links" => {
+            matches!(rule, "runtime.reach" | "runtime.equal_peers")
+        }
+        "layout.outside" => matches!(rule, "runtime.current_signal" | "runtime.equal_peers"),
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
         "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
@@ -489,8 +570,10 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "work.handoffs" => rule == "runtime.available_workers",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" => rule == "runtime.consolidation",
-        "peering.direct" | "flow.contributions" => rule == "runtime.equal_peers",
-        "peering.relationships" => rule == "runtime.valid_edges",
+        "peering.direct" | "peering.consent" => rule == "runtime.equal_peers",
+        "flow.contributions" => matches!(rule, "runtime.equal_peers" | "runtime.truthful_record"),
+        "work.apparent_origin" => rule == "runtime.truthful_record",
+        "peering.relationships" => matches!(rule, "runtime.valid_edges" | "runtime.equal_peers"),
         "visibility.history" | "visibility.notes" | "visibility.transcript" => {
             rule == "runtime.isolation"
         }
@@ -641,11 +724,35 @@ impl ModeDeclaration {
             edges::Edges::default(),
             Some(edges::Edges(BTreeMap::new())),
         );
-        if let Err(error) = edges.validate() {
+        if let Err(error) = edges
+            .validate()
+            .and_then(|()| edges.validate_voices(&peers))
+        {
             reader.errors.push(Refusal::new(
                 "peering.relationships",
                 "runtime.valid_edges",
                 &format!("{error:#}"),
+            ));
+        }
+        let interactions = interaction::Rules {
+            consent: reader.choice(
+                "peering.consent",
+                "no_consent_steps",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+            apparent_origin: reader.choice(
+                "work.apparent_origin",
+                "true_origin",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+        };
+        if let Err(error) = interactions.validate(&peers) {
+            reader.errors.push(Refusal::new(
+                "work.apparent_origin",
+                "runtime.truthful_record",
+                &error.to_string(),
             ));
         }
         let contributions = reader.choice(
@@ -721,6 +828,7 @@ impl ModeDeclaration {
             ));
         }
         let conditions = Arc::new(reader.conditions(&peers));
+        let expression = Arc::new(reader.expression(&units, &peers));
         let work = reader.work_policy();
         let participation = reader.choice::<Option<participation::Participation>>(
             "flow.participation",
@@ -788,6 +896,31 @@ impl ModeDeclaration {
                 ));
             }
         }
+        let arrangement = arrangement::Arrangement {
+            order: reader.choice("layout.order", "no_ranking", None, Some(None)),
+            regions: reader.choice(
+                "layout.regions",
+                "no_regions",
+                BTreeMap::new(),
+                Some(BTreeMap::new()),
+            ),
+            links: reader.choice("layout.links", "no_links", vec![], Some(vec![])),
+            outside: reader.choice(
+                "layout.outside",
+                "no_outside_contacts",
+                vec![],
+                Some(vec![]),
+            ),
+        };
+        for (key, rule, check) in
+            arrangement.checks(&peers, &eligible, dynamic.designation().is_some())
+        {
+            if let Err(error) = check {
+                reader
+                    .errors
+                    .push(Refusal::new(key, rule, &error.to_string()));
+            }
+        }
         let memory = reader.scoped_memory(&peers);
         let withhold: Vec<VisibilityRule> = reader.choice(
             "visibility.withhold",
@@ -852,6 +985,9 @@ impl ModeDeclaration {
             }),
             units,
             conditions,
+            expression,
+            arrangement: Arc::new(arrangement),
+            interactions: Arc::new(interactions),
             peering: Arc::new(ReferencePeering { direct, edges }),
             flow: Arc::new(ReferenceFlow {
                 contributions,

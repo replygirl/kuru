@@ -20,9 +20,11 @@ pub(crate) enum CommandId {
     Cost,
     Dream,
     Dreams,
+    Drivers,
     Effort,
     Exercise,
     Export,
+    Face,
     FileCheckpoints,
     FileInspect,
     FilePrune,
@@ -44,6 +46,7 @@ pub(crate) enum CommandId {
     New,
     Notes,
     Parents,
+    Observe,
     Parts,
     Permissions,
     Profile,
@@ -130,6 +133,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Review live dreams or a staged candidate",
     },
     CommandSpec {
+        id: CommandId::Drivers,
+        name: "/drivers",
+        usage: "/drivers [NUMBER]",
+        summary: "Review what shaped the latest or a numbered reply",
+    },
+    CommandSpec {
         id: CommandId::Effort,
         name: "/effort",
         usage: "/effort [@PART] [LEVEL|default|clear]",
@@ -146,6 +155,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/export",
         usage: "/export PATH",
         summary: "Export this public session as Markdown",
+    },
+    CommandSpec {
+        id: CommandId::Face,
+        name: "/face",
+        usage: "/face [ID wear|drop|identify]",
+        summary: "Inspect or change a declared face in this session",
     },
     CommandSpec {
         id: CommandId::FileCheckpoints,
@@ -266,6 +281,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/notes",
         usage: "/notes ID",
         summary: "Inspect, edit or forget a note · Ctrl+N",
+    },
+    CommandSpec {
+        id: CommandId::Observe,
+        name: "/observe",
+        usage: "/observe",
+        summary: "Ask the passive observer about the last reply",
     },
     CommandSpec {
         id: CommandId::Parents,
@@ -430,6 +451,9 @@ impl CommandRequest<'_> {
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
+            Drivers | Face | Observe => BusyAction::Refuse(
+                "Wait for this operation to finish before inspecting a reply or changing a face",
+            ),
             Condition => {
                 BusyAction::Refuse("Wait for this operation to finish before using /condition")
             }

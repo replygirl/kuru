@@ -367,3 +367,42 @@ Kuru SHALL compare stored membership to the selected definition without mutation
 - **WHEN** membership changed since the checked comparison
 - **THEN** no stale roster can be installed
 - **AND** launch accepts an already completed adoption or reports the conflict without blindly retrying it
+
+### Requirement: Declared expression and passive perspective
+A mode MAY label a silent influence as pressure, image, mood, disturbance or inhibition, describe how a public voice speaks, declare a face and distinguish observation of process from observation of public content. It SHALL preserve the effective actor and make every influence inspectable by the person. Inconsistent identities, invalid amounts and a request to hide a driver from the person SHALL be rejected by statement and rule.
+
+#### Scenario: Visible influence
+- **WHEN** a silent pressure and a public face are round-tripped through a declaration
+- **THEN** their checked effects, strength, targets, degree of concealment and speaking rule are preserved.
+
+#### Scenario: Hidden driver
+- **WHEN** a statement requests suppressing the driver record from the person
+- **THEN** resolution rejects the statement and names the violated rule.
+
+### Requirement: Declared arrangements among equals
+
+Modes SHALL independently express an order of opportunities, groups, directed pairs, distances, strengths that change with events, coupling and outside parties. These declarations SHALL round-trip as data with named empty defaults. Invalid references, overlapping ranks, cycles, out-of-range strengths and requests for standing command SHALL identify the statement and rule. No arrangement SHALL transfer authority.
+
+#### Scenario: A circular order or a commanding rank
+
+- **WHEN** a mode repeats a unit in two tiers or asks a unit to direct another
+- **THEN** resolution refuses that statement and a request for standing command identifies the equal-peer rule.
+
+#### Scenario: Declarations survive storage
+
+- **WHEN** a fixture declaration is serialized and read back
+- **THEN** it resolves to the same checked arrangement, while modes omitting those choices keep their former behavior.
+
+### Requirement: Mode-named interactions among equals
+
+A mode SHALL be able to name its own relationship kinds alongside or in place of the defaults. The contract SHALL retain the chosen name, side, direction, membership bounds, combination, conflict endings and consent rules on round trip. A declaration attempting standing command or a false contribution record MUST be refused by statement and rule.
+
+#### Scenario: Three participants and two sides
+
+- **WHEN** a fixture admits its own directed kind with one first member and two others
+- **THEN** the resolved policy preserves that kind, its sides and allowed direction on serialization and reload.
+
+#### Scenario: A false record or a superior
+
+- **WHEN** a declaration attempts to impersonate a contributor, change a recorded idea or let a participant command another
+- **THEN** the refusal identifies the offending statement and the applicable truth or equal-power rule.

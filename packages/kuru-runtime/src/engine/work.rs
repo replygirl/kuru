@@ -113,6 +113,7 @@ impl Harness {
             self.admit_flow(sender, &actor, Flow::Mail)
                 .context("mode denied peer visibility")?;
         }
+        self.require_consent(sender, &actor, Step::Work)?;
         turn.participation
             .join(self, &actor, crate::JoinCause::Work)?;
         let index = turn.used;
@@ -156,6 +157,22 @@ impl Harness {
             while let Some(mut step) = steps.pop() {
                 turn.cancellation.check()?;
                 let actor = &step.actor;
+                // Another proposal can revoke consent between queuing and
+                // delivery. Leave receipts for an interrupted job untouched.
+                if step.prompt.is_some()
+                    && let Err(error) = self.require_consent(&step.sender, actor, Step::Work)
+                {
+                    let inbox = if steps.is_empty() {
+                        &mut *pending
+                    } else {
+                        &mut replies
+                    };
+                    inbox.entry(step.sender).or_default().push(user(&format!(
+                        "Peer work {} stopped before delivery. {error}",
+                        step.index
+                    )));
+                    continue;
+                }
                 let mut inputs = replies.remove(actor).unwrap_or_default();
                 if let Some(task) = step.prompt.take() {
                     // A recipient may itself have acted in this wave. Use its
