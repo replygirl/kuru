@@ -92,7 +92,7 @@ pub use revision::{
     compare_revisions, inspect_revision, preview_revert, record_origin,
 };
 pub(crate) mod wording;
-pub use wording::{WordingComparison, compare_wording};
+pub use wording::{SupersededDefinition, WordingComparison, compare_wording};
 pub(crate) mod writers;
 pub use notes::{EditNoteResult, NoteEditHistory, edit_note, read_note_edits, read_notes_page};
 mod turn_inputs;
@@ -978,6 +978,16 @@ pub(crate) enum PendingCandidateResolution {
 struct ConstructorAuthority {
     tools: ToolHost,
     profile: Option<ModeProfile>,
+    opening: Opening,
+}
+
+/// Whether construction is a launch that reviewed its mode file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Adopt the reviewed definition and publish the membership it gives.
+    Launch,
+    /// Continue under the definition an earlier launch stored.
+    Continue,
 }
 
 enum SessionRequest<'a> {
@@ -1236,6 +1246,33 @@ impl Harness {
             ConstructorAuthority {
                 tools,
                 profile: None,
+                opening: Opening::Launch,
+            },
+        )
+        .await
+    }
+
+    /// Continue a session that its own launch already opened. The stored
+    /// definition of its mode must still be the captured one. Otherwise this
+    /// fails with [`SupersededDefinition`] and publishes no membership.
+    pub async fn continue_with_admission(
+        config: Config,
+        cwd: &Path,
+        instructions: String,
+        admission: HarnessAdmission,
+        provider: Arc<dyn Provider>,
+        tools: ToolHost,
+    ) -> Result<Self> {
+        Self::construct(
+            config,
+            cwd,
+            instructions,
+            admission,
+            provider,
+            ConstructorAuthority {
+                tools,
+                profile: None,
+                opening: Opening::Continue,
             },
         )
         .await
@@ -1264,6 +1301,7 @@ impl Harness {
             ConstructorAuthority {
                 tools,
                 profile: Some(profile),
+                opening: Opening::Launch,
             },
         )
         .await
@@ -1312,6 +1350,7 @@ impl Harness {
         let ConstructorAuthority {
             tools,
             profile: override_profile,
+            opening,
         } = authority;
         let tools = Arc::new(tools);
         config.validate()?;
@@ -1412,8 +1451,15 @@ impl Harness {
         // are never reopened here.
         tools.revalidate_root()?;
         tools.validate_permission_context(&config)?;
-        let snapshot =
-            wording::launch(&memory, &keys, &profile, &config, &session_key, snapshot).await?;
+        let snapshot = match opening {
+            Opening::Launch => {
+                wording::launch(&memory, &keys, &profile, &config, &session_key, snapshot).await?
+            }
+            Opening::Continue => {
+                validate_topology_with_profile(&snapshot.topology, &config, &profile)?;
+                snapshot
+            }
+        };
         let topology = snapshot.topology;
         let actor_namespaces = prepared_actor_namespaces(&scope, &profile, &topology)?;
         ensure_layout(&memory, &scope, &profile, snapshot.expectation).await?;
@@ -1792,6 +1838,13 @@ impl Harness {
                 && session.mode == self.session.mode,
             "exit dream session changed before handoff"
         );
+        // An edited mode file that another launch adopted stands. This session
+        // keeps its answer and has no dream to add to that membership.
+        let stored = read_topology_with_profile(&self.memory, &self.scope, &self.profile).await?;
+        match wording::require_current(&stored, &self.config, &self.profile) {
+            Err(error) if error.is::<SupersededDefinition>() => return Ok(None),
+            current => current?,
+        }
         Ok(Some((session, self.instructions.clone())))
     }
 

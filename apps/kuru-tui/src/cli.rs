@@ -2567,7 +2567,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 .as_ref()
                 .expect("retained foreground memory")
                 .handoff_generation()?;
-            background = Some(plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?);
+            background = plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?;
         }
         Ok::<_, anyhow::Error>(())
     }

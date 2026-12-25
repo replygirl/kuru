@@ -13,7 +13,7 @@ use kuru_core::{
 };
 use kuru_memory::{MemoryStore, OpenOptions, SessionCatalogRecord, project::Project};
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
-use kuru_runtime::{CancellationToken, Harness, turn_was_cancelled};
+use kuru_runtime::{CancellationToken, Harness, SupersededDefinition, turn_was_cancelled};
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, io::IsTerminal, path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -139,7 +139,7 @@ impl Request {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
-        let mut harness = Harness::with_admission_and_instructions(
+        let mut harness = Harness::continue_with_admission(
             plan.config,
             root.path(),
             plan.instructions,
@@ -201,9 +201,18 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     let result = async {
         let id = Uuid::new_v4();
         let mut listener = control::Listener::bind(id)?;
-        let mut harness = request
-            .admit(memory.clone(), root, &state, exclusion)
-            .await?;
+        let admitted = request.admit(memory.clone(), root, &state, exclusion).await;
+        let mut harness = match admitted {
+            // Another launch adopted an edited mode file after the handoff was
+            // prepared. No dream is owed, which is not a failed exit.
+            Err(error) if error.is::<SupersededDefinition>() => {
+                let mut output = tokio::io::stdout();
+                output.write_all(Uuid::nil().as_bytes()).await?;
+                output.flush().await?;
+                return Ok(());
+            }
+            admitted => admitted?,
+        };
         let ready = async {
             let mut output = tokio::io::stdout();
             output.write_all(id.as_bytes()).await?;
@@ -382,6 +391,90 @@ mod tests {
             );
             memory.close().await?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Two launches of one mode file, and a third that adopted an edited one.
+    /// Neither an older plan nor an older exit may put the first one back.
+    #[tokio::test]
+    async fn exit_dream_never_restores_a_superseded_mode_definition() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let private = tempfile::tempdir()?;
+            let root = Arc::new(Directory::open(
+                project.path(),
+                Privacy::Inherited,
+                NameRetention::Movable,
+            )?);
+            let state = Arc::new(Directory::ensure_private(&private.path().join("state"))?);
+            let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
+            let memory = {
+                let _spawning = crate::spawn_gate::spawning().await;
+                MemoryStore::temporary().await?
+            };
+            let folder = project.path().join(".kuru/modes");
+            std::fs::create_dir_all(&folder)?;
+            let example = include_str!("../../kuru-docs/public/workshop.toml");
+            let reviewed = |text: &str| -> Result<Config> {
+                std::fs::write(folder.join("team.toml"), text)?;
+                Ok(Config {
+                    mode: "@workshop".parse()?,
+                    modes: Config::load(None, project.path(), None)?.modes,
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    dream_every: 0,
+                    ..Config::default()
+                })
+            };
+            let launch = async |config: Config| {
+                Harness::new(
+                    config,
+                    root.path(),
+                    memory.clone(),
+                    Arc::new(kuru_connectors::DemoProvider),
+                    None,
+                )
+                .await
+            };
+            let first = reviewed(example)?;
+            let mut planned = launch(first.clone()).await?;
+            planned.run("Complete one turn").await?;
+            let mut leaving = launch(first.clone()).await?;
+            leaving.run("Complete another turn").await?;
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            shutdown(&mut planned, true, Some(sender), &CancellationToken::new()).await?;
+            let plan = receiver.await?;
+
+            let edited = reviewed(&example.replace("the smallest change", "one clear change"))?;
+            launch(edited.clone()).await?.shutdown(false).await?;
+            let adopted = async || -> Result<bool> {
+                let stored = kuru_runtime::compare_wording(&memory, root.path(), &edited).await?;
+                Ok(stored.stored_pool && stored.changed_parts.is_empty())
+            };
+            ensure!(adopted().await?, "the edited file was not adopted");
+
+            let request = Request {
+                plan,
+                workspace: root.identity().to_bytes(),
+                state: state.identity().to_bytes(),
+                login: None,
+                generation: "fixture".into(),
+            };
+            let refused = request
+                .admit(memory.clone(), root.clone(), &state, exclusion)
+                .await
+                .err()
+                .context("an older plan was admitted")?;
+            ensure!(adopted().await?, "an older plan restored its definition");
+            ensure!(refused.is::<SupersededDefinition>(), "{refused:#}");
+
+            // The older session still exits cleanly, with nothing to hand over.
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            shutdown(&mut leaving, true, Some(sender), &CancellationToken::new()).await?;
+            ensure!(receiver.await.is_err(), "an older exit prepared a dream");
+            ensure!(adopted().await?, "an older exit restored its definition");
+            memory.close().await
         })
         .await
     }

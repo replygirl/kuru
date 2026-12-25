@@ -36,7 +36,7 @@ impl Plan {
         state: &Arc<Directory>,
         login: Option<[u8; 32]>,
         generation: &str,
-    ) -> Result<Background> {
+    ) -> Result<Option<Background>> {
         let request = serde_json::to_vec(&Request {
             plan: self,
             workspace: root.identity().to_bytes(),
@@ -68,6 +68,10 @@ impl Plan {
             input.flush().await?;
             let mut bytes = [0; 16];
             output.read_exact(&mut bytes).await?;
+            // The worker found nothing to do under the stored definition.
+            if Uuid::from_bytes(bytes).is_nil() {
+                return Ok(None);
+            }
             check_directories(root, state).await?;
             input.write_u8(1).await?;
             input.flush().await?;
@@ -75,11 +79,12 @@ impl Plan {
                 output.read_u8().await? == 1,
                 "exit dream admission unconfirmed"
             );
-            Ok::<_, anyhow::Error>(Uuid::from_bytes(bytes))
+            Ok::<_, anyhow::Error>(Some(Uuid::from_bytes(bytes)))
         }
         .await;
         match admission {
-            Ok(id) => Ok(Background { child, id }),
+            Ok(Some(id)) => Ok(Some(Background { child, id })),
+            Ok(None) => reap(child).await.map(|()| None),
             Err(error) => finish(
                 Err(error.context("exit dream admission failed after the turn was saved")),
                 reap(child).await,

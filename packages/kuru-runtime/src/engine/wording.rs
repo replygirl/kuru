@@ -136,6 +136,23 @@ pub(super) fn role_is_open(profile: &ModeProfile, role: &str) -> bool {
         && profile.units.roster.screen_role(role, &[]).is_ok()
 }
 
+/// Another launch adopted an edited mode file after this one was admitted.
+/// Its definition stands, and this launch must not publish an older one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupersededDefinition(Mode);
+
+impl std::fmt::Display for SupersededDefinition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the stored definition of {} changed. Reopen this session to review it before continuing",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for SupersededDefinition {}
+
 /// Reopening is the only operation allowed to adopt newer file authority.
 /// In particular a tick, dream or actor refresh never adopts or publishes
 /// a different launch's definition.
@@ -149,11 +166,9 @@ pub(super) fn require_current(
             .file
             .as_deref()
             .context("authored mode has no stored definition")?;
-        ensure!(
-            config.modes.generation(profile.mode) == Some(file.generation.as_str()),
-            "the stored definition of {} changed. Reopen this session to review it before continuing",
-            profile.mode
-        );
+        if config.modes.generation(profile.mode) != Some(file.generation.as_str()) {
+            return Err(SupersededDefinition(profile.mode).into());
+        }
         let ids = profile.roles.authored_order();
         ensure!(
             ids.iter()
