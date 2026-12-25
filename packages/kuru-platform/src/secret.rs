@@ -860,14 +860,18 @@ mod tests {
     #[test]
     fn concurrent_changes_to_different_native_records_all_take_effect() {
         const WORKERS: u16 = 10;
-        const RECORDS_PER_WORKER: u16 = 20;
+        const RECORDS_PER_WORKER: u16 = 40;
 
         fn change(account: &NativeSecretAccount) -> Result<(), (&'static str, NativeSecretError)> {
             let store = NativeSecretStore::new();
-            let created = record(1, &[1; 1024]);
-            store.create(account, &created).map_err(|e| ("create", e))?;
+            let first = record(1, &[1; 1024]);
+            let second = record(2, &[2; 1024]);
+            store.create(account, &first).map_err(|e| ("create", e))?;
             store
-                .delete(account, created.generation())
+                .replace(account, first.generation(), &second)
+                .map_err(|e| ("replace", e))?;
+            store
+                .delete(account, second.generation())
                 .map_err(|e| ("delete", e))
         }
 

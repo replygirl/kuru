@@ -98,41 +98,61 @@ fn open(name: &[u16]) -> io::Result<OwnedHandle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use crate::windows::process::{NativeSpawnSpec, Stdio};
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
 
-    #[test]
-    fn lock_excludes_other_processes_and_outlives_one_that_exits_holding_it() {
-        const ROLE: &str = "KURU_CREDENTIAL_LOCK_ROLE";
-        const FREE: i32 = 40;
-        const HELD: i32 = 41;
-        const EXITED_HOLDING: i32 = 42;
-        if let Some(role) = std::env::var_os(ROLE) {
-            if role == "probe" {
-                let held = CredentialLock::held_elsewhere();
-                std::process::exit(if held { HELD } else { FREE });
+    const ROLE: &str = "KURU_CREDENTIAL_LOCK_ROLE";
+
+    /// Run this binary's child role to its end and return its test report.
+    async fn child(role: &str) -> String {
+        let mut spec = NativeSpawnSpec::new(
+            std::env::current_exe().unwrap(),
+            std::env::current_dir().unwrap(),
+        );
+        spec.args = [
+            "--exact",
+            "windows::credential_lock::tests::lock_excludes_other_processes_and_outlives_one_that_exits_holding_it",
+        ]
+        .map(Into::into)
+        .into();
+        spec.environment.push((ROLE.into(), role.into()));
+        for key in ["SystemRoot", "LLVM_PROFILE_FILE"] {
+            if let Some(value) = std::env::var_os(key) {
+                spec.environment.push((key.into(), value));
             }
-            std::mem::forget(CredentialLock::acquire().unwrap());
-            std::process::exit(EXITED_HOLDING);
         }
-        let child = |role| {
-            Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "windows::credential_lock::tests::lock_excludes_other_processes_and_outlives_one_that_exits_holding_it",
-                    "--nocapture",
-                ])
-                .env(ROLE, role)
-                .status()
-                .unwrap()
-                .code()
-        };
+        spec.stdout = Stdio::Pipe;
+        let mut child = spec.spawn().await.unwrap();
+        let mut report = String::new();
+        let mut stdout = child.take_stdout().unwrap();
+        stdout.read_to_string(&mut report).await.unwrap();
+        let status = child.wait(Duration::from_secs(30)).await.unwrap();
+        assert!(status.success(), "child role {role} failed: {report}");
+        report
+    }
+
+    #[tokio::test]
+    async fn lock_excludes_other_processes_and_outlives_one_that_exits_holding_it() {
+        match std::env::var(ROLE).as_deref() {
+            Ok("probe") => {
+                assert!(CredentialLock::held_elsewhere(), "the lock was free");
+                return;
+            }
+            Ok(_) => {
+                std::mem::forget(CredentialLock::acquire().unwrap());
+                return;
+            }
+            Err(_) => {}
+        }
 
         // Keep the kernel object alive so that the exit abandons it.
         let _retained = open(&user_name().unwrap()).unwrap();
         let held = CredentialLock::acquire().unwrap();
-        assert_eq!(child("probe"), Some(HELD));
+        // A renamed test would match nothing and still exit successfully.
+        assert!(child("probe").await.contains("1 passed"));
         drop(held);
-        assert_eq!(child("exit holding"), Some(EXITED_HOLDING));
+        assert!(child("exit holding").await.contains("1 passed"));
         drop(CredentialLock::acquire().unwrap());
     }
 
