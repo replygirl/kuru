@@ -47,6 +47,8 @@ pub enum Scope {
         scope: String,
         preview: String,
         whole_tool: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        remember_disabled_reason: Option<String>,
     },
     Instructions {
         manifest: String,
@@ -86,10 +88,21 @@ impl Request {
         }
     }
 
-    fn question(&self, request: Uuid, turn: Uuid, rights: ReviewAuthority) -> Option<Question> {
+    fn question(
+        &self,
+        request: Uuid,
+        turn: Uuid,
+        rights: ReviewAuthority,
+        terminal: bool,
+    ) -> Option<Question> {
         use Decision::*;
         let (scope, choices) = match self {
-            Self::Tool(r) if rights.tools != ToolReview::Disabled && r.display.rememberable => {
+            // A scope that cannot be shown in full can never be remembered.
+            // Its single use stays with the person at the terminal, who sees
+            // why. Never relay it to a headless client or a delegate.
+            Self::Tool(r)
+                if rights.tools != ToolReview::Disabled && (r.display.rememberable || terminal) =>
+            {
                 let display = &r.display;
                 (
                     Scope::Tool {
@@ -97,8 +110,9 @@ impl Request {
                         scope: display.scope.clone(),
                         preview: display.preview.clone(),
                         whole_tool: r.scope.target().is_none(),
+                        remember_disabled_reason: display.remember_disabled_reason.clone(),
                     },
-                    if rights.tools == ToolReview::Grants {
+                    if rights.tools == ToolReview::Grants && display.rememberable {
                         vec![Once, Session, Always, Deny]
                     } else {
                         vec![Once, Deny]
@@ -165,11 +179,17 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    fn offer(&mut self, client: Uuid, reviewer: &Reviewer, rights: ReviewAuthority) -> bool {
+    fn offer(
+        &mut self,
+        client: Uuid,
+        reviewer: &Reviewer,
+        rights: ReviewAuthority,
+        terminal: bool,
+    ) -> bool {
         if reviewer.bytes == 0 || self.offered.contains_key(&client) {
             return false;
         }
-        let Some(question) = self.request.question(self.id, self.turn, rights) else {
+        let Some(question) = self.request.question(self.id, self.turn, rights, terminal) else {
             return false;
         };
         if !serde_json::to_vec(&question).is_ok_and(|encoded| encoded.len() <= reviewer.bytes) {
@@ -239,7 +259,12 @@ impl Host {
         };
         for (&client, connection) in &state.schedule.clients {
             let reviewer = &connection.reviewer;
-            review.offer(client, reviewer, reviewer.authority);
+            review.offer(
+                client,
+                reviewer,
+                reviewer.authority,
+                state.terminal == Some(client),
+            );
         }
         // Dropping the last sender gives the connector exactly the same
         // required outcome it has with no foreground reviewer.
@@ -300,6 +325,7 @@ impl Client {
                 tools: ToolReview::Once,
                 instructions: false,
             },
+            false,
         );
         review.delegated
     }

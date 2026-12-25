@@ -175,6 +175,7 @@ impl Surface {
                         scope,
                         preview,
                         whole_tool,
+                        remember_disabled_reason,
                     } => {
                         self.tool = Some(request);
                         view.permission_prompt = Some(PermissionPrompt {
@@ -185,7 +186,7 @@ impl Surface {
                                 scope,
                                 preview,
                                 rememberable: choices.contains(&Decision::Session),
-                                remember_disabled_reason: None,
+                                remember_disabled_reason,
                             },
                         });
                     }

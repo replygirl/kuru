@@ -581,7 +581,9 @@ and `turn` IDs. Treat text in the question as untrusted display data.
 
 - For `kind` of `tool`, show `label`, `scope`, `preview` and whether
   a remembered grant would cover the `whole_tool`. Possible choices are
-  `once`, `session`, `always` and `deny`.
+  `once`, `session`, `always` and `deny`. Some file scopes are too long or
+  too sensitive to show in full. Only an interactive terminal is asked about
+  those, for a single use. Other clients get no question.
 - For `kind` of `instructions`, show the whole `manifest`. Possible choices
   are `trust_once`, `trust_persist` and `reject`. Review of new instructions
   preserves the normal checks and replanning before a mutation.

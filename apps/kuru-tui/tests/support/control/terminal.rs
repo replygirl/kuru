@@ -174,3 +174,41 @@ async fn real_pty_control_changes_session_only_after_detach_and_rotates_the_endp
     .await
     .context("rotate the shared terminal session")?
 }
+
+/// The person can still allow one use of a scope that is too long to show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_asks_once_when_the_exact_scope_cannot_be_shown() -> Result<()> {
+    let env = Sandbox::warmed().await;
+    timeout(Duration::from_secs(210), async {
+        let target: &'static str = format!("{0}/{0}/{0}.txt", "a".repeat(180)).leak();
+        let path = env.project.join(target);
+        std::fs::create_dir_all(path.parent().context("nested target")?)?;
+        let fixture = rpc::WriteFixture::start(&env, "ask", target).await?;
+        let mut command = env.command_for("responses");
+        command
+            .env("KURU_MCP_FIXTURE_KEY", "PRIVATE_FAKE_KEY")
+            .env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 36, 112)?;
+        terminal.submit("write a file")?;
+        terminal.wait_composer_frame(
+            &[
+                "Permission request · Once only",
+                "cannot be shown safely and completely",
+                "2/3 unavailable",
+            ],
+            READY_TIMEOUT,
+        )?;
+        terminal.send(b"\x1b2")?;
+        ensure!(!path.exists(), "a refused choice allowed the write");
+        terminal.send(b"\x1b1")?;
+        terminal.wait_composer_frame(&["Final answer", "↵ send"], READY_TIMEOUT)?;
+        ensure!(std::fs::read_to_string(&path)? == "PRIVATE_FILE_DATA");
+        terminal.submit("/quit")?;
+        terminal.wait_exit(READY_TIMEOUT)?;
+        terminal.assert_restored()?;
+        ensure!(!fixture.finish().await);
+        Ok(())
+    })
+    .await
+    .context("once-only terminal review")?
+}

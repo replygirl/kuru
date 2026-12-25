@@ -111,6 +111,10 @@ The interactive terminal SHALL be the original client of the session host. The t
 - **WHEN** a tool or instruction review occurs in an attached session
 - **THEN** the terminal can make all permitted decisions on the complete scope, an ordinary drive grant cannot decide them and stale replies do not reach another request.
 
+#### Scenario: A scope the terminal cannot show in full
+- **WHEN** the exact scope of a tool request is too long or too sensitive to display completely
+- **THEN** only the terminal is asked, it sees why the scope cannot be remembered, and it can allow that one use or deny it
+
 #### Scenario: Leave the terminal
 - **WHEN** the terminal detaches after a prompt is admitted
 - **THEN** the host keeps the driver's claim through settlement and remaining connections, closing when no client or accepted work remains.
