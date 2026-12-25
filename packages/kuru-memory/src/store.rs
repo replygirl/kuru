@@ -4817,7 +4817,9 @@ impl MemoryStore {
     /// clones it. Dropping a view only releases that view.
     pub async fn close(self) -> Result<()> {
         let _guard = self.shared.write.lock().await;
-        self.shared.server.close().await
+        self.shared.server.close().await?;
+        self.shared.publication.release();
+        Ok(())
     }
 
     pub(crate) async fn fixture_commit_malformed_state(&self, key: &str) -> Result<()> {

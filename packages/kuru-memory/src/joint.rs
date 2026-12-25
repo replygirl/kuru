@@ -6,7 +6,12 @@ use anyhow::{Context, Result, ensure};
 use kuru_core::{MemoryScope, MemoryScopeKind};
 use kuru_platform::fs::Directory;
 use serde::{Deserialize, Serialize};
-use std::{ffi::OsStr, fs::File, path::Path, sync::Arc};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    path::Path,
+    sync::{Arc, Mutex, PoisonError},
+};
 use tokio::sync::{RwLock, RwLockReadGuard};
 use uuid::Uuid;
 
@@ -194,13 +199,13 @@ impl Drop for Locks {
     }
 }
 
-/// Local reads hold their admission for their whole lifetime. A service
+/// A local store holds its admission until it has closed. A service
 /// serves concurrent RPCs through one process-local guard, so ordinary
 /// requests do no file work. The state outlives any one attachment.
 #[derive(Debug, Default)]
 pub(crate) struct Gate {
     pub pending: RwLock<Option<Uuid>>,
-    _readers: Locks,
+    readers: Mutex<Locks>,
 }
 
 impl Gate {
@@ -223,10 +228,17 @@ impl Gate {
             };
             Ok(Self {
                 pending: RwLock::new(pending),
-                _readers: readers,
+                readers: Mutex::new(readers),
             })
         })
         .await?
+    }
+
+    /// End a local store's admission once its database has stopped. Clones of
+    /// a closed store can remain, and they no longer read anything.
+    pub fn release(&self) {
+        let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(std::mem::take(&mut *readers));
     }
 
     pub fn read(&self) -> Result<RwLockReadGuard<'_, Option<Uuid>>> {
@@ -414,6 +426,31 @@ impl Gate {
                 *pending = None;
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A closed store can outlive its close in a clone or a candidate. That
+    /// handle must not keep later publications out, nor keep a file open below
+    /// the data directory, which Windows then refuses to rename.
+    #[tokio::test]
+    async fn a_closed_store_ends_its_admission_while_another_handle_remains() -> Result<()> {
+        let root = crate::test_support::tempdir()?;
+        let scope = format!("project/{}", "9".repeat(64));
+        let data = root.path().join("private");
+        let options = crate::test_support::warmed_open_options(data.clone(), scope.clone()).await?;
+        let store = store::MemoryStore::open(options).await?;
+        let retained = store.clone();
+        let admitted = Locks::default().hold(&data, &scope, true);
+        assert_eq!(admitted.expect_err("open store").to_string(), BUSY);
+        store.close().await?;
+        Locks::default().hold(&data, &scope, true)?;
+        std::fs::rename(&data, root.path().join("moved"))?;
+        assert!(retained.revision().await.is_err());
         Ok(())
     }
 }
