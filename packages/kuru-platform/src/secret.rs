@@ -281,29 +281,39 @@ trait Backend {
 struct PlatformBackend;
 
 impl PlatformBackend {
-    fn entry(account: &NativeSecretAccount) -> Result<keyring::Entry, NativeSecretError> {
-        keyring::Entry::new(SERVICE, account.as_str()).map_err(map_keyring_error)
+    /// The only way to reach a native entry, so no call can skip `exclusive`.
+    fn with_entry<T>(
+        account: &NativeSecretAccount,
+        call: impl FnOnce(&keyring::Entry) -> keyring::Result<T>,
+    ) -> Result<T, NativeSecretError> {
+        exclusive(|| keyring::Entry::new(SERVICE, account.as_str()).and_then(|entry| call(&entry)))?
+            .map_err(map_keyring_error)
     }
 }
 
 impl Backend for PlatformBackend {
     fn get(&self, account: &NativeSecretAccount) -> Result<Vec<u8>, NativeSecretError> {
-        Self::entry(account)?
-            .get_secret()
-            .map_err(map_keyring_error)
+        Self::with_entry(account, keyring::Entry::get_secret)
     }
 
     fn set(&self, account: &NativeSecretAccount, bytes: &[u8]) -> Result<(), NativeSecretError> {
-        Self::entry(account)?
-            .set_secret(bytes)
-            .map_err(map_keyring_error)
+        Self::with_entry(account, |entry| entry.set_secret(bytes))
     }
 
     fn delete(&self, account: &NativeSecretAccount) -> Result<(), NativeSecretError> {
-        Self::entry(account)?
-            .delete_credential()
-            .map_err(map_keyring_error)
+        Self::with_entry(account, keyring::Entry::delete_credential)
     }
+}
+
+/// Run one native credential call while no other Kuru call can overlap it.
+///
+/// Callers already serialize changes to one record. Windows also needs calls
+/// for different records kept apart, or completed changes can be lost.
+fn exclusive<T>(call: impl FnOnce() -> T) -> Result<T, NativeSecretError> {
+    #[cfg(windows)]
+    let _lock = crate::windows::credential_lock::CredentialLock::acquire()
+        .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Unavailable))?;
+    Ok(call())
 }
 
 fn map_keyring_error(error: keyring::Error) -> NativeSecretError {
@@ -458,7 +468,7 @@ mod tests {
             if let Ok(foreign) =
                 keyring::Entry::new(&self.foreign_service, self.foreign_account.as_str())
             {
-                let _ = foreign.delete_credential();
+                let _ = exclusive(|| foreign.delete_credential());
             }
         }
     }
@@ -744,7 +754,9 @@ mod tests {
             foreign_account: account.clone(),
         };
         let foreign = keyring::Entry::new(&foreign_service, account.as_str()).unwrap();
-        foreign.set_secret(b"foreign-recognizable-secret").unwrap();
+        exclusive(|| foreign.set_secret(b"foreign-recognizable-secret"))
+            .unwrap()
+            .unwrap();
 
         let store = NativeSecretStore::new();
         assert_eq!(
@@ -769,16 +781,113 @@ mod tests {
         assert_eq!(store.get(&account).unwrap(), second);
         assert_eq!(store.get(&adjacent).unwrap(), other);
         assert_eq!(
-            foreign.get_secret().unwrap(),
+            exclusive(|| foreign.get_secret()).unwrap().unwrap(),
             b"foreign-recognizable-secret"
         );
 
         store.delete(&account, generation(5)).unwrap();
         store.delete(&adjacent, generation(4)).unwrap();
-        foreign.delete_credential().unwrap();
+        exclusive(|| foreign.delete_credential()).unwrap().unwrap();
         assert_eq!(
             store.get(&account).unwrap_err().kind(),
             NativeSecretErrorKind::NotFound
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_native_call_holds_the_shared_lock_until_it_finishes() {
+        use crate::windows::credential_lock::CredentialLock;
+
+        // The owning thread could take the lock again, so probe from others.
+        let from_another_thread = |probe: fn() -> std::io::Result<CredentialLock>| {
+            std::thread::spawn(move || probe().is_ok()).join().unwrap()
+        };
+        let free = exclusive(|| from_another_thread(CredentialLock::try_acquire)).unwrap();
+        assert!(!free, "a native call did not hold the lock");
+        assert!(from_another_thread(CredentialLock::acquire));
+    }
+
+    /// Leftover records accumulate until Credential Manager refuses every
+    /// write for this user, so remove them even when an assertion fails.
+    #[cfg(windows)]
+    struct NativeRecords(Vec<NativeSecretAccount>);
+
+    #[cfg(windows)]
+    impl NativeRecords {
+        fn new(count: u16) -> Self {
+            let run = uuid::Uuid::new_v4();
+            Self(
+                (0..count)
+                    .map(|index| {
+                        let mut digest = [0; 32];
+                        digest[..16].copy_from_slice(run.as_bytes());
+                        digest[16..18].copy_from_slice(&index.to_be_bytes());
+                        NativeSecretAccount::from_digest(digest)
+                    })
+                    .collect(),
+            )
+        }
+
+        fn stored(&self) -> usize {
+            let store = NativeSecretStore::new();
+            self.0
+                .iter()
+                .filter(|account| store.get(account).is_ok())
+                .count()
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for NativeRecords {
+        fn drop(&mut self) {
+            let store = NativeSecretStore::new();
+            for account in &self.0 {
+                let current = store.get(account);
+                let _ = current.and_then(|record| store.delete(account, record.generation()));
+            }
+        }
+    }
+
+    /// Each worker owns its records, as each alias lock holder does. Without
+    /// the shared lock, every operation here can succeed and some deleted
+    /// records still come back.
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_changes_to_different_native_records_all_take_effect() {
+        const WORKERS: u16 = 10;
+        const RECORDS_PER_WORKER: u16 = 40;
+
+        fn change(account: &NativeSecretAccount) -> Result<(), (&'static str, NativeSecretError)> {
+            let store = NativeSecretStore::new();
+            let first = record(1, &[1; 1024]);
+            let second = record(2, &[2; 1024]);
+            store.create(account, &first).map_err(|e| ("create", e))?;
+            store
+                .replace(account, first.generation(), &second)
+                .map_err(|e| ("replace", e))?;
+            store
+                .delete(account, second.generation())
+                .map_err(|e| ("delete", e))
+        }
+
+        let records = NativeRecords::new(WORKERS * RECORDS_PER_WORKER);
+        // A worker stops at its first failure, which keeps leftovers few.
+        let failures: Vec<_> = std::thread::scope(|scope| {
+            let workers: Vec<_> = records
+                .0
+                .chunks(usize::from(RECORDS_PER_WORKER))
+                .map(|accounts| scope.spawn(move || accounts.iter().try_for_each(change)))
+                .collect();
+            workers
+                .into_iter()
+                .filter_map(|worker| worker.join().unwrap().err())
+                .collect()
+        });
+        assert_eq!(
+            (format!("{failures:?}"), records.stored()),
+            ("[]".to_owned(), 0),
+            "failed operations and records left after every worker finished"
         );
     }
 

@@ -13,12 +13,12 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
-    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl,
-    GetSecurityDescriptorDacl, GetSecurityDescriptorLength, GetTokenInformation, INHERIT_ONLY_ACE,
-    INHERITED_ACE, IsValidAcl, IsValidSecurityDescriptor, IsValidSid, IsWellKnownSid,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SE_DACL_PROTECTED,
-    SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
-    UNPROTECTED_DACL_SECURITY_INFORMATION, WinCreatorOwnerRightsSid,
+    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation, GetLengthSid,
+    GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorLength,
+    GetTokenInformation, INHERIT_ONLY_ACE, INHERITED_ACE, IsValidAcl, IsValidSecurityDescriptor,
+    IsValidSid, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner,
+    TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION, WinCreatorOwnerRightsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
@@ -179,6 +179,18 @@ unsafe fn bounded_sid(sid: PSID, buffer: *const u8, bytes: usize) -> io::Result<
         return Err(denied("invalid SID"));
     }
     Ok(())
+}
+
+/// The signed-in user's SID, for naming kernel objects shared by that user.
+pub(crate) fn user_sid_bytes() -> io::Result<Vec<u8>> {
+    let user = CurrentUser::read()?;
+    let sid = user.sid()?;
+    // SAFETY: sid() checked the complete SID inside `user`, which outlives it.
+    Ok(
+        unsafe {
+            std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec()
+        },
+    )
 }
 
 /// Retain this value until the native create call using attributes() returns.
