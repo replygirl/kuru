@@ -16,7 +16,7 @@ use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{CancellationToken, Harness, SupersededDefinition, turn_was_cancelled};
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, io::IsTerminal, path::Path, sync::Arc};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 pub(crate) use control::cancel;
@@ -153,6 +153,22 @@ impl Request {
     }
 }
 
+/// Another launch can adopt an edited mode file after the handoff was prepared.
+/// Tell the foreground that no dream is owed, which is not a failed exit.
+async fn still_owed(
+    admitted: Result<Harness>,
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<Option<Harness>> {
+    match admitted {
+        Err(error) if error.is::<SupersededDefinition>() => {
+            output.write_all(Uuid::nil().as_bytes()).await?;
+            output.flush().await?;
+            Ok(None)
+        }
+        admitted => admitted.map(Some),
+    }
+}
+
 /// Private child entry point. Acknowledging the admission is not permission
 /// to start inference until the foreground confirms it received the ID.
 #[doc(hidden)]
@@ -202,16 +218,8 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
         let id = Uuid::new_v4();
         let mut listener = control::Listener::bind(id)?;
         let admitted = request.admit(memory.clone(), root, &state, exclusion).await;
-        let mut harness = match admitted {
-            // Another launch adopted an edited mode file after the handoff was
-            // prepared. No dream is owed, which is not a failed exit.
-            Err(error) if error.is::<SupersededDefinition>() => {
-                let mut output = tokio::io::stdout();
-                output.write_all(Uuid::nil().as_bytes()).await?;
-                output.flush().await?;
-                return Ok(());
-            }
-            admitted => admitted?,
+        let Some(mut harness) = still_owed(admitted, &mut tokio::io::stdout()).await? else {
+            return Ok(());
         };
         let ready = async {
             let mut output = tokio::io::stdout();
@@ -402,8 +410,9 @@ mod tests {
         kuru_memory::test_support::closing(async {
             let project = tempfile::tempdir()?;
             let private = tempfile::tempdir()?;
+            // An admitted harness requires the canonical workspace.
             let root = Arc::new(Directory::open(
-                project.path(),
+                &project.path().canonicalize()?,
                 Privacy::Inherited,
                 NameRetention::Movable,
             )?);
@@ -461,13 +470,27 @@ mod tests {
                 login: None,
                 generation: "fixture".into(),
             };
-            let refused = request
-                .admit(memory.clone(), root.clone(), &state, exclusion)
-                .await
-                .err()
-                .context("an older plan was admitted")?;
+            // The definition changed after the handoff was prepared. The worker
+            // says that nothing is owed, and the foreground exits cleanly with
+            // its answer still to deliver.
+            let (mut to_worker, mut request_in) = tokio::io::duplex(64);
+            let (mut to_foreground, mut answer_in) = tokio::io::duplex(64);
+            let foreground =
+                launch::hand_over(b"request", &mut to_worker, &mut answer_in, &root, &state);
+            let worker = async {
+                let mut bytes = vec![0; request_in.read_u32().await? as usize];
+                request_in.read_exact(&mut bytes).await?;
+                let admitted = request
+                    .admit(memory.clone(), root.clone(), &state, exclusion)
+                    .await;
+                still_owed(admitted, &mut to_foreground).await
+            };
+            let (handed_over, owed) = tokio::try_join!(foreground, worker)?;
             ensure!(adopted().await?, "an older plan restored its definition");
-            ensure!(refused.is::<SupersededDefinition>(), "{refused:#}");
+            ensure!(
+                handed_over.is_none() && owed.is_none(),
+                "an older plan was admitted"
+            );
 
             // The older session still exits cleanly, with nothing to hand over.
             let (sender, receiver) = tokio::sync::oneshot::channel();

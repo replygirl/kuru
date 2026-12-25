@@ -3,7 +3,7 @@ use crate::cli::finish;
 use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::Directory;
 use std::{io::Write, path::Path, sync::Arc};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 #[cfg(windows)]
@@ -27,6 +27,34 @@ async fn check_directories(root: &Arc<Directory>, state: &Arc<Directory>) -> Res
     })
     .await??;
     Ok(())
+}
+
+/// Send the request and confirm the worker's answer. `None` means that another
+/// launch changed the stored definition meanwhile, so no dream is owed.
+pub(super) async fn hand_over(
+    request: &[u8],
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncRead + Unpin),
+    root: &Arc<Directory>,
+    state: &Arc<Directory>,
+) -> Result<Option<Uuid>> {
+    input.write_u32(u32::try_from(request.len())?).await?;
+    input.write_all(request).await?;
+    input.flush().await?;
+    let mut bytes = [0; 16];
+    output.read_exact(&mut bytes).await?;
+    let id = Uuid::from_bytes(bytes);
+    if id.is_nil() {
+        return Ok(None);
+    }
+    check_directories(root, state).await?;
+    input.write_u8(1).await?;
+    input.flush().await?;
+    ensure!(
+        output.read_u8().await? == 1,
+        "exit dream admission unconfirmed"
+    );
+    Ok(Some(id))
 }
 
 impl Plan {
@@ -63,23 +91,7 @@ impl Plan {
                 child.take_stdin().context("worker input")?,
                 child.take_stdout().context("worker output")?,
             );
-            input.write_u32(u32::try_from(request.len())?).await?;
-            input.write_all(&request).await?;
-            input.flush().await?;
-            let mut bytes = [0; 16];
-            output.read_exact(&mut bytes).await?;
-            // The worker found nothing to do under the stored definition.
-            if Uuid::from_bytes(bytes).is_nil() {
-                return Ok(None);
-            }
-            check_directories(root, state).await?;
-            input.write_u8(1).await?;
-            input.flush().await?;
-            ensure!(
-                output.read_u8().await? == 1,
-                "exit dream admission unconfirmed"
-            );
-            Ok::<_, anyhow::Error>(Some(Uuid::from_bytes(bytes)))
+            hand_over(&request, &mut input, &mut output, root, state).await
         }
         .await;
         match admission {
