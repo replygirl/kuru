@@ -17,7 +17,7 @@ Both come from how crossterm 0.29.0 reads console records. Windows Terminal send
 
 ### Modified Capabilities
 
-- `native-windows`: exact input also covers emoji and held keys.
+- `native-windows`: every typed character is inserted exactly once, and a held key acts as often as Windows reports.
 
 ## Impact
 
