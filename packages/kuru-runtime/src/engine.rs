@@ -6356,9 +6356,15 @@ impl Harness {
                 .map(|id| {
                     // A new relationship invitation or fallback tier may
                     // join without mail. Keep the initial rewrite provenance.
-                    let inputs = pending
-                        .remove(&id)
-                        .unwrap_or_else(|| current_request(&effective_prompt));
+                    let notice = self.withdrawal_notice(&id);
+                    let mut inputs = pending.remove(&id).unwrap_or_else(|| {
+                        if notice.is_some() {
+                            vec![]
+                        } else {
+                            current_request(&effective_prompt)
+                        }
+                    });
+                    inputs.extend(notice);
                     (id, inputs)
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -6373,11 +6379,14 @@ impl Harness {
                     )
                     .await?;
                 if !messages.is_empty() {
-                    self.activation.joint.clear();
+                    self.withdraw_joint_bids();
                 }
                 for id in recipients {
                     let inputs = batch.get_mut(&id).expect("checked input recipient");
                     inputs.extend_from_slice(&messages);
+                }
+                for (id, inputs) in &mut batch {
+                    inputs.extend(self.withdrawal_notice(id));
                 }
             }
             for id in batch.keys() {

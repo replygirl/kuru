@@ -18,6 +18,8 @@ pub(super) struct TurnActivation {
     pub(super) reports: BTreeMap<String, f64>,
     prior_reports: BTreeMap<String, Vec<f64>>,
     pub(super) joint: BTreeMap<String, kuru_core::edges::JointBid>,
+    /// Members who have yet to hear that their joint bid no longer counts.
+    pub(super) withdrawn: BTreeSet<String>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
     pub(super) changed: bool,

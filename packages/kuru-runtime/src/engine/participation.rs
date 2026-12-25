@@ -243,7 +243,19 @@ impl Plan {
         harness: &mut Harness,
         pending: &dispatch::Mail,
     ) -> Result<Vec<String>> {
-        let available = self.available(harness, pending)?;
+        let mut available = self.available(harness, pending)?;
+        // A member can offer withdrawn words again without other mail.
+        available.extend(
+            harness
+                .activation
+                .withdrawn
+                .iter()
+                .filter(|id| {
+                    harness.actors.get(*id).is_some_and(Actor::available)
+                        && self.can_read_mail(harness, id)
+                })
+                .cloned(),
+        );
         if available.is_empty() {
             return Ok(vec![]);
         }

@@ -1,8 +1,11 @@
 //! Current support is earned by real member actions under the same budget
 //! as ordinary work. A focus cannot supply the missing member or proposal.
 use super::{fixture_mode::*, *};
-use crate::{Event, ToolOutcome, WorkMovement};
+use crate::{Event, ToolOutcome, TurnInbox, WorkMovement};
+use kuru_connectors::{ApprovalSender, InstructionReviewSender};
 use kuru_core::{ModeProfile, Relationship};
+use std::sync::OnceLock;
+use tokio::sync::mpsc;
 
 const OFFER: &str = "Keep the checkpoint. AGREED-PHRASE";
 
@@ -381,6 +384,156 @@ async fn ranked() -> Result<()> {
         let mut h = open(&root, &memory, policy, fake.clone(), Some(&session)).await?;
         assert_eq!(h.run("quiet").await?.speaker, "a");
         assert_eq!(h.run("agree").await?.speaker, speaker);
+        h.shutdown(false).await?;
+    }
+    memory.close().await
+}
+
+fn notified(r: &CompletionRequest) -> usize {
+    current(r).matches("joint proposal was withdrawn").count()
+}
+
+/// Input that arrives while the peers work withdraws what they agreed to
+/// say before it. Every member hears that, including one with no other mail.
+#[tokio::test]
+async fn members_hear_that_new_input_withdrew_their_proposals() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(late_input())).await
+}
+
+async fn late_input() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let memory = MemoryStore::temporary().await?;
+    let edge = alliance()?;
+    let inbox = Arc::new(OnceLock::<TurnInbox>::new());
+    let fake = Fake::new({
+        let (group, inbox) = (edge.id.clone(), inbox.clone());
+        let added = AtomicBool::new(false);
+        move |r| {
+            if !drafting(r) {
+                return answer("public result");
+            }
+            let input = current(r);
+            let private = || answer("SECRET-DRAFT");
+            let calls = match actor(r) {
+                "c" => vec![],
+                _ if input == "propose" || notified(r) > 0 => vec![joint(&group, OFFER, 0.7)],
+                // B is done after its first receipt. A keeps working, so
+                // the new input reaches a round that B has no part in.
+                "a" if !added.swap(true, Ordering::SeqCst) => {
+                    inbox.get().unwrap().offer("correction").unwrap();
+                    vec![call(
+                        "state_report",
+                        json!({"activation":0.2,"note":"Still working"}),
+                    )]
+                }
+                _ => vec![],
+            };
+            private().with_calls(calls)
+        }
+    });
+    let mut h = open(&root, &memory, mode("joint", &[])?, fake.clone(), None).await?;
+    h.config.max_rounds = 5;
+    h.relate(edge.kind, edge.members.clone()).await?;
+    let inbox = inbox.get_or_init(|| TurnInbox::new(&h.session.id, "late"));
+    let result = h
+        .run_interactive(
+            "propose",
+            inbox,
+            &CancellationToken::new(),
+            ApprovalSender::new(mpsc::channel(1).0),
+            InstructionReviewSender::new(mpsc::channel(1).0),
+        )
+        .await?
+        .output;
+    let requests = take(&fake);
+    for member in ["a", "b"] {
+        let told: usize = requests
+            .iter()
+            .filter(|r| actor(r) == member)
+            .map(notified)
+            .sum();
+        assert_eq!(told, 1, "{member}");
+    }
+    assert!(requests.iter().all(|r| actor(r) != "c" || notified(r) == 0));
+    assert_eq!(
+        bids(&result.events)?,
+        [
+            ("a", ToolOutcome::Ok),
+            ("b", ToolOutcome::Ok),
+            ("a", ToolOutcome::Ok),
+            ("b", ToolOutcome::Ok)
+        ]
+    );
+    assert_eq!(result.speaker, edge.id);
+    h.shutdown(false).await?;
+    memory.close().await
+}
+
+/// A path's new instructions replace the view that a proposal was made
+/// under. With no round left, the notice ends with the turn.
+#[tokio::test]
+async fn members_hear_that_new_instructions_withdrew_their_proposals() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(new_instructions())).await
+}
+
+async fn new_instructions() -> Result<()> {
+    let memory = MemoryStore::temporary().await?;
+    for rounds in [1, 3] {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("src"))?;
+        std::fs::write(root.path().join("src/note.txt"), "fixture")?;
+        let settings = Config {
+            mode: Mode::Freudian,
+            provider: "demo".into(),
+            model: "demo".into(),
+            max_rounds: rounds,
+            dream_every: 0,
+            dream_on_exit: false,
+            ..Config::default()
+        };
+        let mut ids = ModeProfile::builtin(Mode::Freudian).roles.authored_order();
+        ids.sort();
+        let (first, second) = (ids[0].clone(), ids[1].clone());
+        let edge = Relationship::new(
+            RelationshipKind::Alliance,
+            vec![first.clone(), second.clone()],
+        )?;
+        let fake = Fake::new({
+            let (group, first, second) = (edge.id.clone(), first.clone(), second.clone());
+            move |r| {
+                let input = current(r);
+                let offer = || joint(&group, OFFER, 0.7);
+                let calls = match input.as_str() {
+                    _ if !drafting(r) => vec![],
+                    "agree and read" if actor(r) == first => {
+                        vec![offer(), call("file_read", json!({"path":"src/note.txt"}))]
+                    }
+                    "agree and read" if actor(r) == second => vec![offer()],
+                    _ if actor(r) == first && notified(r) == 1 => vec![offer()],
+                    _ if actor(r) == second && input.contains("Replan this call") => {
+                        assert_eq!(notified(r), 0);
+                        vec![offer()]
+                    }
+                    _ => vec![],
+                };
+                answer("draft").with_calls(calls)
+            }
+        });
+        let cwd = root.path().canonicalize()?;
+        let tools = ToolHost::new(&cwd, &settings)?
+            .with_instruction_gate(crate::permission_tests::first_path_instructions());
+        let mut h =
+            Harness::with_tool_host(settings, &cwd, memory.clone(), fake.clone(), None, tools)
+                .await?;
+        let declared = mode("joint", &[])?;
+        h.profile.peering = declared.peering;
+        h.profile.activation = declared.activation;
+        h.relate(edge.kind, edge.members.clone()).await?;
+        let result = h.run("agree and read").await?;
+        assert_eq!(result.speaker == edge.id, rounds > 1, "{rounds}");
+        take(&fake);
+        h.run("next").await?;
+        assert!(take(&fake).iter().all(|r| notified(r) == 0));
         h.shutdown(false).await?;
     }
     memory.close().await

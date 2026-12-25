@@ -99,6 +99,20 @@ impl Harness {
         self.require_consent(sender, &relation.id, Step::Contact)
     }
 
+    /// New input or instructions can change what a member would agree to
+    /// say. Drop every proposal and remember whom to tell. Like the
+    /// proposals, an undelivered notice ends with the turn.
+    pub(super) fn withdraw_joint_bids(&mut self) {
+        let bids = std::mem::take(&mut self.activation.joint);
+        self.activation.withdrawn.extend(bids.into_keys());
+    }
+
+    pub(super) fn withdrawal_notice(&mut self, actor: &str) -> Option<Message> {
+        self.activation.withdrawn.remove(actor).then(|| {
+            user("Your joint proposal was withdrawn because new input or project instructions arrived. Offer it again if you still agree to those words.")
+        })
+    }
+
     pub(super) fn bid_together(&mut self, actor: &str, call: &ToolCall) -> Result<String> {
         ensure!(
             call.arguments.is_object(),
@@ -118,6 +132,7 @@ impl Harness {
             .context("a joint bid needs a visible group and member")?;
         let live = self.available_actors();
         self.check_joint_route(actor, relation, &live)?;
+        self.activation.withdrawn.remove(actor);
         self.activation.joint.insert(actor.to_owned(), bid);
         Ok("Your current joint proposal is recorded for this turn.".into())
     }

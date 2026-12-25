@@ -709,6 +709,8 @@ be eligible and able to share attributed words, and offer identical text.
 Their least level competes against the individual bids. A winning group
 receives the explicitly offered words. The members keep their own drafts.
 An earlier answer, silence or a partial agreement cannot authorize another.
+Added input or newly activated project instructions withdraw all proposals.
+Each affected member is told and can offer again in a remaining round.
 
 For example, a mode with voiced peers `a`, `b` and `c` could replace the
 reference kinds with this value for `peering.relationships`.

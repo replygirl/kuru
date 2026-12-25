@@ -420,7 +420,7 @@ impl Harness {
                         .and_then(|outcome| {
                             if let Some(instructions) = outcome.instructions {
                                 self.instructions = instructions;
-                                self.activation.joint.clear();
+                                self.withdraw_joint_bids();
                                 turn.instruction_generation += 1;
                                 instructions_refreshed = true;
                             }
