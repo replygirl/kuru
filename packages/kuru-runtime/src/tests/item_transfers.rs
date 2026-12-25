@@ -288,6 +288,60 @@ fn sent(to: &str, message: &str) -> ToolCall {
     call("peer_send", json!({"to":to,"message":message}))
 }
 
+/// A mode without holds keeps what a peer chose to send. Its author must still
+/// see that wording in the same turn's continuation and on a later request.
+#[tokio::test]
+async fn ordinary_mail_stays_in_its_authors_own_later_requests() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(author_rereads_mail())).await
+}
+
+// Every Freudian part drafts on each turn, so the author also takes the next.
+async fn author_rereads_mail() -> Result<()> {
+    let ids = kuru_core::ModeProfile::builtin(Mode::Freudian)
+        .roles
+        .authored_order();
+    let (author, recipient) = (ids[0].clone(), ids[1].clone());
+    let sender = author.clone();
+    let provider = Fake::new(move |r| {
+        if drafting(r) && r.actor.ends_with(&sender) && current(r) == "ask" {
+            return answer("asking about the date")
+                .with_calls(vec![sent(&recipient, "WHICH-DATE")]);
+        }
+        answer("done")
+    });
+    let (_project, mut h) = fixture(Mode::Freudian, provider.clone()).await;
+    // The author's own earlier call and the words beside it, not the
+    // recipient's copy or a receipt.
+    let recalled = |r: &CompletionRequest| {
+        r.messages.iter().any(|message| {
+            message.role == "assistant"
+                && message.blocks.iter().any(|block| {
+                    matches!(block, kuru_core::ContentBlock::ToolUse { name, arguments, .. }
+                        if name == "peer_send" && arguments["message"] == "WHICH-DATE")
+                })
+                && message.text_projection().contains("asking about the date")
+        })
+    };
+    h.run("ask").await?;
+    let asked = take(&provider);
+    let mut own = asked
+        .iter()
+        .filter(|r| r.actor.ends_with(&author) && r.messages.iter().any(|m| m.role == "tool"))
+        .peekable();
+    assert!(own.peek().is_some(), "the author never saw its receipt");
+    assert!(own.all(recalled), "a continuation lost the sent mail");
+    h.run("next").await?;
+    let later = take(&provider);
+    let mut own = later
+        .iter()
+        .filter(|r| r.actor.ends_with(&author) && drafting(r))
+        .peekable();
+    assert!(own.peek().is_some());
+    assert!(own.all(recalled), "a later request lost the sent mail");
+    h.shutdown(false).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn held_mail_survives_restart_and_delivers_only_once_with_current_visibility() -> Result<()> {
     kuru_memory::test_support::closing(Box::pin(post_and_reopen())).await

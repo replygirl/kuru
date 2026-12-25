@@ -2360,9 +2360,15 @@ fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy)
 }
 
 // Old memory calls lack audience evidence. Apply this projection to both
-// ordinary private context and each raw row selected for compaction.
+// ordinary private context and each raw row selected for compaction. Mail that
+// a mode may hold was scrubbed when its row was written, so any wording left in
+// a peer_send is what the author chose to send and keeps knowing.
 fn historical_message(mut message: Message) -> Message {
-    protect_memory_calls(&mut message.blocks, HistoryPrivacy::ALL);
+    let privacy = HistoryPrivacy {
+        mail: false,
+        ..HistoryPrivacy::ALL
+    };
+    protect_memory_calls(&mut message.blocks, privacy);
     message
 }
 
@@ -2509,26 +2515,23 @@ mod tool_receipt_tests {
             matches!(kept.as_slice(), [ContentBlock::ToolUse { id, name, arguments }] if id == "r" && name == "state_report" && arguments == &json!({}))
         );
         assert_eq!(reply.calls()[0].arguments["note"], "hidden");
-        for name in [
-            "remember",
-            "revise_note",
-            "pass_carried",
-            "release_carried",
-            "peer_send",
-        ] {
-            let old = Message {
-                role: "assistant".into(),
-                blocks: vec![ContentBlock::ToolUse {
-                    id: "old".into(),
-                    name: name.into(),
-                    arguments: json!({"text":"earlier personal wording"}),
-                }],
-            };
-            let protected = historical_message(old);
+        let stored = |name: &str| Message {
+            role: "assistant".into(),
+            blocks: vec![ContentBlock::ToolUse {
+                id: "old".into(),
+                name: name.into(),
+                arguments: json!({"text":"earlier personal wording"}),
+            }],
+        };
+        for name in ["remember", "revise_note", "pass_carried", "release_carried"] {
+            let protected = historical_message(stored(name));
             assert!(
                 matches!(protected.blocks.as_slice(), [ContentBlock::ToolUse {id, arguments, ..}] if id == "old" && arguments == &json!({}))
             );
         }
+        // Mail had no withheld form before modes could hold it.
+        let mail = stored("peer_send");
+        assert_eq!(historical_message(mail.clone()), mail);
     }
 
     #[test]
@@ -2571,7 +2574,18 @@ mod tool_receipt_tests {
                 role: "assistant".into(),
                 blocks: reply.blocks.clone(),
             });
-            assert_eq!(saved, recovered.blocks);
+            if name == "peer_send" {
+                // A held message is withheld when its row is written. An
+                // ordinary one stays readable to its author.
+                assert_eq!(recovered.blocks, reply.blocks);
+                let stored = historical_message(Message {
+                    role: "assistant".into(),
+                    blocks: saved.clone(),
+                });
+                assert_eq!(stored.blocks, saved);
+            } else {
+                assert_eq!(saved, recovered.blocks);
+            }
             assert!(matches!(&saved[..], [
                 ContentBlock::ToolUse { id, name: tool, arguments, .. },
                 ContentBlock::ToolUse { id: second, arguments: other, .. }
