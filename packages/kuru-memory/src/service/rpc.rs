@@ -940,6 +940,8 @@ pub enum ServiceFault {
     CandidateRefRejected(CandidateRefRefusal),
     SessionLifecycleRejected(crate::SessionLifecycleRefusal),
     SessionTurnRejected(crate::SessionTurnRefusal),
+    /// Refused before dispatch, so a mutation has a definite outcome: none.
+    PublicationPending,
 }
 
 #[derive(Default)]
@@ -1897,6 +1899,8 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                     ServiceFault::SessionLifecycleRejected(rejected.0)
                 } else if let Some(rejected) = error.downcast_ref::<crate::SessionTurnRejected>() {
                     ServiceFault::SessionTurnRejected(rejected.0)
+                } else if error.is::<crate::PublicationPending>() {
+                    ServiceFault::PublicationPending
                 } else {
                     ServiceFault::StorageFailed
                 };
@@ -1912,6 +1916,7 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
                         ServiceFault::ReceiptConflict => "receipt_conflict",
                         ServiceFault::SessionLifecycleRejected(_) => "session_lifecycle_rejected",
                         ServiceFault::SessionTurnRejected(_) => "session_turn_rejected",
+                        ServiceFault::PublicationPending => "publication_pending",
                         ServiceFault::StorageFailed => "storage_failed",
                         ServiceFault::LayoutRejected(_) => "layout_rejected",
                         ServiceFault::MessageRejected(_) => "message_rejected",
@@ -2049,7 +2054,9 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
         admit_personal(&authority.project_scope, &call)?;
     }
     let _admission = match &call {
-        ServiceCall::AdvanceDream { .. } => None,
+        // Retirement touches no memory. It already declines while another
+        // client is attached, and a pending decision outlives its owner.
+        ServiceCall::AdvanceDream { .. } | ServiceCall::RetireIfIdle => None,
         _ => Some(store.publication_gate().read()?),
     };
     match call {
@@ -3103,6 +3110,9 @@ pub(super) fn resolve_response(response: ServiceResponse) -> Result<ServiceValue
         }
         ServiceResponse::Rejected(ServiceFault::SessionTurnRejected(reason)) => {
             Err(crate::SessionTurnRejected(reason).into())
+        }
+        ServiceResponse::Rejected(ServiceFault::PublicationPending) => {
+            Err(crate::PublicationPending.into())
         }
     }
 }

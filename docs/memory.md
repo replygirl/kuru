@@ -820,6 +820,10 @@ reverses the project's membership or stage change and leaves personal
 summaries in place. You can reject a staged dream after signing out.
 Keep the original personal store enabled here to resolve its candidate.
 
+While Kuru publishes a mixed dream, other sessions' memory requests are
+refused before they start. Nothing is read or changed, so they can be tried
+again. Publication waits for requests that were already running.
+
 Close standalone readers if the stores are busy. If publication stops
 between stores, reopen the original project with the same data directory.
 Kuru checks both stores and finishes an accepted decision before allowing

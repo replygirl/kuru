@@ -286,34 +286,125 @@ async fn mixed(
     store.close().await
 }
 
+/// Another session shares the project owner while a decision is pending.
+async fn bystander(
+    project: &Project,
+    tree: &ParentDirectories,
+    options: &OpenOptions,
+    _: &OpenOptions,
+) -> Result<()> {
+    let selected = tree.prepare_personal(None).await?;
+    tree.set_personal(None, PersonalChoice::On(selected.clone()))
+        .await?;
+    let access = tree.open_personal(&selected).await?;
+    let store = open(project, options).await?;
+    let other = open(project, options).await?;
+    let Backend::Remote(remote) = &other.backend else {
+        bail!(MANAGED)
+    };
+    let mut asking = remote.session.factory.connect().await?;
+    let (bound, driver) = other.bind_project_driver(project.workspace()).await?;
+    let target = crate::SessionDriverTarget::Absent("bystander".into());
+    lose_reply(project, options, &store, &access, false).await?;
+
+    // The gate refuses the write before dispatch, so its outcome is known. An
+    // owner with other clients declines to retire, as it does without a dream.
+    let refused = other.put("bystander", &serde_json::json!(1)).await;
+    let refused = refused.expect_err("write during a decision");
+    let retirement = retire(&mut asking).await;
+    assert!(
+        refused.is::<crate::PublicationPending>() && matches!(retirement, Ok(false)),
+        "write: {refused:#}; retirement: {retirement:?}"
+    );
+
+    // A refused session switch keeps the driver's presence and claims.
+    let switched = driver.select(target.clone()).await;
+    let switched = switched.expect_err("switch during a decision");
+    assert!(
+        switched.is::<crate::PublicationPending>() && !driver.is_lost(),
+        "{switched:#}"
+    );
+
+    store.recover_candidate_transition().await?;
+    driver.select(target).await?;
+    driver.close().await?;
+    bound.close().await?;
+    // Nothing fences the other session, which never had a write in doubt.
+    other.put("bystander", &serde_json::json!(2)).await?;
+    assert_eq!(other.get("bystander").await?, Some(serde_json::json!(2)));
+
+    // The decision outlives an owner that retires with it still pending.
+    lose_reply(project, options, &store, &access, true).await?;
+    store.close().await?;
+    other.close().await?;
+    access.close().await?;
+    // Each reply is an answer. Only the other clients' detach is awaited.
+    while !retire(&mut asking).await? {
+        tokio::task::yield_now().await;
+    }
+    drop(asking);
+    test_support::await_managed_quiescence(options).await?;
+    let store = open(project, options).await?;
+    assert!(
+        Decision::current(&options.data_dir, &project.scope())
+            .await?
+            .is_none()
+    );
+    store.close().await
+}
+
+async fn retire(attachment: &mut ServiceAttachment) -> Result<bool> {
+    match attachment.call(ServiceCall::RetireIfIdle).await? {
+        service::rpc::ServiceValue::Retirement { accepted } => Ok(accepted),
+        _ => bail!("unexpected retirement reply"),
+    }
+}
+
+type Scenario = for<'a> fn(
+    &'a Project,
+    &'a ParentDirectories,
+    &'a OpenOptions,
+    &'a OpenOptions,
+) -> futures::future::BoxFuture<'a, Result<()>>;
+
+async fn with_two_stores(label: &'static str, scenario: Scenario) -> Result<()> {
+    let state = test_support::tempdir()?.with_depth_budget(12);
+    let root = tempfile::tempdir()?;
+    let project = Project::resolve(&root.path().canonicalize()?)?;
+    let data = Arc::new(crate::files::directory(state.path())?);
+    let tree = ParentDirectories::for_test(project.clone(), data.clone());
+    let identity = PersonalIdentity::initialize(data.clone()).await?;
+    let personal =
+        test_support::warmed_open_options(data.path().to_owned(), identity.scope().into()).await?;
+    let options =
+        test_support::warmed_open_options(data.path().to_owned(), project.scope()).await?;
+    let _gate = crate::spawn_gate::spawning().await;
+    let deadline =
+        test_support::FixtureDeadline::start(test_support::fixture_deadline(4, 6), label);
+    let body = deadline
+        .run(scenario(&project, &tree, &options, &personal))
+        .await;
+    let body = test_support::settle(body, test_support::await_managed_quiescence(&options)).await;
+    let body = test_support::settle(body, test_support::await_managed_quiescence(&personal)).await;
+    drop((data, tree, identity));
+    state.release(body)
+}
+
 #[tokio::test]
 async fn mixed_dream_discloses_only_proved_revisions_after_both_owners_restart() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let state = test_support::tempdir()?.with_depth_budget(12);
-        let root = tempfile::tempdir()?;
-        let project = Project::resolve(&root.path().canonicalize()?)?;
-        let data = Arc::new(crate::files::directory(state.path())?);
-        let tree = ParentDirectories::for_test(project.clone(), data.clone());
-        let identity = PersonalIdentity::initialize(data.clone()).await?;
-        let personal =
-            test_support::warmed_open_options(data.path().to_owned(), identity.scope().into())
-                .await?;
-        let options =
-            test_support::warmed_open_options(data.path().to_owned(), project.scope()).await?;
-        let _gate = crate::spawn_gate::spawning().await;
-        let deadline = test_support::FixtureDeadline::start(
-            test_support::fixture_deadline(4, 6),
-            "mixed publication across two interrupted owners",
-        );
-        let body = deadline
-            .run(Box::pin(mixed(&project, &tree, &options, &personal)))
-            .await;
-        let body =
-            test_support::settle(body, test_support::await_managed_quiescence(&options)).await;
-        let body =
-            test_support::settle(body, test_support::await_managed_quiescence(&personal)).await;
-        drop((data, tree, identity));
-        state.release(body)
-    })
+    kuru_memory::test_support::closing(with_two_stores(
+        "mixed publication across two interrupted owners",
+        |project, tree, options, personal| Box::pin(mixed(project, tree, options, personal)),
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn a_pending_decision_refuses_other_work_definitely_and_lets_an_idle_owner_retire()
+-> Result<()> {
+    kuru_memory::test_support::closing(with_two_stores(
+        "ordinary work beside a pending decision",
+        |project, tree, options, personal| Box::pin(bystander(project, tree, options, personal)),
+    ))
     .await
 }
