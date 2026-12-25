@@ -209,12 +209,19 @@ fn only_the_current_image_is_readable_and_thread_creation_stays_closed() -> io::
     let threads = format!("'{EXE}' thread");
     let (control, err) = f.run(&threads, None, false, false);
     assert_eq!(control, "started\n", "{err}");
+    // $$ names the shell, which is not the process that runs readlink. Every
+    // link resolves without the policy, so a refusal below comes from it.
+    let others = ".kuru/link alias outside-link /proc/self/cwd /proc/$$/exe";
+    let open =
+        format!("for link in {others}; do readlink \"$link\" >&2 || exit 33; done; echo all");
+    let (control, err) = f.run(&open, None, false, false);
+    assert_eq!(control, "all\n", "{err}");
     let links = format!(
         r#"
         set -e
         image=$(readlink /proc/self/exe)
         case "$image" in /usr/*) ;; *) exit 31 ;; esac
-        for link in .kuru/link alias outside-link /proc/self/cwd /proc/$/exe; do
+        for link in {others}; do
             if readlink "$link"; then exit 32; fi
         done
         {threads}

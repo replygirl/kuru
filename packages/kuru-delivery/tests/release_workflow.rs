@@ -2246,20 +2246,21 @@ fn native_platform_runs_windows_on_arm_as_separately_named_behavioral_evidence()
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let ci = fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
     let job = workflow_job(&ci, "native-platform", "usage-scan-scaling");
-    // One job, two legs: the x64 leg keeps the 95% platform gate and Windows
-    // on Arm runs the distinct uninstrumented task under its own name.
+    // One job, three legs: the x64 leg keeps the 95% platform gate, Windows on
+    // Arm runs the distinct uninstrumented task under its own name, and Linux
+    // Arm64 runs the launch proof that the Ubuntu partitions cover only on x64.
     for required in [
-        "    name: ${{ matrix.mode == 'coverage' && 'Native platform primitives' || 'Native platform behavior' }} (${{ matrix.target }})\n",
+        "    name: ${{ matrix.mode == 'coverage' && 'Native platform primitives' || matrix.mode == 'launch-proof' && 'Native Linux launch proof' || 'Native platform behavior' }} (${{ matrix.target }})\n",
         "    runs-on: ${{ matrix.os }}\n",
         "      fail-fast: false\n",
-        "        include:\n          - os: windows-latest\n            target: x86_64-pc-windows-msvc\n            mode: coverage\n          - os: windows-11-arm\n            target: aarch64-pc-windows-msvc\n            mode: behavior\n",
+        "        include:\n          - os: windows-latest\n            target: x86_64-pc-windows-msvc\n            mode: coverage\n          - os: windows-11-arm\n            target: aarch64-pc-windows-msvc\n            mode: behavior\n          - os: ubuntu-24.04-arm\n            target: aarch64-unknown-linux-gnu\n            mode: launch-proof\n",
         "      CARGO_BUILD_TARGET: ${{ matrix.target }}\n",
         "install_args: ${{ matrix.mode == 'coverage' && 'rust aqua:taiki-e/cargo-llvm-cov' || 'rust' }}\n",
         "shared-key: native-platform-${{ matrix.target }}\n",
     ] {
         assert!(job.contains(required), "native-platform lost {required}");
     }
-    for label in ["windows-latest", "windows-11-arm"] {
+    for label in ["windows-latest", "windows-11-arm", "ubuntu-24.04-arm"] {
         assert!(os_target(label).is_some(), "{label} is not a hosted label");
     }
     let steps = workflow_steps(job);
@@ -2280,6 +2281,14 @@ fn native_platform_runs_windows_on_arm_as_separately_named_behavioral_evidence()
         behavior,
         "name: Test native platform primitives uninstrumented as behavioral evidence\n        if: matrix.mode == 'behavior'\n        run: mise run //packages/kuru-platform:test"
     );
+    assert_eq!(
+        named_step(&steps, "Test the Linux launch proof on native Arm64"),
+        "name: Test the Linux launch proof on native Arm64\n        if: matrix.mode == 'launch-proof'\n        run: mise run //packages/kuru-platform:test:launch-proof"
+    );
+    let tasks = fs::read_to_string(root.join("packages/kuru-platform/mise.toml")).unwrap();
+    assert!(tasks.contains(
+        "\nrun = \"cargo test -p kuru-platform --test unix_process_group --all-features --locked\"\n"
+    ));
     assert!(
         named_step(&steps, "Set up platform Rust components")
             .contains("        if: matrix.mode == 'coverage'\n")

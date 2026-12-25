@@ -466,10 +466,14 @@ partitions are held until a pinned Rust toolchain carries the fix for
 [rust-lang/rust#150123](https://github.com/rust-lang/rust/issues/150123), whose
 `llvm-profdata merge` failure on `aarch64-pc-windows-msvc` the previous 1.98.1 toolchain
 reproduced; `coverage::PARTITIONS` rejects an instrumented `windows-11-arm` set.
-`native-platform` is a two-leg matrix: the x64 leg keeps
-`//packages/kuru-platform:coverage` and its 95% gate, and the arm64 leg,
+`native-platform` is a three-leg matrix: the Windows x64 leg keeps
+`//packages/kuru-platform:coverage` and its 95% gate, and the Windows arm64 leg,
 `Native platform behavior (aarch64-pc-windows-msvc)`, runs
-`//packages/kuru-platform:test` with no coverage upload. The arm64 partitions
+`//packages/kuru-platform:test` with no coverage upload. The third leg,
+`Native Linux launch proof (aarch64-unknown-linux-gnu)`, runs
+`//packages/kuru-platform:test:launch-proof`, because the test-only Linux launch
+proof filters system calls per architecture and the Ubuntu partitions exercise
+only x64. The Windows arm64 partitions
 and installation job import the source-built engine from the
 `dolt-windows-arm64` job before building (see
 [source-built engine inputs](#source-built-engine-inputs)).

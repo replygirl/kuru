@@ -8,3 +8,4 @@
 ## 2. Native evidence
 
 - [x] 2.1 Verify the bundle-build cache inventory, package checks, repository formatting and planning validation. Record native results by host and distinguish pending PR runner evidence from local release claims.
+- [x] 2.2 Run the fixture's suite on a native Linux Arm64 runner in the full CI workflow, and verify the workflow contract test pins that leg.

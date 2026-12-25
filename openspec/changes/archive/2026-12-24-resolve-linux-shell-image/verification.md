@@ -2,9 +2,9 @@
 
 ## 1. Native shell proof [critical]
 
-- [~] 1.1 @regression (agent) Run the original unprivileged Linux file fixture with multicall coreutils -> defer: The macOS host cannot rerun the unprivileged failing Ubuntu utility. The unchanged cat and descendant assertions must pass on the Linux runner.
-- [~] 1.2 @integration (agent) Query the real current image and try aliases, protected and foreign links -> defer: The Linux kernel must mediate the fixture's real address space and link queries. A target build cannot supply this evidence.
-- [~] 1.3 @integration (agent) Exercise a new thread and an ordinary descendant in the restricted process -> defer: Linux thread and descendant behavior requires a native execution of this test-support fixture. The unrelated unrestricted application path is unchanged.
+- [x] 1.1 @regression (agent) Run the original unprivileged Linux file fixture with multicall coreutils -> The unchanged cat and descendant assertions passed on the hosted Ubuntu runner in job 159345324885.
+- [x] 1.2 @integration (agent) Query the real current image and try aliases, protected and foreign links -> Only the caller's own image resolved, on a native Arm64 Linux kernel. Review found that the foreign link control named `/proc/$/exe`, which exists nowhere and so could not fail. It now names the shell's process, and an unrestricted run first resolves every link that the policy must refuse.
+- [x] 1.3 @integration (agent) Exercise a new thread and an ordinary descendant in the restricted process -> The thread was refused and the descendant ran, on hosted x86-64 and on native Arm64. The unrelated unrestricted application path is unchanged.
 - [x] 1.4 @unit (agent) Check exact, malformed, inaccessible and overflowing response ranges -> Only one private writable anonymous interval contains each permitted response.
 
 ## 2. Repository checks
