@@ -21,7 +21,7 @@ const UNSETTLED: &str =
 const MISMATCH: &str = "mixed dream publication identity changed";
 
 /// The gate refused an ordinary request before it started. A dream step is
-/// waiting or running, or its decision is pending. Nothing was read or changed.
+/// running or its decision is pending. Nothing was read or changed.
 #[derive(Debug)]
 pub struct PublicationPending;
 
@@ -390,9 +390,7 @@ impl Gate {
         step: Phase,
     ) -> Result<()> {
         use store::CandidateTransitionObservation as Observation;
-        // Requests admitted earlier finish first. While this waits, `read`
-        // refuses new ones, and the decision is checked again afterwards.
-        let mut pending = self.pending.write().await;
+        let mut pending = self.pending.try_write().context(BUSY)?;
         ensure!(pending.is_none_or(|held| held == id), MISMATCH);
         let scope = store.physical_scope();
         let decision = Decision::current(store.driver_data_root()?, scope)
@@ -472,62 +470,5 @@ mod tests {
         std::fs::rename(&data, root.path().join("moved"))?;
         assert!(retained.revision().await.is_err());
         Ok(())
-    }
-
-    /// A step waits for requests that were already admitted. New ones are
-    /// refused at once, so ordinary work never waits for a publication.
-    #[tokio::test]
-    async fn a_dream_step_drains_admitted_requests_and_refuses_new_ones() -> Result<()> {
-        let root = crate::test_support::tempdir()?;
-        let checkout = tempfile::tempdir()?;
-        let project = crate::project::Project::resolve(&checkout.path().canonicalize()?)?;
-        let data = root.path().join("private");
-        let mut options =
-            crate::test_support::warmed_open_options(data.clone(), project.scope()).await?;
-        options.serving = true;
-        let store = store::MemoryStore::open(options).await?;
-        let side = |scope: String, instance: &str| Side {
-            scope,
-            instance: instance.into(),
-            creation: Uuid::new_v4(),
-            base: "a".repeat(32),
-            head: "b".repeat(32),
-        };
-        let selection = Selection {
-            id: Uuid::new_v4(),
-            workspace: project.origin(),
-            project: side(project.scope(), store.service_instance()),
-            personal: side(
-                format!("personal/{}", "c".repeat(64)),
-                &Uuid::new_v4().to_string(),
-            ),
-        };
-        let (id, branch) = (selection.id, selection.project.branch());
-        Decision {
-            format: 1,
-            selection,
-            phase: Phase::Cancelled,
-        }
-        .write(&files::directory(&data)?)?;
-        let gate = store.publication_gate();
-        let outcome = async {
-            let admitted = gate.read()?;
-            let mut step = Box::pin(gate.advance(&store, id, &branch, Phase::Cancelled));
-            if let std::task::Poll::Ready(outcome) = futures::poll!(&mut step) {
-                outcome.context("the step gave up on an admitted request")?;
-                anyhow::bail!("the step ran beside an admitted request");
-            }
-            let refused = gate
-                .read()
-                .err()
-                .context("a waiting step admitted new work")?;
-            ensure!(refused.is::<PublicationPending>(), "{refused:#}");
-            drop(admitted);
-            step.await?;
-            gate.read().map(drop)
-        }
-        .await;
-        store.close().await?;
-        root.release(outcome)
     }
 }

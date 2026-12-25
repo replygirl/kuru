@@ -6,17 +6,17 @@
 
 ## Goals / Non-Goals
 
-**Goals:** a refusal is never mistaken for an uncertain write, and ordinary work never cancels a publication.
+**Goals:** a refusal is never mistaken for an uncertain write, and an idle owner can always answer a retirement request.
 
-**Non-Goals:** retrying refused requests, admitting work during a decision, or changing what happens when a store is opened during another session's publication.
+**Non-Goals:** retrying refused requests, admitting work during a decision, changing what happens when a store is opened during another session's publication, or changing how a dream step is admitted. A step still gives up when an ordinary request is running.
 
 ## Decisions
 
 - **A separate fault.** The write fence already treats every fault except `StorageFailed` as definite. Session selection and turn admission recognize definite refusals by type, so each now names this one. Marking `StorageFailed` definite would hide real uncertainty.
 - **Reads and outcome queries get the same refusal.** A refused outcome query proves nothing about the original write, so the client keeps that write's receipt and its fence.
 - **Retirement skips the gate.** Its own check already declines while the coordinator is attached. An owner whose last client leaves has always been able to retire with a decision pending, and offline maintenance checks the durable decision itself. Answering "busy" for an idle owner would block retirement until a recovery that may never be requested.
-- **A dream step waits for the write lock.** The lock queues in order, and a waiting writer stops new readers. The step reads the durable decision again once it holds the lock, so a step that was overtaken by cancellation has no effect.
+- **Protocol 2.19.** The next protocol change already in preparation uses 2.20, so the versions stay in order.
 
 ## Risks / Trade-offs
 
-An admitted request can outlast the coordinator's silence limit, for example a long backup. The coordinator then cancels the dream, as it did at once before.
+A refused request is not retried for the caller. The message says that it was not started and can be tried again.

@@ -822,7 +822,7 @@ Keep the original personal store enabled here to resolve its candidate.
 
 While Kuru publishes a mixed dream, other sessions' memory requests are
 refused before they start. Nothing is read or changed, so they can be tried
-again. Publication waits for requests that were already running.
+again.
 
 Close standalone readers if the stores are busy. If publication stops
 between stores, reopen the original project with the same data directory.
