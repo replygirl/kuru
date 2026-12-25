@@ -1,13 +1,13 @@
-//! Windows terminal events, with Alt-code characters reported as presses.
+//! Windows terminal events, with every typed character.
 //!
 //! crossterm's `EventStream` reads console records on its own thread, so
 //! nothing could look at one first. Here only `poll_next` reads them, and the
-//! thread just waits. Remove this with `kuru_platform`'s `console_input`,
-//! under the condition given there, and use `EventStream` again.
+//! thread just waits. `kuru_platform`'s `console_input` says what crossterm
+//! leaves out and when this can go.
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use futures::Stream;
-use kuru_platform::windows::console_input::{ConsoleInput, NextRecord};
+use kuru_platform::windows::console_input::{ConsoleInput, Input};
 use std::{
     io,
     pin::Pin,
@@ -49,25 +49,21 @@ impl Events {
         })
     }
 
-    /// Read records until one is an event or none is waiting. Like
+    /// Return the next event, or `None` if no input is waiting. Like
     /// `EventStream`, this makes short console calls that never wait.
     fn read(&self) -> io::Result<Option<Event>> {
-        loop {
-            let record = self.console.peek()?;
-            if record == NextRecord::Empty {
-                return Ok(None);
-            }
-            // With no timeout, crossterm 0.29.0 reads exactly this record.
-            if event::poll(Duration::ZERO)? {
-                return Ok(Some(typed(record, event::read()?)));
-            }
-        }
+        // With no timeout, crossterm 0.29.0 reads exactly one record.
+        let input = self
+            .console
+            .read(|| event::poll(Duration::ZERO)?.then(event::read).transpose())?;
+        Ok(input.map(typed))
     }
 }
 
 /// An Alt code has no press of its own: the console sends its character once.
-fn typed(record: NextRecord, mut event: Event) -> Event {
-    if record == NextRecord::AltCode
+fn typed(input: Input<Event>) -> Event {
+    let mut event = input.event;
+    if input.alt_code
         && let Event::Key(key) = &mut event
         && matches!(key.code, KeyCode::Char(_))
     {
