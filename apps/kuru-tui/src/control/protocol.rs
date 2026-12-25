@@ -234,7 +234,14 @@ pub(super) async fn serve(access: Access, mut input: Input, mut output: Output) 
     }
     let (mut client, authority) = match access {
         Access::Initial(client, authority) => (client, authority),
-        Access::Local(host) => (host.attach()?, ReviewAuthority::default()),
+        Access::Local(host) => match host.attach() {
+            Ok(client) => (client, ReviewAuthority::default()),
+            Err(_) => {
+                return output
+                    .send(&error(&hello.id, -32004, "session unavailable"))
+                    .await;
+            }
+        },
     };
     // Keep room for the fixed notification envelope and terminating newline.
     let review_bytes = params.review_bytes.min(super::io::LIMIT - 128);
@@ -409,5 +416,70 @@ mod tests {
             Ok(())
         }))
         .await
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::super::{endpoint, io};
+    use super::*;
+    use kuru_platform::fs::Directory;
+    use kuru_runtime::{Harness, control::MAX_CLIENTS};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_refused_attachment_answers_the_hello_before_it_disconnects() -> Result<()> {
+        kuru_memory::test_support::closing(Box::pin(refused_attachment())).await
+    }
+
+    async fn refused_attachment() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let memory = {
+            let _spawning = crate::spawn_gate::spawning().await;
+            kuru_memory::MemoryStore::temporary().await?
+        };
+        let harness = Harness::new(
+            kuru_core::Config {
+                provider: "demo".into(),
+                model: "demo".into(),
+                dream_every: 0,
+                ..Default::default()
+            },
+            root.path(),
+            memory.clone(),
+            Arc::new(kuru_connectors::DemoProvider),
+            None,
+        )
+        .await?;
+        let (host, original) = Host::new(&harness).await?;
+        let mut others = Vec::new();
+        while others.len() + 1 < MAX_CLIENTS {
+            others.push(host.attach()?);
+        }
+        let data = Directory::ensure_private(&root.path().join("private"))?;
+        let mut endpoint = endpoint::Endpoint::bind(&data, "scope", host.session())?;
+        let serving = async {
+            let (socket, record) = endpoint.accept().await?;
+            let (mut input, mut output) = io::socket(socket);
+            record.authenticate(&mut input, &mut output).await?;
+            serve(Access::Local(host.clone()), input, output).await
+        };
+        let asking = async {
+            let (mut input, mut output) =
+                endpoint::connect(data.path().to_owned(), "scope", host.session()).await?;
+            let hello = json!({"jsonrpc":"2.0","id":"late","method":"control.hello","params":{"version":VERSION}});
+            output.send(&hello).await?;
+            let reply = input.handshake().await?;
+            Ok::<_, anyhow::Error>((reply, input.read().await?))
+        };
+        let (served, answered) = tokio::join!(serving, asking);
+        served?;
+        let (reply, after) = answered?;
+        assert_eq!(reply, error(&json!("late"), -32004, "session unavailable"));
+        assert!(after.is_none());
+        endpoint.retire()?;
+        drop((others, original));
+        drop(harness);
+        memory.close().await
     }
 }

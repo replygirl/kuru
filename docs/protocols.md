@@ -528,7 +528,9 @@ connection. For example, send these three lines to the host.
 
 The first response contains `version`, `session`, the connection's `client`
 ID and a `submit` flag. Incompatible versions get error `-32001` and a
-disconnect. The original client may drive the session. An attached client
+disconnect. While the host manages sessions, is closing or has 16 clients,
+an attaching client gets `-32004` and a disconnect. Try again after that.
+The original client may drive the session. An attached client
 starts as an observer, even with `human_present: true`. Only the original
 client can call `client.list` to see connection IDs and their `submit` flags
 and `client.drive` to change another connection's flag. After checking the
