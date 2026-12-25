@@ -9,7 +9,10 @@ mod queue;
 pub mod review;
 use tokio::sync::mpsc;
 
-use crate::{CancellationToken, ControlledTurnOutput, FacingProgress, Harness, turn_was_cancelled};
+use crate::{
+    CancellationToken, ControlledTurnOutput, FacingProgress, Harness, Submission,
+    turn_was_cancelled,
+};
 use anyhow::{Result, ensure};
 use public::{TEXT_LIMIT, public_status, public_text};
 use serde_json::{Value, json};
@@ -251,6 +254,7 @@ impl Host {
         Some(Admitted {
             host: self.clone(),
             local: state.terminal == Some(work.client),
+            retry: None,
             work,
             active,
         })

@@ -13,7 +13,7 @@ use crossterm::{
 };
 use futures::{Stream, StreamExt};
 use kuru_connectors::{
-    InstructionReviewAnswer, InstructionReviewRequest, InstructionReviewSender,
+    InstructionReviewAnswer,
     permissions::{
         ApprovalAnswer, ApprovalRequest, ApprovalSender, GrantScope, PermissionDisplay,
         PermissionService,
@@ -309,13 +309,15 @@ pub(crate) enum DispatchOutcome {
         cut: Option<kuru_memory::StateReadCut>,
     },
     Turn(ControlledTurnOutput),
+    /// Found, and still to be admitted by the session host.
+    Retry(kuru_runtime::Submission),
 }
 
 impl DispatchOutcome {
     fn keeps_queue(&self, session: &str) -> bool {
         match self {
             Self::Turn(turn) => turn.output.session == session,
-            Self::Command(_) | Self::Report { .. } => true,
+            Self::Command(_) | Self::Report { .. } | Self::Retry(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::Session { .. }
@@ -3014,7 +3016,6 @@ enum LoopWake {
     History(std::result::Result<history::Loaded, tokio::task::JoinError>),
     Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
-    Instruction(Option<InstructionReviewRequest>),
     Context(Result<(), watch::error::RecvError>),
     ToolCards(Result<kuru_runtime::ToolCardUpdate, broadcast::error::RecvError>),
     ToolPreview(String, kuru_connectors::ShellPreviewSnapshot),
@@ -3468,6 +3469,10 @@ async fn apply_completion(
             );
             view.completion_locked = true;
         }
+        Ok(DispatchOutcome::Retry(stored)) => {
+            view.queue.retry = Some(stored);
+            view.status = "Retrying the last submission".into();
+        }
         Ok(DispatchOutcome::Turn(result)) if result.reused => {
             view.notify("Stored result reused · no new provider or tool work");
             view.status = "Complete · stored result reused".into();
@@ -3703,8 +3708,6 @@ where
     let mut cancellation: Option<CancellationToken> = None;
     let mut approval_rx: Option<mpsc::Receiver<ApprovalRequest>> = None;
     let mut pending_approval: Option<ApprovalRequest> = None;
-    let mut instruction_rx: Option<mpsc::Receiver<InstructionReviewRequest>> = None;
-    let mut pending_instruction: Option<InstructionReviewRequest> = None;
     let mut quit_pending = false;
     let mut closing_notice = None;
     let mut generation = 0u64;
@@ -3828,15 +3831,27 @@ where
 
             // A relay submits plain text, even if it looks exactly like a local
             // command. Only this surface can dequeue a native command.
-            let queued = view.next_queued_input();
+            let queued = if view.queue.retry.is_none() { view.next_queued_input() } else { None };
             if queued.is_none() && !quit_pending && view.ready_for_input()
-                && let Some(turn)=surface.composer.take_turn() {
-                let local=turn.sender()==surface.client.id();
+                && let Some(turn)=match view.queue.retry.take() {
+                    None=>surface.composer.take_turn(),
+                    Some(stored)=>match surface.composer.take_retry(stored) {
+                        Ok(turn)=>Some(turn),
+                        Err(_)=>{
+                            view.notify("Wait for the current submission");
+                            dirty=true;
+                            continue;
+                        }
+                    },
+                } {
+                let retry=turn.is_retry();
+                let local=turn.sender()==surface.client.id() && !retry;
                 let expanded=if local{
                     view.command_registry.custom(turn.text()).map(|(entry,args)|commands::expand_custom(entry,args))
                 }else{None};
                 view.drain_inputs();
-                view.transcript.push(("user".into(),turn.text().to_owned()));
+                // The conversation already has the text of a stored submission.
+                if !retry { view.transcript.push(("user".into(),turn.text().to_owned())); }
                 view.show_scene=false;
                 view.scroll=0;
                 view.transcript_navigation.follow();
@@ -3845,14 +3860,18 @@ where
                 view.part_activity.clear();
                 view.routes.clear();
                 generation=generation.wrapping_add(1);
-                view.queue.start(turn.id());
                 let id=turn.id().to_string();
-                view.transcript.bind_user(&view.session,&id,&public_source.view);
-                view.active_operation_id=Some(id.clone());
-                view.active_source_view=Some(public_source.view.clone());
+                let recorded=turn.recorded();
+                if !retry {
+                    // A retry repeats exact input. Enter queues instead.
+                    view.queue.start(turn.id());
+                    view.transcript.bind_user(&view.session,&id,&public_source.view);
+                }
+                view.active_source_view=(id==recorded).then(||public_source.view.clone());
+                view.active_operation_id=Some(id);
                 view.request_context=None;
                 view.facing_context=None;
-                preview_fence.start(generation,Some(id));
+                preview_fence.start(generation,Some(recorded));
                 preview_paint.clear();
                 // The host alone owns cancellation for an admitted turn.
                 // Local reader cleanup and terminal detach may stop local jobs.
@@ -3875,7 +3894,6 @@ where
                 },
                 ()=surface.host.ready(), if !quit_pending && view.ready_for_input()=>continue,
                 request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
-                request = async { instruction_rx.as_mut().expect("guarded instruction receiver").recv().await }, if instruction_rx.is_some() => LoopWake::Instruction(request),
                 update = context.changed(), if context_open => LoopWake::Context(update),
                 update = tool_updates.recv(), if tool_cards_open => LoopWake::ToolCards(update),
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
@@ -3917,25 +3935,6 @@ where
                 }
                 LoopWake::Approval(None) => {
                     approval_rx = None;
-                    continue;
-                }
-                LoopWake::Instruction(Some(request)) => {
-                    if view.busy && pending_instruction.is_none() && !request.reply.is_closed() {
-                        view.notification_pending = !view.focused;
-                        view.dismiss_theme_preview();
-                        view.close_busy_roster();
-                        view.instruction_prompt = Some(InstructionPrompt {
-                            display: request.display.clone(),
-                            persistent_allowed: request.persistent_allowed,
-                            scroll: 0,
-                        });
-                        pending_instruction = Some(request);
-                        dirty = true;
-                    }
-                    continue;
-                }
-                LoopWake::Instruction(None) => {
-                    instruction_rx = None;
                     continue;
                 }
                 LoopWake::Context(Ok(())) => {
@@ -4079,8 +4078,6 @@ where
                         pending_approval = None;
                         approval_rx = None;
                         view.permission_prompt = None;
-                        pending_instruction = None;
-                        instruction_rx = None;
                         view.instruction_prompt = None;
                         cancellation = None;
                         preview_fence.clear();
@@ -4262,11 +4259,6 @@ where
                     _ => None,
                 } {
                     if surface.answer_instructions(answer){view.instruction_prompt=None;dirty=true;}
-                    else if let Some(request) = pending_instruction.take() {
-                        let _ = request.reply.send(answer);
-                        view.instruction_prompt = None;
-                        dirty = true;
-                    }
                 } else if let Some(answer) = match command.as_str() {
                     "/approval-once" => Some(ApprovalAnswer::Once),
                     "/approval-session" => Some(ApprovalAnswer::Session),
@@ -4308,8 +4300,6 @@ where
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
-                    pending_instruction = None;
-                    instruction_rx = None;
                     view.instruction_prompt = None;
                     view.preview = None;
                     view.calling_tool.clear();
@@ -4333,6 +4323,9 @@ where
                     // user's stop still applies to every waiting entry and
                     // the terminal should stay quiet.
                     view.notification_pending = false;
+                    if view.queue.retry.take().is_some() {
+                        view.status = "Cancelled · nothing was retried".into();
+                    }
                     {
                         // The operation may have selected another session
                         // before it could stop. Follow it as on completion.
@@ -4356,8 +4349,6 @@ where
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
-                    pending_instruction = None;
-                    instruction_rx = None;
                     view.instruction_prompt = None;
                     view.preview = None;
                     view.calling_tool.clear();
@@ -4528,8 +4519,6 @@ where
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
                     approval_rx = Some(receiver);
-                    let (instruction_tx, receiver) = mpsc::channel(1);
-                    instruction_rx = Some(receiver);
                     job = Some(tokio::spawn(async move {
                         let approval = ApprovalSender::new(approval_tx);
                         let result = if direct_shell {
@@ -4548,7 +4537,6 @@ where
                                     note_update,
                                     inspection,
                                     permission: Some(approval),
-                                    instructions: Some(InstructionReviewSender::new(instruction_tx)),
                                 },
                             ).await
                         };
@@ -4575,8 +4563,6 @@ where
     }
     drop(pending_approval);
     drop(approval_rx);
-    drop(pending_instruction);
-    drop(instruction_rx);
     if detach || result.is_err() {
         // Dropping the original connection closes its review offers. Do so
         // before awaiting the owned work, which may be waiting on a reviewer.
@@ -4638,14 +4624,22 @@ pub(crate) async fn dispatch(
             .await
             .map(DispatchOutcome::Turn);
     }
-    dispatch_controlled(
+    let outcome = dispatch_controlled(
         harness,
         models,
         command,
         &CancellationToken::new(),
         DispatchReviews::default(),
     )
-    .await
+    .await?;
+    let DispatchOutcome::Retry(stored) = outcome else {
+        return Ok(outcome);
+    };
+    let (_, mut client) = Box::pin(kuru_runtime::control::Host::new(harness)).await?;
+    let turn = client.open_composer()?.take_retry(stored)?;
+    Box::pin(turn.run(harness, None))
+        .await
+        .map(DispatchOutcome::Turn)
 }
 
 #[derive(Default)]
@@ -4655,7 +4649,6 @@ struct DispatchReviews {
     note_update: Option<Box<notes::Panel>>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
     permission: Option<ApprovalSender>,
-    instructions: Option<InstructionReviewSender>,
 }
 
 async fn dispatch_controlled(
@@ -4840,28 +4833,12 @@ async fn dispatch_controlled_inner(
     cancellation: &CancellationToken,
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
-    // Retry can run another full turn. Keep its tool calls off the larger
-    // command dispatch frame, as for a new submission.
+    // Only the lookup belongs to this command. The session host admits the
+    // turn, so attached clients see a retry like any other submission.
     let request = commands::parse(command).context("unknown command; use /help")?;
     if request.id == CommandId::Retry {
         harness.reconcile().await?;
-        let approval = reviews.permission;
-        let instruction_approval = reviews.instructions;
-        return Ok(DispatchOutcome::Turn(
-            if let (Some(approval), Some(instruction_approval)) =
-                (approval.clone(), instruction_approval)
-            {
-                harness
-                    .retry_last_with_reviews(cancellation, approval, instruction_approval)
-                    .await?
-            } else if let Some(approval) = approval {
-                harness
-                    .retry_last_with_approval(cancellation, approval)
-                    .await?
-            } else {
-                harness.retry_last(cancellation).await?
-            },
-        ));
+        return Ok(DispatchOutcome::Retry(harness.last_submission().await?));
     }
     Box::pin(dispatch_command(
         harness,

@@ -9,7 +9,7 @@ use std::{
 use kuru_memory::{PublicTranscriptCursor, PublicTranscriptEntry, PublicTranscriptPage};
 use sha2::{Digest, Sha256};
 
-use super::{INTERRUPTION_ROLE, project_transcript_message};
+use super::{INTERRUPTION_ROLE, INTERRUPTION_TEXT, project_transcript_message};
 
 /// Resolves a raw speaker id to the label the live transcript shows for it.
 pub(super) type Label<'a> = &'a dyn Fn(&str) -> String;
@@ -347,12 +347,31 @@ impl Transcript {
     }
 
     pub(super) fn bind_answer(&mut self, session: &str, turn: &str, view: &str) {
-        if let Some(item) = self.items.last_mut()
-            && let Ok(node) = kuru_memory::public_turn_node_id(session, turn)
-        {
+        let Ok(node) = kuru_memory::public_turn_node_id(session, turn) else {
+            return;
+        };
+        let opened = ItemId::Turn {
+            node: node.clone(),
+            slot: MessageSlot::User,
+        };
+        // An interrupted turn keeps its marker ahead of the answer that a
+        // retry gives it. A turn is marked at most once.
+        let interrupted = self
+            .items
+            .iter()
+            .position(|item| item.id == opened)
+            .is_some_and(|start| {
+                self.items[start..]
+                    .iter()
+                    .zip(&self.text[start..])
+                    .any(|(item, (_, body))| {
+                        item.origin == Origin::Notice && body == INTERRUPTION_TEXT
+                    })
+            });
+        if let Some(item) = self.items.last_mut() {
             item.id = ItemId::Turn {
                 node,
-                slot: MessageSlot::Terminal(0),
+                slot: MessageSlot::Terminal(usize::from(interrupted)),
             };
             item.turn_key = Some(turn_key(session, turn, view));
             self.epoch = self.epoch.wrapping_add(1);

@@ -175,6 +175,68 @@ async fn real_pty_control_changes_session_only_after_detach_and_rotates_the_endp
     .context("rotate the shared terminal session")?
 }
 
+/// `/retry` runs a turn, so everyone attached must be able to follow it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_retry_shows_attached_clients_the_same_turn_and_answer() -> Result<()> {
+    let env = Sandbox::warmed().await;
+    timeout(Duration::from_secs(210), async {
+        let listener = blocked(&env).await?;
+        let (mut terminal, mut editor, _) = attach(&env).await?;
+        terminal.submit("try this again")?;
+        let held = reached(&listener).await?;
+        let turn = editor
+            .expect("control.event", |e| e["kind"] == "started")
+            .await?["turn"]
+            .clone();
+        terminal.send(b"\x1b")?;
+        ensure!(editor.terminal(&turn).await?["status"] == "cancelled");
+        drop(held);
+        terminal.wait_composer_frame(&["Turn interrupted", "↵ send"], READY_TIMEOUT)?;
+        for reused in [false, true] {
+            terminal.submit("/retry")?;
+            if !reused {
+                reached(&listener).await?.write_all(b"ok\n").await?;
+            }
+            let started = editor
+                .expect("control.event", |e| e["kind"] == "started")
+                .await?;
+            ensure!(started["turn"] == turn, "{started}");
+            let result = editor.terminal(&turn).await?;
+            ensure!(
+                result["status"] == "completed" && result["reused"] == reused,
+                "{result}"
+            );
+            let state = editor.call("session.snapshot", json!({})).await?;
+            ensure!(
+                state["result"]["answer"] == result["answer"]
+                    && state["result"]["settled"]["status"] == "completed",
+                "{state}"
+            );
+            if reused {
+                terminal.wait_composer_frame(&["Stored result reused", "↵ send"], READY_TIMEOUT)?;
+            } else {
+                terminal.wait_composer_frame(&["[demo]", "↵ send"], READY_TIMEOUT)?;
+            }
+            let screen = terminal.screen();
+            let prompts = screen
+                .lines()
+                .filter_map(|line| line.split('│').next())
+                .filter(|line| line.trim() == "try this again")
+                .count();
+            ensure!(
+                prompts == 1 && screen.matches("input tokens").count() == 1,
+                "{screen}"
+            );
+        }
+        editor.detach().await?.finish(Ok(())).await?;
+        terminal.submit("/quit")?;
+        terminal.wait_exit(READY_TIMEOUT)?;
+        terminal.assert_restored()
+    })
+    .await
+    .context("retry with an attached editor")?
+}
+
 /// The person can still allow one use of a scope that is too long to show.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_pty_asks_once_when_the_exact_scope_cannot_be_shown() -> Result<()> {

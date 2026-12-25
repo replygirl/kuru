@@ -11,6 +11,8 @@ pub struct Admitted {
     pub(super) host: Host,
     pub(super) work: Work,
     pub(super) local: bool,
+    /// A stored submission runs again under the identity it already has.
+    pub(super) retry: Option<Submission>,
     pub(super) active: queue::Active,
 }
 
@@ -26,6 +28,16 @@ impl Admitted {
     }
     pub fn cancellation(&self) -> CancellationToken {
         self.active.stop.clone()
+    }
+    pub fn is_retry(&self) -> bool {
+        self.retry.is_some()
+    }
+    /// The durable turn. It differs from the control ID only when a caller
+    /// of `kuru run` once chose an identity that is not a UUID.
+    pub fn recorded(&self) -> String {
+        self.retry
+            .as_ref()
+            .map_or_else(|| self.id().to_string(), |stored| stored.id().to_owned())
     }
 
     pub async fn run(
@@ -52,7 +64,9 @@ impl Admitted {
             // then the store refuses every new write, including this one.
             harness.reconcile().await?;
         }
-        let prompt = if self.local {
+        let prompt = if self.retry.is_some() {
+            self.text()
+        } else if self.local {
             use anyhow::Context;
             harness
                 .memory()
@@ -64,20 +78,29 @@ impl Admitted {
             // Text from a relay never invokes a native command or custom prompt.
             self.text()
         };
-        let id = self.id().to_string();
+        let id = self.recorded();
         let host = &self.host;
         let active = &self.active;
         let mut events = harness.subscribe();
         let mut progress = harness.subscribe_progress();
         let (approvals, mut tools) = mpsc::channel(1);
         let (manifests, mut instructions) = mpsc::channel(1);
-        let mut task = Box::pin(harness.run_interactive(
-            prompt,
-            &active.inbox,
-            &active.stop,
-            kuru_connectors::ApprovalSender::new(approvals),
-            kuru_connectors::InstructionReviewSender::new(manifests),
-        ));
+        let approvals = kuru_connectors::ApprovalSender::new(approvals);
+        let manifests = kuru_connectors::InstructionReviewSender::new(manifests);
+        let mut task = Box::pin(async {
+            match &self.retry {
+                Some(stored) => {
+                    harness
+                        .retry_submission(stored, &active.stop, Some(&approvals), Some(&manifests))
+                        .await
+                }
+                None => {
+                    harness
+                        .run_interactive(prompt, &active.inbox, &active.stop, approvals, manifests)
+                        .await
+                }
+            }
+        });
         let result = loop {
             tokio::select! {
                 result=&mut task=>break result,

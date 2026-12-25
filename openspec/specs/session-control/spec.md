@@ -107,6 +107,10 @@ The interactive terminal SHALL be the original client of the session host. The t
 - **WHEN** an editor attaches to a terminal session and the person grants it drive access
 - **THEN** an admitted prompt from either surface has one turn identity and one answer, the other surface sees its activity and a relay's command-like text is treated as a prompt.
 
+#### Scenario: Retry a stored submission
+- **WHEN** the person retries the last local submission from the terminal while a client is attached
+- **THEN** both surfaces see that submission's original turn identity, activity and settlement, including when the stored result is reused
+
 #### Scenario: Terminal decisions
 - **WHEN** a tool or instruction review occurs in an attached session
 - **THEN** the terminal can make all permitted decisions on the complete scope, an ordinary drive grant cannot decide them and stale replies do not reach another request.

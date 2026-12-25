@@ -219,7 +219,8 @@ same turn ID, exact prompt and target. A completed turn returns its stored resul
 without another provider or tool call and without adding another displayed pair.
 An interruption before possible dispatch can finish safely under the same ID;
 its earlier marker remains visible. If external dispatch may have occurred, Kuru
-refuses the retry and explains that entering a new prompt starts new work. Kuru
+refuses the retry and explains that entering a new prompt starts new work.
+Clients attached to the session follow a retry under its original turn ID. Kuru
 never retries automatically and does not provide an arbitrary turn-history
 browser.
 

@@ -463,6 +463,20 @@ struct LastLocalSubmission {
     target: Option<String>,
 }
 
+/// The last durable local submission of one session, read back for a retry.
+/// Only the store that admitted it can supply this value.
+#[derive(Clone, Debug)]
+pub struct Submission(LastLocalSubmission);
+
+impl Submission {
+    pub fn id(&self) -> &str {
+        &self.0.id
+    }
+    pub fn prompt(&self) -> &str {
+        &self.0.prompt
+    }
+}
+
 impl TurnTransition {
     fn validate(
         history: &[Self],
@@ -5822,7 +5836,7 @@ impl Harness {
         &mut self,
         cancellation: &CancellationToken,
     ) -> Result<ControlledTurnOutput> {
-        self.retry_last_inner(cancellation, None, None).await
+        self.retry_last_inner(cancellation, None).await
     }
 
     /// Retry an attached foreground submission; completed retries reuse their
@@ -5832,26 +5846,10 @@ impl Harness {
         cancellation: &CancellationToken,
         approval: ApprovalSender,
     ) -> Result<ControlledTurnOutput> {
-        self.retry_last_inner(cancellation, Some(&approval), None)
-            .await
+        self.retry_last_inner(cancellation, Some(&approval)).await
     }
 
-    pub async fn retry_last_with_reviews(
-        &mut self,
-        cancellation: &CancellationToken,
-        approval: ApprovalSender,
-        instruction_approval: InstructionReviewSender,
-    ) -> Result<ControlledTurnOutput> {
-        self.retry_last_inner(cancellation, Some(&approval), Some(&instruction_approval))
-            .await
-    }
-
-    async fn retry_last_inner(
-        &mut self,
-        cancellation: &CancellationToken,
-        approval: Option<&ApprovalSender>,
-        instruction_approval: Option<&InstructionReviewSender>,
-    ) -> Result<ControlledTurnOutput> {
+    pub async fn last_submission(&self) -> Result<Submission> {
         let submission: LastLocalSubmission = serde_json::from_value(
             self.memory
                 .get(&self.last_local_submission_key())
@@ -5863,6 +5861,26 @@ impl Harness {
             submission.format == 1,
             "unsupported last local submission format"
         );
+        Ok(Submission(submission))
+    }
+
+    async fn retry_last_inner(
+        &mut self,
+        cancellation: &CancellationToken,
+        approval: Option<&ApprovalSender>,
+    ) -> Result<ControlledTurnOutput> {
+        let submission = self.last_submission().await?;
+        self.retry_submission(&submission, cancellation, approval, None)
+            .await
+    }
+
+    pub(crate) async fn retry_submission(
+        &mut self,
+        Submission(submission): &Submission,
+        cancellation: &CancellationToken,
+        approval: Option<&ApprovalSender>,
+        instruction_approval: Option<&InstructionReviewSender>,
+    ) -> Result<ControlledTurnOutput> {
         self.run_controlled_inner(
             &submission.prompt,
             submission.target.as_deref(),

@@ -32,6 +32,8 @@ pub(super) struct Queue {
     ids: VecDeque<Uuid>,
     active: Option<Uuid>,
     pub(super) composer: Option<Composer>,
+    /// `/retry` found this submission. It runs before any waiting draft.
+    pub(super) retry: Option<kuru_runtime::Submission>,
     accepted: usize,
     selected: usize,
     /// One byte after each entry reserves a newline before the next draft.

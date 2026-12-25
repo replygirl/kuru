@@ -174,6 +174,7 @@ fn command_text(outcome: DispatchOutcome) -> String {
         | DispatchOutcome::Sessions(_)
         | DispatchOutcome::Workspace(_)
         | DispatchOutcome::SessionBoundaries { .. }
+        | DispatchOutcome::Retry(_)
         | DispatchOutcome::Turn(_) => {
             panic!("expected command feedback")
         }
@@ -436,6 +437,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Command(_)
             | DispatchOutcome::Report { .. }
             | DispatchOutcome::Notes(_)
+            | DispatchOutcome::Retry(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
@@ -474,6 +476,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Command(_)
             | DispatchOutcome::Report { .. }
             | DispatchOutcome::Notes(_)
+            | DispatchOutcome::Retry(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }

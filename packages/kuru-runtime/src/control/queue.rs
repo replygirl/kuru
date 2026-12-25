@@ -210,6 +210,31 @@ impl Composer {
         }
         self.host.take_pending(&mut state)
     }
+
+    /// Run the stored submission again as this client's turn. Attached
+    /// clients observe it and find the same turn ID and answer as before.
+    pub fn take_retry(&self, stored: Submission) -> Result<Admitted> {
+        let mut state = self.host.state();
+        ensure!(
+            state.terminal == Some(self.owner)
+                && !state.closed
+                && !state.managing
+                && state.schedule.active.is_none(),
+            "session unavailable"
+        );
+        let work = Work {
+            client: self.owner,
+            turn: stored.id().parse().unwrap_or_else(|_| Uuid::new_v4()),
+            prompt: stored.prompt().to_owned(),
+        };
+        self.host.admit(&mut state, work);
+        let mut admitted = self
+            .host
+            .take_pending(&mut state)
+            .ok_or_else(|| anyhow::anyhow!("session unavailable"))?;
+        admitted.retry = Some(stored);
+        Ok(admitted)
+    }
 }
 
 #[derive(Default)]
