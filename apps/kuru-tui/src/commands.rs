@@ -311,7 +311,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         id: CommandId::Procedure,
         name: "/procedure",
         usage: "/procedure [stop]",
-        summary: "Show or stop this mode's shared internal procedure",
+        summary: "Show or stop the shared internal procedure",
     },
     CommandSpec {
         id: CommandId::Profile,

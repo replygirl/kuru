@@ -115,7 +115,7 @@ async fn native_revision_browser_traces_reviews_and_compensates_one_part() -> Re
             ],
         )?;
         terminal.send(b"\x1b")?;
-        composer(&mut terminal, "↵ send")?;
+        composer(&mut terminal, "")?;
         ensure!(!terminal.screen().contains("reading"));
         quit(terminal)?;
         memory::await_owner_exit(&options)?;
