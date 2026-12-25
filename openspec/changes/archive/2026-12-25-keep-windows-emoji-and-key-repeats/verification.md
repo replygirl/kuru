@@ -7,8 +7,8 @@
 
 ## 2. The console reader is exact
 
-- [ ] 2.1 @integration (agent) In a private console, add a repeat while a press is being read -> it arrives as its own press, and presses that merged are counted
-- [ ] 2.2 @integration (agent) Read halves of a character between focus, mouse and key records -> releases of halves disappear and everything else keeps its order
+- [x] 2.1 @integration (agent) In a private console, add a repeat while a press is being read -> A press counted three times gave three, and the late repeat arrived as its own press. Without a record between them, two presses merged and gave two (windows-latest job 160338909095).
+- [x] 2.2 @integration (agent) Read halves of a character between focus, mouse and key records -> Releases of halves disappeared, everything else kept its order, and no record was left behind (windows-latest job 160338909095).
 
 ## 3. Other input still works
 
