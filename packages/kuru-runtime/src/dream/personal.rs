@@ -73,6 +73,14 @@ impl Harness {
         if self.companion.is_none() {
             return Ok(None);
         }
+        if let Some(Companion::Writing(branch)) = self.companion.as_deref_mut()
+            && branch.is_empty().await?
+        {
+            // A digest that never arrived leaves nothing to publish here.
+            branch.abandon().await?;
+            self.companion = None;
+            return Ok(None);
+        }
         let active = self.authorized_companion().await?;
         let Some(Companion::Writing(branch)) = self.companion.as_deref_mut() else {
             anyhow::bail!("personal dream already sealed")

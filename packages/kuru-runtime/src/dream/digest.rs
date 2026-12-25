@@ -4,6 +4,13 @@ use super::*;
 use crate::prompts;
 use kuru_memory::ActorMemory;
 
+pub(super) enum Digested {
+    Recorded,
+    Unneeded,
+    /// No usable answer came back, and nothing was written.
+    Unavailable(anyhow::Error),
+}
+
 impl Harness {
     pub(super) async fn digest_notes(
         &mut self,
@@ -11,9 +18,9 @@ impl Harness {
         candidate: &Candidate,
         topology: &Topology,
         cancellation: &CancellationToken,
-    ) -> Result<bool> {
+    ) -> Result<Digested> {
         if self.is_agent_conversation() || self.session.id.starts_with("mcp-") {
-            return Ok(false);
+            return Ok(Digested::Unneeded);
         }
         cancellation.check()?;
         let id = actor.grant().request().actor;
@@ -23,7 +30,7 @@ impl Harness {
             .await?;
         let active = if actor.grant().personal_notes() {
             let Some(active) = self.personal_for(actor.grant(), topology) else {
-                return Ok(false);
+                return Ok(Digested::Unneeded);
             };
             cancellation
                 .wait(active.check_recipient(self.provider.as_ref()))
@@ -37,22 +44,35 @@ impl Harness {
             Some(_) => anyhow::bail!("personal dream already sealed"),
             None => None,
         };
-        let Some(draft) = cancellation
-            .wait(actor.prepare_digest(
-                observation.as_ref().map(|cue| cue.code.as_str()),
-                active.as_ref().map(|a| (&a.access, branch)),
-            ))
-            .await?
-        else {
-            return Ok(false);
+        let finding = observation.as_ref().map(|cue| cue.code.as_str());
+        let mut draft = cancellation
+            .wait(actor.prepare_digest(finding, active.as_ref().map(|a| (&a.access, branch))))
+            .await?;
+        if draft.is_some()
+            && branch.is_none()
+            && let Some(active) = &active
+        {
+            // Another project can change personal memory while the provider
+            // answers. Select from this dream's own branch, which stays put.
+            let branch = self.companion_for(active, candidate).await?;
+            draft = cancellation
+                .wait(actor.prepare_digest(finding, Some((&active.access, Some(&*branch)))))
+                .await?;
+        }
+        let Some(draft) = draft else {
+            return Ok(Digested::Unneeded);
         };
         let records = serde_json::to_string(draft.records())?;
         let input = user(&prompts::digest_request(&records));
-        let (answer, writer) =
-            Box::pin(self.ask_for_digest(&memory, topology, id, input, cancellation)).await?;
+        let reply = Box::pin(self.ask_for_digest(&memory, topology, id, input, cancellation)).await;
+        let (answer, writer) = match reply {
+            Ok(reply) => reply,
+            Err(error) if stops_dream(&error) => return Err(error),
+            Err(error) => return Ok(Digested::Unavailable(error)),
+        };
         cancellation.check()?;
         if answer.trim().is_empty() {
-            return Ok(false);
+            return Ok(Digested::Unneeded);
         }
         let answer = crate::actor::truncate_text(&answer, 8192);
         let attributed = actor.authored(&writer)?;
@@ -79,6 +99,6 @@ impl Harness {
                 .await?;
             cancellation.check()?;
         }
-        Ok(true)
+        Ok(Digested::Recorded)
     }
 }

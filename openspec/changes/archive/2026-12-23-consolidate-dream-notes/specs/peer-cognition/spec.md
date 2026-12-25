@@ -15,6 +15,11 @@ Only an admitted dream participant with a notes grant MAY receive one additional
 - **WHEN** an actor's notes are personal and access is off or the recipient has changed
 - **THEN** the unauthorized call cannot run and no project digest substitutes for it
 
+#### Scenario: A digest request fails
+
+- **WHEN** the provider refuses the optional digest or returns an unusable reply during a dream with a recipient for its report
+- **THEN** the report names that participant's digest as rejected, no finding is consumed and the other reflections and proposals keep their ordinary outcome
+
 #### Scenario: Cancellation before publication
 
 - **WHEN** a consolidation fails or cancellation wins before promotion is accepted

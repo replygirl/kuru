@@ -29,6 +29,9 @@ struct Recorder {
     approved: AtomicBool,
     replace: AtomicBool,
     reroute_digest: AtomicBool,
+    hold_digest: AtomicBool,
+    digest_entered: tokio::sync::Notify,
+    digest_released: tokio::sync::Notify,
     action: Mutex<Option<Action>>,
     captured: Mutex<Vec<CompletionRequest>>,
 }
@@ -46,6 +49,9 @@ impl Recorder {
             approved: AtomicBool::new(true),
             replace: AtomicBool::new(false),
             reroute_digest: AtomicBool::new(false),
+            hold_digest: AtomicBool::new(false),
+            digest_entered: Default::default(),
+            digest_released: Default::default(),
             action: Mutex::default(),
             captured: Mutex::default(),
         })
@@ -107,6 +113,10 @@ impl Provider for Recorder {
         let digest = request.instructions.contains("Phase: dream digest");
         if digest && self.reroute_digest.swap(false, Ordering::AcqRel) {
             self.replace.store(true, Ordering::Release);
+        }
+        if digest && self.hold_digest.swap(false, Ordering::AcqRel) {
+            self.digest_entered.notify_one();
+            self.digest_released.notified().await;
         }
         let action = if speaking(&request) {
             self.action.lock().unwrap().take()
@@ -550,8 +560,28 @@ async fn reviewed_dreams(
     provider.take();
     active.reconcile().await?;
     assert_eq!(inspection.revision().await?, published);
-    let digest = Box::pin(stage(active, None)).await?;
+    // Another writer can change personal memory while the answer is pending.
+    let actor = owner.grant().request().actor;
+    let writer = active
+        .actor_memory(&active.memory, actor, ActorPhase::Speak)
+        .await?
+        .authored(&kuru_memory::Writer::Part {
+            id: actor.into(),
+            instruction_sha256: "f".repeat(64),
+        })?;
+    provider.hold_digest.store(true, Ordering::Release);
+    let (digest, written) = tokio::join!(Box::pin(stage(active, None)), async {
+        provider.digest_entered.notified().await;
+        let written = writer
+            .remember_personal(&observer, Some("habits"), "PERSONAL-HABITS")
+            .await;
+        provider.digest_released.notify_one();
+        written
+    });
+    written?;
+    let digest = digest?;
     assert!(digest.proposed.as_ref().unwrap().includes_personal);
+    let published = inspection.revision().await?;
     let requests = provider.take();
     let request = requests
         .iter()

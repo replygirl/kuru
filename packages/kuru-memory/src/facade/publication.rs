@@ -129,6 +129,11 @@ impl PersonalCandidate {
         Ok(())
     }
 
+    /// Nothing was recorded on this branch since it was opened.
+    pub async fn is_empty(&self) -> Result<bool> {
+        Ok(self.candidate.view().revision().await? == self.candidate.base())
+    }
+
     pub async fn seal(
         &mut self,
         access: &PersonalAccess,

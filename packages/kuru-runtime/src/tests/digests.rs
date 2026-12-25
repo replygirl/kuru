@@ -237,3 +237,107 @@ async fn finding_steps() -> Result<()> {
     h.shutdown(false).await?;
     memory.close().await
 }
+
+/// Stands in for a provider that cannot serve one participant's digest.
+struct NoDigest {
+    ordinary: Arc<Fake>,
+    refused: AtomicUsize,
+}
+
+#[async_trait]
+impl Provider for NoDigest {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        self.ordinary.models().await
+    }
+    async fn stream(
+        &self,
+        request: CompletionRequest,
+        sink: &mut dyn kuru_connectors::ProviderSink,
+    ) -> Result<()> {
+        if digest(&request) && actor(&request) == "a" {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            anyhow::bail!("digest request unavailable");
+        }
+        self.ordinary.stream(request, sink).await
+    }
+}
+
+/// A digest is optional. Its failed request costs that digest, not the
+/// reflections and proposals that every participant already made.
+#[tokio::test]
+async fn a_failed_digest_request_leaves_the_rest_of_the_dream() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(failed_requests())).await
+}
+
+async fn failed_requests() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let memory = MemoryStore::temporary().await?;
+    let profile = profile(&[(
+        "memory.digests",
+        json!({"trigger":{"kind":"count","above":1},"substitute":true}),
+    )])?;
+    let scope = crate::project_scope(root.path())?;
+    let ordinary = Fake::new(|request| {
+        if digest(request) {
+            // A digest has no tools. This reply is not a usable one.
+            if actor(request) == "b" {
+                return answer("unusable").with_calls(vec![call("file_read", json!({"path":"x"}))]);
+            }
+            return answer("SOURCE-LINKED DIGEST");
+        }
+        if request.tools.iter().any(|t| t.name == "dream_suggest") {
+            let reply = answer(&format!("Reflection from {}", actor(request)));
+            return if actor(request) == "a" {
+                reply.with_calls(vec![call(
+                    "dream_suggest",
+                    json!({"action":"add","name":"Observer","role":"peer","instruction":"Observe choices"}),
+                )])
+            } else {
+                reply
+            };
+        }
+        answer("ordinary response")
+    });
+    let provider = Arc::new(NoDigest {
+        ordinary,
+        refused: AtomicUsize::new(0),
+    });
+    let mut h = open(&root, &memory, profile.clone(), provider.clone(), None).await?;
+    for id in ["a", "b", "c"] {
+        for text in ["first", "second"] {
+            memory
+                .append(&profile.locations(&scope, id)?.notes, "note", text)
+                .await?;
+        }
+    }
+    let report = h.dream().await?;
+    assert_eq!(provider.refused.load(Ordering::SeqCst), 1);
+    assert_eq!(report.accepted.len(), 1);
+    assert_eq!(report.rejected.len(), 2, "{:?}", report.rejected);
+    for (id, cause) in [
+        ("a", "digest request unavailable"),
+        ("b", "cannot use tools"),
+    ] {
+        assert!(
+            report
+                .rejected
+                .iter()
+                .any(|line| line.starts_with(&format!("{id}: digest: ")) && line.contains(cause)),
+            "{:?}",
+            report.rejected
+        );
+    }
+    // Three reflections, and the one digest that worked.
+    assert_eq!(report.summaries, 4);
+    for (id, digests) in [("a", 0), ("b", 0), ("c", 1)] {
+        let notes = h.notes_for(id, 16).await?.notes;
+        let recorded = notes
+            .iter()
+            .filter(|note| matches!(note.derived.as_deref(), Some(DerivedRecord::Digest { .. })))
+            .count();
+        // Two notes and the reflection, beside any digest.
+        assert_eq!((notes.len(), recorded), (3 + digests, digests), "{id}");
+    }
+    h.shutdown(false).await?;
+    memory.close().await
+}
