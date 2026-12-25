@@ -9,6 +9,8 @@ use super::pipe;
 use super::pipe::Pipe;
 mod command;
 mod image;
+#[cfg(test)]
+mod security_probe;
 pub use command::{
     configured_command, environment_key_eq, merge_environment, resolve_executable, system_directory,
 };
@@ -163,6 +165,11 @@ pub enum CommandSyntax {
 /// Complete creation intent. Arguments/environment are deliberately not Debug:
 /// they can contain caller credentials. Environment never inherits implicitly.
 pub struct NativeSpawnSpec {
+    #[cfg(test)]
+    security: Option<security_probe::Environment>,
+    /// Join the owned Job after a suspended creation, before any child code.
+    #[cfg(test)]
+    suspended: bool,
     pub executable: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
@@ -179,6 +186,10 @@ pub struct NativeSpawnSpec {
 impl NativeSpawnSpec {
     pub fn new(executable: PathBuf, cwd: PathBuf) -> Self {
         Self {
+            #[cfg(test)]
+            security: None,
+            #[cfg(test)]
+            suspended: false,
             executable,
             args: Vec::new(),
             cwd,
@@ -262,16 +273,24 @@ impl NativeSpawnSpec {
             Lifetime::FixtureBreakawayJob => Some(create_job(true)?),
             Lifetime::TrustedSupervisor | Lifetime::IndependentService => None,
         };
-        let attributes = Attributes::new(if job.is_some() { 2 } else { 1 })?;
+        let listed = job.as_ref();
+        #[cfg(test)]
+        let listed = listed.filter(|_| !self.suspended);
+        let count = if listed.is_some() { 2 } else { 1 };
+        #[cfg(test)]
+        let count = count + u32::from(self.security.is_some());
+        let attributes = Attributes::new(count)?;
+        #[cfg(test)]
+        if let Some(environment) = &self.security {
+            environment.bind(&attributes)?;
+        }
         attributes.add(
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             handles.as_ptr().cast(),
             mem::size_of_val(handles.as_slice()),
         )?;
-        let job_handles = [job
-            .as_ref()
-            .map_or(ptr::null_mut(), AsRawHandle::as_raw_handle)];
-        if job.is_some() {
+        let job_handles = [listed.map_or(ptr::null_mut(), AsRawHandle::as_raw_handle)];
+        if listed.is_some() {
             attributes.add(
                 PROC_THREAD_ATTRIBUTE_JOB_LIST,
                 job_handles.as_ptr().cast(),
@@ -290,6 +309,10 @@ impl NativeSpawnSpec {
         let mut flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
         if self.lifetime == Lifetime::IndependentService {
             flags |= CREATE_BREAKAWAY_FROM_JOB;
+        }
+        #[cfg(test)]
+        if self.suspended {
+            flags |= security_probe::SUSPENDED;
         }
         match self.console {
             Console::Inherit => (),
@@ -352,12 +375,19 @@ impl NativeSpawnSpec {
         };
         // SAFETY: successful creation transfers both independent owned handles.
         let process_handle = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
-        // SAFETY: same transfer; the primary thread handle is not needed.
-        drop(unsafe { OwnedHandle::from_raw_handle(process.hThread) });
+        // SAFETY: same transfer of the primary thread handle.
+        let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
+        #[cfg(test)]
+        if self.suspended {
+            security_probe::own(&process_handle, &thread, job.as_ref())?;
+        }
+        drop(thread);
         // No await or fallible operation occurs after creation before the owner
         // is returned. Closing inherited parent endpoints permits genuine EOF.
         drop(inherited);
         Ok(NativeChild {
+            #[cfg(test)]
+            _security: self.security,
             process: process_handle,
             job,
             id: process.dwProcessId,
@@ -383,6 +413,8 @@ pub struct NativeChild {
     stdin: Option<Pipe>,
     stdout: Option<Pipe>,
     stderr: Option<Pipe>,
+    #[cfg(test)]
+    _security: Option<security_probe::Environment>,
 }
 
 impl NativeChild {
