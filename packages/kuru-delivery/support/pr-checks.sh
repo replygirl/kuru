@@ -63,7 +63,10 @@ if changed .cargo rust-toolchain.toml; then
     shared=true
 elif "$other_manifest" || changed Cargo.lock 'apps/*/Cargo.toml' 'packages/*/Cargo.toml'; then
     dependency_owners=$(bash "$(dirname "$0")/pr-impact.sh" "$base" "$head" --cargo)
-    if [[ -z $dependency_owners ]]; then shared=true; fi
+    case $dependency_owners in
+        '') shared=true ;;
+        none) dependency_owners= ;;
+    esac
 fi
 reach=
 consumers=

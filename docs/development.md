@@ -196,12 +196,17 @@ stops the job immediately.
 The selector follows changes to member manifests and additions to Cargo's
 version 4 lockfile back to the packages that use them. It runs complete
 suites for those packages and their consumers. This includes changes to
-default features that leave the lockfile untouched. Multiple
-versions of a dependency count together. Rust edits elsewhere in the same PR
-keep their ordinary filters. Inspect these owners with
+default features that leave the lockfile untouched, complete new pinned
+workspace dependencies with feature lists, and a lockfile entry gaining a
+version qualifier for the same name. Multiple versions of a dependency count
+together. Rust edits elsewhere in the same PR keep their ordinary filters.
+Inspect these owners with
 `bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD --cargo`.
-An empty result for a shared Cargo change means run all packages. This
-covers removals, version changes, workspace settings outside simple additions
+Whole-line comments and blank lines alone in the root manifest produce
+`none` and keep the static checks. A manifest with multiline strings cannot
+use this shortcut. An empty result for a shared Cargo change means run all
+packages. This covers removals, version changes, workspace settings outside
+simple additions
 to `[workspace.dependencies]` and unrecognized inputs. Changes to `.cargo`
 or the Rust toolchain also select all packages.
 
