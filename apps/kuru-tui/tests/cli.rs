@@ -581,14 +581,17 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
     ] {
         assert!(manual.contains(expected), "manual missing {expected}");
     }
-    for (command, option, values) in [
+    let modes = kuru_core::Mode::ALL.each_ref().map(kuru_core::Mode::as_str);
+    let inputs = [
         ("", "--provider", &["codex", "responses", "demo"][..]),
-        ("", "--mode", &["ifs", "polyvagal", "freudian", "jungian"]),
+        ("", "--mode", &modes),
+        ("modes", "", &modes),
         ("run", "--output-format", &["stream-json"]),
         ("sessions export", "--format", &["jsonl", "markdown"]),
         ("memory export", "--format", &["json", "markdown"]),
         ("completions", "", &["bash", "zsh", "fish", "powershell"]),
-    ] {
+    ];
+    for (command, option, values) in inputs {
         let mut args: Vec<_> = command.split_whitespace().collect();
         args.push("--help");
         let help = invoke(&args, true);
@@ -607,7 +610,12 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
             assert!(error.contains(value), "{args:?} missing {value}: {error}");
         }
         let group = format!("Choose from {}.", values.join(", "));
-        assert_eq!(manual.matches(&group).count(), 1, "{group}");
+        // Both the global flag and the modes target document their choices.
+        let occurrences = inputs
+            .iter()
+            .filter(|(_, _, other)| *other == values)
+            .count();
+        assert_eq!(manual.matches(&group).count(), occurrences, "{group}");
         for shell in ["bash", "zsh", "fish", "powershell"] {
             let answers = invoke(
                 &["__complete_word__", "--shell", shell, "--line", &line],
