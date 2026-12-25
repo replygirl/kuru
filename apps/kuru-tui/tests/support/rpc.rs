@@ -93,6 +93,18 @@ pub(super) async fn spawn(
 }
 
 impl Worker {
+    #[cfg(unix)]
+    pub(super) fn interrupt(&self) -> Result<()> {
+        use nix::{
+            sys::signal::{Signal, kill},
+            unistd::Pid,
+        };
+        Ok(kill(
+            Pid::from_raw(self.0.id().try_into()?),
+            Signal::SIGINT,
+        )?)
+    }
+
     pub(super) async fn finish<T>(mut self, result: Result<T>) -> Result<T> {
         #[cfg(unix)]
         let status = {

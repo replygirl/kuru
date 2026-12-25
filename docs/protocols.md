@@ -676,6 +676,9 @@ A busy driver, stale cursor or unavailable session operation gets `-32004`.
   outcome is unknown. The host keeps an admitted turn through settlement and
   exits after the last client and last turn finish. A new host starts a
   new generation.
+- Press Ctrl-C or send an interrupt to the host process to stop it. The host
+  drops waiting prompts, disconnects every client, cancels the active turn
+  and exits once that turn has settled as interrupted.
 
 ## MCP
 

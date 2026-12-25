@@ -410,3 +410,45 @@ async fn control_running_input_and_two_writers_share_one_admission_order() -> Re
     .await
     .context("input and waiting queue did not settle")?
 }
+
+/// The interrupted host has no client left to cancel the held turn. The hook
+/// would hold it for 90 seconds, so a connection that closes well before then
+/// proves that the turn did not run to its natural end.
+#[cfg(unix)]
+#[tokio::test]
+async fn control_host_interruption_cancels_and_settles_the_active_turn() -> Result<()> {
+    let env = Sandbox::warmed().await;
+    let listener = blocked(&env).await?;
+    timeout(Duration::from_secs(160), async {
+        let mut owner = Surface::start(&env, &["control", "host"]).await?;
+        let (access, _) = owner.hello().await?;
+        let session = access["session"].as_str().context("session")?.to_owned();
+        let (mut writer, _) = owner.writer(&env, &session).await?;
+        owner.submit("held", false).await?;
+        let mut hook = reached(&listener).await?;
+        writer.submit("DROPPED_DRAFT", true).await?;
+        owner.worker.interrupt()?;
+        let closed = timeout(Duration::from_secs(45), hook.read(&mut [0; 1]))
+            .await
+            .context("the interrupted host left its turn running")?;
+        ensure!(
+            matches!(closed, Ok(0))
+                || closed
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset),
+            "{closed:?}"
+        );
+        owner.worker.finish(Ok(())).await?;
+        writer.worker.finish(Ok(())).await?;
+        let export = env.success(&["sessions", "export", &session, "--format", "markdown"]);
+        ensure!(
+            export.matches("Turn interrupted").count() == 1
+                && !export.contains("[demo]")
+                && !export.contains("DROPPED_DRAFT"),
+            "{export}"
+        );
+        Ok(())
+    })
+    .await
+    .context("interrupted host did not settle")?
+}

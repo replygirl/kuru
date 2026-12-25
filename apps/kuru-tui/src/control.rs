@@ -76,7 +76,12 @@ pub(crate) async fn host(
                         result=&mut initial, if outcome.is_none()=>outcome=Some(result),
                         result=&mut drive=>break Ok(result),
                         result=&mut listener=>break Err(result),
-                        result=crate::cli::ctrl_c_cancellation()=>break Err(result),
+                        result=crate::cli::ctrl_c_cancellation()=>{
+                            // No client outlives this loop to cancel the
+                            // active turn, so the signal has to.
+                            host.interrupt();
+                            break Err(result);
+                        },
                     }
                 }
             };

@@ -117,6 +117,21 @@ impl Host {
         self.0.wake.notify_one();
     }
 
+    /// The host process was asked to stop. No client remains to cancel the
+    /// admitted turn or to own a waiting prompt. The driver still settles.
+    pub fn interrupt(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        state.close_reviews();
+        for client in state.schedule.clients.keys().copied().collect::<Vec<_>>() {
+            state.schedule.withdraw(client);
+        }
+        if let Some(active) = &state.schedule.active {
+            active.stop.cancel();
+        }
+        self.order(&mut state);
+    }
+
     fn order(&self, state: &mut State) {
         self.emit(state, "queue", state.schedule.order());
     }
@@ -355,6 +370,36 @@ mod tests {
                 ensure!(original.replies.try_recv()? == json!({"id":id,"status":"returned"}));
             }
             ensure!(original.submit("room again".into(), None)?.1);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn interrupting_the_host_cancels_active_work_and_returns_every_draft() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let (host, mut first) = Host::start("test".into(), State::default())?;
+            let mut second = host.attach()?;
+            first.set_drive(second.id, true)?;
+            let (id, _) = first.submit("held".into(), None)?;
+            let (_, active) = host.next().await.unwrap();
+            first.submit("more".into(), Some(id))?;
+            second.submit("next".into(), None)?;
+            ensure!(
+                first.snapshot()["queue"]
+                    .as_array()
+                    .is_some_and(|q| q.len() == 2)
+            );
+            host.interrupt();
+            ensure!(active.stop.is_cancelled());
+            ensure!(first.snapshot()["queue"] == json!([]));
+            ensure!(first.replies.try_recv().is_ok() && second.replies.try_recv().is_ok());
+            ensure!(second.submit("late".into(), None).is_err() && host.attach().is_err());
+            // A turn that completed before it saw the signal starts nothing new.
+            host.advance(&mut host.state(), true);
+            ensure!(first.snapshot()["turn"].is_null());
+            drop((first, second));
+            ensure!(host.next().await.is_none());
             Ok(())
         })
         .await
