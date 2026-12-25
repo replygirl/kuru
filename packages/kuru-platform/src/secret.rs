@@ -800,15 +800,12 @@ mod tests {
         use crate::windows::credential_lock::CredentialLock;
 
         // The owning thread could take the lock again, so probe from others.
-        let held = || {
-            std::thread::spawn(CredentialLock::held_elsewhere)
-                .join()
-                .unwrap()
+        let from_another_thread = |probe: fn() -> std::io::Result<CredentialLock>| {
+            std::thread::spawn(move || probe().is_ok()).join().unwrap()
         };
-        assert!(exclusive(held).unwrap());
-        std::thread::spawn(|| drop(CredentialLock::acquire().unwrap()))
-            .join()
-            .unwrap();
+        let free = exclusive(|| from_another_thread(CredentialLock::try_acquire)).unwrap();
+        assert!(!free, "a native call did not hold the lock");
+        assert!(from_another_thread(CredentialLock::acquire));
     }
 
     /// Leftover records accumulate until Credential Manager refuses every
@@ -846,9 +843,8 @@ mod tests {
         fn drop(&mut self) {
             let store = NativeSecretStore::new();
             for account in &self.0 {
-                if let Ok(record) = store.get(account) {
-                    let _ = store.delete(account, record.generation());
-                }
+                let current = store.get(account);
+                let _ = current.and_then(|record| store.delete(account, record.generation()));
             }
         }
     }
