@@ -493,6 +493,19 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             hash: "a".repeat(32),
             include_membership: true,
         },
+        ViewOperation::CompareRevisions {
+            from: crate::RevisionTarget::main("a".repeat(32)),
+            to: crate::RevisionTarget::Candidate {
+                branch: "branch".into(),
+                base: "a".repeat(32),
+                head: "b".repeat(32),
+            },
+            filter: Some(crate::HistoryOwner {
+                mode: Mode::Ifs,
+                identity: "peer".into(),
+            }),
+            limit: 20,
+        },
         ViewOperation::Status,
     ])
 }
@@ -871,6 +884,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.revision", false, None),
     ("view.revisions", false, None),
     ("view.revision_record", false, None),
+    ("view.compare_revisions", false, None),
     ("view.status", false, None),
     ("ledger.mark_new_session", true, None),
     ("ledger.admit", true, None),
@@ -1107,6 +1121,22 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
         (
             "message_refusal",
             serde_variants::<MessageRefusal>("MessageRefusal", unknown_unit())?,
+        ),
+        (
+            "revision_target",
+            serde_variants::<crate::RevisionTarget>("RevisionTarget", unknown_tag("view"))?,
+        ),
+        (
+            "history_refusal",
+            serde_variants::<crate::HistoryRefusal>("HistoryRefusal", unknown_unit())?,
+        ),
+        (
+            "history_record",
+            serde_variants::<crate::RecordKey>("RecordKey", unknown_tag("kind"))?,
+        ),
+        (
+            "record_action",
+            serde_variants::<crate::RecordAction>("RecordAction", unknown_unit())?,
         ),
         (
             "note_revision_editor",
@@ -1756,6 +1786,32 @@ fn wire_surface() -> Result<String> {
             operation_id: Some(HANDLE.to_string()),
             membership: Some(json!({"parts":[]})),
         })?)
+    ));
+    let excerpt = crate::NoteExcerpt {
+        text: "note".into(),
+        truncated: true,
+    };
+    let reply = crate::RevisionComparison {
+        from: crate::RevisionTarget::main("a".repeat(32)),
+        to: crate::RevisionTarget::main("b".repeat(32)),
+        total: 1,
+        omitted: 0,
+        groups: vec![crate::RevisionGroup {
+            mode: Some(Mode::Ifs),
+            owner: Some("part".into()),
+            changes: vec![crate::RecordChange {
+                action: crate::RecordAction::Changed,
+                record: crate::RecordKey::Note { sequence: 1 },
+                before: Some(excerpt.clone()),
+                after: Some(excerpt),
+            }],
+        }],
+    };
+    lines.push(format!(
+        "reply revision_comparison {}",
+        shape(&serde_json::to_value(ServiceValue::RevisionComparison(
+            Box::new(reply)
+        ))?)
     ));
     let mut request = ServiceRequest::with_id(GENERATION, HANDLE, ServiceCall::Revision);
     request.driver = Some(driver_proof());

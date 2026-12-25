@@ -31,8 +31,9 @@ pub use engine::{
     RelationshipActivity, RelationshipContent, RelationshipPage, RelationshipProposer,
     RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevisionDetail,
     Session, SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
-    UnitChange, UserShellEvidence, WordingComparison, WorkspaceStatus, compare_wording, edit_note,
-    forget_note, inspect_revision, project_scope, read_note_edits, read_notes, turn_was_cancelled,
+    UnitChange, UserShellEvidence, WordingComparison, WorkspaceStatus, compare_revisions,
+    compare_wording, edit_note, forget_note, inspect_revision, project_scope, read_note_edits,
+    read_notes, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, ConversationNotice, Event,

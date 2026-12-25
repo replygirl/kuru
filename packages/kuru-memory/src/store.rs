@@ -24,6 +24,7 @@ use uuid::Uuid;
 pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 pub(crate) mod composer;
+pub(crate) mod history;
 pub(crate) mod layout;
 pub(crate) mod messages;
 pub(crate) mod provenance;
@@ -12738,6 +12739,15 @@ mod tests {
         assert_eq!(legacy.revision.provenance, RevisionSource::Unrecorded);
         assert_eq!(legacy.revision.message, "released v1 payload");
         assert_eq!(legacy.writes, None);
+        let old = history::RevisionTarget::main(&base);
+        let current = history::RevisionTarget::main(&first);
+        for (from, to) in [(old.clone(), current.clone()), (current, old)] {
+            assert_eq!(
+                store.compare_revisions(from, to, None, 10).await?.total,
+                0,
+                "schema, receipts and row defaults are not logical memory changes"
+            );
+        }
         assert_eq!(
             store
                 .revision_record(&first, true)

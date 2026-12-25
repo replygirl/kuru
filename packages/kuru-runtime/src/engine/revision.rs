@@ -1,7 +1,10 @@
 //! Project one checked historical operation for the person inspecting it.
 //! In particular, never forward membership, peer offers or current wording.
 use super::*;
-use kuru_memory::{RevisionRecord, WriteProvenance, Writer};
+use kuru_memory::{
+    HistoryOwner, HistoryRefusal, RevisionComparison, RevisionRecord, RevisionTarget,
+    WriteProvenance, Writer,
+};
 
 #[derive(Debug, Serialize)]
 pub struct RevisionDetail {
@@ -36,6 +39,36 @@ impl Harness {
 
 pub async fn inspect_revision(memory: &MemoryStore, hash: &str) -> Result<RevisionDetail> {
     project(memory.revision_record(hash, true).await?)
+}
+
+/// Resolve a historical identity exactly. A name or alias from today's pool
+/// could refer to a different member at either endpoint.
+pub async fn compare_revisions(
+    memory: &MemoryStore,
+    from: &str,
+    to: &str,
+    mode: Mode,
+    owner: Option<&str>,
+    limit: usize,
+) -> Result<RevisionComparison> {
+    fn select(text: &str) -> Result<RevisionTarget> {
+        let Some((branch, hashes)) = text.split_once('@') else {
+            return Ok(RevisionTarget::main(text));
+        };
+        let (base, head) = hashes.split_once('@').ok_or(HistoryRefusal::Invalid)?;
+        Ok(RevisionTarget::Candidate {
+            branch: branch.to_owned(),
+            base: base.to_owned(),
+            head: head.to_owned(),
+        })
+    }
+    let filter = owner.map(|identity| HistoryOwner {
+        mode,
+        identity: identity.to_owned(),
+    });
+    memory
+        .compare_revisions(select(from)?, select(to)?, filter, limit)
+        .await
 }
 
 fn project(record: RevisionRecord) -> Result<RevisionDetail> {
