@@ -59,6 +59,7 @@ pub(crate) enum CommandId {
     Theme,
     Tools,
     UndoDream,
+    Units,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -359,6 +360,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         usage: "/undo-dream",
         summary: "Review undo of the latest dream membership or stage change",
     },
+    CommandSpec {
+        id: CommandId::Units,
+        name: "/units",
+        usage: "/units [apply EVENT | archive|restore|undo ID]",
+        summary: "Inspect standing and reverse changes",
+    },
 ];
 
 pub(crate) fn built_in_names() -> Vec<&'static str> {
@@ -398,6 +405,7 @@ impl CommandRequest<'_> {
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
+            Units => BusyAction::Refuse("Wait for this operation to finish before using /units"),
             Dreams | Permissions | Relationships | Sessions | SessionBoundaries | UndoDream => {
                 BusyAction::Refuse("Wait for this operation to finish before opening a picker")
             }

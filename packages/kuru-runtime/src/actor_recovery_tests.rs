@@ -541,6 +541,30 @@ async fn repeated_worker_loss_exhausts_only_that_identity_and_replays_the_notice
             serde_json::to_value(&harness.topology.parts).unwrap()
         );
         control.check_capacity(&harness);
+
+        // A focused but exhausted slot cannot crowd a healthy peer out
+        // of a shortlist of one. The original roster stays intact.
+        let mut profile = kuru_core::declaration::ModeDeclaration::builtin(harness.config.mode);
+        profile.statements.insert(
+            "flow.participation".into(),
+            kuru_core::declaration::Statement::Value(json!({"shape":{"shortlist":{
+                "k":1, "scope":"turn", "joins":"none", "returns":"addressed"
+            }}})),
+        );
+        harness.profile = profile.resolve(harness.config.max_parts).unwrap();
+        let (result, ()) = tokio::join!(harness.run("shortlist survivors"), async {
+            for _ in 0..2 {
+                let call = control.next().await;
+                assert_ne!(call.request.actor, namespace);
+                call.answer("healthy", vec![]);
+            }
+        });
+        assert!(result.unwrap().events.iter().any(|event| matches!(
+            event,
+            Event::Participation { notice: crate::ParticipationNotice::Plan {asked, skipped, ..}, .. }
+                if asked.len() == 1 && skipped.contains(&id)
+        )));
+        control.check_capacity(&harness);
         harness.shutdown(false).await.unwrap();
     })
     .await

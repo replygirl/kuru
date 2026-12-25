@@ -272,10 +272,15 @@ fn row(lines: &mut Vec<String>, name: &str, usage: Option<&ActorUsage>) {
 
 pub(super) async fn report(harness: &Harness) -> Result<DispatchOutcome> {
     let mut usage = harness.usage_breakdown().await?;
-    let mut lines = vec![
-        format_session_usage(&usage.session),
-        "By part · current choices · provider time sums attempts".to_owned(),
-    ];
+    let heading = match harness.config.deliberation_tier() {
+        Some(pair) => format!(
+            "By part · Draft tier · {} / {} on project rows · time sums attempts",
+            pair.model,
+            pair.effort.as_deref().unwrap_or("default")
+        ),
+        None => "By part · current choices · provider time sums attempts".to_owned(),
+    };
+    let mut lines = vec![format_session_usage(&usage.session), heading];
     for part in display_parts(harness)? {
         row(
             &mut lines,

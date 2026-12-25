@@ -81,7 +81,8 @@ pub use providers::{
     subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint,
 };
 pub use redaction::{
-    ProjectionError, json as project_json, text as project_text, truncate_tool_output,
+    MIN_EXCERPT_BYTES, ProjectionError, json as project_json, text as project_text,
+    truncate_tool_output,
 };
 pub use shell_diagnostic::{
     MAX_SHELL_PREVIEW_BYTES, ShellPreview, ShellPreviewSnapshot, ShellProgress, ShellStream,

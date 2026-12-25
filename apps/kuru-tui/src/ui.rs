@@ -851,9 +851,68 @@ impl View {
 
     pub fn event(&mut self, event: Event) {
         let (kind, actor, detail) = match event {
+            Event::UnitChanged {
+                actor,
+                cause,
+                standing,
+            } => (
+                "unit".into(),
+                actor,
+                format!("{cause} · {}", standing.label()),
+            ),
+            Event::Participation { actor, notice } => {
+                use kuru_core::participation::{Reason, Shape};
+                use kuru_runtime::{JoinCause, ParticipationNotice};
+                match notice {
+                    ParticipationNotice::Plan {
+                        shape,
+                        reason,
+                        asked,
+                        skipped,
+                    } => {
+                        let shape = match shape {
+                            Shape::All => "all".into(),
+                            Shape::FacingOnly => "facing only".into(),
+                            Shape::Shortlist { k, .. } => format!("shortlist {k}"),
+                        };
+                        let reason = match reason {
+                            Reason::WorkOrder => "work order",
+                            Reason::Declared => "mode",
+                            Reason::SessionUsage => "session usage",
+                            Reason::SavedPreference => "saved choice",
+                        };
+                        let detail = format!("{} skipped", skipped.len());
+                        for id in skipped {
+                            self.part_activity.insert(id, "skipped".into());
+                        }
+                        (
+                            format!("{shape} · {} asked · {reason}", asked.len()),
+                            actor,
+                            detail,
+                        )
+                    }
+                    ParticipationNotice::Joined(cause) => {
+                        let cause = match cause {
+                            JoinCause::Mail => "mail",
+                            JoinCause::Relationship => "relationship",
+                            JoinCause::Work => "peer work",
+                        };
+                        self.part_activity.remove(&actor);
+                        (format!("joined by {cause}"), actor, String::new())
+                    }
+                }
+            }
             // The inbox receipt binds the exact draft, including when the
             // event stream lagged or projected its text for the trace.
             Event::InputAdded { .. } => return,
+            Event::UnitDegree { actor, mut degree } => {
+                if let kuru_runtime::UnitDegree::Unit { effect, .. } = &mut degree {
+                    use kuru_core::units::Effect;
+                    let (Effect::Raise(target) | Effect::Dampen(target)) = effect;
+                    *target = self.actor_name(target);
+                }
+                ("unit".into(), actor, degree.to_string())
+            }
             Event::ModePolicy { actor, notice } => {
                 let entries = notice
                     .departures
@@ -4392,6 +4451,57 @@ async fn dispatch_controlled(
     .await
 }
 
+async fn unit_command(harness: &mut Harness, args: &str) -> Result<String> {
+    let changed = if args.is_empty() {
+        None
+    } else {
+        let (action, target) = args
+            .split_once(' ')
+            .context("usage: /units apply EVENT or /units archive|restore|undo ID")?;
+        let target = target.trim();
+        Some(match action {
+            "apply" => harness.apply_unit_event(target).await?,
+            "archive" => harness.archive_unit(target).await?,
+            "restore" => harness.restore_unit(target).await?,
+            "undo" => harness.undo_unit_event(target).await?,
+            _ => anyhow::bail!("usage: /units apply EVENT or /units archive|restore|undo ID"),
+        })
+    };
+    let mut lines = vec![];
+    if changed.is_none() {
+        let events = harness.unit_events().collect::<Vec<_>>();
+        lines.push(if events.is_empty() {
+            "No named unit events".into()
+        } else {
+            format!("/units apply · {}", events.join(", "))
+        });
+    }
+    let selected = harness
+        .topology
+        .parts
+        .iter()
+        .filter(|p| changed.as_ref().is_none_or(|ids| ids.contains(&p.id)));
+    for (i, part) in selected.enumerate() {
+        if i == 32 {
+            lines.push("More identities in /parts".into());
+            break;
+        }
+        let standing = harness.topology.standing(part).label();
+        let cause = harness
+            .topology
+            .changes
+            .get(&part.id)
+            .map(|r| format!(" · {}", r.cause))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{} · {standing}{cause} · {} · {}",
+            part.name, part.role, part.id
+        ));
+    }
+    lines.push("/units undo ID reverses the latest change for that unit".into());
+    Ok(lines.join("\n"))
+}
+
 async fn dispatch_controlled_inner(
     harness: &mut Harness,
     models: &[ModelInfo],
@@ -4457,6 +4567,7 @@ async fn dispatch_controlled_inner(
         Some(
             CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream,
         ) => unreachable!("handled above"),
+        Some(CommandId::Units) => Box::pin(unit_command(harness, args)).await?,
         Some(CommandId::Mode) => {
             harness.set_mode(args.parse::<Mode>()?).await?;
             models::opened(harness, models, format!("Mode: {args}"))?
@@ -5400,6 +5511,30 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn unit_degree_uses_reader_facing_names_outside_the_transcript() {
+        let mut view = fixture();
+        view.transcript.clear();
+        let id = "stable-id".to_owned();
+        let name = "Target";
+        view.parts = vec![(id.clone(), format!("{name} · role"))];
+        view.event(Event::UnitDegree {
+            actor: "fixture".into(),
+            degree: kuru_runtime::UnitDegree::Unit {
+                unit: kuru_core::units::Kind::Process,
+                level: 0.52,
+                effect: kuru_core::units::Effect::Raise(id),
+            },
+        });
+        assert!(
+            view.activity
+                .last()
+                .unwrap()
+                .contains(&format!("process · 0.52 · raises {name}"))
+        );
+        assert!(view.transcript.is_empty());
     }
 
     #[test]
@@ -7835,6 +7970,87 @@ mod tests {
         for value in [None, Some("0"), Some("false"), Some("")] {
             assert!(!reduced_motion(value));
         }
+    }
+
+    #[test]
+    fn participation_activity_marks_skips_and_joins_outside_the_transcript() {
+        use kuru_core::participation::{Joins, Reason, ReturnRule, Scope, Shape};
+        use kuru_runtime::{JoinCause, ParticipationNotice};
+
+        let mut view = fixture();
+        view.busy = true;
+        view.show_scene = false;
+        let first = view.parts[0].0.clone();
+        let second = view.parts[1].0.clone();
+        let shortlist = Shape::Shortlist {
+            k: std::num::NonZeroU16::MIN,
+            scope: Scope::Initial,
+            returns: ReturnRule::Addressed,
+            joins: Joins::Both,
+        };
+        for (shape, reason, label, cause) in [
+            (Shape::All, Reason::WorkOrder, "all · 1 asked", "work order"),
+            (
+                Shape::FacingOnly,
+                Reason::Declared,
+                "facing only · 0 asked",
+                "mode",
+            ),
+            (
+                shortlist,
+                Reason::SessionUsage,
+                "shortlist 1 · 1 asked",
+                "session usage",
+            ),
+            (
+                shortlist,
+                Reason::SavedPreference,
+                "shortlist 1 · 1 asked",
+                "saved choice",
+            ),
+        ] {
+            let asked = (shape != Shape::FacingOnly)
+                .then(|| first.clone())
+                .into_iter()
+                .collect();
+            view.event(Event::Participation {
+                actor: "pool".into(),
+                notice: ParticipationNotice::Plan {
+                    shape,
+                    reason,
+                    asked,
+                    skipped: vec![second.clone()],
+                },
+            });
+            let row = view.activity.last().unwrap();
+            assert!(
+                row.contains(label) && row.contains(cause) && row.contains("1 skipped"),
+                "{row}"
+            );
+        }
+        let frame = rendered(&view);
+        assert!(
+            frame.contains("shortlist 1 · 1 asked") && frame.contains("skipped"),
+            "{frame}"
+        );
+        for (cause, label) in [
+            (JoinCause::Mail, "mail"),
+            (JoinCause::Relationship, "relationship"),
+            (JoinCause::Work, "peer work"),
+        ] {
+            view.event(Event::Participation {
+                actor: second.clone(),
+                notice: ParticipationNotice::Joined(cause),
+            });
+            assert!(!view.part_activity.contains_key(&second));
+            assert!(
+                view.activity
+                    .last()
+                    .unwrap()
+                    .starts_with(&format!("joined by {label}"))
+            );
+        }
+        assert!(view.transcript.is_empty());
     }
 
     #[test]

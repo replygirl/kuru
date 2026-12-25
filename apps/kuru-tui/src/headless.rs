@@ -279,6 +279,16 @@ fn public_text(input: &str, limit: usize) -> (String, bool) {
     (text, truncated)
 }
 
+/// Modes may use private, human-readable keys instead of the shipped UUIDs.
+fn public_actor(actor: &str) -> uuid::Uuid {
+    uuid::Uuid::parse_str(actor).unwrap_or_else(|_| {
+        uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_URL,
+            format!("kuru.headless-speaker.v1\0{actor}").as_bytes(),
+        )
+    })
+}
+
 /// A completed retry can have no live statuses. Both projections read
 /// the same event and never consult the current mode or private reason.
 fn public_selection(event: &Event) -> Option<Value> {
@@ -293,13 +303,7 @@ fn public_selection(event: &Event) -> Option<Value> {
     if !evidence.valid() || actor.is_empty() {
         return None;
     }
-    // Modes may use private, human-readable keys instead of the shipped UUIDs.
-    let speaker = uuid::Uuid::parse_str(actor).unwrap_or_else(|_| {
-        uuid::Uuid::new_v5(
-            &uuid::Uuid::NAMESPACE_URL,
-            format!("kuru.headless-speaker.v1\0{actor}").as_bytes(),
-        )
-    });
+    let speaker = public_actor(actor);
     let mut choice =
         json!({"speaker": speaker, "dynamic": evidence.dynamic, "rule": evidence.rule});
     if let Some(cause) = evidence.fallback {
@@ -388,6 +392,20 @@ impl Encoder {
                         "replacements":notice.replacements, "limit":kuru_runtime::ActorNotice::LIMIT}),
                 });
                 return;
+            }
+            Event::UnitChanged {
+                actor,
+                cause,
+                standing,
+            } => {
+                json!({"phase":"unit-changed","actor":public_actor(&actor),"cause":public_text(&cause,64).0,"standing":standing})
+            }
+            Event::UnitDegree { actor, degree } => {
+                let (kind, level) = match degree {
+                    kuru_runtime::UnitDegree::Unit { unit, level, .. } => (unit.label(), level),
+                    kuru_runtime::UnitDegree::External { level } => ("external", level),
+                };
+                json!({"phase":"unit-degree","actor":public_actor(&actor),"kind":kind,"level":level})
             }
             Event::Active { .. } => json!({"phase":"active"}),
             Event::Idle { .. } => json!({"phase":"idle"}),
@@ -907,6 +925,27 @@ mod tests {
         }
         assert_eq!(encoder.next().unwrap().detail["observed_coalesced"], 1);
         assert_eq!(encoder.next().unwrap().detail["action"], "exhausted");
+    }
+
+    #[test]
+    fn unit_degree_keeps_private_keys_and_effect_targets_out_of_status() {
+        let mut encoder = Encoder::new("exact");
+        encoder.event(Event::UnitDegree {
+            actor: "PRIVATE_ACTOR".into(),
+            degree: kuru_runtime::UnitDegree::Unit {
+                unit: kuru_core::units::Kind::Drive,
+                level: 0.67,
+                effect: kuru_core::units::Effect::Dampen("PRIVATE_TARGET".into()),
+            },
+        });
+        let record = encoder.next().unwrap().detail;
+        assert_eq!(
+            record,
+            json!({
+                "phase":"unit-degree","actor":public_actor("PRIVATE_ACTOR"),"kind":"drive","level":0.67
+            })
+        );
+        assert!(!record.to_string().contains("PRIVATE_"));
     }
 
     #[test]

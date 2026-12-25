@@ -21,7 +21,7 @@ Core SHALL expose independently callable roles, peering, flow, facing, visibilit
 
 ### Requirement: Stable authored roles and equal authority
 
-Built-in role policies SHALL reproduce the existing seed names, roles, stable IDs, instruction bytes, authored order and required-role coverage. Every generated peer instruction MUST retain the canonical equal-peer wrapper; no seed or facing selection SHALL gain supervisor, tool, memory or budget authority.
+Built-in role policies SHALL reproduce the existing seed names, roles, stable IDs, instruction bytes, authored order and required-role coverage. Every seed invoked through the provider MUST retain the canonical equal-peer instruction. A unit with no declared voice MUST have no peer instruction, private memory or provider invocation. Neither a centre, a container nor a facing selection SHALL grant supervisor, tool, memory or budget authority.
 
 #### Scenario: Persisted seed identity
 
@@ -227,6 +227,18 @@ Every dispatched speaker choice SHALL emit exactly one speaker-selection event c
 - **WHEN** a serialized declaration selects a direct order and a restricted work policy
 - **THEN** the same work limits apply during selection and speaking and invalid work statements are refused before activation.
 
+### Requirement: Independent Codex choices have no execution authority
+
+A profile MAY declare a model and effort per identity for the Codex subscription route. The runtime SHALL resolve a person's specific choice first, then a mode declaration, then any applicable deliberation tier, then the project selection. The four built-ins SHALL initially declare none. Another actor's selection, provider output or an API-key route MUST NOT supply a Codex override.
+
+#### Scenario: Ordered explicit selections
+- **WHEN** a part has both a mode declaration and a personal choice
+- **THEN** its requests follow the personal choice. Clearing that choice reveals the declaration and removing both exposes the remaining defaults.
+
+#### Scenario: Membership and route isolation
+- **WHEN** a person switches modes, a dream adds a part, a relationship speaks or the provider changes
+- **THEN** requests use only the applicable choice for the current identity and route. A relationship never inherits a member's selection.
+
 ### Requirement: Mode-specific relationship decisions
 
 Each admitted relationship kind SHALL have a validated membership rule, bounded instruction, contribution presentation, member sides, address constraints and lifecycle. The runtime MUST refuse invalid declarations, substituted proposals and invalid attributions before dispatch. Only actual visible contributions may enter the relationship request, preserving attribution when identities are visible and preserving anonymity otherwise.
@@ -241,14 +253,39 @@ Each admitted relationship kind SHALL have a validated membership rule, bounded 
 - **WHEN** a mode supplies an invalid instruction, membership, direction or contribution
 - **THEN** the invalid decision cannot authorize a request or a new relationship.
 
-### Requirement: Independent Codex choices have no execution authority
+### Requirement: Mode-owned deliberation
 
-A profile MAY declare a model and effort per identity for the Codex subscription route. The runtime SHALL resolve a person's specific choice first, then a mode declaration, then any applicable deliberation tier, then the project selection. The four built-ins SHALL initially declare none. Another actor's selection, provider output or an API-key route MUST NOT supply a Codex override.
+A mode MAY select all, a shortlist or facing-only, and may declare one alternate shape triggered by session usage or a saved preference. Only the declared condition SHALL change the shape. A shortlist MUST state a positive limit, its scope, how an omitted part returns or remains held until addressed, and its late-join policy. Existing modes SHALL keep their original work order and behavior in the absence of new declarations.
 
-#### Scenario: Ordered explicit selections
-- **WHEN** a part has both a mode declaration and a personal choice
-- **THEN** its requests follow the personal choice. Clearing that choice reveals the declaration and removing both exposes the remaining defaults.
+#### Scenario: An incomplete or contradictory declaration
+- **WHEN** a mode omits a shortlist return rule, requests zero places or requires both direct work and preliminary drafting
+- **THEN** the mode is refused before provider execution.
 
-#### Scenario: Membership and route isolation
-- **WHEN** a person switches modes, a dream adds a part, a relationship speaks or the provider changes
-- **THEN** requests use only the applicable choice for the current identity and route. A relationship never inherits a member's selection.
+#### Scenario: Shape changes are local to the mode
+- **WHEN** a saved choice changes or usage crosses a threshold between turns
+- **THEN** a declared matching condition can select its alternate. An unrelated mode keeps its original participation and never incurs a separate model call for the decision.
+
+### Requirement: Kinds, centres and containment
+
+A profile SHALL support person-like parts and declared state, process or drive units with a bounded degree and effect, and SHALL distinguish an optional peer voice. It SHALL admit a member centre, an outside centre with a degree, or no centre for the roster and for a contained group. Each unit MUST have at most one parent. A centre MUST NOT grant authority. Invalid kinds, cyclic containment and requests to combine private histories MUST be refused by statement and rule.
+
+#### Scenario: Round trip
+
+- **WHEN** a profile with a voiced part, a state and an external centre is serialized and restored
+- **THEN** the state retains its degree and influence, the centre remains outside membership and no actor or storage authority is conferred by either designation.
+
+#### Scenario: Forbidden structure
+
+- **WHEN** a profile claims control for a centre, tries to merge histories or introduces a cycle
+- **THEN** validation refuses the relevant declaration before activation.
+
+### Requirement: Declared live membership events
+A mode SHALL declare a closed set, additions in known roles or permission to form new roles. It MAY declare bounded named events to form or divide a unit, revise a name, role or standing, or replace two consenting parts with one successor. The declaration SHALL reject instructions to join private histories and name the offending statement and rule.
+
+#### Scenario: A mode allows a fresh role
+- **WHEN** an open set declares a screened formation in a previously unknown role
+- **THEN** the declaration retains the event and role across a round trip.
+
+#### Scenario: An event attempts to combine histories
+- **WHEN** an event asks to join the two participants' private memories
+- **THEN** validation names the event and the rule against combining private histories.

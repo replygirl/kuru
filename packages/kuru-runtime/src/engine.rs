@@ -6,7 +6,10 @@ pub use inspection::{
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
     RelationshipStream,
 };
+mod membership;
 mod models;
+pub use membership::UnitChange;
+mod participation;
 pub use models::PartModel;
 mod selection;
 mod work;
@@ -138,6 +141,8 @@ pub struct Focus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Topology {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes: BTreeMap<String, UnitChange>,
     pub parts: Vec<Part>,
     pub relationships: Vec<Relationship>,
     pub states: BTreeMap<String, StateReport>,
@@ -154,6 +159,8 @@ pub struct Session {
     pub last_completed_speaker: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub activation_history: BTreeMap<String, kuru_core::PriorActivation>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub missed_deliberations: BTreeMap<String, u32>,
     #[serde(default)]
     pub lifecycle_generation: u64,
     #[serde(default)]
@@ -1138,6 +1145,7 @@ impl Harness {
                 label: String::new(),
                 last_completed_speaker: None,
                 activation_history: BTreeMap::new(),
+                missed_deliberations: BTreeMap::new(),
                 lifecycle_generation: 0,
                 focus: None,
             },
@@ -1866,6 +1874,7 @@ impl Harness {
             label: String::new(),
             last_completed_speaker: None,
             activation_history: BTreeMap::new(),
+            missed_deliberations: BTreeMap::new(),
             lifecycle_generation: 0,
             focus: None,
         };
@@ -3272,11 +3281,31 @@ impl Harness {
 
     pub(crate) async fn persist_membership(
         &mut self,
+        topology: Topology,
+        expectation: StateExpectation,
+        updates: Vec<(String, Value)>,
+        write_session: bool,
+        relation: Option<Relationship>,
+    ) -> Result<()> {
+        self.persist_checked_membership(
+            topology,
+            expectation,
+            updates,
+            write_session,
+            relation,
+            vec![],
+        )
+        .await
+    }
+
+    async fn persist_checked_membership(
+        &mut self,
         mut topology: Topology,
         expectation: StateExpectation,
         mut updates: Vec<(String, Value)>,
         write_session: bool,
         relation: Option<Relationship>,
+        mut conditions: Vec<(String, StateExpectation)>,
     ) -> Result<()> {
         ensure!(
             self.pending_publication.is_none(),
@@ -3313,9 +3342,10 @@ impl Harness {
                 PublicationScope::Relationship,
             ),
         });
+        conditions.push((keys.membership, expectation));
         if let Err(error) = self
             .memory
-            .put_many_conditional(&[(keys.membership, expectation)], &updates)
+            .put_many_conditional(&conditions, &updates)
             .await
         {
             if error.is::<StateStale>() {
@@ -3550,6 +3580,21 @@ impl Harness {
                     }
                 }
                 PublicationScope::Membership { session } => {
+                    for (id, change) in &pending.topology.changes {
+                        if self
+                            .topology
+                            .changes
+                            .get(id)
+                            .is_none_or(|old| old.revision != change.revision)
+                        {
+                            self.emit_event(Event::UnitChanged {
+                                actor: id.clone(),
+                                cause: change.cause.clone(),
+                                standing: change.standing,
+                            });
+                        }
+                    }
+                    self.topology.changes = pending.topology.changes;
                     self.topology.parts = pending.topology.parts;
                     self.topology.relationships = pending.topology.relationships;
                     if session {
@@ -3575,6 +3620,7 @@ impl Harness {
                         self.restore_live_actors()
                             .expect("published relationship has checked namespaces");
                     } else {
+                        self.topology.changes = pending.topology.changes;
                         self.topology.parts = pending.topology.parts;
                         self.topology.relationships = pending.topology.relationships;
                         self.session = pending.session;
@@ -4272,6 +4318,43 @@ impl Harness {
         &self.profile.inspection
     }
 
+    fn report_unit_degrees(&self) {
+        let units = &self.profile.units;
+        use crate::UnitDegree;
+        let report = |actor: &str, degree| {
+            self.emit_event(Event::UnitDegree {
+                actor: actor.to_owned(),
+                degree,
+            });
+        };
+        if let kuru_core::units::Centre::External { degree } = units.centre {
+            report(
+                &self.profile.mode.to_string(),
+                UnitDegree::External { level: degree },
+            );
+        }
+        if units.kinds.is_empty() && units.inside.is_empty() {
+            return;
+        }
+        for part in self.topology.parts.iter().filter(|p| p.active) {
+            if let Some(unit) = units.kinds.get(&part.id) {
+                report(
+                    &part.id,
+                    UnitDegree::Unit {
+                        unit: unit.kind,
+                        level: unit.degree,
+                        effect: unit.effect.clone(),
+                    },
+                );
+            }
+            if let Some(kuru_core::units::Centre::External { degree }) =
+                units.inside.get(&part.id).map(|group| &group.centre)
+            {
+                report(&part.id, UnitDegree::External { level: *degree });
+            }
+        }
+    }
+
     fn report_mode_policy(&self) {
         if let Some(notice) = self.mode_inspection().notice() {
             self.emit_event(Event::ModePolicy {
@@ -4314,6 +4397,7 @@ impl Harness {
         let mut session = self.session.clone();
         if session.mode != mode {
             session.activation_history.clear();
+            session.missed_deliberations.clear();
         }
         session.mode = mode;
         session.focus = None;
@@ -4373,12 +4457,14 @@ impl Harness {
     }
 
     pub fn resolve(&self, identity: &str) -> Result<String> {
-        resolve_active_identity(&self.topology, identity)
+        resolve_voiced_identity(&self.topology, &self.profile, identity)
     }
 
     fn resolve_for_actor(&self, actor: &str, identity: &str) -> Result<String> {
         let knowledge = self.profile.knowledge(actor, self.session.turns);
-        resolve_visible_identity(&self.topology, identity, |id| knowledge.knows(id))
+        resolve_visible_identity(&self.topology, identity, |id| {
+            self.profile.units.voiced(id) && knowledge.knows(id)
+        })
     }
 
     pub async fn focus(&mut self, identity: Option<&str>) -> Result<()> {
@@ -4471,7 +4557,7 @@ impl Harness {
             .topology
             .parts
             .iter()
-            .filter(|part| part.active)
+            .filter(|part| part.active && self.profile.units.voiced(&part.id))
             .map(|part| part.id.clone())
             .collect::<BTreeSet<_>>();
         if let RelationshipOrigin::Peer {
@@ -4479,6 +4565,12 @@ impl Harness {
             sender_members,
         } = &origin
         {
+            ensure!(
+                members
+                    .iter()
+                    .all(|id| self.profile.units.reachable(sender, id)),
+                "mode denied relationship across an inner boundary"
+            );
             let participates = if sender_members.is_empty() {
                 active_parts.contains(sender) && members.contains(sender)
             } else {
@@ -4585,7 +4677,7 @@ impl Harness {
         let roster = topology
             .parts
             .iter()
-            .filter(|p| p.active && visible(&p.id))
+            .filter(|p| p.active && self.profile.units.voiced(&p.id) && visible(&p.id))
             .map(|p| json!({"id":p.id,"name":p.name,"role":p.role}))
             .collect::<Vec<_>>();
         let mut instructions = format!(
@@ -4806,7 +4898,7 @@ impl Harness {
         let topology = read_topology_with_profile(&self.memory, &self.scope, &self.profile).await?;
         validate_topology_with_profile(&topology, &self.config, &self.profile)?;
         let identities = if let Some(identity) = identity {
-            vec![resolve_active_identity(&topology, identity)?]
+            vec![resolve_voiced_identity(&topology, &self.profile, identity)?]
         } else {
             let mut identities = topology
                 .parts
@@ -4903,11 +4995,12 @@ impl Harness {
     ) -> Result<(Completion, String)> {
         control.cancellation.check()?;
         let actor = self.actors.get(id).context("actor is inactive")?;
-        let selection = models::resolve(
+        let selection = models::resolve_for_phase(
             &self.config,
             &self.profile,
             control.topology.unwrap_or(&self.topology),
             id,
+            control.phase,
         )?;
         let access = control
             .cancellation
@@ -4927,6 +5020,20 @@ impl Harness {
                 "Write a private note, or select a declared store to share it.".into();
             tool.parameters["properties"]["store"] = json!({"type":"string","enum":stores});
         }
+        if !self.profile.units.roster.events.is_empty()
+            && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "remember")
+        {
+            let events = self
+                .profile
+                .units
+                .roster
+                .origins_for(id)
+                .collect::<Vec<_>>();
+            if !events.is_empty() {
+                tool.description.push_str(" To choose the only text to pass to a future peer for a named division or succession, set share_for without store. Use at most 1024 bytes or an empty string to share nothing.");
+                tool.parameters["properties"]["share_for"] = json!({"type":"string","enum":events});
+            }
+        }
         let metadata = control
             .cancellation
             .wait(self.metadata_for(&selection.choice.model))
@@ -4939,6 +5046,22 @@ impl Harness {
             metadata.max_output_tokens.as_ref().map(|fact| fact.value),
             self.config.context_output_reserve_tokens,
         )?;
+        // Only a project selection can be displaced by the deliberation
+        // tier. Keep its own facts for nested automatic compaction.
+        let compact_model = if selection.origin == kuru_core::ModelOrigin::Deliberation {
+            let project = control
+                .cancellation
+                .wait(self.selected_model_metadata())
+                .await?;
+            Some(Box::new(crate::actor::CompactModel {
+                model: self.config.model.clone(),
+                effort: self.config.effort.clone(),
+                window: project.resolved_context_window(self.config.assumed_context_window_tokens),
+                prices: project.prices,
+            }))
+        } else {
+            None
+        };
         let phase_kind = match control.phase {
             ActorPhase::Deliberate => UsagePhase::Deliberate,
             ActorPhase::Speak => UsagePhase::Speak,
@@ -4989,8 +5112,17 @@ impl Harness {
             .saturating_add(64);
         let (instructions, shared_instruction_prefix_bytes) =
             self.instruction_parts(control.topology, id, phase)?;
+        let received = control
+            .cancellation
+            .wait(self.received_unit_notes(
+                memory,
+                &access,
+                control.topology.unwrap_or(&self.topology),
+            ))
+            .await?;
         let work = Work {
             parents: self.inherited(access.grant()),
+            received,
             memory: access,
             metrics: self.metrics(),
             compaction_notices: self.compaction_notices.clone(),
@@ -5008,6 +5140,7 @@ impl Harness {
             shared_instruction_prefix_bytes,
             public_input_override: control.public_input_override.cloned(),
             context_budget,
+            compact_model,
             compaction_policy: kuru_core::ContextCompactionPolicy {
                 threshold_percent: self.config.context_compaction_threshold_percent,
                 output_reserve_tokens: self.config.context_compaction_output_reserve_tokens,
@@ -5493,6 +5626,7 @@ impl Harness {
         self.active_turn.store(true, Ordering::Release);
         self.activation = selection::TurnActivation::default();
         self.report_mode_policy();
+        self.report_unit_degrees();
         self.reset_context_snapshot();
         self.operation_id = journal.id.clone();
         let progress_turn = ProgressTurn::new(self.progress.clone(), journal.id.clone());
@@ -5500,12 +5634,12 @@ impl Harness {
             .topology
             .parts
             .iter()
-            .filter(|part| part.active)
+            .filter(|part| part.active && self.profile.units.voiced(&part.id))
             .map(|part| part.id.clone())
             .collect::<Vec<_>>();
         let eligible = active_parts.iter().cloned().collect::<BTreeSet<_>>();
         let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
-        let initial = self
+        let mut initial = self
             .profile
             .flow
             .initial_recipients(target.as_deref(), &active_parts);
@@ -5615,7 +5749,11 @@ impl Harness {
                 .collect::<Vec<_>>()
         };
         self.update_edge(Some(&effective_prompt))?;
-        let direct = self.profile.work.order == kuru_core::TurnOrder::Direct;
+        let participation = self
+            .participation_plan(&mut initial, &eligible, target.as_deref(), cancellation)
+            .await?;
+        let direct = participation.shape == kuru_core::participation::Shape::FacingOnly;
+        self.activation.direct = direct;
         let mut pending = BTreeMap::<String, Vec<Message>>::new();
         if !direct {
             for id in &initial {
@@ -5665,6 +5803,7 @@ impl Harness {
             tools.push(external_tool());
         }
         let mut actions = dispatch::Dispatch {
+            participation,
             turn_id,
             cancellation,
             reviews,
@@ -5685,16 +5824,10 @@ impl Harness {
         let mut drafts = BTreeMap::new();
         let mut model_failure = None;
         for round in 0..self.config.max_rounds {
-            if pending.is_empty() {
-                break;
-            }
             let selected = if round == 0 {
                 pending.keys().cloned().collect::<Vec<_>>()
             } else {
-                let available = pending.keys().cloned().collect::<BTreeSet<_>>();
-                let selected = self.profile.flow.next_recipients(&available);
-                validate_recipients(&selected, &available)?;
-                selected
+                actions.participation.later(self, &pending)?
             };
             if selected.is_empty() {
                 break;
@@ -5702,10 +5835,13 @@ impl Harness {
             let mut batch = selected
                 .into_iter()
                 .map(|id| {
-                    pending
+                    // Only members of a newly active relationship may
+                    // join without waiting mail. Give them current input
+                    // with the same rewrite provenance as the first wave.
+                    let inputs = pending
                         .remove(&id)
-                        .map(|messages| (id, messages))
-                        .expect("validated pending recipient")
+                        .unwrap_or_else(|| current_request(&effective_prompt));
+                    (id, inputs)
                 })
                 .collect::<BTreeMap<_, _>>();
             if let Some(inbox) = reviews.inbox {
@@ -5802,16 +5938,22 @@ impl Harness {
                 self.run_work(&mut actions, &mut pending).await?;
             }
         }
-        if !pending.is_empty() {
+        // A mode may leave real mail for a later turn. Its deliberate
+        // exclusion alone does not mean the shared round budget ran out.
+        if !actions.participation.available(self, &pending)?.is_empty() {
             actions.limit_reasons.insert(TurnLimitReason::PeerRounds);
             self.emit_event(Event::Budget {
                 actor: "pool".into(),
                 reason: TurnLimitReason::PeerRounds,
-                detail: Some("pending messages preserved for next invocation".into()),
+                detail: Some(if pending.is_empty() {
+                    "relationship invitation exceeded the round limit".into()
+                } else {
+                    "pending messages preserved for next invocation".into()
+                }),
             });
-            for (id, messages) in pending {
-                self.preserve_mail(&id, messages, cancellation).await?;
-            }
+        }
+        for (id, messages) in pending {
+            self.preserve_mail(&id, messages, cancellation).await?;
         }
         self.update_edge(None)?;
         let candidates = if direct {
@@ -5941,6 +6083,9 @@ impl Harness {
         }
         session.last_completed_speaker = Some(speaker.clone());
         self.record_activation_history(&mut session, &candidates);
+        if self.profile.flow.participation().is_some() {
+            actions.participation.record(&mut session, &eligible);
+        }
         let mut topology = self.topology.clone();
         topology.focus = self.effective_focus().cloned();
         if let Some(focus) = &mut topology.focus {
@@ -6314,6 +6459,19 @@ impl Harness {
                 Ok("revised your private note".into())
             }
             "remember" => {
+                if call.arguments.get("share_for").is_some() {
+                    ensure!(
+                        call.arguments.get("store").is_none(),
+                        "share_for and store are mutually exclusive"
+                    );
+                    let cause = string_arg(&call.arguments, "share_for")?;
+                    let text = call
+                        .arguments
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .context("provide text or an empty contribution")?;
+                    return self.offer_unit_text(sender, cause, text).await;
+                }
                 let text = string_arg(&call.arguments, "text")?;
                 ensure!(text.len() <= 8192, "memory note too large");
                 let access = if let Some(grant) = self.tool_batches.grant(sender) {
@@ -6569,6 +6727,7 @@ async fn session_from_cut(
         label: catalog.label,
         last_completed_speaker,
         activation_history: BTreeMap::new(),
+        missed_deliberations: BTreeMap::new(),
         lifecycle_generation: catalog.lifecycle_generation,
         focus: None,
     })
@@ -6606,6 +6765,10 @@ pub(crate) fn checked_identity_namespace(
     profile: &ModeProfile,
     identity: &str,
 ) -> Result<String> {
+    ensure!(
+        profile.units.voiced(identity),
+        "unit '{identity}' has no private memory"
+    );
     Ok(profile.locations(scope, identity)?.history)
 }
 
@@ -6642,7 +6805,7 @@ pub(crate) fn prepared_actor_namespaces(
     let active = topology
         .parts
         .iter()
-        .filter(|part| part.active)
+        .filter(|part| part.active && profile.units.voiced(&part.id))
         .map(|part| part.id.as_str())
         .collect::<BTreeSet<_>>();
     let ids = active.iter().copied().chain(
@@ -6895,6 +7058,7 @@ async fn resolve_notes_namespace_with_profile(
     let topology = if let Some(value) = memory.get(&keys.membership).await? {
         let members = MembershipRecord::decode(value, false)?;
         Topology {
+            changes: members.changes,
             parts: members.parts,
             relationships: members.relationships,
             states: BTreeMap::new(),
@@ -6913,6 +7077,10 @@ async fn resolve_notes_namespace_with_profile(
             })?
     };
     let identity = resolve_human_identity(&topology, identity)?;
+    ensure!(
+        profile.units.voiced(&identity),
+        "unit '{identity}' has no private memory"
+    );
     let namespace = memory
         .mode_layout(scope, profile.mode)
         .await?
@@ -6933,6 +7101,16 @@ fn resolve_human_identity(topology: &Topology, identity: &str) -> Result<String>
         return Ok(identity.to_owned());
     }
     resolve_active_identity(topology, identity)
+}
+
+fn resolve_voiced_identity(
+    topology: &Topology,
+    profile: &ModeProfile,
+    identity: &str,
+) -> Result<String> {
+    let id = resolve_active_identity(topology, identity)?;
+    ensure!(profile.units.voiced(&id), "unit '{identity}' has no voice");
+    Ok(id)
 }
 
 pub(crate) fn resolve_active_identity(topology: &Topology, identity: &str) -> Result<String> {
@@ -7006,6 +7184,7 @@ async fn seed_membership(
         return Ok(());
     }
     let topology = Topology {
+        changes: Default::default(),
         parts: profile.roles.seeds(),
         relationships: vec![],
         states: BTreeMap::new(),
@@ -7070,6 +7249,17 @@ pub(crate) fn validate_topology_with_profile(
         .map(|p| &p.id)
         .collect::<BTreeSet<_>>();
     ensure!(ids.len() == topology.parts.len(), "duplicate part ID");
+    ensure!(
+        active.iter().any(|part| profile.units.voiced(&part.id)),
+        "mode needs an active voiced peer"
+    );
+    for part in &topology.parts {
+        ensure!(
+            profile.units.voiced(&part.id) || part.instruction.is_empty(),
+            "unit '{}' has an instruction without a voice",
+            part.id
+        );
+    }
     if let Some(focus) = &topology.focus
         && let Some(first) = &focus.first_member
     {
@@ -7085,9 +7275,12 @@ pub(crate) fn validate_topology_with_profile(
         topology
             .parts
             .iter()
-            .all(|part| profile.roles.accepts_role(&part.role)),
+            .all(|part| profile.roles.accepts_role(&part.role)
+                || (profile.units.roster.set == kuru_core::units::Set::Open
+                    && profile.units.roster.screen_role(&part.role, &[]).is_ok())),
         "mode topology contains an unsupported role"
     );
+    membership::validate_changes(topology)?;
     for role in profile.roles.required_roles() {
         ensure!(
             active.iter().any(|p| p.role == role),
@@ -7103,7 +7296,11 @@ pub(crate) fn validate_topology_with_profile(
             .rule(relation.kind)?
             .check_membership(relation)?;
         ensure!(
-            canonical.id == relation.id && relation.members.iter().all(|id| ids.contains(id)),
+            canonical.id == relation.id
+                && relation
+                    .members
+                    .iter()
+                    .all(|id| ids.contains(id) && profile.units.voiced(id)),
             "invalid stored relationship"
         );
     }

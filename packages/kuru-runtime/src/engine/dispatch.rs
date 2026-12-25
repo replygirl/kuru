@@ -12,6 +12,7 @@ pub(super) enum Origin<'a> {
 }
 
 pub(super) struct Dispatch<'a> {
+    pub(super) participation: participation::Plan,
     pub(super) turn_id: &'a str,
     pub(super) cancellation: &'a CancellationToken,
     pub(super) reviews: TurnReviewChannels<'a>,

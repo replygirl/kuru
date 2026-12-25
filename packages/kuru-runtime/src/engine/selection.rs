@@ -1,13 +1,12 @@
 //! Selection is local to this turn. Project reports remain available as
 //! modeled state, but are never the input to a fresh speaking decision.
 use super::*;
-use kuru_core::{
-    Contribution, FacingDecision, PriorActivation, SilentChoice, SpeakerInputs, TurnOrder,
-};
+use kuru_core::{Contribution, FacingDecision, PriorActivation, SilentChoice, SpeakerInputs};
 
 #[derive(Default)]
 pub(super) struct TurnActivation {
     pub(super) edge: edges::Change,
+    pub(super) direct: bool,
     pub(super) reports: BTreeMap<String, f64>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
@@ -21,6 +20,14 @@ pub(super) struct Choice {
 }
 
 impl Harness {
+    fn current_activation(&self, id: &str, drafted: bool) -> Option<f64> {
+        let report = self.activation.reports.get(id).copied();
+        let current = self.profile.activation.current(report, drafted);
+        self.profile
+            .units
+            .activation(id, current, &self.topology.parts)
+    }
+
     pub(super) fn choose_speaker(
         &self,
         target: Option<&str>,
@@ -39,11 +46,11 @@ impl Harness {
             .filter(|id| allowed(id))
             .cloned()
             .collect::<BTreeSet<_>>();
-        let drafted = self.profile.work.order == TurnOrder::DeliberateThenSpeak;
+        let drafted = !self.activation.direct;
         let mut activation = candidates
             .iter()
             .filter_map(|id| {
-                let current = policy.current(self.activation.reports.get(id).copied(), drafted)?;
+                let current = self.current_activation(id, drafted)?;
                 let prior = self.session.activation_history.get(id).copied();
                 Some((id.clone(), policy.score(current, prior, self.session.turns)))
             })
@@ -192,11 +199,9 @@ impl Harness {
                     },
                 );
             }
-            let drafted = self.profile.work.order == TurnOrder::DeliberateThenSpeak;
+            let drafted = !self.activation.direct;
             for id in candidates {
-                if let Some(value) =
-                    policy.current(self.activation.reports.get(id).copied(), drafted)
-                {
+                if let Some(value) = self.current_activation(id, drafted) {
                     session.activation_history.insert(
                         id.clone(),
                         PriorActivation {
@@ -262,7 +267,7 @@ impl Harness {
             .iter()
             .find(|r| r.id == speaker)
             .cloned();
-        let contributions = match self.profile.work.speaker_inputs {
+        let senders = match self.profile.work.speaker_inputs {
             SpeakerInputs::None => vec![],
             SpeakerInputs::OwnOrMembers => {
                 let selected =
@@ -270,13 +275,13 @@ impl Harness {
                         .flow
                         .shared_contributions(&speaker, relation.as_ref(), drafts);
                 validate_contributions(&speaker, relation.as_ref(), drafts, &selected)?;
-                selected
+                selected.into_iter().map(|item| item.sender).collect()
             }
             SpeakerInputs::AllContributions => {
                 let live = self.actors.keys().cloned().collect::<BTreeSet<_>>();
-                drafts
-                    .iter()
-                    .filter(|(id, _)| {
+                let eligible = drafts
+                    .keys()
+                    .filter(|id| {
                         *id == &speaker
                             || (relation
                                 .as_ref()
@@ -284,15 +289,27 @@ impl Harness {
                                 && self.allows_route(id, &speaker, &live)
                                 && self.profile.visibility.allows_delivery(id, &speaker, &live))
                     })
-                    .map(|(id, text)| Contribution {
-                        sender: id.clone(),
-                        text: text.clone(),
-                    })
-                    .collect()
+                    .cloned()
+                    .collect::<BTreeSet<_>>();
+                let selected = self.profile.flow.contribution_senders(&eligible);
+                validate_recipients(&selected, &eligible)?;
+                // A relationship still has to pass the member check.
+                // For a plain speaker, keep just the checked IDs instead
+                // of cloning every draft before bounding the payload.
+                if let Some(edge) = &relation {
+                    let members = selected
+                        .iter()
+                        .map(|id| Contribution {
+                            text: drafts[id].clone(),
+                            sender: id.clone(),
+                        })
+                        .collect::<Vec<_>>();
+                    validate_contributions(&speaker, Some(edge), drafts, &members)?;
+                }
+                selected
             }
         };
         let presentation = if let Some(edge) = &relation {
-            validate_contributions(&speaker, Some(edge), drafts, &contributions)?;
             Some((edge, self.profile.peering.edges().rule(edge.kind)?))
         } else {
             None
@@ -310,38 +327,144 @@ impl Harness {
                 .map(|r| r.kind.to_string())
                 .unwrap_or_else(|| "part".into()),
         });
-        let shared = contributions
-            .into_iter()
-            .filter_map(|contribution| {
-                let named = self.admit_flow(&speaker, &contribution.sender, Flow::Contribution)?;
-                self.record_delivery(&contribution.sender, &speaker, WorkMovement::Contribution);
-                Some(if named {
-                    let mut item = json!({"sender":contribution.sender,"text":contribution.text});
-                    if let Some((edge, rule)) = presentation
-                        && rule.presentation == kuru_core::edges::Presentation::ByMember
-                        && let Some(part) = self
-                            .topology
-                            .parts
-                            .iter()
-                            .find(|p| p.id == contribution.sender)
+        let mut shared = String::from("[");
+        for sender in senders {
+            let Some(named) = self.admit_flow(&speaker, &sender, Flow::Contribution) else {
+                continue;
+            };
+            let mut item = json!({"text":""});
+            if named {
+                item["sender"] = json!(sender);
+                if let Some((edge, rule)) = presentation
+                    && rule.presentation == kuru_core::edges::Presentation::ByMember
+                    && let Some(part) = self.topology.parts.iter().find(|p| p.id == sender)
+                {
+                    item["name"] = json!(part.name);
+                    if let Some(side) =
+                        rule.side(&part.id, edges::first_member(edge, self.effective_focus()))
                     {
-                        item["name"] = json!(part.name);
-                        if let Some(side) =
-                            rule.side(&part.id, edges::first_member(edge, self.effective_focus()))
-                        {
-                            item["side"] = json!(side);
-                        }
+                        item["side"] = json!(side);
                     }
-                    item
-                } else {
-                    json!({"text":contribution.text})
-                })
-            })
-            .collect::<Vec<_>>();
+                }
+            }
+            if append_contribution(&mut shared, item, &drafts[&sender])? {
+                self.record_delivery(&sender, &speaker, WorkMovement::Contribution);
+            }
+        }
+        shared.push(']');
         let prompt = format!(
-            "User request: {effective_prompt}\nExplicit contributions to this speaking identity: {}\nRespond directly as the current conversational identity. Use tools to perform requested work when permitted. Do not narrate the whole pool.",
-            serde_json::to_string(&shared)?
+            "User request: {effective_prompt}\nExplicit contributions to this speaking identity: {shared}\nRespond directly as the current conversational identity. Use tools to perform requested work when permitted. Do not narrate the whole pool."
         );
         Ok((speaker, relation, prompt))
+    }
+}
+
+/// Bound the encoded JSON, including attribution and punctuation. An
+/// overlong sender or a full envelope cannot produce a partial delivery.
+fn append_contribution(shared: &mut String, mut item: Value, text: &str) -> Result<bool> {
+    const TOTAL: usize = 32 * 1024;
+    const EACH: usize = 8 * 1024;
+    let comma = shared.len() > 1;
+    let remaining = TOTAL
+        .saturating_sub(shared.len() + usize::from(comma) + 1)
+        .min(EACH);
+    let overhead = serde_json::to_string(&item)?.len();
+    let Some(available) = remaining.checked_sub(overhead) else {
+        return Ok(false);
+    };
+    // Complete small drafts always fit at their actual cost. A clipped
+    // fragment must carry some of the draft on both sides of the notice.
+    if text.len() > available && available < kuru_connectors::MIN_EXCERPT_BYTES {
+        return Ok(false);
+    }
+    item["text"] = Value::String(kuru_connectors::truncate_tool_output(text, available));
+    let mut encoded = serde_json::to_string(&item)?;
+    if encoded.len() > remaining {
+        // Account for expansion of JSON escapes. One UTF-8 byte can
+        // require at most six bytes on this second, conservative pass.
+        let safe = available / 6;
+        if safe < kuru_connectors::MIN_EXCERPT_BYTES {
+            return Ok(false);
+        }
+        item["text"] = Value::String(kuru_connectors::truncate_tool_output(text, safe));
+        encoded = serde_json::to_string(&item)?;
+    }
+    if comma {
+        shared.push(',');
+    }
+    shared.push_str(&encoded);
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_alone_is_not_a_delivery_and_short_complete_drafts_still_fit() -> Result<()> {
+        let item = json!({"text":"","sender":"real"});
+        let fill = |available: usize| {
+            let length = 32 * 1024 - available - item.to_string().len() - 2;
+            format!("[\"{}\"", "z".repeat(length - 3))
+        };
+        let marker = "[truncated] 18446744073709551615B omitted";
+        let redaction = "[REDACTED:recognized-secret]";
+        for text in ["☃".repeat(100), redaction.repeat(8), "\n".repeat(100)] {
+            let mut shared = fill(marker.len());
+            let original = shared.clone();
+            assert!(!append_contribution(&mut shared, item.clone(), &text)?);
+            assert_eq!(shared, original);
+        }
+        let mut shared = fill(2);
+        assert!(append_contribution(&mut shared, item.clone(), "\n")?);
+        shared.push(']');
+        assert_eq!(shared.len(), 32 * 1024);
+        assert_eq!(serde_json::from_str::<Value>(&shared)?[1]["text"], "\n");
+
+        let mut shared = fill(128);
+        assert!(append_contribution(
+            &mut shared,
+            item,
+            &redaction.repeat(8)
+        )?);
+        shared.push(']');
+        let rows = serde_json::from_str::<Value>(&shared)?;
+        let text = rows[1]["text"].as_str().unwrap();
+        assert!(text.starts_with(redaction) && text.ends_with(redaction));
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_contributions_preserve_json_and_reserve_space_for_the_closer() -> Result<()> {
+        let mut shared = "[".to_owned();
+        let item = json!({"text":"","sender":"real"});
+        for _ in 0..6 {
+            let before = shared.len();
+            let sent = append_contribution(&mut shared, item.clone(), &"☃".repeat(5000))?;
+            assert_eq!(sent, shared.len() > before);
+            assert!(shared.len() < 32 * 1024);
+        }
+        shared.push(']');
+        let rows: Vec<Value> = serde_json::from_str(&shared)?;
+        assert_eq!(rows.len(), 4);
+        assert!(
+            rows.iter().all(|row| row["sender"] == "real"
+                && row["text"].as_str().unwrap().contains("[truncated]"))
+        );
+        let mut escaped = "[".to_owned();
+        assert!(append_contribution(
+            &mut escaped,
+            item,
+            &"\u{0001}".repeat(8000)
+        )?);
+        escaped.push(']');
+        assert!(escaped.len() <= 8192 + 2);
+        assert!(
+            serde_json::from_str::<Value>(&escaped)?[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("[truncated]")
+        );
+        Ok(())
     }
 }

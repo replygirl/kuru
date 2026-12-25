@@ -10,6 +10,8 @@ use std::{
 pub mod declaration;
 pub mod edges;
 pub mod facing;
+pub mod participation;
+pub mod units;
 
 const MAX_PROPOSALS: usize = 2;
 pub mod development;
@@ -70,6 +72,15 @@ pub struct Contribution {
 }
 
 pub trait FlowPolicy: Send + Sync {
+    /// Absent declarations retain the existing work order.
+    fn participation(&self) -> Option<&participation::Participation> {
+        None
+    }
+    /// Where work permits broader sharing, select among actual, eligible
+    /// contributors without giving a policy access to their private text.
+    fn contribution_senders(&self, eligible: &BTreeSet<String>) -> Vec<String> {
+        eligible.iter().cloned().collect()
+    }
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String>;
     fn next_recipients(&self, pending: &BTreeSet<String>) -> Vec<String>;
     /// Select only from requests the current flow already scheduled.
@@ -212,6 +223,7 @@ pub struct ModeProfile {
     pub mode: Mode,
     pub inspection: Arc<declaration::ModeInspection>,
     pub roles: Arc<dyn RolesPolicy>,
+    pub units: units::Units,
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
@@ -233,26 +245,35 @@ impl ModeProfile {
         self.activation.validate()?;
         self.peering.edges().validate()?;
         self.work.validate()?;
+        if let Some(rule) = self.flow.participation() {
+            rule.validate(self.work.order)?;
+        }
         crate::config::selection::validate_parts(&self.codex_parts)?;
         let seeds = self.roles.seeds();
-        self.eligible.validate(&seeds)?;
-        facing::validate_policy(self.facing.as_ref(), &seeds, &self.eligible)?;
+        self.units.validate_kinds(&seeds)?;
+        self.units.validate_centre(&seeds)?;
+        self.units.validate_contents(&seeds)?;
+        self.units.validate_roster(&seeds, max_parts)?;
+        let peers = self.units.peers(&seeds);
+        self.eligible.validate(&peers)?;
+        facing::validate_policy(self.facing.as_ref(), &peers, &self.eligible)?;
         if let Some(fault) = declaration::role_faults(
             &seeds,
             &self.roles.authored_order(),
             &self.roles.required_roles(),
+            &self.units,
             max_parts,
         )
         .first()
         {
             anyhow::bail!("{}", fault.reason);
         }
-        let ids = seeds
+        let ids = peers
             .iter()
             .map(|part| part.id.as_str())
             .collect::<BTreeSet<_>>();
         self.validate_visibility(&ids)?;
-        for seed in &seeds {
+        for seed in peers.iter() {
             for phase in [
                 ActorPhase::Deliberate,
                 ActorPhase::Speak,
@@ -281,7 +302,7 @@ impl ModeProfile {
                 && state.state_prefix == format!("project/example/{}/state/", self.mode),
             "invalid mode state keys"
         );
-        let active = seeds.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
+        let active = peers.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
         let active_set = active.iter().cloned().collect::<BTreeSet<_>>();
         validate_consolidation_plan(&self.memory.consolidation_plan(&active), &active_set)?;
         development::validate(self.memory.development(), &active_set)?;
@@ -516,8 +537,24 @@ impl PeeringPolicy for ReferencePeering {
 
 struct ReferenceFlow {
     contributions: bool,
+    contributors: Option<Vec<String>>,
+    participation: Option<participation::Participation>,
 }
 impl FlowPolicy for ReferenceFlow {
+    fn participation(&self) -> Option<&participation::Participation> {
+        self.participation.as_ref()
+    }
+
+    fn contribution_senders(&self, eligible: &BTreeSet<String>) -> Vec<String> {
+        match &self.contributors {
+            None => eligible.iter().cloned().collect(),
+            Some(ids) => ids
+                .iter()
+                .filter(|id| eligible.contains(*id))
+                .cloned()
+                .collect(),
+        }
+    }
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String> {
         target.map_or_else(
             || {

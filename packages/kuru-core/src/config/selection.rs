@@ -70,6 +70,7 @@ pub(super) enum Layer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelOrigin {
     Project,
+    Deliberation,
     Mode,
     Configured,
     Saved,
@@ -79,6 +80,7 @@ impl ModelOrigin {
     pub fn label(self) -> &'static str {
         match self {
             Self::Project => "project",
+            Self::Deliberation => "deliberation tier",
             Self::Mode => "mode declaration",
             Self::Configured => "configuration",
             Self::Saved => "saved choice",
@@ -180,6 +182,13 @@ impl ModelSettings {
         self.global.check(model, effort)
     }
 
+    pub(super) fn check_tier(&self, config: &Config) -> Result<()> {
+        if let Some(pair) = config.deliberation_tier() {
+            self.check(&pair.model, pair.effort.as_deref())?;
+        }
+        Ok(())
+    }
+
     pub fn check_part(
         &self,
         mode: Mode,
@@ -204,6 +213,12 @@ fn matches(selector: &str, id: &str, name: Option<&str>) -> bool {
 }
 
 impl Config {
+    pub fn deliberation_tier(&self) -> Option<&ModelPreference> {
+        self.codex_deliberation
+            .as_ref()
+            .filter(|_| self.provider == "codex")
+    }
+
     /// The caller supplies a name only for a unique active holder. Saved
     /// choices and ties within one file use the exact stable identity.
     pub fn personal_model(

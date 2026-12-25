@@ -179,11 +179,33 @@ project files and before local or explicit overrides. File entries stay in the
 file when you clear a saved pair. Managed model and effort constraints apply to
 every part, including relationships and choices supplied by a mode.
 
-For each part Kuru uses your pair first, then any pair declared by the mode,
-then the project choice. The four built-in modes declare none. API-key access
-ignores `codex_parts`. A changed model or effort also changes the prompt cache
-key, so parts on different pairs have separate opportunities for cache reuse.
-See [terminal settings and cost](usage.md#choose-a-model-for-one-part).
+Your pair takes priority over any pair declared by the mode. The four
+built-in modes declare none. Otherwise the project choice applies, with
+one optional exception during deliberation.
+
+### Codex deliberation tier
+
+To try a lower-cost model for drafts and explicit peer tasks, add a separate
+table. Replace the example values with a pair from `kuru models`.
+
+```toml
+[codex_deliberation]
+model = "draft-model-id"
+effort = "low"
+```
+
+Kuru uses this model and optional effort only for parts without a personal
+or mode pair. Omit `effort` to use the provider default for this model.
+The tier respects managed limits. Speaking, advisory consultation, dreaming
+and compaction retain the ordinary choice, even when a draft triggers
+compaction. API-key access ignores both `codex_parts` and `codex_deliberation`.
+
+The mode decides who drafts. The tier changes only how those calls are
+served. Parts using the same model and effort may reuse a common prompt
+prefix. Changing either value separates cache keys, including between a
+draft and the reply. A different window may also trigger extra compaction.
+Compare the observed cached input and estimates in
+[`/cost`](usage.md#usage-and-context) before assuming savings.
 
 ## Default settings
 

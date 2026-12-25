@@ -1715,8 +1715,44 @@ fn fixture(mode: &str) -> Result<Terminal> {
 /// A test-owned provider on the subscription configuration path, without
 /// opening a provider credential store. Reopen the same project on each run.
 async fn part_models_ui() -> Result<()> {
-    use kuru_core::{InvocationOutcome, InvocationStart, ModelInfo, ModelMetadata, UsagePhase};
+    use kuru_connectors::{Provider, ProviderEvent, ProviderSink};
+    use kuru_core::{
+        Completion, CompletionRequest, InvocationOutcome, InvocationStart, ModelInfo,
+        ModelMetadata, PriceBasis, PriceSchedule, SourceCitation, Usage, UsagePhase,
+    };
     use kuru_runtime::Harness;
+
+    struct Metered(Vec<ModelInfo>);
+
+    #[async_trait::async_trait]
+    impl Provider for Metered {
+        async fn models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(self.0.clone())
+        }
+
+        async fn stream(
+            &self,
+            request: CompletionRequest,
+            sink: &mut dyn ProviderSink,
+        ) -> Result<()> {
+            let answer = if request.instructions.contains("Phase: speak") {
+                ensure!(request.model == "base");
+                "VISIBLE_COST_REPLY"
+            } else {
+                ensure!(request.model == "rapid");
+                "PRIVATE_COST_DRAFT"
+            };
+            let mut response = Completion::from_legacy(answer, vec![], 100, 100);
+            response.usage = Usage {
+                input_tokens: Some(100),
+                output_tokens: Some(100),
+                cached_input_tokens: Some(0),
+                reasoning_output_tokens: Some(0),
+            };
+            sink.emit(ProviderEvent::Completed(response)).await
+        }
+    }
+
     let root = PathBuf::from(std::env::var_os("KURU_MODEL_FIXTURE").context("fixture root")?);
     let project = root.join("project");
     let memory = MemoryStore::open(
@@ -1735,24 +1771,41 @@ async fn part_models_ui() -> Result<()> {
         &preferences,
         SelectionOverrides::default(),
     )?;
-    let harness = Harness::new(
-        config,
-        &project,
-        memory.clone(),
-        Arc::new(kuru_connectors::DemoProvider),
-        None,
-    )
-    .await?;
-    let models = ["base", "rapid"]
+    let models = [("base", "2"), ("rapid", "1")]
         .into_iter()
-        .map(|model| ModelInfo {
+        .map(|(model, price)| ModelInfo {
             id: model.into(),
             name: model.into(),
             efforts: vec!["low".into(), "deep".into()],
             default_effort: Some("low".into()),
-            metadata: ModelMetadata::default(),
+            metadata: ModelMetadata {
+                prices: Some(PriceSchedule {
+                    basis: PriceBasis::ApiEquivalent {
+                        api_model: model.into(),
+                    },
+                    source: SourceCitation {
+                        url: "https://example.invalid/prices".into(),
+                        checked_on: "2026-12-20".into(),
+                    },
+                    input_per_million_usd: price.into(),
+                    cached_input_per_million_usd: None,
+                    output_per_million_usd: price.into(),
+                    long_context_tier: None,
+                    cache_write: None,
+                    promotional_available_at_least_through: None,
+                }),
+                ..ModelMetadata::default()
+            },
         })
         .collect::<Vec<_>>();
+    let harness = Harness::new(
+        config,
+        &project,
+        memory.clone(),
+        Arc::new(Metered(models.clone())),
+        None,
+    )
+    .await?;
     harness.use_initial_catalog(&models);
     let ledger = memory.usage_ledger()?;
     let invocation = format!("historical-{}", harness.session.id);
@@ -1782,7 +1835,7 @@ fn real_pty_codex_part_choices_survive_pickers_clear_and_relaunch() -> Result<()
     std::fs::create_dir(sandbox.project.join(".kuru"))?;
     std::fs::write(
         sandbox.project.join(".kuru/config.toml"),
-        "provider='codex'\nmode='freudian'\nmodel='base'\ndream_on_exit=false\ndream_every=0\n[codex_parts.freudian.Desire]\nmodel='rapid'\neffort='withdrawn'",
+        "provider='codex'\nmode='freudian'\nmodel='base'\ndream_on_exit=false\ndream_every=0\n[codex_deliberation]\nmodel='rapid'\neffort='low'\n[codex_parts.freudian.Desire]\nmodel='rapid'\neffort='withdrawn'",
     )?;
     for step in 0..3 {
         let mut command = Command::new(std::env::current_exe()?);
@@ -1816,8 +1869,15 @@ fn real_pty_codex_part_choices_survive_pickers_clear_and_relaunch() -> Result<()
             for (rows, cols) in [(35, 120), (24, 80)] {
                 terminal.resize(rows, cols)?;
                 terminal.command("/cost", None)?;
-                terminal
-                    .wait_composer_frame(&["Session usage", "By part", "↵ send"], READY_TIMEOUT)?;
+                terminal.wait_composer_frame(
+                    &[
+                        "Session usage",
+                        "By part",
+                        "Draft tier · rapid / low",
+                        "↵ send",
+                    ],
+                    READY_TIMEOUT,
+                )?;
                 let screen = terminal.screen();
                 ensure!(
                     screen.contains("API-standard estimate: unknown")
@@ -1846,6 +1906,44 @@ fn real_pty_codex_part_choices_survive_pickers_clear_and_relaunch() -> Result<()
             terminal.wait_text(&["Clear saved choice"], &[])?;
             terminal.close_picker(b"\x1b[B\r")?;
             terminal.wait_composer_frame(&["Cleared · Reality · base / default"], READY_TIMEOUT)?;
+        }
+        if step == 2 {
+            terminal.resize(58, 120)?;
+            terminal.command("/focus Reality", None)?;
+            terminal.submit("compare draft costs")?;
+            terminal.wait_composer_frame(&["VISIBLE_COST_REPLY", "↵ send"], READY_TIMEOUT)?;
+            let screen = terminal.screen();
+            ensure!(
+                screen.contains("all · 3 asked · work order")
+                    && !screen.contains("PRIVATE_COST_DRAFT"),
+                "{screen}"
+            );
+            terminal.command("/cost", None)?;
+            terminal.wait_composer_frame(
+                &[
+                    "Session usage",
+                    "By part",
+                    "Draft tier · rapid / low",
+                    "↵ send",
+                ],
+                READY_TIMEOUT,
+            )?;
+            // Three drafts at $1 per million and one reply at $2, each
+            // with 200 tokens. The old unpriced call stays incomplete.
+            let screen = terminal.screen();
+            ensure!(
+                screen.contains("$0.001000 known subtotal")
+                    && screen.contains("$0.000600 estimated")
+                    && dock(&screen).contains("≥$0.001000 est"),
+                "{screen}"
+            );
+            terminal.resize(24, 80)?;
+            terminal.wait_composer_frame(&["≥$0.001000 est", "↵ send"], READY_TIMEOUT)?;
+            let compact = terminal.screen();
+            ensure!(
+                !compact.contains("PRIVATE_COST_DRAFT") && !compact.contains("PARTS /"),
+                "{compact}"
+            );
         }
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
@@ -4160,6 +4258,25 @@ async fn real_pty_skill_selection_reviews_body_before_provider_continuation() ->
         terminal.assert_restored()
     })
     .await
+}
+
+#[test]
+fn real_pty_unit_standing_can_be_inspected_archived_and_reversed() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let mut terminal = Terminal::spawn(sandbox.command("demo"), 35, 120)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    terminal.command("/units", None)?;
+    terminal.wait_composer_frame(&["Planner · active", "/units undo ID"], READY_TIMEOUT)?;
+    terminal.resize(24, 80)?;
+    terminal.command("/units archive Planner", None)?;
+    terminal.wait_composer_frame(&["Planner · archived · archive"], READY_TIMEOUT)?;
+    terminal.command("/units undo Planner", None)?;
+    terminal.wait_composer_frame(&["Planner · active · undo"], READY_TIMEOUT)?;
+    terminal.command("/units apply unknown", None)?;
+    terminal.wait_composer_frame(&["unknown unit event"], READY_TIMEOUT)?;
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
 }
 
 /// T3's coherent surface: one completed frame carries model, effort, mode,

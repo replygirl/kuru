@@ -422,6 +422,12 @@ mod tests {
         assert!(key(&mut view, KeyCode::Tab).is_none());
         view.close_busy_roster();
         assert!(view.review.is_none());
+        view.insert("/units archive Planner");
+        assert!(key(&mut view, KeyCode::Enter).is_none());
+        assert_eq!(view.input, "/units archive Planner");
+        assert_eq!(view.queue.len(), 0);
+        view = crate::ui::tests::fixture();
+        view.begin_operation();
         view.insert("/relationships");
         assert!(key(&mut view, KeyCode::Enter).is_none());
         assert_eq!(view.input, "/relationships");

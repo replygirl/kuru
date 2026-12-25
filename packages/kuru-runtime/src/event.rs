@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use kuru_connectors::{project_json, project_text};
-use kuru_core::Relationship;
+use kuru_core::{
+    Relationship,
+    participation::{Reason, Shape},
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -292,18 +295,19 @@ pub enum WorkMovement {
     Contribution,
 }
 
+fn valid_identity(id: &str) -> bool {
+    !id.trim().is_empty()
+        && !id.contains('/')
+        && !id.chars().any(char::is_control)
+        && id != EVENT_WITHHELD
+        && id.len() <= MAX_EVENT_PAYLOAD_BYTES
+        && project_text(id).is_ok_and(|value| value == id)
+}
+
 impl WorkRoute {
     fn valid(&self, actor: &str) -> bool {
-        let identity = |id: &str| {
-            !id.trim().is_empty()
-                && !id.contains('/')
-                && !id.chars().any(char::is_control)
-                && id != EVENT_WITHHELD
-                && id.len() <= MAX_EVENT_PAYLOAD_BYTES
-                && project_text(id).is_ok_and(|value| value == id)
-        };
-        identity(actor)
-            && identity(&self.recipient)
+        valid_identity(actor)
+            && valid_identity(&self.recipient)
             && wire_json(self).len() <= MAX_EVENT_PAYLOAD_BYTES
             && match self.movement {
                 WorkMovement::Task(index) | WorkMovement::Advice(index) => {
@@ -315,13 +319,133 @@ impl WorkRoute {
     }
 }
 
+/// One decision before drafting, then a single notice for each later
+/// participant. The reason identifies a rule without exposing saved values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParticipationNotice {
+    Plan {
+        shape: Shape,
+        reason: Reason,
+        asked: Vec<String>,
+        skipped: Vec<String>,
+    },
+    Joined(JoinCause),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinCause {
+    Mail,
+    Relationship,
+    Work,
+}
+
+impl ParticipationNotice {
+    fn valid(&self, actor: &str) -> bool {
+        match self {
+            Self::Joined(_) => valid_identity(actor),
+            Self::Plan {
+                shape,
+                asked,
+                skipped,
+                ..
+            } => {
+                let mut seen = std::collections::BTreeSet::new();
+                actor == "pool"
+                    && asked.len() + skipped.len() <= 129 // up to 128 parts and a targeted relationship
+                    && asked.iter().chain(skipped).all(|id| valid_identity(id) && seen.insert(id))
+                    && wire_json(self).len() <= MAX_EVENT_PAYLOAD_BYTES
+                    && match shape {
+                        Shape::All => !asked.is_empty(),
+                        Shape::Shortlist { k, .. } => !asked.is_empty() && asked.len() <= usize::from(k.get()),
+                        Shape::FacingOnly => asked.is_empty(),
+                    }
+            }
+        }
+    }
+}
+
+/// A public modeled signal. An external centre belongs to a set and
+/// never receives a membership identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UnitDegree {
+    Unit {
+        unit: kuru_core::units::Kind,
+        level: f64,
+        effect: kuru_core::units::Effect,
+    },
+    External {
+        level: f64,
+    },
+}
+
+impl UnitDegree {
+    fn valid(&self) -> bool {
+        let level = match self {
+            Self::Unit { level, effect, .. } => {
+                let target = effect.target();
+                if target.is_empty()
+                    || target.len() > 256
+                    || target.chars().any(char::is_control)
+                    || project_detail(target.to_owned()) != target
+                {
+                    return false;
+                }
+                level
+            }
+            Self::External { level } => level,
+        };
+        (0.0..=1.0).contains(level)
+    }
+}
+
+impl std::fmt::Display for UnitDegree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use kuru_core::units::Effect;
+        match self {
+            Self::External { level } => write!(f, "external centre · {level:.2}"),
+            Self::Unit {
+                unit,
+                level,
+                effect,
+            } => {
+                let action = match effect {
+                    Effect::Raise(_) => "raises",
+                    Effect::Dampen(_) => "dampens",
+                };
+                write!(
+                    f,
+                    "{} · {level:.2} · {action} {}",
+                    unit.label(),
+                    effect.target()
+                )
+            }
+        }
+    }
+}
+
 /// A projected semantic runtime observation. Serialize it only through the
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    UnitChanged {
+        actor: String,
+        cause: String,
+        standing: kuru_core::units::Standing,
+    },
+    Participation {
+        actor: String,
+        notice: ParticipationNotice,
+    },
     InputAdded {
         actor: String,
         detail: String,
+    },
+    UnitDegree {
+        actor: String,
+        degree: UnitDegree,
     },
     ModePolicy {
         actor: String,
@@ -430,7 +554,10 @@ impl Event {
 
     pub fn kind(&self) -> &str {
         match self {
+            Self::UnitChanged { .. } => "unit-changed",
+            Self::Participation { .. } => "participation",
             Self::InputAdded { .. } => "input-added",
+            Self::UnitDegree { .. } => "unit-degree",
             Self::ModePolicy { .. } => "mode-policy",
             Self::ActorLifecycle { .. } => "actor-lifecycle",
             Self::Compaction { .. } => "compaction",
@@ -457,7 +584,10 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
-            Self::InputAdded { actor, .. }
+            Self::UnitChanged { actor, .. }
+            | Self::Participation { actor, .. }
+            | Self::InputAdded { actor, .. }
+            | Self::UnitDegree { actor, .. }
             | Self::ModePolicy { actor, .. }
             | Self::ActorLifecycle { actor, .. }
             | Self::Compaction { actor, .. }
@@ -485,6 +615,11 @@ impl Event {
 
     pub fn detail(&self) -> String {
         match self {
+            Self::UnitChanged {
+                cause, standing, ..
+            } => wire_json(&(cause, standing)),
+            Self::Participation { notice, .. } => wire_json(notice),
+            Self::UnitDegree { degree, .. } => wire_json(degree),
             Self::ModePolicy { notice, .. } => wire_json(notice),
             Self::ActorLifecycle { notice, .. } => wire_json(notice),
             Self::Compaction { notice, .. } => wire_json(notice),
@@ -522,6 +657,25 @@ impl Event {
     pub fn projected(self) -> Self {
         let actor = project_detail(self.actor().into());
         match self {
+            Self::UnitChanged {
+                cause, standing, ..
+            } => Self::UnitChanged {
+                actor,
+                cause: project_detail(cause),
+                standing,
+            },
+            Self::Participation { notice, .. } if notice.valid(&actor) => {
+                Self::Participation { actor, notice }
+            }
+            Self::Participation { .. } => Self::Withheld {
+                kind: "participation".into(),
+                actor,
+            },
+            Self::UnitDegree { degree, .. } if degree.valid() => Self::UnitDegree { actor, degree },
+            Self::UnitDegree { .. } => Self::Withheld {
+                kind: "unit-degree".into(),
+                actor,
+            },
             Self::ModePolicy { notice, .. } if notice.valid() => Self::ModePolicy { actor, notice },
             Self::ModePolicy { .. } => Self::Withheld {
                 kind: "mode-policy".into(),
@@ -759,6 +913,28 @@ impl Event {
 
     pub fn from_wire_v2(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
+            "unit-changed" => serde_json::from_str(&detail)
+                .map(|(cause, standing)| Self::UnitChanged {
+                    actor: actor.clone(),
+                    cause,
+                    standing,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "participation" if detail.len() > MAX_EVENT_PAYLOAD_BYTES => {
+                Self::Withheld { kind, actor }
+            }
+            "participation" => serde_json::from_str(&detail)
+                .map(|notice| Self::Participation {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "unit-degree" => serde_json::from_str(&detail)
+                .map(|degree| Self::UnitDegree {
+                    actor: actor.clone(),
+                    degree,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "mode-policy" => serde_json::from_str(&detail)
                 .map(|notice| Self::ModePolicy {
                     actor: actor.clone(),
@@ -932,7 +1108,9 @@ fn project_value(value: Value, bound: usize) -> Value {
 }
 
 fn projected_arguments(name: &str, arguments: Value) -> Value {
-    if name == "peer_work" {
+    // Activity is public even when a tool call was rejected. Never copy
+    // notes or selected handoffs into broadcasts or durable replay.
+    if matches!(name, "peer_work" | "remember") {
         Value::Null
     } else {
         project_value(arguments, MAX_TOOL_ARGUMENT_BYTES)
@@ -1028,6 +1206,36 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{Event, ToolObservation, ToolOutcome};
+
+    #[test]
+    fn note_activity_withholds_arguments_at_capture_and_replay() {
+        for arguments in [
+            json!({"text":"private"}),
+            json!({"text":"private","share_for":"event"}),
+            json!({"text":"private","store":"selected"}),
+        ] {
+            let mut observation = ToolObservation::projected(
+                "id",
+                "remember",
+                arguments.clone(),
+                ToolOutcome::Denied,
+                None,
+                std::time::Duration::ZERO,
+            );
+            assert!(observation.arguments.is_null());
+            observation.arguments = arguments;
+            observation.argument_bytes = super::serialized_len(&observation.arguments);
+            let event = Event::from_wire_v2(
+                "tool-observation".into(),
+                "a".into(),
+                serde_json::to_string(&observation).unwrap(),
+            );
+            assert!(!event.detail().contains("private"));
+            assert!(
+                matches!(event,Event::ToolSettled {observation,..} if observation.arguments.is_null())
+            );
+        }
+    }
 
     #[test]
     fn work_replay_preserves_only_valid_routes_and_no_payload() {

@@ -282,10 +282,18 @@ fn stall_reason(error: &anyhow::Error) -> Option<ActorLoss> {
         .map(|_| ActorLoss::MemoryDeadline)
 }
 
+pub(crate) struct CompactModel {
+    pub model: String,
+    pub effort: Option<String>,
+    pub window: kuru_core::Sourced<u64>,
+    pub prices: Option<kuru_core::PriceSchedule>,
+}
+
 pub(crate) struct Work {
     pub parents: Option<crate::parents::ParentInput>,
     pub memory: ActorMemory,
     pub metrics: OperationMetrics,
+    pub received: Vec<Message>,
     pub compaction_notices: CompactionNotices,
     pub events: broadcast::Sender<crate::Event>,
     /// Project scope of this work's durable state keys.
@@ -300,6 +308,7 @@ pub(crate) struct Work {
     pub public_input_override: Option<PublicInputOverride>,
     pub completed_turns: usize,
     pub context_budget: ContextBudget,
+    pub compact_model: Option<Box<CompactModel>>,
     pub compaction_policy: ContextCompactionPolicy,
     pub manual_compaction: bool,
     pub context: watch::Sender<ContextSnapshot>,
@@ -326,8 +335,8 @@ impl std::fmt::Display for ModelCallFailure {
 }
 
 impl Work {
-    fn model_failure(&self, error: anyhow::Error) -> anyhow::Error {
-        if self.invocation.route != "codex"
+    fn model_failure(&self, choice: &InvocationStart, error: anyhow::Error) -> anyhow::Error {
+        if choice.route != "codex"
             || turn_was_cancelled(&error)
             || error.is::<AccountingFailure>()
             || error.is::<MemoryFailure>()
@@ -336,9 +345,16 @@ impl Work {
         {
             return error;
         }
-        let choice = &self.invocation;
+        let origin = if choice.phase == UsagePhase::Compact && self.compact_model.is_some() {
+            kuru_core::ModelOrigin::Project
+        } else {
+            self.model_origin
+        };
         let id = &choice.actor_id;
-        let remedy = match self.model_origin {
+        let remedy = match origin {
+            kuru_core::ModelOrigin::Deliberation => {
+                format!("edit codex_deliberation or use /model @{id}")
+            }
             kuru_core::ModelOrigin::Configured => format!("edit codex_parts or use /model @{id}"),
             kuru_core::ModelOrigin::Project => "use /model or /effort".into(),
             _ => format!("use /model @{id} or /effort @{id}"),
@@ -348,7 +364,7 @@ impl Work {
             self.actor_name,
             choice.model,
             choice.effort.as_deref().unwrap_or("default"),
-            self.model_origin.label()
+            origin.label()
         )))
     }
 }
@@ -696,6 +712,9 @@ impl WorkerSource {
                     }
                     let (mut optional_notes, omitted_note_rows) =
                         read_notes(&work.memory, &work.cancellation).await?;
+                    if !work.received.is_empty() {
+                        optional_notes.splice(..0, work.received.iter().cloned());
+                    }
                     let (mut optional_public, omitted_public_rows) = if grant.transcript() {
                         read_public_window(&work.memory, 16, &work.cancellation).await?
                     } else {
@@ -957,8 +976,8 @@ impl WorkerSource {
                     if let Some(error) = cancellation_after_completion {
                         return Err(error);
                     }
-                    let completion =
-                        completion_result.map_err(|error| work.model_failure(error))?;
+                    let completion = completion_result
+                        .map_err(|error| work.model_failure(&observer.invocation, error))?;
                     if let Some(turn_id) = &work.turn_id {
                         // Successful ledger settlement is the terminal cutoff for this
                         // completion. Do not observe cancellation again while publishing
@@ -1719,13 +1738,25 @@ async fn run_context_compaction(
     source: &CompactionSource,
 ) -> Result<Option<CompactionOutcome>> {
     source.validate()?;
-    let budget = work
-        .compaction_policy
-        .request_budget(work.context_budget.window.clone())?;
+    let (model, effort, prices, window) = match work.compact_model.as_deref() {
+        Some(ordinary) => (
+            &ordinary.model,
+            &ordinary.effort,
+            &ordinary.prices,
+            &ordinary.window,
+        ),
+        None => (
+            &work.invocation.model,
+            &work.invocation.effort,
+            &work.invocation.price_at_invocation,
+            &work.context_budget.window,
+        ),
+    };
+    let budget = work.compaction_policy.request_budget(window.clone())?;
     let base = source.request(
         &format!("{}#compact", work.invocation.actor_id),
-        &work.invocation.model,
-        work.invocation.effort.as_deref(),
+        model,
+        effort.as_deref(),
         budget,
     )?;
     // Compaction is a provider projection too: rewrite provenance records are
@@ -1754,9 +1785,9 @@ async fn run_context_compaction(
         phase: UsagePhase::Compact,
         actor_id: work.invocation.actor_id.clone(),
         route: work.invocation.route.clone(),
-        model: work.invocation.model.clone(),
-        effort: work.invocation.effort.clone(),
-        price_at_invocation: work.invocation.price_at_invocation.clone(),
+        model: model.clone(),
+        effort: effort.clone(),
+        price_at_invocation: prices.clone(),
     };
     invocation.validate()?;
     let omitted_private_rows = rows.len().saturating_sub(fit.selected_messages) as u64;
@@ -1827,7 +1858,8 @@ async fn run_context_compaction(
     if let Some(error) = cancellation_after_completion {
         return Err(error);
     }
-    let completion = completion_result.map_err(|error| work.model_failure(error))?;
+    let completion =
+        completion_result.map_err(|error| work.model_failure(&observer.invocation, error))?;
     let summary = completion.text_projection();
     if observer.refusal_seen || !completion.calls().is_empty() || summary.trim().is_empty() {
         return Ok(None);

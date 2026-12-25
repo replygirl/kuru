@@ -476,6 +476,26 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_unit_standing_can_be_inspected_archived_and_reversed() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let sandbox = Sandbox::warmed().await?;
+    let outcome = (|| -> Result<()> {
+        let mut terminal = sandbox.start("units", "app", &["--mode", "ifs"], false, "demo", &[])?;
+        terminal.frame_text(&["↵ send"], sandbox.startup)?;
+        terminal.command("/units")?;
+        terminal.frame_text(&["Planner · active", "/units undo ID"], READY)?;
+        terminal.command("/units archive Planner")?;
+        terminal.frame_text(&["Planner · archived · archive"], READY)?;
+        terminal.command("/units undo Planner")?;
+        terminal.frame_text(&["Planner · active · undo"], READY)?;
+        terminal.send(b"/quit\r")?;
+        ensure!(terminal.finish(EXIT)?["status"] == 0);
+        Ok(())
+    })();
+    sandbox.release(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_external_editor_releases_and_reclaims_the_console() -> Result<()> {
     use crossterm::event::{KeyCode, KeyModifiers};
     let _serial = SERIAL.lock().await;

@@ -55,6 +55,14 @@ Facing chooses the speaking identity. Visibility admits context sources.
 Memory selects namespaces and plans consolidation. Work and activation are
 independent declarations in the profile.
 
+A membership ID can represent a state, process or drive. Silent units count
+toward the part limit. They have no instruction, actor, private namespace,
+model route or dream consolidation request. Each active degree may raise or
+dampen a voiced peer's activation before selection and history weighting.
+An external centre has a degree but occupies no membership slot. A centre
+inside the set uses an existing ID. Containment can limit direct contact
+without granting access to another member's memory.
+
 The runtime validates these decisions against live identities, actual pending
 input and the caller's target before acting. It owns candidate memory, enforces
 permissions and budgets, and performs every provider and tool call. A mode
@@ -164,6 +172,32 @@ participation off for everyone. The declaration cannot name an exclusive
 tool holder or a supervisor. Configured outbound `a2a_send` remains a separate
 speaking-phase operation.
 
+The flow resolves participation before any draft request. All preserves
+the initial flow, including an explicit target. A shortlist admits at most
+`k` actors initially or across the whole turn, as declared. Facing-only
+uses eligible recipients without manufacturing a draft or current report.
+Only an explicit mode condition can change the shape between turns.
+A `participation` record preserves the choice, reason and asked and
+skipped IDs. Further records name each new actor and its admission cause.
+
+For a shortlist, direction comes first. The mode can prioritize active
+relationship members and allow new relationships or approved waiting
+mail to invite skipped actors. Other inputs include misses under this
+shortlist, allowed prior activation with its age, the previous speaker,
+authored order and identity. Misses are session-local. A held part
+returns when addressed or after a declared number of shortlist misses.
+A no-draft turn pauses the count. A skipped part gets no draft prompt and
+keeps its private memory and accepted messages. Explicit peer tasks count
+against a whole-turn limit. Advisory consultation uses the shared action
+budget without occupying a drafting place. See the
+[mode statements](../packages/kuru-core/README.md#mode-statements).
+
+Each request resolves its own model and effort before context fitting
+and pricing. Personal and mode-specific choices outrank the optional
+[Codex draft tier](configuration.md#codex-deliberation-tier). A nested
+compaction uses the ordinary selection even inside a tiered draft.
+Changing model or effort separates the prompt cache keys.
+
 The runtime captures the tool catalog once per turn. It settles proposals
 from a parallel round in stable actor and call order. Calls share permission
 checks, hooks, instruction review, cancellation and the turn's tool count.
@@ -183,9 +217,12 @@ Built-ins return results to the requester. A profile can instead deliver them
 to the selected speaker. A change of speaker leaves requester-only mail in
 the requester's private history. Built-ins give the speaker its own draft or
 a relationship its members' contributions. A profile may omit drafts or
-include all authorized contributions after notifying contributors. Every
-transfer identifies the sender. A `peer-work` event and the completed journal
-retain sender, recipient and movement. Tasks, results and advisory replies
+select among authorized contributors after notifying them. The runtime
+checks genuine drafts, membership, permitted routes and visibility. The
+encoded array is bounded to 32 KiB and each item to 8 KiB including any
+permitted attribution. An anonymous delivery still retains the sender in
+the runtime. A `peer-work` event and the completed journal retain sender,
+recipient and movement. Tasks, results and advisory replies
 also carry the shared action number. These records omit the bodies.
 
 Workers outside the pool are unavailable. Profile validation refuses

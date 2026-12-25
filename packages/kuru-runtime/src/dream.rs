@@ -830,10 +830,11 @@ impl Harness {
                     role,
                     instruction,
                 } => {
-                    if !candidate.parts.iter().any(|p| &p.role == role) {
-                        Err(anyhow::anyhow!(
-                            "new parts must use an existing framework role"
-                        ))
+                    let roster = &self.profile.units.roster;
+                    if roster.set == kuru_core::units::Set::Closed {
+                        Err(anyhow::anyhow!("cannot add a peer in a closed set"))
+                    } else if let Err(error) = roster.screen_role(role, &candidate.parts) {
+                        Err(error)
                     } else {
                         screen_dream_addition(name, instruction, &candidate.parts).map(
                             |instruction| {
@@ -849,9 +850,15 @@ impl Harness {
                     }
                 }
                 DreamProposal::Retire { id } => {
-                    if let Some(part) = candidate.parts.iter_mut().find(|p| &p.id == id && p.active)
+                    if self.profile.units.roster.set == kuru_core::units::Set::Closed {
+                        Err(anyhow::anyhow!("cannot retire a peer in a closed set"))
+                    } else if let Some(part) =
+                        candidate.parts.iter_mut().find(|p| &p.id == id && p.active)
                     {
                         part.active = false;
+                        if let Some(change) = candidate.changes.get_mut(id) {
+                            change.standing = kuru_core::units::Standing::Archived;
+                        }
                         candidate.focus = None;
                         Ok(())
                     } else {
@@ -986,6 +993,7 @@ async fn prepare_undo_dream(
         MembershipRecord::decode(value, true)?
     };
     let previous = Topology {
+        changes: previous.changes,
         parts: previous.parts,
         relationships: previous.relationships,
         states: current.states.clone(),
@@ -1024,14 +1032,30 @@ async fn resume_mode(
 fn restore_topology(mut previous: Topology, current: &Topology) -> Topology {
     // Keep newly created identities archived so their memories remain inspectable.
     for part in &current.parts {
-        if !previous
-            .parts
-            .iter()
-            .any(|previous_part| previous_part.id == part.id)
+        if let Some(change) = current.changes.get(&part.id)
+            && previous
+                .changes
+                .get(&part.id)
+                .is_none_or(|old| old.revision != change.revision)
         {
+            // This identity was created or revised by a later live command.
+            previous.changes.insert(part.id.clone(), change.clone());
+            if let Some(old) = previous.parts.iter_mut().find(|p| p.id == part.id) {
+                old.clone_from(part);
+            } else {
+                previous.parts.push(part.clone());
+            }
+        } else if !previous.parts.iter().any(|p| p.id == part.id) {
             let mut archived = part.clone();
             archived.active = false;
             previous.parts.push(archived);
+        }
+    }
+    // Dreams do not create relationships. Preserve those established by
+    // the person or actors since promotion, including links to new peers.
+    for relation in &current.relationships {
+        if !previous.relationships.iter().any(|r| r.id == relation.id) {
+            previous.relationships.push(relation.clone());
         }
     }
     previous

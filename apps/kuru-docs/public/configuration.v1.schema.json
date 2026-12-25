@@ -13,6 +13,7 @@
     "provider": { "type": "string", "enum": ["codex", "responses", "demo"], "default": "codex" },
     "model": { "type": "string", "minLength": 1, "maxLength": 256, "default": "auto" },
     "effort": { "type": ["string", "null"], "minLength": 1, "maxLength": 128, "default": null },
+    "codex_deliberation": { "$ref": "#/$defs/codexSelection" },
     "codex_parts": {
       "type": "object",
       "propertyNames": { "enum": ["ifs", "polyvagal", "freudian", "jungian"] },
@@ -24,25 +25,7 @@
           "maxLength": 256,
           "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
         },
-        "additionalProperties": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["model"],
-          "properties": {
-            "model": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 256,
-              "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
-            },
-            "effort": {
-              "type": ["string", "null"],
-              "minLength": 1,
-              "maxLength": 128,
-              "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
-            }
-          }
-        }
+        "additionalProperties": { "$ref": "#/$defs/codexSelection" }
       },
       "default": {}
     },
@@ -187,6 +170,25 @@
     }
   },
   "$defs": {
+    "codexSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model"],
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        },
+        "effort": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        }
+      }
+    },
     "update": {
       "type": "object",
       "additionalProperties": false,

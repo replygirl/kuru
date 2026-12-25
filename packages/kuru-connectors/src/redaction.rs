@@ -9,6 +9,11 @@ pub(crate) const MARKER: &str = "[REDACTED:recognized-secret]";
 pub(crate) const TRUNCATED: &str = "[truncated]";
 // Reserve the widest possible counter before streaming forgets the middle.
 const COUNTED_CUT: usize = "[truncated] 18446744073709551615B omitted".len();
+
+/// Room for the omission notice and at least one complete item (including
+/// a redaction marker) at each end of a clipped head-and-tail excerpt.
+/// Callers that can omit a fragment entirely may use this lower bound.
+pub const MIN_EXCERPT_BYTES: usize = COUNTED_CUT + 2 * MARKER.len();
 const GROWTH_FACTOR: usize = 6;
 const GROWTH_SLACK: usize = 256;
 
