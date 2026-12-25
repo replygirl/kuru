@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
 };
 use windows_sys::Win32::{
-    Foundation::{FreeLibrary, HANDLE, HMODULE},
+    Foundation::{ERROR_NOT_SUPPORTED, FreeLibrary, HANDLE, HMODULE},
     System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
 };
 
@@ -32,18 +32,15 @@ fn unsupported(reason: impl Into<String>) -> io::Error {
 struct Module(NonZeroUsize);
 
 impl Module {
-    fn load() -> io::Result<Self> {
-        let name: Vec<u16> = "processmodel.dll\0".encode_utf16().collect();
-        // SAFETY: name is a terminated wide string. Restrict lookup to the
+    fn load(name: &str) -> io::Result<Self> {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: wide is a terminated wide string. Restrict lookup to the
         // operating system directory, regardless of the fixture's cwd.
         let module =
-            unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
-        NonZeroUsize::new(module as usize).map(Self).ok_or_else(|| {
-            unsupported(format!(
-                "system processmodel.dll: {}",
-                io::Error::last_os_error()
-            ))
-        })
+            unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        NonZeroUsize::new(module as usize)
+            .map(Self)
+            .ok_or_else(|| unsupported(format!("system {name}: {}", io::Error::last_os_error())))
     }
 
     fn symbol(&self, name: &CStr) -> io::Result<Procedure> {
@@ -92,6 +89,33 @@ pub(in super::super) struct Environment {
     _module: Arc<Module>,
 }
 
+/// The four entry points of one loaded module.
+#[derive(Clone, Copy)]
+struct Exports {
+    support: Support,
+    version: Version,
+    create: Create,
+    close: Close,
+}
+
+impl Exports {
+    fn resolve(module: &Module) -> io::Result<Self> {
+        let support = module.symbol(c"QueryProcessSecurityEnvironmentSupport")?;
+        let version = module.symbol(c"IsProcessSecurityEnvironmentVersionSupported")?;
+        let create = module.symbol(c"CreateProcessSecurityEnvironment")?;
+        let close = module.symbol(c"CloseProcessSecurityEnvironment")?;
+        // SAFETY: the exact named exports have the system ABI declared above.
+        Ok(unsafe {
+            Self {
+                support: transmute::<Procedure, Support>(support),
+                version: transmute::<Procedure, Version>(version),
+                create: transmute::<Procedure, Create>(create),
+                close: transmute::<Procedure, Close>(close),
+            }
+        })
+    }
+}
+
 pub(super) struct Factory {
     module: Arc<Module>,
     create: Create,
@@ -100,37 +124,29 @@ pub(super) struct Factory {
 
 impl Factory {
     pub(super) fn discover() -> io::Result<Self> {
-        let module = Module::load()?;
-        // SAFETY: the exact named exports have the system ABI declared above.
-        // Keep this module loaded until after the last call to close.
-        let (support, version, create, close) = unsafe {
-            (
-                transmute::<Procedure, Support>(
-                    module.symbol(c"QueryProcessSecurityEnvironmentSupport")?,
-                ),
-                transmute::<Procedure, Version>(
-                    module.symbol(c"IsProcessSecurityEnvironmentVersionSupported")?,
-                ),
-                transmute::<Procedure, Create>(module.symbol(c"CreateProcessSecurityEnvironment")?),
-                transmute::<Procedure, Close>(module.symbol(c"CloseProcessSecurityEnvironment")?),
-            )
-        };
+        let module = Module::load("processmodel.dll")?;
+        let exports = Exports::resolve(&module)?;
+        Self::admit(module, exports)
+    }
+
+    // Keep the module loaded until after the last call to close.
+    fn admit(module: Module, exports: Exports) -> io::Result<Self> {
         let (mut flags, mut available, mut minor) = (0, 0, 0);
         // SAFETY: outputs point to initialized, correctly typed local storage.
         succeeded(
-            unsafe { support(&mut flags) },
+            unsafe { (exports.support)(&mut flags) },
             "query native environment support",
         )?;
         // SAFETY: both output pointers remain valid during this call.
         succeeded(
-            unsafe { version(1, &mut available, &mut minor) },
+            unsafe { (exports.version)(1, &mut available, &mut minor) },
             "query native environment schema",
         )?;
         require_support(available, flags)?;
         Ok(Self {
             module: Arc::new(module),
-            create,
-            close,
+            create: exports.create,
+            close: exports.close,
         })
     }
 
@@ -192,4 +208,101 @@ fn version_and_explicit_denial_are_both_required() {
         succeeded(-1, "test").unwrap_err().kind(),
         io::ErrorKind::Other
     );
+}
+
+/// Stand-ins with the declared system ABI. They check the arguments that the
+/// native contract fixes, on hosts that lack the real exports.
+mod stand_in {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const HANDLE_VALUE: usize = 0x5345_4300;
+    static CLOSED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn denial(flags: *mut u64) -> i32 {
+        // SAFETY: the caller passes writable storage for one u64.
+        unsafe { *flags = FS_DENY };
+        0
+    }
+
+    unsafe extern "system" fn no_denial(_: *mut u64) -> i32 {
+        0
+    }
+
+    unsafe extern "system" fn first(schema: u32, available: *mut u8, _: *mut u32) -> i32 {
+        // SAFETY: the caller passes writable storage for one byte.
+        unsafe { *available = u8::from(schema == 1) };
+        0
+    }
+
+    unsafe extern "system" fn create(
+        bytes: *const c_void,
+        length: u32,
+        flags: u32,
+        handle: *mut HANDLE,
+    ) -> i32 {
+        // SAFETY: the caller passes `length` readable bytes and handle storage.
+        unsafe {
+            if flags != 0
+                || std::slice::from_raw_parts(bytes.cast::<u8>(), length as usize) != b"PSEC"
+            {
+                return -1;
+            }
+            *handle = HANDLE_VALUE as HANDLE;
+        }
+        0
+    }
+
+    unsafe extern "system" fn no_handle(_: *const c_void, _: u32, _: u32, _: *mut HANDLE) -> i32 {
+        0
+    }
+
+    unsafe extern "system" fn close(handle: HANDLE) {
+        CLOSED.fetch_add(handle as usize, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn discovery_creation_binding_and_close_follow_the_native_contract() -> io::Result<()> {
+        let kind = |result: io::Result<Factory>| result.err().map(|error| error.kind());
+        let system = || Module::load("kernel32.dll");
+        let absent = Module::load("kuru-absent-module.dll").err().unwrap();
+        assert_eq!(absent.kind(), io::ErrorKind::Unsupported);
+        assert!(absent.to_string().contains("kuru-absent-module.dll"));
+        // A real system module without these exports is refused uncalled.
+        let missing = Exports::resolve(&system()?).err().unwrap();
+        assert_eq!(missing.kind(), io::ErrorKind::Unsupported);
+
+        let exports = Exports {
+            support: denial,
+            version: first,
+            create,
+            close,
+        };
+        let support = no_denial;
+        assert_eq!(
+            kind(Factory::admit(system()?, Exports { support, ..exports })),
+            Some(io::ErrorKind::Unsupported)
+        );
+        let create = no_handle;
+        let empty = Factory::admit(system()?, Exports { create, ..exports })?;
+        let error = empty.create(b"PSEC").err().unwrap();
+        assert!(error.to_string().contains("missing environment handle"));
+
+        let factory = Factory::admit(system()?, exports)?;
+        assert!(factory.create(b"other").is_err());
+        let environment = factory.create(b"PSEC")?;
+        drop(factory);
+        // The system checks the attribute number when it is added, so a host
+        // without the facility refuses it here, before any process exists.
+        let attributes = Attributes::new(1)?;
+        if let Err(error) = environment.bind(&attributes) {
+            assert_eq!(error.raw_os_error(), Some(ERROR_NOT_SUPPORTED as i32));
+        }
+        drop(attributes);
+        // Only the created handle is closed, once, with its environment.
+        assert_eq!(CLOSED.load(Ordering::SeqCst), 0);
+        drop(environment);
+        assert_eq!(CLOSED.load(Ordering::SeqCst), HANDLE_VALUE);
+        Ok(())
+    }
 }

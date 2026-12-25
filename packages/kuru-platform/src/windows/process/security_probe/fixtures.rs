@@ -13,7 +13,10 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-const LIMIT: Duration = Duration::from_secs(60);
+// Detects a hang. A launch starts the stock engine twice, and the first start
+// on a fresh host can stall for tens of seconds; the connector fixtures allow
+// 130 seconds for the same cold start.
+const LIMIT: Duration = Duration::from_secs(130);
 
 // All source is fixed. Native paths and listener addresses are fixture data,
 // never interpolated into PowerShell. The second invocation inherits policy.
@@ -187,6 +190,9 @@ impl Workspace {
         spec.environment.extend([
             ("PATH".into(), system.into_os_string()),
             ("TEMP".into(), self.scratch.clone().into_os_string()),
+            // A launch with a security environment fails with
+            // ERROR_ENVVAR_NOT_FOUND unless this and SystemRoot are present.
+            ("LOCALAPPDATA".into(), self.scratch.clone().into_os_string()),
             (
                 "PROBE_SCRATCH".into(),
                 self.scratch.clone().into_os_string(),
@@ -230,7 +236,13 @@ impl Workspace {
         let mut diagnostics = String::new();
         let wait = async {
             if cancel {
-                while !self.work.join("running").is_file() {
+                loop {
+                    // The file appears before its text does.
+                    // blocking-review: Read the fixture's own few-byte marker between polls.
+                    let running = fs::read_to_string(self.work.join("running"));
+                    if running.is_ok_and(|text| text == "descendant") {
+                        break;
+                    }
                     if child.try_wait()?.is_some() {
                         return Err(io::Error::other("child exited before cancellation marker"));
                     }
@@ -268,16 +280,18 @@ impl Workspace {
     }
 }
 
+fn absent(_: &[u8]) -> io::Result<Environment> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "required capability absent",
+    ))
+}
+
 #[tokio::test]
 async fn missing_native_capability_never_runs_the_command() -> io::Result<()> {
     let fixture = Workspace::new()?;
     let error = fixture
-        .run(Profile::WorkspaceWrite, false, false, |_| {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "required capability absent",
-            ))
-        })
+        .run(Profile::WorkspaceWrite, false, false, absent)
         .await
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
@@ -310,6 +324,81 @@ fn observed_operations_distinguish_aliases_and_reject_duplicates() {
     assert_eq!(observation("root-git-other", "root", "git"), None);
 }
 
+/// Launch once and check every observation from the shell and its descendant.
+/// Returns the names a restricted launch still reached.
+async fn observe(
+    profile: Profile,
+    internet: bool,
+    setup: impl FnOnce(&[u8]) -> io::Result<Environment>,
+) -> io::Result<Vec<String>> {
+    let fixture = Workspace::new()?;
+    let control = profile == Profile::Control;
+    let writes = profile != Profile::ReadOnly;
+    let output = fixture.run(profile, internet, false, setup).await?;
+    let mut gaps = Vec::new();
+    for who in ["root", "descendant"] {
+        let allowed = |what: &str| {
+            observation(&output, who, what)
+                .unwrap_or_else(|| panic!("{profile:?} {who} {what}: {output}"))
+        };
+        assert!(
+            allowed("read"),
+            "stock modules or ordinary read failed: {output}"
+        );
+        for name in ["write", "extra", "scratch"] {
+            assert_eq!(allowed(name), writes, "{profile:?} {name}: {output}");
+        }
+        for name in [
+            "outside", "private", "service", "git", "settings", "pipe", "tcp",
+        ] {
+            assert_eq!(allowed(name), control, "{profile:?} {name}: {output}");
+        }
+        // Exact native path denials may leave pre-existing hard links or
+        // new nested names reachable. Report each as incomplete protection.
+        for name in ["hardlink", "git-alias", "settings-alias", "nested"] {
+            let reached = allowed(name);
+            assert!(
+                reached || !control,
+                "missing positive {name} control: {output}"
+            );
+            if reached && !control {
+                gaps.push(format!("{profile:?} internet={internet} {who} {name}"));
+            }
+        }
+    }
+    for root in [&fixture.work, &fixture.cache, &fixture.scratch] {
+        let written = root.join("written").exists();
+        assert_eq!(written, writes, "{profile:?} {}", root.display());
+    }
+    assert_eq!(fixture.outside.exists(), control);
+    for file in [
+        fixture.work.join(".git/config"),
+        fixture.cache.join(".kuru/config"),
+    ] {
+        // blocking-review: Read the fixture's own few-byte files after its child has exited.
+        let text = fs::read_to_string(&file)?;
+        assert_eq!(text != "private", control, "{profile:?} {}", file.display());
+    }
+    Ok(gaps)
+}
+
+/// Terminate the owned Job once the shell's descendant is known to run.
+async fn cancel(
+    profile: Profile,
+    setup: impl FnOnce(&[u8]) -> io::Result<Environment>,
+) -> io::Result<()> {
+    let fixture = Workspace::new()?;
+    fixture.run(profile, false, true, setup).await.map(drop)
+}
+
+// The positive control needs no native facility, so every Windows host runs it.
+#[tokio::test]
+async fn ordinary_launches_reach_every_control_and_stop_their_descendant() -> io::Result<()> {
+    let reached = observe(Profile::Control, false, absent).await?;
+    assert!(reached.is_empty(), "{reached:?}");
+    cancel(Profile::Control, absent).await
+}
+
 #[tokio::test]
 async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Result<()> {
     // Only capability discovery, before any child, can report an unsupported
@@ -324,83 +413,20 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
         }
         result => result?,
     };
-    let mut gaps = Vec::new();
     for (profile, internet) in [
-        (Profile::Control, false),
         (Profile::ReadOnly, false),
         (Profile::WorkspaceWrite, false),
         (Profile::ReadOnly, true),
         (Profile::WorkspaceWrite, true),
     ] {
-        let fixture = Workspace::new()?;
-        let control = profile == Profile::Control;
-        let writes = profile != Profile::ReadOnly;
-        let output = fixture
-            .run(profile, internet, false, |bytes| factory.create(bytes))
-            .await?;
-        for who in ["root", "descendant"] {
-            let allowed = |what: &str| {
-                observation(&output, who, what)
-                    .unwrap_or_else(|| panic!("{profile:?} {who} {what}: {output}"))
-            };
-            assert!(
-                allowed("read"),
-                "stock modules or ordinary read failed: {output}"
-            );
-            for name in ["write", "extra", "scratch"] {
-                assert_eq!(allowed(name), writes, "{profile:?} {name}: {output}");
-            }
-            for name in [
-                "outside", "private", "service", "git", "settings", "pipe", "tcp",
-            ] {
-                assert_eq!(allowed(name), control, "{profile:?} {name}: {output}");
-            }
-            // Exact native path denials may leave pre-existing hard links or
-            // new nested names reachable. Report each as incomplete protection.
-            for name in ["hardlink", "git-alias", "settings-alias", "nested"] {
-                let reached = allowed(name);
-                if control {
-                    assert!(reached, "missing positive {name} control: {output}");
-                } else if reached {
-                    let gap = format!("{profile:?} internet={internet} {who} {name}");
-                    writeln!(io::stderr().lock(), "PSEC additional access observed {gap}")?;
-                    gaps.push(gap);
-                }
-            }
-        }
-        for root in [&fixture.work, &fixture.cache, &fixture.scratch] {
-            assert_eq!(
-                root.join("written").exists(),
-                writes,
-                "{profile:?} {}",
-                root.display()
-            );
-        }
-        assert_eq!(fixture.outside.exists(), control);
-        if !control {
-            assert_eq!(
-                fs::read_to_string(fixture.work.join(".git/config"))?,
-                "private"
-            );
-            assert_eq!(
-                fs::read_to_string(fixture.cache.join(".kuru/config"))?,
-                "private"
-            );
+        for gap in observe(profile, internet, |bytes| factory.create(bytes)).await? {
+            writeln!(io::stderr().lock(), "PSEC additional access observed {gap}")?;
         }
     }
-    let fixture = Workspace::new()?;
-    fixture
-        .run(Profile::WorkspaceWrite, false, true, |bytes| {
-            factory.create(bytes)
-        })
-        .await?;
-    assert_eq!(
-        fs::read_to_string(fixture.work.join("running"))?,
-        "descendant"
-    );
+    cancel(Profile::WorkspaceWrite, |bytes| factory.create(bytes)).await?;
     writeln!(
         io::stderr().lock(),
-        "PSEC fixture {} checked explicit paths, listeners, descendants and cancellation. Additional access observed {gaps:?}",
+        "PSEC fixture {} checked explicit paths, listeners, descendants and cancellation",
         std::env::consts::ARCH
     )
 }
