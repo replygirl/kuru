@@ -25,4 +25,4 @@ The package's native process fixture owns the helper roles. Tests pass synthetic
 
 ## Operational surface
 
-The Linux probe uses the same nix version as the archive writer. Cargo records its shared optional dependency edges in the lockfile, including memoffset and autocfg. Include these existing crates in the ZIP encoder cache inventory and check that inventory with the bundle-build contract. No new workflow job or host setup is required.
+The Linux probe uses the same nix version as the archive writer. Cargo records its shared optional dependency edges in the lockfile, including memoffset and autocfg. Include these existing crates in the ZIP encoder cache inventory and check that inventory with the bundle-build contract. The existing Ubuntu partitions run the proof on x86-64. The `native-platform` job gains an `ubuntu-24.04-arm` leg for its suite, which needs no host setup beyond Rust.
