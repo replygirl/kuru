@@ -1,6 +1,8 @@
 //! A matter outlives speaking focus. Opening belongs to relationship
 //! admission, and each subsequent action is conditional on both the live
-//! roster and the standing the actor could observe.
+//! roster and the standing the actor could observe. A link can also be older
+//! than its mode's rule or, for a session's matter, than the session. Its
+//! matter opens when the link is engaged and the first action records it.
 use super::*;
 use crate::InteractionNotice;
 use kuru_core::{
@@ -51,9 +53,29 @@ impl Harness {
             .get_versioned(&self.conflict_key(id, rule))
             .await?
         else {
-            return Ok(None);
+            return self
+                .effective_focus()
+                .filter(|focus| focus.id == id && focus.remaining > 0)
+                .map(|_| self.unopened(relation, rule))
+                .transpose();
         };
         Ok(Some(checked(row.value, relation, rule)?))
+    }
+
+    fn unopened(&self, relation: &Relationship, rule: &ConflictRule) -> Result<Conflict> {
+        let first = self.topology.first_member(relation, self.effective_focus());
+        Conflict::open(rule, relation, first)
+    }
+
+    /// The engaged link is the current focus, or the caller is one of its
+    /// members taking the first action on it.
+    pub(super) fn engage_conflict(&mut self, id: &str) {
+        if let Some(state) = self.activation.unopened.get(id)
+            && !self.activation.conflicts.contains_key(id)
+        {
+            let state = state.clone();
+            self.record_conflict(state, id, None);
+        }
     }
 
     pub(super) async fn admit_conflicts(&mut self, cancellation: &CancellationToken) -> Result<()> {
@@ -86,7 +108,11 @@ impl Harness {
                     key == self.conflict_key(&edge.id, rule),
                     "mismatched conflict key"
                 );
-                let Some(row) = row else { continue };
+                let Some(row) = row else {
+                    let state = self.unopened(edge, rule)?;
+                    self.activation.unopened.insert(edge.id.clone(), state);
+                    continue;
+                };
                 let state = checked(row.value, edge, rule)?;
                 if state.ending().is_none() {
                     self.interaction(&edge.id, status(&state, None));
@@ -95,6 +121,13 @@ impl Harness {
                     self.activation.conflicts.insert(edge.id.clone(), state);
                 }
             }
+        }
+        if let Some(id) = self
+            .effective_focus()
+            .filter(|focus| focus.remaining > 0)
+            .map(|focus| focus.id.clone())
+        {
+            self.engage_conflict(&id);
         }
         Ok(())
     }
@@ -185,6 +218,14 @@ impl Harness {
             terms,
         } = serde_json::from_value(arguments)
             .map_err(|_| anyhow::anyhow!("conflict action needs a relationship and ending"))?;
+        if self
+            .activation
+            .unopened
+            .get(&relationship)
+            .is_some_and(|state| self.sees_conflict(sender, state))
+        {
+            self.engage_conflict(&relationship);
+        }
         let state = self
             .activation
             .conflicts
@@ -215,15 +256,22 @@ impl Harness {
             next.act(rule, sender, ending)?;
         }
         let key = self.conflict_key(&relationship, rule);
-        let stored = self
-            .memory
-            .get_versioned(&key)
-            .await?
-            .context("conflict no longer available")?;
-        ensure!(
-            &checked(stored.value, relation, rule)? == state,
-            "conflict standing changed"
-        );
+        let expected = match self.memory.get_versioned(&key).await? {
+            Some(stored) => {
+                ensure!(
+                    &checked(stored.value, relation, rule)? == state,
+                    "conflict standing changed"
+                );
+                StateExpectation::Version(stored.version)
+            }
+            None => {
+                ensure!(
+                    self.activation.unopened.get(&relationship) == Some(state),
+                    "conflict no longer available"
+                );
+                StateExpectation::Absent
+            }
+        };
         let keys = checked_state_keys(&self.scope, &self.profile)?;
         let snapshot = topology_state::load(
             &self.memory,
@@ -252,7 +300,7 @@ impl Harness {
                 vec![(key.clone(), serde_json::to_value(&next)?)],
                 false,
                 None,
-                vec![(key, StateExpectation::Version(stored.version))],
+                vec![(key, expected)],
             )
             .await
         {

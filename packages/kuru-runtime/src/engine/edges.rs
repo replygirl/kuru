@@ -138,10 +138,12 @@ impl Harness {
             }
         }
         if let Some((relation, rule, first)) = selected {
+            let engaged = relation.id.clone();
             self.activation.edge = Change::Engage {
                 focus: Focus::edge(relation, rule, Some(first)),
                 level: rule.activation,
             };
+            self.engage_conflict(&engaged);
         } else if release {
             self.activation.edge = Change::Release;
         }

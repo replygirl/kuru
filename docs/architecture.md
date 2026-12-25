@@ -487,7 +487,11 @@ and starting a task check consent. An unanswered request blocks the action
 without initiating a retry.
 
 A conflict opens in the same checked transaction as relationship admission.
-The project store keeps its matter, original sides and actions across focus
+A stored link can lack one, because it is older than its mode's rule or was
+not related in the session a matter belongs to. Focus, a cue or report that
+engages the link, or a member's own action then opens it for that turn, and
+the first action writes the record if no other session has.
+The project store keeps each matter, its original sides and actions across focus
 changes. The mode chooses session-local or shared standing. A recorded action
 compares the roster and conflict versions before publication. Agreement needs
 all members, confrontation needs both sides, a limit needs one participant,

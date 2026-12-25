@@ -5,6 +5,7 @@ use super::{
     *,
 };
 use crate::{Event, JoinCause, ParticipationNotice, ToolOutcome, TurnOutput};
+use anyhow::Context;
 use kuru_core::{Framework, declaration::ModeDeclaration, interaction::Terms};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -490,6 +491,100 @@ async fn four_members() -> Result<()> {
         assert_eq!(direct.speaker, ids["Hope"]);
         assert_eq!(take(&provider).len(), 1);
         h.shutdown(false).await?;
+    }
+    Ok(())
+}
+
+/// Earlier releases stored a polarization without a matter to settle. The
+/// shipped policy has to reach its members through the link they already have.
+#[tokio::test]
+async fn ifs_settles_a_polarization_that_an_earlier_policy_stored() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(settle_stored_link())).await
+}
+
+async fn settle_stored_link() -> Result<()> {
+    let ids = cast(Mode::Ifs);
+    let parties = vec![ids["Restorer"].clone(), ids["Hope"].clone()];
+    let link = kuru_core::Relationship::new(RelationshipKind::Polarization, parties.clone())?;
+    for focused in [false, true] {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let config = Config {
+            mode: Mode::Ifs,
+            provider: "demo".into(),
+            model: "demo".into(),
+            dream_every: 0,
+            dream_on_exit: false,
+            ..Config::default()
+        };
+        let (id, members) = (link.id.clone(), parties.clone());
+        let provider = Fake::new(move |r| {
+            let peer = actor(r);
+            if !drafting(r) || !members.iter().any(|id| id == peer) || current(r) != REPAIR {
+                return answer("done");
+            }
+            answer("keeps a private concern").with_calls(vec![
+                bid(0.8, "Check the safe outcome"),
+                call(
+                    "end_conflict",
+                    json!({
+                        "relationship":id, "ending":"agreement",
+                        "terms":{"kind":"condition","condition":SAFETY}
+                    }),
+                ),
+            ])
+        });
+        let mut old = Harness::new_with_test_profile(
+            config.clone(),
+            root.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            ModeDeclaration::reference(Mode::Ifs).resolve(32)?,
+        )
+        .await?;
+        let session = old.session.id.clone();
+        old.relate(link.kind, parties.clone()).await?;
+        old.focus(None).await?;
+        old.shutdown(false).await?;
+        drop(old);
+
+        let mut h = Harness::new(
+            config,
+            root.path(),
+            memory.clone(),
+            provider.clone(),
+            Some(&session),
+        )
+        .await?;
+        assert!(h.conflict(&link.id).await?.is_none());
+        if focused {
+            h.focus(Some(&link.id)).await?;
+            let open = h
+                .conflict(&link.id)
+                .await?
+                .context("focus opened nothing")?;
+            assert!(open.ending().is_none());
+            assert_eq!(open.first, link.members[0]);
+        }
+        let output = h.run(REPAIR).await?;
+        assert_eq!(
+            offered(&output, "end_conflict"),
+            [ToolOutcome::Ok; 2],
+            "focused: {focused}"
+        );
+        let state = h
+            .conflict(&link.id)
+            .await?
+            .context("nothing was recorded")?;
+        assert_eq!(
+            state.settlement().context("the matter stayed open")?.terms,
+            Terms::Condition {
+                condition: SAFETY.into()
+            }
+        );
+        h.shutdown(false).await?;
+        memory.close().await?;
     }
     Ok(())
 }
