@@ -1,6 +1,7 @@
 //! Session control JSON-RPC. Version negotiation is independent of memory,
 //! MCP, A2A, and any model's declared capabilities.
 use anyhow::Result;
+use kuru_memory::service::is_peer_closed;
 use kuru_runtime::control::{
     Client, Host, Observation,
     catalog::Operation,
@@ -284,10 +285,19 @@ pub(super) async fn serve(access: Access, mut input: Input, mut output: Output) 
     }
 }
 
-pub(super) async fn relay(mut local_in: Input, mut local_out: Output) -> Result<()> {
-    let (mut stdin, mut stdout) = super::io::stdio()?;
+pub(super) async fn relay(local_in: Input, local_out: Output) -> Result<()> {
+    forward(super::io::stdio()?, (local_in, local_out)).await
+}
+
+async fn forward(
+    (mut stdin, mut stdout): (Input, Output),
+    (mut local_in, mut local_out): (Input, Output),
+) -> Result<()> {
     // Named pipes have no portable write-half close. On stdin EOF, flush
     // earlier replies through a private detach request and hide its response.
+    // The host may already have answered the client's own detach or close and
+    // gone. The private request then fails to send, or resets the connection
+    // because it was never read. Like EOF, both only end the replies.
     let mut sent = false;
     let mut closing = None;
     loop {
@@ -298,14 +308,22 @@ pub(super) async fn relay(mut local_in: Input, mut local_out: Output) -> Result<
                     sent=true;
                 } else if sent {
                     let id = json!(uuid::Uuid::new_v4());
-                    local_out.send(&json!({"jsonrpc":"2.0","method":"session.detach","id":id})).await?;
-                    closing=Some(id);
+                    let detach = json!({"jsonrpc":"2.0","method":"session.detach","id":id});
+                    match local_out.send(&detach).await {
+                        Err(error) if !is_peer_closed(&error) => return Err(error),
+                        _ => closing=Some(id),
+                    }
                 } else {
                     return Ok(());
                 }
             }
             response=local_in.read()=> {
-                let Some(bytes)=response? else {return Ok(())};
+                let bytes = match response {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => return Ok(()),
+                    Err(error) if closing.is_some() && is_peer_closed(&error) => return Ok(()),
+                    Err(error) => return Err(error),
+                };
                 let value: Value=serde_json::from_slice(&bytes)
                     .map_err(|_| anyhow::anyhow!("invalid control frame"))?;
                 if closing.as_ref().is_some_and(|id| value.get("id")==Some(id)) {
@@ -314,5 +332,82 @@ pub(super) async fn relay(mut local_in: Input, mut local_out: Output) -> Result<
                 stdout.write(bytes).await?;
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use anyhow::ensure;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixStream,
+        sync::mpsc,
+    };
+
+    type Typed = mpsc::Sender<std::io::Result<Vec<u8>>>;
+
+    /// Relay one request to a host that answers it. `leave` then ends the
+    /// client's input and the host's connection in the order a case needs.
+    /// The answer must arrive and the relay must end without an error.
+    async fn answered(leave: impl AsyncFnOnce(Typed, UnixStream) -> Result<()>) -> Result<()> {
+        let (local, remote) = UnixStream::pair()?;
+        let (typed, stdin) = mpsc::channel(1);
+        let (stdout, mut written) = mpsc::channel(1);
+        typed.send(Ok(b"{\"id\":1}\n".to_vec())).await?;
+        let relay = forward(
+            (Input::Stdio(stdin), Output::Stdio(stdout)),
+            super::super::io::socket(local),
+        );
+        let host = async {
+            let mut remote = BufReader::new(remote);
+            let mut request = String::new();
+            remote.read_line(&mut request).await?;
+            ensure!(request == "{\"id\":1}\n", "{request}");
+            remote.write_all(b"{\"id\":1,\"result\":{}}\n").await?;
+            leave(typed, remote.into_inner()).await
+        };
+        let client = async {
+            let mut replies = Vec::new();
+            while let Some((bytes, done)) = written.recv().await {
+                let _: Result<_, _> = done.send(Ok(()));
+                replies.push(serde_json::from_slice::<Value>(&bytes)?);
+            }
+            ensure!(replies == [json!({"id":1,"result":{}})], "{replies:?}");
+            Ok(())
+        };
+        let (relayed, hosted, shown) = tokio::join!(relay, host, client);
+        relayed?;
+        hosted?;
+        shown
+    }
+
+    /// Both ends are over before the relay runs again. It takes either first,
+    /// so repeat until the private detach has met a closed connection.
+    #[tokio::test]
+    async fn control_relay_ends_cleanly_when_the_host_has_already_left() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            for _ in 0..32 {
+                answered(async |typed, remote| {
+                    drop((typed, remote));
+                    Ok(())
+                })
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Linux resets a connection whose last request was never read.
+    #[tokio::test]
+    async fn control_relay_ends_cleanly_when_its_private_detach_is_never_read() -> Result<()> {
+        kuru_memory::test_support::closing(answered(async |typed, remote| {
+            drop(typed);
+            remote.readable().await?;
+            drop(remote);
+            Ok(())
+        }))
+        .await
     }
 }
