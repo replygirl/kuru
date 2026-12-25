@@ -109,6 +109,22 @@ impl Sandbox {
             );
         command
     }
+    /// Start the owner that this sandbox's next commands attach to, and keep
+    /// its process, so a test that moves the data root can await its exit.
+    async fn retained_owner(
+        &self,
+        options: &kuru_memory::OpenOptions,
+    ) -> anyhow::Result<kuru_memory::test_support::FixtureLoggedOwner> {
+        kuru_memory::test_support::spawn_logged_owner(
+            options,
+            &self.project.canonicalize()?,
+            Path::new(env!("CARGO_BIN_EXE_kuru")),
+            std::fs::File::options()
+                .append(true)
+                .open(self.root.owner_diagnostic_path())?,
+        )
+        .await
+    }
     fn run(&self, args: &[&str]) -> Output {
         self.command().args(args).output().unwrap()
     }
@@ -4701,18 +4717,20 @@ async fn native_memory_backup_restores_offline_and_resumes_a_remapped_session() 
         std::fs::create_dir(&target_project)?;
         env.root.add_data(&target_data);
         let outcome = async {
-            let initial: Value =
-                serde_json::from_str(&env.success(&["run", "retained backup question", "--json"]))?;
-            let session = initial["session"]
-                .as_str()
-                .context("initial session missing")?
-                .to_owned();
             let source_scope = kuru_runtime::project_scope(&env.project)?;
             let source_options = kuru_memory::test_support::warmed_open_options(
                 env.data.clone(),
                 source_scope.clone(),
             )
             .await?;
+            let owner = env.retained_owner(&source_options).await?;
+            let initial: Value =
+                serde_json::from_str(&env.success(&["run", "retained backup question", "--json"]))?;
+            owner.wait_for_exit().await?;
+            let session = initial["session"]
+                .as_str()
+                .context("initial session missing")?
+                .to_owned();
             let memory = MemoryStore::open(source_options.clone()).await?;
             let private_key = format!("{source_scope}/backup-private-sentinel");
             memory
@@ -4729,6 +4747,7 @@ async fn native_memory_backup_restores_offline_and_resumes_a_remapped_session() 
             memory.close().await?;
             kuru_memory::test_support::await_managed_quiescence(&source_options).await?;
 
+            let owner = env.retained_owner(&source_options).await?;
             let backup = env.root.path().join("native-backup");
             let response = env
                 .command_for("responses")
@@ -4766,13 +4785,17 @@ async fn native_memory_backup_restores_offline_and_resumes_a_remapped_session() 
                     && std::fs::read(backup.join("backup.json"))? == manifest_before,
                 "backup replaced an existing image"
             );
+            // Both source owners must have exited. A free owner lock is not
+            // enough to move the data root that holds the lock's own file.
+            owner.wait_for_exit().await?;
             kuru_memory::test_support::await_managed_quiescence(&source_options).await?;
 
             // The selected source pathname is now absent, with its original
             // bytes preserved elsewhere in this fake-data fixture. Verify and
             // restore must need only the image and bundled offline engine.
             let parked_source = env.root.path().join("offline-source-data");
-            std::fs::rename(&env.data, &parked_source)?;
+            std::fs::rename(&env.data, &parked_source)
+                .context("move the source data root after its owners exited")?;
             env.root.add_data(&parked_source);
             let target_command = |provider: &str| {
                 let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));

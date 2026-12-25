@@ -1204,6 +1204,12 @@ pub fn unawaited_supervisors(mark: &SupervisorMark) -> Vec<String> {
 /// last client of a spawned owner has closed, before asserting on its
 /// retirement or electing a successor.
 ///
+/// The lock covers the project's store, not the data root around it. The
+/// lock's own file lies under that root, and the owner closes it only after
+/// unlocking it, so Windows can still refuse to rename the root. A test that
+/// moves a whole data root starts its owner with [`spawn_logged_owner`] and
+/// awaits [`FixtureLoggedOwner::wait_for_exit`].
+///
 /// It has no deadline of its own; bound it with the fixture's backstop. If
 /// the owner never retires, the blocked waiter cannot be cancelled and ends
 /// with the process, so the test fails at its backstop. It briefly holds the
@@ -1259,7 +1265,8 @@ pub fn hold_owner_lock(options: &OpenOptions) -> Result<HeldOwnerLock> {
 /// store, each of its remaining staging directories and each stage preserved
 /// under `interrupted/`. The product's asynchronous close is unchanged; only
 /// fixtures wait for it. A fixture that does not know its projects finds
-/// them with [`managed_store_scopes`].
+/// them with [`managed_store_scopes`]. Like [`await_owner_release`], it does
+/// not make the data root itself movable on Windows.
 pub async fn await_managed_quiescence(options: &OpenOptions) -> Result<()> {
     retire_idle_service(options).await?;
     let directory = crate::store::project_directory(&options.data_dir, &options.project_scope)?;

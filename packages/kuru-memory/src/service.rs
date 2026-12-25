@@ -7014,6 +7014,40 @@ mod tests {
         );
     }
 
+    /// The owner lock covers the store, not the data root that holds it. Its
+    /// file lies under that root, and a release unlocks it before closing it,
+    /// so a waiter can proceed while the releasing owner still has it open.
+    #[test]
+    fn an_unlocked_owner_lock_frees_its_store_before_its_data_root() {
+        let _gate = crate::spawn_gate::locking();
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let scope = format!("project/{}", "c".repeat(64));
+        let store = crate::store::project_directory(&data, &scope).unwrap();
+        crate::files::private_dir(&store).unwrap();
+        let owner = ServiceLock::try_acquire(&data, &scope, ServiceLockKind::Owner)
+            .unwrap()
+            .unwrap();
+        // The state inside `release`, between its unlock and its close.
+        owner.file().unlock().unwrap();
+        drop(
+            ServiceLock::try_acquire(&data, &scope, ServiceLockKind::Owner)
+                .unwrap()
+                .expect("the unlocked owner lock is free to a waiter"),
+        );
+        std::fs::rename(&store, store.with_extension("moved")).unwrap();
+        let parked = root.path().join("parked");
+        let moved = std::fs::rename(&data, &parked);
+        if cfg!(windows) {
+            // ERROR_ACCESS_DENIED: something below the directory is open.
+            assert_eq!(moved.unwrap_err().raw_os_error(), Some(5));
+            drop(owner);
+            std::fs::rename(&data, &parked).unwrap();
+        } else {
+            moved.unwrap();
+        }
+    }
+
     #[test]
     fn endpoint_retirement_preserves_a_changed_generation() {
         let _gate = crate::spawn_gate::locking();

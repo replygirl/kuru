@@ -991,7 +991,12 @@ exercise the production shutdown policy. Tests follow owner events.
   another process by taking and releasing its Owner lock (a blocking lock in
   `spawn_blocking`, no deadline of its own). The wait cannot be cancelled, so a
   caller bounds it from outside, as the application's `await_owner_exit` does,
-  and calls it only while nothing is electing. With the `test-support` feature,
+  and calls it only while nothing is electing. The lock covers the store, not
+  the data root around it: the owner closes the lock's file, which lies under
+  that root, only after unlocking it, and Windows refuses to rename a directory
+  while anything below it is open. A test that moves a whole data root starts
+  one owner with `test_support::spawn_logged_owner`, runs its commands through
+  that owner and awaits `wait_for_exit`. With the `test-support` feature,
   `KURU_TEST_MEMORY_OWNER_DIAGNOSTIC` names an existing file that a command's
   spawned owner appends its standard error to.
 - The `RemoteSession` replacement hook (`installed`, `discarded`, `failed` and a
