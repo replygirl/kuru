@@ -8,12 +8,17 @@ use std::{
     io,
     mem::{size_of, transmute},
     num::NonZeroUsize,
+    os::windows::io::{AsRawHandle, OwnedHandle},
     ptr,
     sync::Arc,
 };
 use windows_sys::Win32::{
     Foundation::{ERROR_NOT_SUPPORTED, FreeLibrary, HANDLE, HMODULE},
-    System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+    System::{
+        JobObjects::AssignProcessToJobObject,
+        LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        Threading::{CREATE_SUSPENDED, ResumeThread, TerminateProcess},
+    },
 };
 
 type Support = unsafe extern "system" fn(*mut u64) -> i32;
@@ -27,6 +32,35 @@ const FS_DENY: u64 = 1;
 
 fn unsupported(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason.into())
+}
+
+pub(in super::super) const SUSPENDED: u32 = CREATE_SUSPENDED;
+
+/// Put a suspended process in the owned Job, then let it run.
+///
+/// Windows starts a process that has a security environment in a Job of its
+/// own. It discards a requested Job list without an error, so terminating the
+/// owned Job would stop nothing. Joining before the first instruction keeps
+/// every descendant in the Job too. A process that cannot join never runs.
+pub(in super::super) fn own(
+    process: &OwnedHandle,
+    thread: &OwnedHandle,
+    job: Option<&OwnedHandle>,
+) -> io::Result<()> {
+    let job = job.map_or(ptr::null_mut(), AsRawHandle::as_raw_handle);
+    // SAFETY: the process, its primary thread and the Job are retained live
+    // handles. A null Job fails the call.
+    let running = unsafe {
+        AssignProcessToJobObject(job, process.as_raw_handle()) != 0
+            && ResumeThread(thread.as_raw_handle()) != u32::MAX
+    };
+    if running {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    // SAFETY: the retained handle names the process that never ran.
+    unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+    Err(error)
 }
 
 struct Module(NonZeroUsize);
@@ -47,6 +81,15 @@ impl Module {
         // SAFETY: module remains loaded and name is a static terminated export.
         unsafe { GetProcAddress(self.0.get() as HMODULE, name.as_ptr().cast()) }
             .ok_or_else(|| unsupported(format!("system export {name:?} is unavailable")))
+    }
+
+    fn symbols(&self, [a, b, c, d]: [&CStr; 4]) -> io::Result<[Procedure; 4]> {
+        Ok([
+            self.symbol(a)?,
+            self.symbol(b)?,
+            self.symbol(c)?,
+            self.symbol(d)?,
+        ])
     }
 }
 
@@ -98,21 +141,28 @@ struct Exports {
     close: Close,
 }
 
+/// In the field order of [`Exports`].
+const EXPORTS: [&CStr; 4] = [
+    c"QueryProcessSecurityEnvironmentSupport",
+    c"IsProcessSecurityEnvironmentVersionSupported",
+    c"CreateProcessSecurityEnvironment",
+    c"CloseProcessSecurityEnvironment",
+];
+
 impl Exports {
-    fn resolve(module: &Module) -> io::Result<Self> {
-        let support = module.symbol(c"QueryProcessSecurityEnvironmentSupport")?;
-        let version = module.symbol(c"IsProcessSecurityEnvironmentVersionSupported")?;
-        let create = module.symbol(c"CreateProcessSecurityEnvironment")?;
-        let close = module.symbol(c"CloseProcessSecurityEnvironment")?;
-        // SAFETY: the exact named exports have the system ABI declared above.
-        Ok(unsafe {
+    /// # Safety
+    /// Each procedure must have the system ABI declared for its field, in the
+    /// order of [`EXPORTS`].
+    unsafe fn declare([support, version, create, close]: [Procedure; 4]) -> Self {
+        // SAFETY: the caller supplies each procedure with its declared type.
+        unsafe {
             Self {
                 support: transmute::<Procedure, Support>(support),
                 version: transmute::<Procedure, Version>(version),
                 create: transmute::<Procedure, Create>(create),
                 close: transmute::<Procedure, Close>(close),
             }
-        })
+        }
     }
 }
 
@@ -125,7 +175,8 @@ pub(super) struct Factory {
 impl Factory {
     pub(super) fn discover() -> io::Result<Self> {
         let module = Module::load("processmodel.dll")?;
-        let exports = Exports::resolve(&module)?;
+        // SAFETY: the exact named exports have the system ABI declared above.
+        let exports = unsafe { Exports::declare(module.symbols(EXPORTS)?) };
         Self::admit(module, exports)
     }
 
@@ -268,15 +319,19 @@ mod stand_in {
         let absent = Module::load("kuru-absent-module.dll").err().unwrap();
         assert_eq!(absent.kind(), io::ErrorKind::Unsupported);
         assert!(absent.to_string().contains("kuru-absent-module.dll"));
-        // A real system module without these exports is refused uncalled.
-        let missing = Exports::resolve(&system()?).err().unwrap();
+        // A real system module resolves its own exports and refuses these.
+        system()?.symbols([c"GetTickCount", c"GetACP", c"GetOEMCP", c"FreeLibrary"])?;
+        let missing = system()?.symbols(EXPORTS).err().unwrap();
         assert_eq!(missing.kind(), io::ErrorKind::Unsupported);
 
-        let exports = Exports {
-            support: denial,
-            version: first,
-            create,
-            close,
+        // SAFETY: each stand-in has the type declared for its field.
+        let exports = unsafe {
+            Exports::declare([
+                transmute::<Support, Procedure>(denial),
+                transmute::<Version, Procedure>(first),
+                transmute::<Create, Procedure>(create),
+                transmute::<Close, Procedure>(close),
+            ])
         };
         let support = no_denial;
         assert_eq!(

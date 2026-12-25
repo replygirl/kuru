@@ -380,7 +380,7 @@ The platform package SHALL provide a Linux test-support launch proof that exerci
 
 ### Requirement: Isolated Windows shell capability probe
 
-A Windows test-only launch probe SHALL require the requested native filesystem and network capabilities before running its controlled fixture, use the established checked standard handles and atomic Job lifetime, and preserve the operating system's refusal on an unavailable host. It MUST distinguish a successful enforcement test from an unsupported capability. A failed or incomplete probe MUST NOT grant application shell authority.
+A Windows test-only launch probe SHALL require the requested native filesystem and network capabilities before running its controlled fixture, use the established checked standard handles, place the process in the owned Job before its first instruction, and preserve the operating system's refusal on an unavailable host. It MUST distinguish a successful enforcement test from an unsupported capability. A failed or incomplete probe MUST NOT grant application shell authority.
 
 #### Scenario: Native facilities unavailable
 

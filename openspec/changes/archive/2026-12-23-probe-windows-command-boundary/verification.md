@@ -2,14 +2,25 @@
 
 ## 1. Host and launch evidence [critical]
 
-- [~] 1.1 @integration (agent) Exercise forced unavailable support on Windows -> defer: requires the Windows-native fixture. Refusal preserves its reason, does not execute controlled command text and leaves no unrestricted effect.
-- [~] 1.2 @integration (agent) Exercise the Windows x64 native fixture -> defer: requires the Windows x64 runner. Record the detected host capabilities, PowerShell and descendant access, private file and endpoint outcomes and observed Job cleanup. Record missing capabilities explicitly.
-- [~] 1.3 @integration (agent) Exercise the Windows Arm64 native fixture -> defer: requires the Windows Arm64 runner. Record the same outcomes independently on Arm64. A partial result never counts as enforcement.
+- [x] 1.1 @integration (agent) Exercise forced unavailable support on Windows -> Refusal kept its reason and left no file behind for either restricted profile, on both architectures.
+- [~] 1.2 @integration (agent) Exercise the Windows x64 native fixture -> defer: requires an x64 host with the facility. Hosted x64 has no `processmodel.dll`, so enforcement is unproved there. The ordinary launch reached every control and its cancellation stopped the descendant. The stand-in exports passed.
+- [x] 1.3 @integration (agent) Exercise the Windows Arm64 native fixture -> The facility is present. In all four restricted profiles the shell and its descendant were refused private records, excluded writes, the pipe and the listener. Cancellation ended both. Protection is incomplete: existing hard links stayed readable, and workspace-write also reached aliases and new nested names.
 
 ## 2. Boundary containment
 
-- [~] 2.1 @regression (agent) Check serialization and native argument and policy validation with controlled data -> defer: the native parser check is Windows-only. Version, paths, network mode and required attributes match the expected native contract. No profile grants application authority.
+- [x] 2.1 @regression (agent) Check serialization and native argument and policy validation with controlled data -> The policy layout, path and version checks passed on both architectures. No profile grants application authority.
 - [x] 2.2 @integration (agent) Check package manifests and host and Windows builds, lint and formatting -> Ordinary platform builds keep their current launch path and dependencies.
+
+## Hosted evidence
+
+CI run 51750175817 dispatched the full workflow on this change's code, and its three `native-platform` jobs passed: x64 in 159981040439, Windows Arm64 in 159981040472 and Linux Arm64 in 159981040379. The x64 coverage gate measured 8,252 of 8,670 lines, or 95.18%.
+
+Earlier runs of the same workflow failed on defects that no pull request job had shown:
+
+- The probe's own assertions sat behind discovery, so hosted x64 never ran them. Review estimated that the coverage gate would fail.
+- The nested shell had no `PATHEXT`. PowerShell then opens an executable as a document, without waiting for it, so no descendant check ran on any host.
+- The fixture required an unchanged `TEMP`, which a restricted launch never has.
+- Terminating the owned Job left a restricted shell and its descendant running for the full 180 seconds of their sleep. The Job had never held them.
 
 ## Local evidence
 

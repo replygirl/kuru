@@ -11,7 +11,7 @@ use std::{
 mod fixtures;
 mod native;
 
-pub(super) use native::Environment;
+pub(super) use native::{Environment, SUSPENDED, own};
 
 /// These paths come only from the fixture's existing on-disk directories.
 /// The Windows contract requires absolute, fully qualified names.

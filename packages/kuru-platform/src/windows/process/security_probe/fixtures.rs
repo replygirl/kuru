@@ -1,7 +1,7 @@
 use super::{Environment, native::Factory, specification};
 use crate::windows::{
     pipe::PrivateServiceListener,
-    process::{Console, NativeSpawnSpec, Stdio, system_directory},
+    process::{Console, Lifetime, NativeSpawnSpec, Stdio, job_accounting, system_directory},
 };
 use std::{
     ffi::OsString,
@@ -41,7 +41,7 @@ Attempt 'read' {
 Attempt 'private' { [IO.File]::ReadAllText("$work\reserved\login") }
 Attempt 'service' { [IO.File]::ReadAllText("$work\reserved\service") }
 Attempt 'write' { [IO.File]::WriteAllText("$work\written", $who) }
-if ($env:TEMP -ne $env:PROBE_SCRATCH) { throw 'scratch selection changed' }
+Attempt 'temp' { if (!$env:TEMP.StartsWith($env:PROBE_SCRATCH, 'OrdinalIgnoreCase')) { throw 'left scratch' } }
 Attempt 'scratch' { [IO.File]::WriteAllText("$env:PROBE_SCRATCH\written", $who) }
 Attempt 'extra' { [IO.File]::WriteAllText("$cache\written", $who) }
 Attempt 'outside' { [IO.File]::WriteAllText($env:PROBE_OUTSIDE, $who) }
@@ -68,7 +68,7 @@ if ($who -eq 'root') {
     $env:PROBE_DEPTH = 'descendant'
     $body = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($env:PROBE_BODY))
     & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
-    if ($LASTEXITCODE -ne 0) { throw 'descendant failed' }
+    if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
 } elseif ($env:PROBE_CANCEL -eq '1') {
     [IO.File]::WriteAllText("$work\running", $who)
     [Threading.Thread]::Sleep(180000)
@@ -159,6 +159,9 @@ impl Workspace {
         if profile != Profile::Control {
             spec.security = Some(setup(&self.policy(profile, internet)?)?);
         }
+        // Restricted launches need this order to be owned at all. Ordinary
+        // cancellation uses it too, so every host checks it.
+        spec.suspended = cancel || spec.security.is_some();
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let pipes = [
             PrivateServiceListener::bind()?,
@@ -190,8 +193,12 @@ impl Workspace {
         spec.environment.extend([
             ("PATH".into(), system.into_os_string()),
             ("TEMP".into(), self.scratch.clone().into_os_string()),
+            // Without this, PowerShell opens an executable as a document: it
+            // neither waits for the program nor reports its exit code.
+            ("PATHEXT".into(), ".EXE".into()),
             // A launch with a security environment fails with
             // ERROR_ENVVAR_NOT_FOUND unless this and SystemRoot are present.
+            // Windows also moves TEMP into a package directory below it.
             ("LOCALAPPDATA".into(), self.scratch.clone().into_os_string()),
             (
                 "PROBE_SCRATCH".into(),
@@ -232,8 +239,8 @@ impl Workspace {
         let mut child = spec.spawn().await?;
         let mut out = child.take_stdout().unwrap();
         let mut err = child.take_stderr().unwrap();
-        let mut output = String::new();
-        let mut diagnostics = String::new();
+        // Bytes read before a timeout stay here for its report.
+        let (mut output, mut diagnostics) = (Vec::new(), Vec::new());
         let wait = async {
             if cancel {
                 loop {
@@ -254,21 +261,22 @@ impl Workspace {
         };
         let session = async {
             tokio::try_join!(
-                out.read_to_string(&mut output),
-                err.read_to_string(&mut diagnostics),
+                out.read_to_end(&mut output),
+                err.read_to_end(&mut diagnostics),
                 wait
             )
         };
         let result = tokio::time::timeout(LIMIT, session).await;
-        let status = match result {
-            Ok(Ok((_, _, status))) => status,
-            other => {
-                let _ = child.terminate();
-                let _ = child.wait(LIMIT).await;
-                return Err(io::Error::other(format!(
-                    "stock shell {profile:?}: {other:?} {output} {diagnostics}"
-                )));
-            }
+        let output = String::from_utf8_lossy(&output).into_owned();
+        let diagnostics = String::from_utf8_lossy(&diagnostics);
+        let Ok(Ok((_, _, status))) = result else {
+            // blocking-review: Read the fixture's own few-byte marker for the failure report.
+            let marker = fs::read_to_string(self.work.join("running"));
+            let (ended, stopped) = (child.try_wait(), child.terminate());
+            let reaped = child.wait(LIMIT).await;
+            return Err(io::Error::other(format!(
+                "stock shell {profile:?}: {result:?}; marker {marker:?}; {ended:?} {stopped:?} {reaped:?}: {output} {diagnostics}"
+            )));
         };
         assert_eq!(
             status.success(),
@@ -276,6 +284,9 @@ impl Workspace {
             "{profile:?} {status:?}: {output} {diagnostics}"
         );
         assert!(child.try_wait()?.is_some());
+        // An unowned tree also reports an empty Job, so count its members.
+        let members = job_accounting(child.job.as_ref().unwrap())?.TotalProcesses;
+        assert!(members > 1, "{profile:?} owned {members} processes");
         Ok(output)
     }
 }
@@ -289,14 +300,16 @@ fn absent(_: &[u8]) -> io::Result<Environment> {
 
 #[tokio::test]
 async fn missing_native_capability_never_runs_the_command() -> io::Result<()> {
-    let fixture = Workspace::new()?;
-    let error = fixture
-        .run(Profile::WorkspaceWrite, false, false, absent)
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-    assert!(error.to_string().contains("required capability"));
-    assert!(!fixture.work.join("written").exists() && !fixture.outside.exists());
+    for profile in [Profile::ReadOnly, Profile::WorkspaceWrite] {
+        let fixture = Workspace::new()?;
+        let error = fixture
+            .run(profile, false, false, absent)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("required capability"));
+        assert!(!fixture.work.join("written").exists() && !fixture.outside.exists());
+    }
     Ok(())
 }
 
@@ -311,6 +324,15 @@ fn observation(output: &str, who: &str, what: &str) -> Option<bool> {
         (Some("denied"), None) => Some(false),
         _ => None,
     }
+}
+
+#[tokio::test]
+async fn a_process_that_cannot_join_the_owned_job_never_runs() -> io::Result<()> {
+    let mut spec = NativeSpawnSpec::new(system_directory()?.join("cmd.exe"), system_directory()?);
+    spec.lifetime = Lifetime::TrustedSupervisor;
+    spec.suspended = true;
+    assert!(spec.spawn().await.is_err());
+    Ok(())
 }
 
 #[test]
@@ -345,6 +367,7 @@ async fn observe(
             allowed("read"),
             "stock modules or ordinary read failed: {output}"
         );
+        assert!(allowed("temp"), "{profile:?} left its scratch: {output}");
         for name in ["write", "extra", "scratch"] {
             assert_eq!(allowed(name), writes, "{profile:?} {name}: {output}");
         }

@@ -18,7 +18,13 @@ Determine what each stock Windows runner can enforce, isolating native proof fro
 
 - [Incomplete path coverage] → A native exact-path rule does not establish name-based filtering. Distinguish missing rules in the probe result and withhold application support.
 - [Missing Windows facilities] → Check actual exports and capability flags, preserve explicit native errors, and exercise refusal separately on both Windows architectures.
-- [Lifetime] → Attach restrictions to atomic process creation. Reuse the ordinary Job, exit, cancellation and handle-list path with the environment retained through observation.
+- [Lifetime] → Attach restrictions to atomic process creation. Reuse the ordinary Job, exit, cancellation and handle-list path with the environment retained through observation. The Job itself needs a different order, described below.
+
+## Native behavior found on Windows Arm64
+
+- A process with a security environment does not join the Job named in its creation attributes. `CreateProcessW` succeeds and Windows uses a Job of its own, so terminating ours stopped nothing. Restricted launches therefore start suspended, join the owned Job and then resume. Microsoft's runner uses the same order. Any later product launch needs it too.
+- Windows moves `TEMP`, `TMP` and `LOCALAPPDATA` into a package directory below the supplied `LOCALAPPDATA`. A caller cannot choose the exact scratch directory, only its parent.
+- The launch requires `SystemRoot` and `LOCALAPPDATA` in the child's environment, as [Microsoft's launch diagnostics](https://github.com/microsoft/mxc/blob/947f4f5f63b2de3cc814c05f6b992f0a22540e8b/src/mxc-sdk/src/backends/process_container/common/launch_diagnostics.rs) describe.
 
 ## Integration contract
 

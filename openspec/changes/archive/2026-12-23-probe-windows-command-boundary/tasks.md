@@ -9,3 +9,5 @@
 
 - [x] 2.1 Add controlled stock PowerShell and descendant checks for private records, ordinary and excluded writes, local endpoints and cancellation. Keep host support, unsupported behavior and incomplete protection distinguishable in the reported evidence.
 - [x] 2.2 Run relevant package lint, formatting, manifest and planning checks. Record each native result or pending runner separately, leaving user-visible support unchanged.
+- [x] 2.3 Run the ordinary controls and cancellation on every Windows host, and verify the native bindings through stand-in exports where the facility is absent.
+- [x] 2.4 Place restricted launches in the owned Job before they run, and verify on Windows Arm64 that cancellation ends the shell and its descendant.
