@@ -3737,6 +3737,9 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
         config.api_base = format!("http://{}/v1", listener.local_addr()?);
         config.api_key_env = "KURU_FIXTURE_KEY".into();
         config.max_rounds = 1;
+        // The annotation joins the speaker's own history. All three Freudian
+        // parts draft on every turn, so the next one includes that speaker.
+        config.mode = Mode::Freudian;
         let config_path = sandbox.root.path().join("lifecycle-hooks.toml");
         let nested_marker = sandbox.root.path().join("nested-tools-ran");
         config.hooks = LifecycleHooks {
