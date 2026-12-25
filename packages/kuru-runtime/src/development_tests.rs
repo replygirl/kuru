@@ -135,6 +135,8 @@ fn profile(retire: bool) -> (ModeProfile, Arc<Script>, String) {
                 id: reporter.clone(),
             },
             steps: vec![Step {
+                standing: Default::default(),
+                effects: vec![],
                 when: Condition::Finding {
                     finding: Finding {
                         actor: reporter.clone(),
@@ -224,7 +226,7 @@ async fn scoped_turn_finding_advances_a_candidate_and_undo_restores_membership_a
         let changed = &history.dreams[0];
         ensure!(changed.undo_available && changed.session.as_ref() == Some(&session));
         ensure!(matches!(&changed.changes[..], [crate::DreamChange::Retire { id }] if id == reporter));
-        ensure!(matches!(&changed.stages[..], [crate::StageChange { track, from: 0, to: 1 }] if track == "review"));
+        ensure!(matches!(&changed.stages[..], [crate::StageChange { track, from: 0, to: 1, .. }] if track == "review"));
         ensure!(!format!("{changed:?}").contains(NOTE));
         let requests = provider.take();
         ensure!(requests.len() == 1 && requests[0].instructions.contains("Phase: dream: second"));

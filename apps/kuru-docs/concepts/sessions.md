@@ -205,14 +205,14 @@ kuru --resume SESSION_ID undo-dream
 
 Open `/dreams` to read the current mode's published changes, including
 dreams from other sessions. It shows new and retired parts, stage movements,
-refusal reasons and summary counts. Kuru tries to publish each dream as
+learned values and their causes, refusal reasons and summary counts. Kuru tries to publish each dream as
 soon as it validates, including periodic, exit and headless dreams.
 
-Only the latest dream that changed membership or stages can be undone.
+Only the latest dream that changed membership, stages or learned values can be undone.
 `/undo-dream` opens a confirmation if that change is on the first page.
 If recent dreams only added summaries, use → to find the **can undo**
 marker and press **u** on that change to open the same confirmation.
-F2 restores membership and stages, keeping summaries, later conversations
+F2 restores membership, stages and learned values, keeping summaries, later conversations
 and tool effects. Esc cancels. The direct CLI command above runs immediately.
 
 Use Tab in `/dreams` to inspect a dream left open after interruption or

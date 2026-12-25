@@ -102,6 +102,21 @@ Facing chooses the speaking identity. Visibility admits context sources.
 Memory selects namespaces and plans consolidation. Work and activation are
 independent declarations in the profile.
 
+A mode can order internal matters after admission and before the final
+speaking decision. Priority uses the current roster, eligible candidates
+and selection scores. It adds no model call. The person sees the rule
+and competing matters. Only the chosen matter enters the speaker's local
+instructions.
+
+A shared procedure uses the checked exercise cursor over those matter
+names. Its state belongs to the project, mode and digest of the order
+and procedure. Each completed ordinal writes an identical marker with
+the successful turn checkpoint. Concurrent completions of the same step
+therefore count once. A separate stop record preserves the observed step
+even if an in-flight answer settles later. A bounded read reconstructs
+the cursor on entry and before each new turn. The session carries only a
+temporary view. A personal exercise keeps its own consent and cursor.
+
 A membership ID can represent a state, process or drive. Silent units count
 toward the part limit. They have no instruction, actor, private namespace,
 model route or dream consolidation request. Each active degree may raise or

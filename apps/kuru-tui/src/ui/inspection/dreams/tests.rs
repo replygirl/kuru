@@ -277,12 +277,107 @@ async fn incomplete_work_is_inert_and_older_dreams_keep_checked_pagination() -> 
         let mut detail = harness.dream_history(None, 1).await?.dreams.remove(0);
         detail.stages.push(kuru_runtime::StageChange {
             track: "practice".into(),
+            details: None,
             from: 1,
             to: 2,
         });
-        ensure!(report_lines(&harness, &detail).contains("Stage · practice · 1 → 2"));
+        let old = report_lines(&harness, &detail);
+        ensure!(old.contains("Stage · practice · 1 → 2") && !old.contains("reopened"));
+        development_lines(&harness, detail)?;
         harness.shutdown(false).await?;
         memory.close().await
     })
     .await
+}
+
+fn development_lines(harness: &Harness, mut detail: DreamReview) -> Result<()> {
+    use kuru_core::{
+        RelationshipKind,
+        development::{Adjustment, Condition, Field, Finding, Progress, Subject},
+        units::Standing,
+    };
+    use kuru_runtime::{StageDetails, StageEffect};
+    let a = harness.topology.parts[0].id.clone();
+    let finding = Finding {
+        actor: a.clone(),
+        code: "other".into(),
+    };
+    for (subject, cause, label) in [
+        (
+            Subject::Mode {},
+            Condition::CompletedTurns { minimum: 4 },
+            "after 4 completed turns",
+        ),
+        (
+            Subject::Part { id: a.clone() },
+            Condition::ElapsedSinceDream { seconds: 30 },
+            "after 30s",
+        ),
+        (
+            Subject::Pair {
+                members: ["a".into(), "b".into()],
+            },
+            Condition::Finding {
+                finding: finding.clone(),
+            },
+            "Finding · other",
+        ),
+        (
+            Subject::Relationship {
+                kind: RelationshipKind::Alliance,
+                members: vec!["a".into(), "b".into()],
+            },
+            Condition::Contradiction {
+                finding: finding.clone(),
+            },
+            "Contradiction · other",
+        ),
+    ] {
+        detail.stages[0].details = Some(StageDetails {
+            subject,
+            cause,
+            previous: Some(Progress::Stalled),
+            standing: Progress::Reopened,
+            effects: vec![StageEffect {
+                id: a.clone(),
+                name: "Example".into(),
+                previous_role: Some("first".into()),
+                role: "second".into(),
+                previous: Some(Standing::Active),
+                standing: Standing::Dormant,
+            }],
+        });
+        let text = report_lines(harness, &detail);
+        ensure!(
+            text.contains("stalled → reopened")
+                && text.contains(label)
+                && text.contains("first, active → second, dormant")
+        );
+    }
+    for field in [
+        Field::Threshold { part: a.clone() },
+        Field::Strength { part: a.clone() },
+        Field::Range {
+            part: "missing".into(),
+        },
+    ] {
+        detail.adjustments.push(Adjustment {
+            field,
+            from: 300,
+            to: 420,
+            cause: finding.clone(),
+        });
+    }
+    let text = report_lines(harness, &detail);
+    for label in [
+        "Threshold · ",
+        "Strength · ",
+        "Range · missing",
+        "0.300 → 0.420",
+        "Finding · other",
+    ] {
+        ensure!(text.contains(label));
+    }
+    ensure!(text.contains(&harness.topology.parts[0].name));
+    Ok(())
 }

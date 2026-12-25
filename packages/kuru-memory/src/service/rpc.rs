@@ -600,6 +600,21 @@ pub enum ViewOperation {
         filter: Option<crate::HistoryOwner>,
         limit: usize,
     },
+    RecordOrigin {
+        at: crate::RevisionTarget,
+        owner: crate::HistoryOwner,
+        record: crate::RecordKey,
+    },
+    PreviewRevert {
+        owner: crate::HistoryOwner,
+        target: String,
+    },
+    ApplyRevert {
+        request: Box<crate::RevertRequest>,
+    },
+    RevertRevision {
+        request: Box<crate::RevertRequest>,
+    },
     Status,
 }
 
@@ -654,6 +669,10 @@ impl ViewOperation {
             Self::Revisions { .. } => C::READ,
             Self::RevisionRecord { .. } => C::READ,
             Self::CompareRevisions { .. } => C::READ,
+            Self::RecordOrigin { .. }
+            | Self::PreviewRevert { .. }
+            | Self::RevertRevision { .. } => C::READ,
+            Self::ApplyRevert { .. } => C::write(Receipt::Unit("view.revert_notes")),
             Self::Status => C::READ,
         }
     }
@@ -796,6 +815,8 @@ pub enum ServiceValue {
     Revisions(Vec<Revision>),
     RevisionRecord(Box<crate::RevisionRecord>),
     RevisionComparison(Box<crate::RevisionComparison>),
+    RecordOrigin(Box<crate::RecordOrigin>),
+    RevertPreview(Box<crate::RevertPreview>),
     Status(ServiceStatus),
     CandidateStarted {
         handle: Uuid,
@@ -3616,6 +3637,19 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         } => ServiceValue::RevisionComparison(Box::new(
             Box::pin(store.compare_revisions(from, to, filter, limit)).await?,
         )),
+        ViewOperation::RecordOrigin { at, owner, record } => ServiceValue::RecordOrigin(Box::new(
+            Box::pin(store.record_origin(at, owner, record)).await?,
+        )),
+        ViewOperation::PreviewRevert { owner, target } => ServiceValue::RevertPreview(Box::new(
+            Box::pin(store.preview_revert(owner, target)).await?,
+        )),
+        ViewOperation::ApplyRevert { request } => {
+            Box::pin(store.apply_revert(&request)).await?;
+            ServiceValue::Unit
+        }
+        ViewOperation::RevertRevision { request } => {
+            ServiceValue::Revision(store.revert_revision(&request).await?)
+        }
         ViewOperation::Status => {
             let status = store.status().await?;
             ServiceValue::Status(ServiceStatus {

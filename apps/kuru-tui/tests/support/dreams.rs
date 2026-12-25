@@ -314,3 +314,90 @@ async fn native_dream_review_lists_periodic_exit_and_headless_results() -> Resul
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_dream_review_explains_recorded_development_without_the_private_instruction()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_core::declaration::{ModeDeclaration, Statement};
+
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let scope = kuru_runtime::project_scope(&sandbox.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(sandbox.data.clone(), scope.clone())
+                .await?;
+        let store = MemoryStore::open(options.clone()).await?;
+        let mut mode = ModeDeclaration::builtin(Mode::Ifs);
+        let actor = ModeProfile::builtin(Mode::Ifs).roles.seeds()[0].id.clone();
+        let finding = json!({"actor":actor,"code":"difference"});
+        mode.statements.insert(
+            "memory.development".into(),
+            Statement::Value(json!([{
+                "name":"practice","subject":{"kind":"theme","name":"clarity"},
+                "steps":[{"when":{"kind":"misfit","finding":finding},"standing":"stalled",
+                    "effects":[{"action":"form","peer":{"name":"Observer","role":"manager",
+                        "instruction":"Check PRIVATE information."}}]}]
+            }])),
+        );
+        mode.statements.insert(
+            "memory.experience".into(),
+            Statement::Value(json!([{
+                "field":{"kind":"capacity"},"minimum":1,"initial":2,"maximum":4,
+                "changes":[{"finding":finding,"by":1}]
+            }])),
+        );
+        let mut harness = Harness::new_with_test_profile(
+            config(),
+            &sandbox.project,
+            store.clone(),
+            Arc::new(kuru_connectors::DemoProvider),
+            None,
+            mode.resolve(16)?,
+        )
+        .await?;
+        let session = &harness.session.id;
+        store
+            .put(
+                &format!("{scope}/ifs/finding/{session}/{actor}/difference"),
+                &json!({"scope":scope,"mode":Mode::Ifs,"session":session,"finding":finding}),
+            )
+            .await?;
+        harness.apply_dream(vec![]).await?;
+        harness.shutdown(false).await?;
+        drop(harness);
+        store.close().await?;
+        memory::await_owner_exit(&options)?;
+        let mut terminal = open(&sandbox, "development")?;
+        terminal.send(b"/dreams\r")?;
+        for (width, height) in [(80, 24), (120, 36)] {
+            if width == 120 {
+                terminal.resize(height, width)?;
+            }
+            panel(
+                &mut terminal,
+                &[
+                    "Dream history",
+                    "Stage · practice",
+                    "stalled",
+                    "Misfit · difference",
+                    "Observer · new peer",
+                    "Capacity · 2 → 3 peers",
+                    "u undo",
+                ],
+            )?;
+            if let Some(root) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&root)?;
+                std::fs::write(
+                    std::path::PathBuf::from(root).join(format!("development-{width}.txt")),
+                    terminal.screen(),
+                )?;
+            }
+        }
+        quit(terminal)?;
+        memory::await_owner_exit(&options)?;
+        Ok(())
+    })
+    .await
+}

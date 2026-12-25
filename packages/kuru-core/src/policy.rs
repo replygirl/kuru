@@ -9,6 +9,7 @@ use std::{
 };
 
 pub mod arrangement;
+pub mod attention;
 pub mod condition;
 pub mod declaration;
 pub mod edges;
@@ -222,6 +223,9 @@ pub trait MemoryPolicy: Send + Sync {
     fn development(&self) -> &[development::DevelopmentTrack] {
         &[]
     }
+    fn experience(&self) -> &[development::Parameter] {
+        &[]
+    }
     fn declared_stores(&self) -> &[SharedStore] {
         &[]
     }
@@ -241,6 +245,7 @@ pub struct ModeProfile {
     pub units: units::Units,
     pub conditions: Arc<condition::Conditions>,
     pub expression: Arc<expression::Expression>,
+    pub attention: Arc<attention::Rules>,
     pub arrangement: Arc<arrangement::Arrangement>,
     pub interactions: Arc<interaction::Rules>,
     pub peering: Arc<dyn PeeringPolicy>,
@@ -289,6 +294,9 @@ impl ModeProfile {
         self.peering.edges().validate_voices(&peers)?;
         self.interactions.validate(&peers)?;
         self.eligible.validate(&peers)?;
+        self.attention
+            .check_order(&peers, &self.eligible, self.facing.designation().is_some())?;
+        self.attention.check_procedure()?;
         for (_, _, check) in
             self.arrangement
                 .checks(&peers, &self.eligible, self.facing.designation().is_some())
@@ -344,7 +352,19 @@ impl ModeProfile {
         let active = peers.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
         let active_set = active.iter().cloned().collect::<BTreeSet<_>>();
         validate_consolidation_plan(&self.memory.consolidation_plan(&active), &active_set)?;
-        development::validate(self.memory.development(), &active_set)?;
+        let tracks = self.memory.development();
+        development::validate(tracks, &active_set)?;
+        if !tracks.is_empty() {
+            development::validate_effects(
+                tracks,
+                &self.units,
+                &seeds,
+                &self.roles.required_roles(),
+                max_parts,
+            )
+            .map_err(|(_, error)| error)?;
+        }
+        development::validate_experience(self.memory.experience(), tracks, &active_set, max_parts)?;
         Ok(())
     }
 }
@@ -771,6 +791,8 @@ pub struct DeclaredMemory {
     pub consolidation: Option<ConsolidationPlan>,
     #[serde(default)]
     pub development: Vec<development::DevelopmentTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub experience: Vec<development::Parameter>,
 }
 
 impl MemoryPolicy for DeclaredMemory {
@@ -785,6 +807,9 @@ impl MemoryPolicy for DeclaredMemory {
     }
     fn development(&self) -> &[development::DevelopmentTrack] {
         &self.development
+    }
+    fn experience(&self) -> &[development::Parameter] {
+        &self.experience
     }
     fn declared_stores(&self) -> &[SharedStore] {
         &self.stores

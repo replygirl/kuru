@@ -7,12 +7,14 @@ use kuru_runtime::{
 };
 
 mod dreams;
+mod versions;
 
 const PAGE: usize = 24;
 
 #[derive(Clone, Debug)]
 pub(super) enum Request {
     Dream(dreams::Action),
+    Versions(Box<versions::Action>),
     Activity(String, Option<Arc<OlderActivity>>),
     Rows(String, RelationshipStream, Option<MessageCursor>),
 }
@@ -20,6 +22,7 @@ pub(super) enum Request {
 #[derive(Clone, Debug)]
 enum Screen {
     Live,
+    Versions(Box<versions::Page>),
     Dreams(dreams::Page),
     Parts,
     Relationships,
@@ -113,6 +116,7 @@ impl Panel {
         cancellation: &CancellationToken,
     ) -> Result<Self> {
         match request {
+            Some(Request::Versions(_)) => anyhow::bail!("revision selection outside history"),
             Some(Request::Dream(action)) => action.run(harness, cancellation).await,
             None if matches!(command.id, CommandId::Dreams | CommandId::UndoDream) => {
                 dreams::Action::open(harness, command, cancellation).await
@@ -260,6 +264,7 @@ impl Panel {
     pub(super) fn help(&self) -> String {
         let actions = match self.screen {
             Screen::Live | Screen::Unavailable => "",
+            Screen::Versions(ref page) => return page.help(self.selected),
             Screen::Dreams(ref page) => return page.help(self),
             Screen::Parts => "Tab relationships · d dreams · ",
             Screen::Relationships if self.rows.is_empty() => "Tab parts · d dreams · ",
@@ -282,6 +287,27 @@ impl Panel {
     fn key(&mut self, key: KeyEvent) -> Option<String> {
         if !key.modifiers.is_empty() {
             return None;
+        }
+        if let Screen::Versions(page) = &mut self.screen {
+            match key.code {
+                KeyCode::PageUp | KeyCode::PageDown => {}
+                KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End
+                    if !page.confirming() => {}
+                _ => {
+                    if key.kind == KeyEventKind::Press {
+                        self.request = page
+                            .key(
+                                key.code,
+                                self.selected,
+                                &mut self.rows,
+                                &mut self.context,
+                                &mut self.notice,
+                            )
+                            .map(|action| Request::Versions(Box::new(action)));
+                    }
+                    return self.request.as_ref().map(|_| "/memory-history".into());
+                }
+            }
         }
         if let Screen::Dreams(page) = &mut self.screen {
             match key.code {
@@ -349,6 +375,7 @@ impl View {
     pub(super) fn review_key(&mut self, key: KeyEvent) -> Option<String> {
         if key.code == KeyCode::Esc
             && !matches!(&self.review.as_ref()?.screen, Screen::Dreams(page) if page.confirming())
+            && !matches!(&self.review.as_ref()?.screen, Screen::Versions(page) if page.confirming())
         {
             self.review = None;
             if !self.busy {
@@ -392,7 +419,7 @@ mod tests {
         view.key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
-    fn frame(view: &mut View, width: u16, height: u16) -> String {
+    pub(super) fn frame(view: &mut View, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut targets = pointer::Targets::default();
         terminal

@@ -16,6 +16,20 @@ pub struct UnitChange {
 }
 
 impl UnitChange {
+    pub(crate) fn from_stage(
+        previous: Option<&Self>,
+        revision: Uuid,
+        cause: String,
+        standing: Standing,
+    ) -> Self {
+        Self {
+            revision,
+            cause,
+            standing,
+            received: previous.is_some_and(|change| change.received),
+        }
+    }
+
     pub(crate) fn valid(&self) -> bool {
         !self.cause.is_empty()
             && self.cause.len() <= 64
@@ -98,13 +112,6 @@ struct Edits {
 
 fn record_key(keys: &StateKeys, revision: Uuid) -> String {
     format!("{}/changes/{revision}", keys.membership)
-}
-
-fn fingerprint(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn offer_key(

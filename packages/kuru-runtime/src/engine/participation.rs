@@ -41,6 +41,11 @@ impl Harness {
             },
         };
         let shape = self.zone().map_or(shape, |zone| zone.restrict(shape));
+        let shape = self
+            .activation
+            .learned
+            .as_ref()
+            .map_or(shape, |values| values.restrict(shape));
         self.begin_arrangement(initial, target, shape)?;
         if matches!(shape, Shape::Shortlist { .. }) {
             // An exhausted actor can still be in the active roster. It

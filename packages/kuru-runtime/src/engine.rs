@@ -1,3 +1,4 @@
+mod attention;
 mod conversation;
 pub use conversation::{ExerciseProgress, ExerciseStatus};
 mod conditions;
@@ -79,7 +80,8 @@ use uuid::Uuid;
 mod notes;
 mod revision;
 pub use revision::{
-    InstructionEvidence, InstructionWording, RevisionDetail, compare_revisions, inspect_revision,
+    InstructionEvidence, InstructionWording, RevertReceipt, RevisionDetail, apply_revert,
+    compare_revisions, inspect_revision, preview_revert, record_origin,
 };
 mod wording;
 pub use wording::{WordingComparison, compare_wording};
@@ -177,6 +179,9 @@ pub struct Session {
     pub profile: Option<kuru_core::conversation::ProfileChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exercise: Option<Box<conversation::ExerciseRun>>,
+    /// Display snapshot only. The mode's shared checkpoint owns the cursor.
+    #[serde(skip)]
+    procedure: Option<Box<ExerciseProgress>>,
     #[serde(default)]
     pub last_completed_speaker: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1183,6 +1188,7 @@ impl Harness {
                 mode: config.mode,
                 profile: config.initial_profile.clone(),
                 exercise: None,
+                procedure: None,
                 turns: 0,
                 label: String::new(),
                 last_completed_speaker: None,
@@ -1224,6 +1230,7 @@ impl Harness {
         let actor_namespaces = prepared_actor_namespaces(&scope, &profile, &topology)?;
         ensure_layout(&memory, &scope, &profile, snapshot.expectation).await?;
         let mut session = session;
+        session.procedure = attention::load(&memory, &scope, &profile).await?;
         session.focus = topology.focus.clone();
         // A new or resumed runtime starts a new grant session. The checked
         // store may still supply matching persistent grants after this reset.
@@ -1849,6 +1856,7 @@ impl Harness {
         .await?;
         let topology = snapshot.topology;
         let mut session = session;
+        session.procedure = attention::load(&self.memory, &self.scope, &profile).await?;
         session.focus = topology.focus.clone();
         validate_topology_with_profile(&topology, &config, &profile)?;
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &topology)?;
@@ -4462,6 +4470,7 @@ impl Harness {
             session.arrangement = None;
         }
         session.mode = mode;
+        session.procedure = attention::load(&self.memory, &self.scope, &profile).await?;
         session.focus = None;
         self.persist_state_with_scope(
             config,
@@ -4785,6 +4794,11 @@ impl Harness {
         let mut conflicts = String::new();
         if candidate.is_none() && self.active_turn.load(Ordering::Acquire) {
             self.conflict_context(id, &mut conflicts)?;
+            if kind == ActorPhase::Speak
+                && let Some((matter, _)) = &self.activation.matter
+            {
+                conflicts.push_str(&format!("Current internal matter: {matter}. Address it within your work. Do not ask the person to participate in a procedure.\n"));
+            }
         }
         let (instructions, shared) = prompts::instructions(
             &self.instructions,
@@ -5751,6 +5765,22 @@ impl Harness {
     ) -> Result<TurnOutput> {
         self.active_turn.store(true, Ordering::Release);
         self.activation = selection::TurnActivation::default();
+        let experience = self.profile.memory.experience();
+        if !experience.is_empty() {
+            let record = cancellation
+                .wait(Box::pin(self.development_record(&self.memory)))
+                .await?;
+            self.activation.learned = Some(Box::new(record.values.settings(experience)?));
+        }
+        if self.profile.attention.procedure.is_some() {
+            self.session.procedure = cancellation
+                .wait(Box::pin(attention::load(
+                    &self.memory,
+                    &self.scope,
+                    &self.profile,
+                )))
+                .await?;
+        }
         self.report_mode_policy();
         self.report_unit_degrees();
         if self.profile.conditions.has_inputs() {
@@ -6226,6 +6256,11 @@ impl Harness {
         cancellation.check()?;
         let mut session = self.session.clone();
         self.advance_exercise(&mut session)?;
+        let procedure = if response_outcome == ResponseOutcome::Text {
+            self.advance_procedure(&mut session)?
+        } else {
+            None
+        };
         session.turns += 1;
         if session.label.is_empty() {
             session.label = prompt.chars().take(80).collect();
@@ -6280,6 +6315,7 @@ impl Harness {
         if presentation || self.profile.conditions.has_inputs() {
             updates.push(self.index_reply(&session, turn_id)?);
         }
+        updates.extend(procedure);
         if let edges::Change::Engage { focus, .. } = &self.activation.edge {
             updates.push(self.engagement(&focus.id, false, RelationshipProposer::Mode)?);
         }
@@ -6908,6 +6944,7 @@ async fn session_from_cut(
         mode: catalog.mode,
         profile: None,
         exercise: None,
+        procedure: None,
         turns,
         label: catalog.label,
         last_completed_speaker,
@@ -6923,6 +6960,13 @@ async fn session_from_cut(
 
 pub fn project_scope(cwd: &Path) -> Result<String> {
     Ok(Project::resolve(&cwd.canonicalize()?)?.scope())
+}
+
+fn fingerprint(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
 }
 
 async fn ensure_layout(

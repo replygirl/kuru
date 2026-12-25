@@ -21,7 +21,7 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Home</kbd> / <kbd>End</kbd>                                             | Go to the line boundary. Add <kbd>Ctrl</kbd> for the whole draft                |
 | <kbd>Shift</kbd> with a movement key                                         | Extend the draft selection across characters, words or rows                     |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd>                  | Undo / redo a draft edit                                                        |
-| <kbd>Ctrl</kbd>+<kbd>Q</kbd> during an exercise                              | Exit the exercise and cancel any active turn                                    |
+| <kbd>Ctrl</kbd>+<kbd>Q</kbd> during an exercise or procedure                 | Leave the displayed activity and cancel any active turn                         |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> while idle                                      | Edit the draft in an external editor                                            |
 | <kbd>Ctrl</kbd>+<kbd>X</kbd> with selected text                              | Cut that text to the terminal clipboard                                         |
 | <kbd>Up</kbd> / <kbd>Down</kbd>                                              | Move by displayed row. Press Up at the top while idle to browse project prompts |
@@ -281,13 +281,14 @@ the session and select the saved text.
 | `/profile [NAME]`                            | List [profiles](./configuration#conversation-profiles) or change the next turn's instructions                       |
 | `/exercise [NAME]`                           | List [guided exercises](../concepts/frameworks#profiles-and-guided-exercises) or start one in this session          |
 | `/exercise exit`                             | Leave the exercise, including during a turn                                                                         |
+| `/procedure [stop]`                          | Show or stop the mode's [internal procedure](../concepts/frameworks#internal-procedures)                            |
 | `/condition`                                 | Inspect the [modeled condition](../concepts/frameworks#modeled-conditions), frame and pace                          |
 | `/condition signal NAME VALUE CONFIDENCE`    | Supply one declared signal while idle                                                                               |
 | `/condition frame NAME`                      | Choose an available frame while idle                                                                                |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
 | `/dreams [BRANCH]`                           | Read published dreams or inspect a retained candidate                                                               |
-| `/undo-dream`                                | Review and confirm undo of the latest eligible membership or stage change                                           |
+| `/undo-dream`                                | Review and confirm undo of the latest membership, stage or value change                                             |
 | `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                                 |
 | `/model [@PART] [MODEL_ID]`                  | Select a model and its advertised default effort                                                                    |
 | `/effort [@PART] [LEVEL]`                    | Pick effort or use `default` to clear an explicit value                                                             |
@@ -304,7 +305,7 @@ the session and select the saved text.
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
-| `/memory-history [HASH]`                     | List committed memory revisions                                                                                     |
+| `/memory-history [HASH]`                     | [Compare revisions and preview note reverts](/concepts/memory#compare-and-revert-notes) or inspect a writer         |
 | `/quit`                                      | End the session                                                                                                     |
 | `/metrics [json]`                            | Show settled operation counts and durations in this invocation                                                      |
 
@@ -328,7 +329,7 @@ relationship view.
 Use `/dreams` or press **d** from either list to see [dream history](../concepts/sessions#dreaming).
 Use ↑ and ↓ to select, PgUp/PgDn to read, → for another page and Esc to close.
 Press **u**, then **F2** to undo the change marked **can undo**. Only
-the latest membership or stage change is eligible.
+the latest membership, stage or value change is eligible.
 
 Tab switches to the candidate list. Press Enter to inspect one or use
 `/dreams BRANCH` directly. On a verified open proposal, **F3** accepts the
@@ -408,6 +409,9 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru memory status`                                           | Inspect the project store, branch and revision                                                                              |
 | `kuru memory parents [stop\|allow]`                            | Inspect parent stores or stop or allow discovery above the current project                                                  |
 | `kuru memory history`                                          | List committed memory updates; use `--limit` to select 1–1000 entries                                                       |
+| `kuru memory diff FROM TO`                                     | [Compare project revisions](/concepts/memory#compare-and-revert-notes), optionally with `--owner ID`                        |
+| `kuru memory blame ID --note N`                                | Trace a note's origin, or use `--summary SUMMARY_ID` to trace a compaction                                                  |
+| `kuru memory revert ID --to HASH`                              | [Preview a selective note revert](/concepts/memory#compare-and-revert-notes) before applying the reviewed choices           |
 | `kuru memory candidates`                                       | List retained dream candidate refs; use `--limit` and the opaque `--after` cursor                                           |
 | `kuru memory candidate-status BRANCH`                          | Recheck one exact retained candidate ref                                                                                    |
 | `kuru memory candidate-abandon BRANCH --base BASE --head HEAD` | Explicitly abandon the exact inspected candidate                                                                            |
@@ -422,7 +426,7 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru memory restore PATH [--remap-project]`                   | Restore into an absent memory target; explicitly select remapping for a different canonical project                         |
 | `kuru dream`                                                   | Run explicit consolidation                                                                                                  |
 | `kuru cancel-dream ID`                                         | Cancel one finishing exit dream using the ID in its closing notice and wait for cleanup                                     |
-| `kuru undo-dream`                                              | Restore the previous membership and developmental stages                                                                    |
+| `kuru undo-dream`                                              | Restore prior membership, stages and learned values                                                                         |
 | `kuru tools`                                                   | Inspect filtered tools and disabled/live/stale/degraded MCP aliases                                                         |
 | `kuru mcp login ALIAS`                                         | Sign in to one OAuth-enabled MCP alias with a loopback browser callback                                                     |
 | `kuru mcp login ALIAS --no-browser`                            | Print browser and same-host/forwarded-callback guidance                                                                     |

@@ -48,6 +48,66 @@ fn coordinates(status: &CandidateRefStatus) -> String {
     )
 }
 
+fn voice(harness: &Harness, id: &str) -> String {
+    match harness.topology.parts.iter().find(|p| p.id == id) {
+        Some(part) if part.name != id => format!("{} ({id})", part.name),
+        _ => id.into(),
+    }
+}
+
+fn stage_lines(harness: &Harness, detail: &kuru_runtime::StageDetails) -> Vec<String> {
+    use kuru_core::development::{Condition, Subject};
+    let subject = match &detail.subject {
+        Subject::Mode {} => "mode".into(),
+        Subject::Theme { name } => format!("theme {name}"),
+        Subject::Part { id } => format!("part {}", voice(harness, id)),
+        Subject::Pair { members } => format!("pair {}", members.join(" · ")),
+        Subject::Relationship { kind, members } => format!("{kind} · {}", members.join(" · ")),
+    };
+    let cause = match &detail.cause {
+        Condition::CompletedTurns { minimum } => format!("after {minimum} completed turns"),
+        Condition::ElapsedSinceDream { seconds } => format!("after {seconds}s since last dream"),
+        Condition::Finding { finding } => format!(
+            "Finding · {} · {}",
+            finding.code,
+            voice(harness, &finding.actor)
+        ),
+        Condition::Misfit { finding } => format!(
+            "Misfit · {} · {}",
+            finding.code,
+            voice(harness, &finding.actor)
+        ),
+        Condition::Contradiction { finding } => {
+            format!(
+                "Contradiction · {} · {}",
+                finding.code,
+                voice(harness, &finding.actor)
+            )
+        }
+    };
+    let mut lines = vec![
+        format!(
+            "{subject} · {} → {}",
+            detail.previous.map_or("new", |p| p.label()),
+            detail.standing.label()
+        ),
+        cause,
+    ];
+    for effect in &detail.effects {
+        let previous = match (&effect.previous_role, effect.previous) {
+            (Some(role), Some(status)) => format!("{role}, {}", status.label()),
+            _ => "new peer".into(),
+        };
+        lines.push(format!(
+            "{} · {previous} → {}, {}",
+            effect.name,
+            effect.role,
+            effect.standing.label()
+        ));
+    }
+    lines
+}
+
 fn report_lines(harness: &Harness, report: &DreamReview) -> String {
     let mut lines = vec![
         format!(
@@ -70,6 +130,31 @@ fn report_lines(harness: &Harness, report: &DreamReview) -> String {
         lines.push(format!(
             "Stage · {} · {} → {}",
             stage.track, stage.from, stage.to
+        ));
+        if let Some(detail) = &stage.details {
+            lines.extend(stage_lines(harness, detail));
+        }
+    }
+    for value in &report.adjustments {
+        use kuru_core::development::Field;
+        let signal = |label: &str, part: &str| {
+            format!(
+                "{label} · {} · {:.3} → {:.3}",
+                voice(harness, part),
+                f64::from(value.from) / 1000.0,
+                f64::from(value.to) / 1000.0
+            )
+        };
+        lines.push(match &value.field {
+            Field::Capacity {} => format!("Capacity · {} → {} peers", value.from, value.to),
+            Field::Strength { part } => signal("Strength", part),
+            Field::Threshold { part } => signal("Threshold", part),
+            Field::Range { part } => signal("Range", part),
+        });
+        lines.push(format!(
+            "Finding · {} · {}",
+            value.cause.code,
+            voice(harness, &value.cause.actor)
         ));
     }
     for reason in &report.refused {
@@ -99,7 +184,8 @@ impl Action {
             } else if panel.older.is_some() {
                 panel.notice = "No eligible change on this page. Check older dreams.".into();
             } else {
-                panel.notice = "No recorded membership or stage change available to undo.".into();
+                panel.notice =
+                    "No recorded membership, stage or value change available to undo.".into();
             }
         }
         Ok(panel)
@@ -231,7 +317,7 @@ impl Page {
             ),
             DreamOutcome::Undone => (
                 "Dream change undone",
-                "Membership and moved stages restored. Summaries and later work kept.",
+                "Membership, stages and values restored. Summaries and later work kept.",
             ),
             DreamOutcome::Conflict => (
                 "Dream conflict",
@@ -268,7 +354,7 @@ impl Page {
     pub(super) fn help(&self, panel: &Panel) -> String {
         let actions = match self {
             Self::Candidate { confirm: true, .. } => return "Discard the entire candidate and its summaries? F2 reject · Esc cancel".into(),
-            Self::Log { confirm: true, .. } => return "Restore membership and stages? Summaries and later work stay. F2 undo · Esc cancel".into(),
+            Self::Log { confirm: true, .. } => return "Restore membership, stages and values? Summaries and later work stay. F2 undo · Esc cancel".into(),
             Self::Log { undo: Some((i, _)), .. } if *i == panel.selected => "u undo · Tab candidates · ",
             Self::Log { .. } => "Tab candidates · ",
             Self::Candidates if !panel.rows.is_empty() => "Enter inspect · Tab history · ",

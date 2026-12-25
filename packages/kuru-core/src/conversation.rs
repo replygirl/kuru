@@ -106,7 +106,8 @@ impl Profiles {
     }
 }
 
-/// A mode may offer a session-scoped procedure. Only a person can start one.
+/// Session exercises require a person's opt-in. An internal shared
+/// procedure can use the same cursor only with exact matter references.
 /// No provider response is interpreted as a control instruction.
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +122,7 @@ pub struct Exercise {
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     Session,
+    Shared,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
@@ -158,11 +160,16 @@ pub enum OnMiss {
 pub const MAX_TURNS: u8 = 64;
 
 pub(crate) fn validate_exercises(exercises: &[Exercise]) -> Result<()> {
+    validate_programs(exercises, Scope::Session)
+}
+
+pub(crate) fn validate_programs(exercises: &[Exercise], scope: Scope) -> Result<()> {
     use std::collections::BTreeSet;
     ensure!(exercises.len() <= 16, "at most 16 exercises");
     let mut names = BTreeSet::new();
     let mut total = 0;
     for exercise in exercises {
+        ensure!(exercise.scope == scope, "invalid program scope");
         ensure!(
             valid_name(&exercise.name) && exercise.name != "exit" && names.insert(&exercise.name),
             "expected distinct exercise names other than exit"

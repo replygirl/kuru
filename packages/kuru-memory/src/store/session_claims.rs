@@ -333,6 +333,7 @@ impl MemoryStore {
                 self.check_session_claim(&record.session_id)?;
                 self.check_reasoning_claims(private_reasoning)
             }
+            Mutation::RevertNotes(plan) => self.check_transcript_claim(&plan.location),
             Mutation::Clear(namespace) | Mutation::ForgetNote { namespace, .. } => {
                 self.check_transcript_claim(namespace)
             }

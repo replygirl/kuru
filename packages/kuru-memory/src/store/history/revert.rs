@@ -1,0 +1,475 @@
+//! A complete note-only plan. Full earlier payloads stay in the owner, and
+//! every destructive or resurrecting action needs its own positive selection.
+use super::*;
+use sqlx::{MySql, QueryBuilder};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevertAction {
+    Replace,
+    RestoreForgotten,
+    ForgetLater,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevertOutcome {
+    Replaced,
+    Retained,
+    Restored,
+    Forgotten,
+    StillForgotten,
+}
+
+impl RevertAction {
+    fn outcome(self, selected: bool) -> RevertOutcome {
+        use RevertOutcome::*;
+        match (self, selected) {
+            (Self::Replace, false) => Replaced,
+            (Self::Replace, true) | (Self::ForgetLater, false) => Retained,
+            (Self::RestoreForgotten, true) => Restored,
+            (Self::RestoreForgotten, false) => StillForgotten,
+            (Self::ForgetLater, true) => Forgotten,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertRecord {
+    pub sequence: i64,
+    pub role: String,
+    pub action: RevertAction,
+    pub current: Option<NoteExcerpt>,
+    pub earlier: Option<NoteExcerpt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevertPreview {
+    pub owner: HistoryOwner,
+    pub target: String,
+    pub current: String,
+    pub records: Vec<RevertRecord>,
+    pub warning: String,
+    pub confirmation: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RevertChoices {
+    pub keep: Vec<i64>,
+    pub restore: Vec<i64>,
+    pub forget: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevertDecision {
+    pub sequence: i64,
+    pub outcome: RevertOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevertRequest {
+    pub owner: HistoryOwner,
+    pub target: String,
+    pub current: String,
+    pub confirmation: String,
+    pub decisions: Vec<RevertDecision>,
+}
+
+impl RevertPreview {
+    pub fn confirm(&self, token: &str, choices: RevertChoices) -> Result<RevertRequest> {
+        ensure!(self.confirmation == token, HistoryRefusal::StalePreview);
+        let mut actions = BTreeMap::new();
+        for (sequences, action) in [
+            (choices.keep, RevertAction::Replace),
+            (choices.restore, RevertAction::RestoreForgotten),
+            (choices.forget, RevertAction::ForgetLater),
+        ] {
+            for sequence in sequences {
+                ensure!(
+                    actions.insert(sequence, action).is_none(),
+                    HistoryRefusal::InvalidChoice
+                );
+            }
+        }
+        let mut decisions = Vec::with_capacity(self.records.len());
+        for row in &self.records {
+            let chosen = actions.remove(&row.sequence);
+            ensure!(
+                chosen.is_none_or(|a| a == row.action),
+                HistoryRefusal::InvalidChoice
+            );
+            decisions.push(RevertDecision {
+                sequence: row.sequence,
+                outcome: row.action.outcome(chosen.is_some()),
+            });
+        }
+        ensure!(actions.is_empty(), HistoryRefusal::InvalidChoice);
+        let request = RevertRequest {
+            owner: self.owner.clone(),
+            target: self.target.clone(),
+            current: self.current.clone(),
+            confirmation: self.confirmation.clone(),
+            decisions,
+        };
+        self.check(&request)?;
+        Ok(request)
+    }
+
+    fn check(&self, request: &RevertRequest) -> Result<()> {
+        ensure!(
+            self.owner == request.owner
+                && self.current == request.current
+                && self.target == request.target
+                && self.confirmation == request.confirmation,
+            HistoryRefusal::StalePreview
+        );
+        ensure!(
+            self.records.len() == request.decisions.len(),
+            HistoryRefusal::InvalidChoice
+        );
+        let mut changed = false;
+        for (record, decision) in self.records.iter().zip(&request.decisions) {
+            ensure!(
+                record.sequence == decision.sequence
+                    && [record.action.outcome(false), record.action.outcome(true)]
+                        .contains(&decision.outcome),
+                HistoryRefusal::InvalidChoice
+            );
+            changed |= !matches!(
+                decision.outcome,
+                RevertOutcome::Retained | RevertOutcome::StillForgotten
+            );
+        }
+        ensure!(changed, HistoryRefusal::NoChanges);
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct Encoded {
+    role: String,
+    session: Option<Vec<u8>>,
+    format: String,
+    content: String,
+}
+
+impl Encoded {
+    fn excerpt(&self) -> Result<NoteExcerpt> {
+        let message = decode_message(self.role.clone(), &self.format, &self.content)?;
+        Ok(rows::excerpt(
+            message.plain_text().ok_or(HistoryRefusal::Ineligible)?,
+        ))
+    }
+}
+
+async fn exact_rows(
+    pool: &MemoryPool,
+    cut: &HistoricalCut<'_>,
+    location: &str,
+    sequences: &BTreeSet<i64>,
+    remaining: &mut usize,
+) -> Result<BTreeMap<i64, Encoded>> {
+    let mut results = BTreeMap::new();
+    if sequences.is_empty() {
+        return Ok(results);
+    }
+    let session = if cut.version >= 5 {
+        "session_id"
+    } else {
+        "NULL"
+    };
+    let mut query = QueryBuilder::<MySql>::new(format!(
+        "SELECT sequence, role, {session} AS session_id, {} AS fmt, CASE WHEN namespace = ",
+        rows::format_column("", cut.version)
+    ));
+    query.push_bind(location.as_bytes());
+    query.push(format!(
+        " AND role IN ('note','dream') AND OCTET_LENGTH(content) <= {MAX_STATE_BATCH_BYTES}
+        THEN content END AS body FROM messages AS OF '{}' WHERE sequence IN (",
+        cut.hash
+    ));
+    let mut ids = query.separated(", ");
+    for &seq in sequences {
+        ids.push_bind(seq);
+    }
+    ids.push_unseparated(")");
+    let mut rows = query.build().fetch(pool);
+    while let Some(row) = rows.try_next().await? {
+        crate::pool::advanced();
+        // A colliding sequence owned by another namespace, an unexpected
+        // role or an unbounded body makes the whole preview ineligible.
+        let content: String = row
+            .try_get::<Option<_>, _>("body")?
+            .ok_or(HistoryRefusal::Ineligible)?;
+        *remaining = remaining
+            .checked_sub(content.len())
+            .ok_or(HistoryRefusal::TooLarge)?;
+        results.insert(
+            row.try_get("sequence")?,
+            Encoded {
+                role: String::from_utf8(row.try_get("role")?)?,
+                session: row.try_get("session_id")?,
+                format: row.try_get("fmt")?,
+                content,
+            },
+        );
+    }
+    Ok(results)
+}
+
+struct Plan {
+    preview: RevertPreview,
+    location: String,
+    earlier: BTreeMap<i64, Encoded>,
+}
+
+impl MemoryStore {
+    pub(crate) async fn preview_revert(
+        &self,
+        owner: HistoryOwner,
+        target: String,
+    ) -> Result<RevertPreview> {
+        Ok(self.revert_plan(owner, target).await?.preview)
+    }
+
+    async fn revert_plan(&self, owner: HistoryOwner, target: String) -> Result<Plan> {
+        let mut result = Projection::new(Some(owner.clone()), 1000)?;
+        result.notes_only = true;
+        let current = self.revision().await?;
+        let from = RevisionTarget::main(&target);
+        let to = RevisionTarget::main(&current);
+        let prepare = async {
+            let left = HistoricalCut::select(self, &from).await?;
+            let right = HistoricalCut::select(self, &to).await?;
+            let base: String = sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
+                .bind(left.hash)
+                .bind(right.hash)
+                .fetch_one(self.pool.as_ref())
+                .await?;
+            ensure!(base == target, HistoryRefusal::Unavailable);
+            crate::pool::advanced();
+            let (left, old) = Snapshot::read(self, left).await?;
+            let (right, new) = Snapshot::read(self, right).await?;
+            let key = (Some(owner.mode), Some(owner.identity.clone()));
+            for state in [old, new] {
+                ensure!(
+                    state.contains_key(&(key.clone(), RecordKey::Membership))
+                        && !state.contains_key(&(key.clone(), RecordKey::Relationship)),
+                    HistoryRefusal::Ineligible
+                );
+            }
+            let location = |snapshot: &Snapshot<'_>| {
+                snapshot.layouts[&owner.mode].layout.resolve(
+                    snapshot.scope,
+                    owner.mode,
+                    &owner.identity,
+                )
+            };
+            let earlier_location = location(&left)?.notes;
+            let location = location(&right)?.notes;
+            rows::messages(&self.pool, &left, &right, false, &mut result).await?;
+            ensure!(result.total == result.retained, HistoryRefusal::TooLarge);
+            let mut changes = BTreeMap::new();
+            for change in result.groups.into_values().flat_map(|group| group.changes) {
+                let RecordKey::Note { sequence } = change.record else {
+                    bail!(HistoryRefusal::Ineligible)
+                };
+                ensure!(
+                    changes.insert(sequence, change.action).is_none(),
+                    HistoryRefusal::Ineligible
+                );
+            }
+            let mut remaining = MAX_STATE_BATCH_BYTES;
+            let ids = changes.keys().copied().collect();
+            let earlier = exact_rows(
+                &self.pool,
+                &left.cut,
+                &earlier_location,
+                &ids,
+                &mut remaining,
+            )
+            .await?;
+            let now = exact_rows(&self.pool, &right.cut, &location, &ids, &mut remaining).await?;
+            let mut records = Vec::with_capacity(changes.len());
+            for (sequence, action) in changes {
+                let (a, b) = (earlier.get(&sequence), now.get(&sequence));
+                let (role, action) = match (a, b, action) {
+                    (Some(a), Some(b), RecordAction::Changed)
+                        if a.role == b.role && a.session == b.session =>
+                    {
+                        (&a.role, RevertAction::Replace)
+                    }
+                    (Some(a), None, RecordAction::Removed) if sequence != 0 => {
+                        (&a.role, RevertAction::RestoreForgotten)
+                    }
+                    (None, Some(b), RecordAction::Added) => (&b.role, RevertAction::ForgetLater),
+                    _ => bail!(HistoryRefusal::Ineligible),
+                };
+                records.push(RevertRecord {
+                    sequence,
+                    role: role.clone(),
+                    action,
+                    current: b.map(Encoded::excerpt).transpose()?,
+                    earlier: a.map(Encoded::excerpt).transpose()?,
+                });
+            }
+            Ok::<_, anyhow::Error>((location, earlier, records))
+        };
+        let (location, earlier, records) = crate::pool::within(QUERY_TIMEOUT, prepare)
+            .await
+            .context("revert preview stalled")??;
+        let mut preview = RevertPreview {
+            owner, target, current, records,
+            warning: "Replaces changed notes unless kept. Later notes leave current memory only if individually forgotten. Missing notes stay forgotten unless individually restored. Other parts, conversations, summaries, unrelated later work and earlier revisions stay intact.".into(),
+            confirmation: String::new(),
+        };
+        preview.confirmation = provenance::sha(&serde_json::to_string(&(
+            "kuru.note-revert.v1",
+            self.service_instance(),
+            self.history_scope(),
+            &preview,
+        ))?);
+        ensure!(
+            encoded_bytes(&preview)? <= MAX_DIFF_BYTES,
+            HistoryRefusal::TooLarge
+        );
+        Ok(Plan {
+            preview,
+            location,
+            earlier,
+        })
+    }
+}
+
+impl RevertRequest {
+    fn label(&self) -> Result<String> {
+        migrations::commit_hash(&self.target).map_err(|_| HistoryRefusal::Invalid)?;
+        migrations::commit_hash(&self.current).map_err(|_| HistoryRefusal::Invalid)?;
+        ensure!(self.decisions.len() <= 1000, HistoryRefusal::TooLarge);
+        Ok(format!(
+            "revert notes to {} {}",
+            self.target,
+            provenance::sha(&serde_json::to_string(self)?)
+        ))
+    }
+}
+
+#[derive(Debug)]
+pub(in crate::store) struct Prepared {
+    pub(in crate::store) location: String,
+    current: String,
+    decisions: Vec<RevertDecision>,
+    earlier: BTreeMap<i64, Encoded>,
+}
+
+impl Prepared {
+    pub(in crate::store) async fn apply(self, tx: &mut sqlx::Transaction<'_, MySql>) -> Result<()> {
+        // Check the head while holding the ordinary writer guard. No
+        // historical query, interaction or actor work runs in this transaction.
+        let current: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
+            .fetch_one(Observed(tx))
+            .await?;
+        ensure!(current == self.current, HistoryRefusal::StalePreview);
+        layout::check_forget(tx, &self.location).await?;
+        let location = self.location.as_bytes();
+        for RevertDecision { sequence, outcome } in self.decisions {
+            use RevertOutcome::*;
+            match outcome {
+                Retained | StillForgotten => {}
+                Forgotten => forget_selected(tx, &self.location, sequence).await?,
+                Replaced | Restored => {
+                    let row = self
+                        .earlier
+                        .get(&sequence)
+                        .ok_or(HistoryRefusal::MissingRecord)?;
+                    let result = if outcome == Replaced {
+                        sqlx::query(
+                            "UPDATE messages SET content_format = ?, content = ?
+                            WHERE namespace = ? AND sequence = ?",
+                        )
+                        .bind(&row.format)
+                        .bind(&row.content)
+                        .bind(location)
+                        .bind(sequence)
+                        .execute(Observed(tx))
+                        .await?
+                    } else {
+                        ensure!(sequence != 0, HistoryRefusal::Ineligible);
+                        sqlx::query("INSERT INTO messages (sequence, namespace, session_id, role, content_format, content)
+                            VALUES (?, ?, ?, ?, ?, ?)")
+                            .bind(sequence).bind(location).bind(&row.session).bind(row.role.as_bytes())
+                            .bind(&row.format).bind(&row.content)
+                            .execute(Observed(tx)).await?
+                    };
+                    ensure!(result.rows_affected() == 1, HistoryRefusal::StalePreview);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MemoryStore {
+    pub(crate) async fn apply_revert(&self, request: &RevertRequest) -> Result<()> {
+        self.writable()?;
+        let writes = self.writes.as_ref().ok_or(HistoryRefusal::Ineligible)?;
+        ensure!(
+            self.branch == "main"
+                && writes.version.mode == request.owner.mode
+                && writes.writer == Writer::Runtime
+                && writes.turn_id.is_none(),
+            HistoryRefusal::Ineligible
+        );
+        self.ensure_project_scope(
+            writes
+                .project
+                .as_deref()
+                .ok_or(HistoryRefusal::Ineligible)?,
+        )?;
+        let label = request.label()?;
+        let prepared = self.prepare_revert(request).await?;
+        self.mutate(&label, Mutation::RevertNotes(prepared)).await
+    }
+
+    pub(super) async fn prepare_revert(&self, request: &RevertRequest) -> Result<Prepared> {
+        let plan = self
+            .revert_plan(request.owner.clone(), request.target.clone())
+            .await?;
+        plan.preview.check(request)?;
+        Ok(Prepared {
+            location: plan.location,
+            current: request.current.clone(),
+            decisions: request.decisions.clone(),
+            earlier: plan.earlier,
+        })
+    }
+
+    /// Resolve the exact compensating child even after another session has
+    /// advanced main or an accepted RPC lost its reply.
+    pub(crate) async fn revert_revision(&self, request: &RevertRequest) -> Result<String> {
+        self.readable()?;
+        ensure!(self.branch == "main", HistoryRefusal::Unavailable);
+        let label = request.label()?;
+        let matches: Vec<String> = crate::pool::within(
+            QUERY_TIMEOUT,
+            sqlx::query_scalar(
+                "SELECT l.commit_hash FROM dolt_commit_ancestors a
+                JOIN dolt_log l ON l.commit_hash = a.commit_hash
+                JOIN dolt_diff_operations o ON o.to_commit = a.commit_hash
+                WHERE a.parent_hash = ? AND a.parent_index = 0 AND o.from_id IS NULL
+                AND BINARY o.to_label = BINARY ? LIMIT 2",
+            )
+            .bind(&request.current)
+            .bind(&label)
+            .fetch_all(self.pool.as_ref()),
+        )
+        .await
+        .context("revert receipt lookup stalled")??;
+        let [revision] = matches.as_slice() else {
+            bail!("no unique revert receipt, inspect memory history before any further change")
+        };
+        Ok(revision.clone())
+    }
+}

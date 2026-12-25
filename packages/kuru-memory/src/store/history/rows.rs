@@ -59,7 +59,7 @@ impl Snapshot<'_> {
     }
 }
 
-fn format_column(side: &str, version: i32) -> String {
+pub(super) fn format_column(side: &str, version: i32) -> String {
     if version >= 3 {
         format!("{side}content_format")
     } else {
@@ -124,6 +124,16 @@ pub(super) async fn messages(
     Ok(())
 }
 
+const CHARS: usize = 240;
+
+pub(super) fn excerpt(plain: &str) -> NoteExcerpt {
+    let mut chars = plain.chars();
+    NoteExcerpt {
+        text: chars.by_ref().take(CHARS).collect(),
+        truncated: chars.next().is_some(),
+    }
+}
+
 async fn fill_excerpts(
     pool: &MemoryPool,
     snapshot: &Snapshot<'_>,
@@ -145,7 +155,6 @@ async fn fill_excerpts(
     if wanted.is_empty() || result.bytes_left == 0 {
         return Ok(());
     }
-    const CHARS: usize = 240;
     let fmt = format_column("", snapshot.cut.version);
     let mut query = QueryBuilder::<MySql>::new(format!(
         "SELECT sequence, role, {fmt} AS fmt,
@@ -171,11 +180,7 @@ async fn fill_excerpts(
         let Some(plain) = message.plain_text() else {
             continue;
         };
-        let mut chars = plain.chars();
-        let excerpt = NoteExcerpt {
-            text: chars.by_ref().take(CHARS).collect(),
-            truncated: chars.next().is_some(),
-        };
+        let excerpt = excerpt(plain);
         // Includes the enclosing field separator and quoted field name.
         if let Some(left) = result.bytes_left.checked_sub(encoded_bytes(&excerpt)? + 10) {
             result.bytes_left = left;

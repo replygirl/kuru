@@ -61,36 +61,113 @@ pub(super) async fn exercise(harness: &mut Harness, args: &str) -> Result<Dispat
     Ok(DispatchOutcome::Command(progress.summary()))
 }
 
-/// Handle the shortcut outside ordinary submission so a draft or modal editor
-/// stays intact. Any in-flight operation must have settled first. A session
-/// switch that won the race cannot authorize changing the newly opened one.
+pub(super) async fn procedure(harness: &mut Harness, args: &str) -> Result<DispatchOutcome> {
+    match args {
+        "" => harness.refresh_procedure().await?,
+        "stop" => harness.stop_procedure().await?,
+        _ => anyhow::bail!("usage: /procedure [stop]"),
+    }
+    let mut text = match harness.session.procedure() {
+        Some(progress) => progress.procedure_summary(),
+        None => "This mode has no internal procedure.".into(),
+    };
+    if harness.session.running_procedure().is_some() {
+        if harness.session.running_exercise().is_some() {
+            text.push_str("\nPaused during this exercise · /procedure stop");
+        } else {
+            text.push_str("\nShared across sessions · Ctrl+Q or /procedure stop");
+        }
+    }
+    Ok(DispatchOutcome::Report { text, usage: None })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Program {
+    Exercise,
+    Procedure,
+}
+
+impl Program {
+    pub(super) fn requested_exit(request: commands::CommandRequest<'_>) -> Option<Self> {
+        match (request.id, request.args) {
+            (CommandId::Exercise, "exit") => Some(Self::Exercise),
+            (CommandId::Procedure, "stop") => Some(Self::Procedure),
+            _ => None,
+        }
+    }
+
+    pub(super) fn present(self, view: &View) -> bool {
+        match self {
+            Self::Exercise => view.exercise.is_some(),
+            Self::Procedure => view.procedure.is_some(),
+        }
+    }
+
+    pub(super) fn exit(self) -> &'static str {
+        match self {
+            Self::Exercise => "/exercise exit",
+            Self::Procedure => "/procedure stop",
+        }
+    }
+
+    pub(super) fn indicator(self, view: &View) -> String {
+        match self {
+            Self::Exercise => view.exercise.as_ref().map(|p| p.indicator()),
+            Self::Procedure => view.procedure.as_ref().map(|p| p.procedure_indicator()),
+        }
+        .unwrap_or_default()
+    }
+}
+
+impl View {
+    pub(super) fn active_program(&self) -> Option<Program> {
+        [Program::Exercise, Program::Procedure]
+            .into_iter()
+            .find(|kind| kind.present(self))
+    }
+}
+
+/// Handle the shortcut before submission so a draft or modal editor stays
+/// intact. A session or mode switch that won the race cannot authorize a
+/// change in the newly opened scope.
 pub(super) async fn leave(
     view: &mut View,
     harness: &Arc<Mutex<Harness>>,
-    cancelled_session: Option<&str>,
+    program: Program,
+    cancelled_scope: Option<(&str, &str)>,
 ) {
-    if view.exercise.is_none() && cancelled_session.is_none() {
-        view.notify("No exercise is running");
+    if !program.present(view) && cancelled_scope.is_none() {
+        view.notify(match program {
+            Program::Exercise => "No exercise is running",
+            Program::Procedure => "No procedure is running",
+        });
         return;
     }
     let mut harness = harness.lock().await;
-    if cancelled_session.is_some_and(|id| id != harness.session.id) {
-        view.notify("Session changed before exit · check the original session");
+    if cancelled_scope.is_some_and(|(id, mode)| {
+        id != harness.session.id || mode != harness.config.mode.to_string()
+    }) {
+        view.notify("Session or mode changed before exit · check the original session");
         return;
     }
-    let result = if harness.session.running_exercise().is_some() {
-        harness.exit_exercise().await
-    } else {
-        Ok(())
+    let result = match program {
+        Program::Exercise if harness.session.running_exercise().is_some() => {
+            harness.exit_exercise().await
+        }
+        Program::Exercise => Ok(()),
+        Program::Procedure => Box::pin(harness.stop_procedure()).await,
     };
     view.apply_runtime(project_runtime_snapshot(&harness));
-    match result {
-        Ok(()) => {
-            if let Some(progress) = harness.session.exercise() {
-                view.notify(progress.summary());
-            }
-        }
-        Err(_) => view.notify("Exercise exit not confirmed · retry /exercise exit"),
+    if result.is_err() {
+        view.notify(format!("Exit not confirmed · retry {}", program.exit()));
+        return;
+    }
+    let status = match program {
+        Program::Exercise => harness.session.exercise().map(|p| p.summary()),
+        Program::Procedure => harness.session.procedure().map(|p| p.procedure_summary()),
+    };
+    if let Some(summary) = status {
+        view.notify(summary);
     }
 }
 
@@ -110,6 +187,49 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn procedure_stop_preserves_the_draft_and_defers_to_a_personal_exercise() {
+        let mut view = fixture();
+        let key = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+        view.procedure = Some(kuru_runtime::ExerciseProgress {
+            name: "review".into(),
+            step: "open".into(),
+            repetition: 1,
+            completed: 0,
+            max_turns: 5,
+            status: kuru_runtime::ExerciseStatus::Started,
+        });
+        view.input = "unfinished".into();
+        view.cursor = view.input.len();
+        for (width, height) in [(80, 24), (120, 36), (40, 7), (12, 1)] {
+            let screen = screen(&view, width, height);
+            assert!(screen.contains("Ctrl+Q"), "{screen}");
+            if width >= 40 {
+                assert!(screen.contains("/procedure stop"), "{screen}");
+            }
+            if width >= 80 {
+                assert!(screen.contains("Procedure review · open"), "{screen}");
+            }
+        }
+        view.open_picker(Picker::Modes);
+        assert!(screen(&view, 80, 24).contains("Ctrl+Q or /procedure stop"));
+        assert_eq!(view.key(key).as_deref(), Some("/procedure stop"));
+        assert_eq!(view.input, "unfinished");
+        view.exercise = view.procedure.clone();
+        assert_eq!(view.key(key).as_deref(), Some("/exercise exit"));
+        view.exercise = None;
+        view.picker = None;
+        view.busy = true;
+        assert_eq!(view.key(key).as_deref(), Some("/procedure stop"));
+        assert_eq!(view.input, "unfinished");
+        for (command, allowed) in [("/procedure", false), ("/procedure stop", true)] {
+            view.input = command.into();
+            view.cursor = view.input.len();
+            assert_eq!(view.submit_input().as_deref(), allowed.then_some(command));
+        }
+        assert_eq!(view.queue.len(), 0);
     }
 
     #[test]

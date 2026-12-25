@@ -280,6 +280,10 @@ impl Reader<'_> {
                         }
                         "peering.relationships" => "runtime.valid_edges",
                         "peering.consent" => "runtime.equal_peers",
+                        "attention.order" => "runtime.speaker_eligibility",
+                        "attention.procedure" => "runtime.exercise_bounds",
+                        "memory.development" => "runtime.development",
+                        "memory.experience" => "runtime.experience",
                         "condition.level" => "runtime.restriction",
                         "condition.frames" | "condition.pace" => "runtime.condition",
                         "units.roster" => "runtime.membership",
@@ -424,12 +428,14 @@ impl Reader<'_> {
         work
     }
 
-    fn scoped_memory(&mut self, seeds: &[Part]) -> DeclaredMemory {
+    fn scoped_memory(&mut self, seeds: &[Part], limit: usize) -> DeclaredMemory {
         let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
         let consolidation: Option<ConsolidationPlan> =
             self.choice("memory.consolidation", "own_history", None, Some(None));
         let development: Vec<development::DevelopmentTrack> =
             self.choice("memory.development", "no_tracks", vec![], Some(vec![]));
+        let experience: Vec<development::Parameter> =
+            self.choice("memory.experience", "fixed_values", vec![], Some(vec![]));
         let roster = seeds.iter().map(|part| part.id.clone()).collect();
         let ceiling = consolidation
             .as_ref()
@@ -467,10 +473,20 @@ impl Reader<'_> {
                 "a stage plan exceeds the declared proposal limit",
             ));
         }
+        if let Err(error) =
+            development::validate_experience(&experience, &development, &roster, limit)
+        {
+            self.errors.push(Refusal::new(
+                "memory.experience",
+                "runtime.experience",
+                &error.to_string(),
+            ));
+        }
         DeclaredMemory {
             stores,
             consolidation,
             development,
+            experience,
             proposal_limit: Some(proposals),
             ..DeclaredMemory::default()
         }
@@ -561,10 +577,15 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "facing.source" | "facing.history" => rule == "runtime.current_signal",
         "memory.proposals" => rule == "runtime.proposal_limit",
         "memory.stores" | "visibility.withhold" => rule == "runtime.isolation",
-        "memory.development" => rule == "runtime.development",
+        "memory.development" => matches!(
+            rule,
+            "runtime.development" | "runtime.membership" | "runtime.role_coverage"
+        ),
+        "memory.experience" => rule == "runtime.experience",
         "facing.dynamic" | "facing.eligible" => rule == "runtime.speaker_eligibility",
         "models.codex_parts" => rule == "runtime.model_selection",
-        "conversation.exercises" => rule == "runtime.exercise_bounds",
+        "attention.order" => rule == "runtime.speaker_eligibility",
+        "conversation.exercises" | "attention.procedure" => rule == "runtime.exercise_bounds",
         "flow.participation" => rule == "runtime.participation",
         "flow.contributors" => rule == "runtime.isolation",
         "work.handoffs" => rule == "runtime.available_workers",
@@ -896,6 +917,28 @@ impl ModeDeclaration {
                 ));
             }
         }
+        let attention = attention::Rules {
+            order: reader.choice("attention.order", "no_matter_order", None, Some(None)),
+            procedure: reader.choice("attention.procedure", "no_procedure", None, Some(None)),
+        };
+        for (key, rule, check) in [
+            (
+                "attention.order",
+                "runtime.speaker_eligibility",
+                attention.check_order(&peers, &eligible, dynamic.designation().is_some()),
+            ),
+            (
+                "attention.procedure",
+                "runtime.exercise_bounds",
+                attention.check_procedure(),
+            ),
+        ] {
+            if let Err(error) = check {
+                reader
+                    .errors
+                    .push(Refusal::new(key, rule, &error.to_string()));
+            }
+        }
         let arrangement = arrangement::Arrangement {
             order: reader.choice("layout.order", "no_ranking", None, Some(None)),
             regions: reader.choice(
@@ -921,7 +964,16 @@ impl ModeDeclaration {
                     .push(Refusal::new(key, rule, &error.to_string()));
             }
         }
-        let memory = reader.scoped_memory(&peers);
+        let memory = reader.scoped_memory(&peers, max_parts);
+        if let Err((rule, error)) =
+            development::validate_effects(&memory.development, &units, &seeds, &required, max_parts)
+        {
+            reader.errors.push(Refusal::new(
+                "memory.development",
+                rule,
+                &format!("{error:#}"),
+            ));
+        }
         let withhold: Vec<VisibilityRule> = reader.choice(
             "visibility.withhold",
             "no_withdrawals",
@@ -986,6 +1038,7 @@ impl ModeDeclaration {
             units,
             conditions,
             expression,
+            attention: Arc::new(attention),
             arrangement: Arc::new(arrangement),
             interactions: Arc::new(interactions),
             peering: Arc::new(ReferencePeering { direct, edges }),

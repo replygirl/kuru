@@ -117,7 +117,8 @@ fn development(records: &mut Records, mode: Mode, scope: &str, value: &str) -> R
             Subject::Relationship { kind, members } => {
                 Some(Relationship::new(*kind, members.clone())?.id)
             }
-            Subject::Mode {} | Subject::Theme { .. } => None,
+            // A pair can develop without a relationship actor of its own.
+            Subject::Mode {} | Subject::Theme { .. } | Subject::Pair { .. } => None,
         };
         add(records, mode, id, RecordKey::Development { track }, stage)?;
     }
@@ -211,5 +212,24 @@ pub(super) fn compare(old: Records, mut new: Records, output: &mut Projection) -
     for ((owner, key), _) in new {
         output.push(owner, RecordChange::new(RecordAction::Added, key))?;
     }
+    Ok(())
+}
+
+#[test]
+fn pair_development_does_not_claim_either_members_history() -> Result<()> {
+    let mut records = Records::new();
+    let row = serde_json::json!({
+        "scope":"project","mode":"ifs","stages":{
+            "practice":{"index":1,"subject":{"kind":"pair","members":["a","b"]}}
+        }
+    });
+    development(&mut records, Mode::Ifs, "project", &row.to_string())?;
+    assert_eq!(records.len(), 1);
+    assert!(records.contains_key(&(
+        (Some(Mode::Ifs), None),
+        RecordKey::Development {
+            track: "practice".into()
+        }
+    )));
     Ok(())
 }

@@ -22,6 +22,8 @@ pub struct StageChange {
     pub track: String,
     pub from: u8,
     pub to: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<development::StageDetails>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub struct DreamReview {
     pub session: Option<String>,
     pub changes: Vec<DreamChange>,
     pub stages: Vec<StageChange>,
+    pub adjustments: Vec<kuru_core::development::Adjustment>,
     pub refused: Vec<String>,
     pub summaries: usize,
     pub undo_available: bool,
@@ -61,6 +64,8 @@ pub(super) struct Completion {
     pub base: String,
     pub parent: String,
     pub stages: Vec<StageChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adjustments: Vec<kuru_core::development::Adjustment>,
 }
 
 impl Completion {
@@ -72,26 +77,13 @@ impl Completion {
     }
 }
 
-pub(super) fn stage_changes(change: Option<&development::Advancement>) -> Vec<StageChange> {
-    let Some(change) = change else { return vec![] };
-    movements(&change.before.stages, &change.after.stages)
-}
-
-fn movements(
-    before: &kuru_core::development::Stages,
-    after: &kuru_core::development::Stages,
-) -> Vec<StageChange> {
-    after
-        .iter()
-        .filter_map(|(track, stage)| {
-            let from = before.get(track).map_or(0, |s| s.index);
-            (from != stage.index).then(|| StageChange {
-                track: track.clone(),
-                from,
-                to: stage.index,
-            })
-        })
-        .collect()
+pub(super) fn changed_membership(stages: &[StageChange]) -> bool {
+    stages.iter().any(|stage| {
+        stage
+            .details
+            .as_ref()
+            .is_some_and(|detail| !detail.effects.is_empty())
+    })
 }
 
 #[derive(Deserialize)]
@@ -123,6 +115,10 @@ impl Entry {
                 .completion
                 .as_ref()
                 .map_or_else(Vec::new, |c| c.stages.clone()),
+            adjustments: self
+                .completion
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.adjustments.clone()),
             changes: self
                 .report
                 .accepted

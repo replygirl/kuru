@@ -4748,6 +4748,12 @@ mod tests {
                 "packages/kuru-memory/src/store/provenance.rs",
                 "\"SELECT LEFT(message, ?), CAST(OCTET_LENGTH(message) AS SIGNED) FROM dolt_log WHERE commit_hash = ? LIMIT 1\",",
             ),
+            // This join orders a note's changes. The scanner also recognizes
+            // the table name dolt_diff_messages as a possible text read.
+            (
+                "packages/kuru-memory/src/store/history/origin.rs",
+                "FROM dolt_diff_messages d JOIN dolt_log l ON l.commit_hash = d.to_commit",
+            ),
             (
                 "packages/kuru-memory/src/store/migrations/template_shape.rs",
                 "\"SELECT CAST(committer AS CHAR), CAST(email AS CHAR), CAST(author AS CHAR), CAST(author_email AS CHAR), CAST(message AS CHAR) FROM dolt_log ORDER BY commit_order LIMIT ?\",",

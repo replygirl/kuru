@@ -5149,6 +5149,7 @@ enum Mutation {
     Clear(String),
     MoveActorLayout(layout::LayoutChange),
     ReviseNote(layout::RevisionRequest),
+    RevertNotes(history::Prepared),
     ForgetNote {
         namespace: String,
         sequence: i64,
@@ -5250,6 +5251,23 @@ impl SessionLifecycleMutation {
             } => child_session_id,
         }
     }
+}
+
+async fn forget_selected(
+    tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
+    namespace: &str,
+    sequence: i64,
+) -> Result<()> {
+    let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
+        .bind(namespace.as_bytes())
+        .bind(sequence)
+        .execute(Observed(tx))
+        .await?;
+    ensure!(
+        deleted.rows_affected() == 1,
+        "note sequence {sequence} is not present in this notes namespace"
+    );
+    Ok(())
 }
 
 async fn apply(
@@ -5408,20 +5426,13 @@ async fn apply(
         Mutation::ReviseNote(request) => {
             Box::pin(layout::revise(&mut transaction, request)).await?
         }
+        Mutation::RevertNotes(plan) => Box::pin(plan.apply(&mut transaction)).await?,
         Mutation::ForgetNote {
             namespace,
             sequence,
         } => {
             layout::check_forget(&mut transaction, &namespace).await?;
-            let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
-                .bind(namespace.as_bytes())
-                .bind(sequence)
-                .execute(Observed(&mut transaction))
-                .await?;
-            ensure!(
-                deleted.rows_affected() == 1,
-                "note sequence {sequence} is not present in this notes namespace"
-            );
+            forget_selected(&mut transaction, &namespace, sequence).await?;
         }
         Mutation::ContextSummary {
             record,

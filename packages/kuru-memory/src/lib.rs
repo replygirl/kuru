@@ -32,8 +32,9 @@ pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRe
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};
 pub use store::composer::{ComposerHistory, ComposerPrompt, MAX_COMPOSER_INPUT_BYTES};
 pub use store::history::{
-    HistoryOwner, HistoryRefusal, NoteExcerpt, RecordAction, RecordChange, RecordKey,
-    RevisionComparison, RevisionGroup, RevisionTarget,
+    HistoryOwner, HistoryRefusal, NoteExcerpt, OriginWrite, Producer, RecordAction, RecordChange,
+    RecordKey, RecordOrigin, RevertAction, RevertChoices, RevertDecision, RevertOutcome,
+    RevertPreview, RevertRecord, RevertRequest, RevisionComparison, RevisionGroup, RevisionTarget,
 };
 pub use store::layout::{NoteEdit, NoteEditor, NoteEdits};
 pub use store::messages::{
