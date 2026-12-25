@@ -6,7 +6,7 @@ Windows job 159345324952 timed out on the first stock PowerShell command in the 
 
 ## What Changes
 
-- Call the existing once-per-process warm-up before creating the test memory store in `packages/kuru-runtime/src/engine.rs`.
+- Call the existing once-per-process warm-up inside the test's cleanup scope, before it creates its memory store, in `packages/kuru-runtime/src/engine.rs`.
 - Keep both real shell commands, the production timeouts and all checks of output, permissions and transcript history.
 
 ## Impact
