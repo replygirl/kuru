@@ -161,21 +161,27 @@ impl Rpc {
                         Err(anyhow::anyhow!("MCP worker runtime failed")),
                         None,
                     ));
+                    futures::executor::block_on(retire(receiver));
                     return;
                 };
-                runtime.block_on(worker(
-                    receiver,
-                    ready,
-                    program,
-                    args,
-                    env,
-                    cwd,
-                    root_guard,
-                    admission,
-                    worker_stderr,
-                    worker_completion,
-                    hold,
-                ));
+                runtime.block_on(async move {
+                    let mut receiver = receiver;
+                    worker(
+                        &mut receiver,
+                        ready,
+                        program,
+                        args,
+                        env,
+                        cwd,
+                        root_guard,
+                        admission,
+                        worker_stderr,
+                        worker_completion,
+                        hold,
+                    )
+                    .await;
+                    retire(receiver).await;
+                });
             })
             .context("MCP worker thread failed")?;
         Ok(Self {
@@ -287,9 +293,21 @@ struct Session {
     events: VecDeque<Value>,
 }
 
+/// Release every accepted command before the worker exits.
+///
+/// A reply can wake a caller that queues its close while this worker returns.
+/// Dropping the receiver drains only messages already pushed, so a send caught
+/// between acceptance and push would stay queued, with its reply sender, until
+/// the waiting [`Rpc`] itself is dropped. A closed channel's `recv` ends only
+/// once no accepted send is still in flight.
+async fn retire(mut commands: mpsc::UnboundedReceiver<Command>) {
+    commands.close();
+    while commands.recv().await.is_some() {}
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn worker(
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
     ready: oneshot::Sender<HeldReply<()>>,
     program: String,
     args: Vec<String>,
@@ -1490,6 +1508,35 @@ mod tests {
         .unwrap();
         assert!(completion.result().is_ok());
         assert_eq!(script.conversations()[0].len(), 1);
+    }
+
+    #[test]
+    fn worker_exit_releases_every_accepted_command() {
+        // Senders queue closes until the exit refuses them, so sends are in
+        // flight as it closes. The sender kept here stands for the `Rpc` that
+        // awaits its reply: a command stranded behind it keeps its hold.
+        for round in 0..100 {
+            let (commands, receiver) = mpsc::unbounded_channel();
+            let hold: crate::InvocationHold = Arc::new(());
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    let (commands, hold) = (commands.clone(), hold.clone());
+                    scope.spawn(move || {
+                        let close = || Command::Close(Some(hold.clone()), oneshot::channel().0);
+                        while commands.send(close()).is_ok() {}
+                    });
+                }
+                while receiver.is_empty() {
+                    std::thread::yield_now();
+                }
+                futures::executor::block_on(retire(receiver));
+            });
+            assert_eq!(
+                Arc::strong_count(&hold),
+                1,
+                "round {round}: the exit stranded an accepted command"
+            );
+        }
     }
 
     #[test]
