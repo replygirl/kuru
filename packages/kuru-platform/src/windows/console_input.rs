@@ -9,9 +9,11 @@
 //! - Windows Terminal sends both halves of an emoji as a press and a release.
 //!   crossterm pairs each half with its own release and drops the emoji (its
 //!   issue 1072, fixed by pull request 1073).
+//! - The console stores a held key as one press with a count, which crossterm
+//!   ignores. No crossterm change covers this.
 //!
-//! Remove this module once Kuru pins a crossterm release that contains both
-//! pull requests.
+//! Remove the first two rules once Kuru pins a crossterm release that contains
+//! both pull requests. The count must stay until crossterm reports it.
 
 use super::{console::stream, process::StandardStream};
 use std::{
@@ -22,7 +24,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::WAIT_OBJECT_0,
     System::{
-        Console::{INPUT_RECORD, KEY_EVENT, PeekConsoleInputW, ReadConsoleInputW},
+        Console::{
+            INPUT_RECORD, KEY_EVENT, MENU_EVENT, PeekConsoleInputW, ReadConsoleInputW,
+            WriteConsoleInputW,
+        },
         Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects},
     },
 };
@@ -35,6 +40,8 @@ pub struct Input<E> {
     pub event: E,
     /// The Alt key was released and completed a printable character.
     pub alt_code: bool,
+    /// How many presses this record stands for. Never zero.
+    pub presses: u16,
 }
 
 /// This process's console input. It must have no other reader.
@@ -63,31 +70,52 @@ impl ConsoleInput {
         &self,
         mut decode: impl FnMut() -> io::Result<Option<E>>,
     ) -> io::Result<Option<Input<E>>> {
-        while let Some(record) = self.first()? {
+        while let Some((mut record, last)) = self.first()? {
             if ignored(&record) {
                 self.remove_first()?;
                 continue;
             }
+            // The console merges a repeat only into the last record. Put an
+            // ignored one behind this press, and its count can no longer grow.
+            let merges = last && key(&record).is_some_and(|key| key.down);
+            if merges {
+                self.append_ignored()?;
+                record = self.first()?.map_or(record, |(record, _)| record);
+            }
             let event = decode()?;
+            // Usually the ignored record comes next. If other input arrived
+            // before it, a later call removes it.
+            if merges && self.first()?.is_some_and(|(next, _)| ignored(&next)) {
+                self.remove_first()?;
+            }
             if let Some(event) = event {
+                let key = key(&record);
                 return Ok(Some(Input {
                     event,
-                    alt_code: key(&record).is_some_and(|key| key.completes_alt_code()),
+                    alt_code: key.as_ref().is_some_and(Key::completes_alt_code),
+                    presses: key.map_or(1, |key| key.count.max(1)),
                 }));
             }
         }
         Ok(None)
     }
 
-    /// The first waiting record.
-    fn first(&self) -> io::Result<Option<INPUT_RECORD>> {
-        let (mut record, mut count) = (INPUT_RECORD::default(), 0);
-        // SAFETY: the handle is retained, and one initialized record and the
+    /// The first waiting record, and whether it is also the last one.
+    fn first(&self) -> io::Result<Option<(INPUT_RECORD, bool)>> {
+        let mut records = [INPUT_RECORD::default(); 2];
+        let mut count = 0;
+        // SAFETY: the handle is retained, and two initialized records and the
         // count stay writable for this synchronous call, which never waits.
-        let peeked =
-            unsafe { PeekConsoleInputW(self.input.as_raw_handle(), &mut record, 1, &mut count) };
+        let peeked = unsafe {
+            PeekConsoleInputW(
+                self.input.as_raw_handle(),
+                records.as_mut_ptr(),
+                2,
+                &mut count,
+            )
+        };
         succeeded(peeked != 0)?;
-        Ok((count > 0).then_some(record))
+        Ok((count > 0).then_some((records[0], count == 1)))
     }
 
     /// Only call this after `first` found a record, so that it cannot wait.
@@ -97,6 +125,18 @@ impl ConsoleInput {
         succeeded(
             unsafe { ReadConsoleInputW(self.input.as_raw_handle(), &mut record, 1, &mut count) }
                 != 0,
+        )
+    }
+
+    fn append_ignored(&self) -> io::Result<()> {
+        let mut count = 0;
+        let record = INPUT_RECORD {
+            EventType: MENU_EVENT as u16,
+            ..Default::default()
+        };
+        // SAFETY: one initialized record and the count outlive the call.
+        succeeded(
+            unsafe { WriteConsoleInputW(self.input.as_raw_handle(), &record, 1, &mut count) } != 0,
         )
     }
 
@@ -123,6 +163,7 @@ fn succeeded(result: bool) -> io::Result<()> {
 struct Key {
     code: u16,
     down: bool,
+    count: u16,
     unit: u16,
 }
 
@@ -152,13 +193,16 @@ fn key(record: &INPUT_RECORD) -> Option<Key> {
         Key {
             code: key.wVirtualKeyCode,
             down: key.bKeyDown != 0,
+            count: key.wRepeatCount,
             unit,
         }
     })
 }
 
+/// Windows documents menu records as ones that applications should ignore.
 fn ignored(record: &INPUT_RECORD) -> bool {
-    key(record).is_some_and(|key| key.releases_half_a_character())
+    u32::from(record.EventType) == MENU_EVENT
+        || key(record).is_some_and(|key| key.releases_half_a_character())
 }
 
 /// Called by the native console fixture, which owns a private console.
@@ -174,10 +218,10 @@ pub(super) fn verify_fixture() -> io::Result<()> {
     const HIGH: u16 = 0xD83D;
     const LOW: u16 = 0xDE00;
     let console = Arc::new(ConsoleInput::open()?);
-    let queue = |code, down, unit| {
+    let queue = |code, down, count, unit| {
         let record = KEY_EVENT_RECORD {
             bKeyDown: i32::from(down),
-            wRepeatCount: 1,
+            wRepeatCount: count,
             wVirtualKeyCode: code,
             wVirtualScanCode: 0,
             uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit },
@@ -193,7 +237,7 @@ pub(super) fn verify_fixture() -> io::Result<()> {
     };
     // Stands in for crossterm: it takes one record and reports it in full.
     let decode = || {
-        let record = console.first()?.expect("a record to decode");
+        let (record, _) = console.first()?.expect("a record to decode");
         console.remove_first()?;
         let key = key(&record).map(|key| (key.down, key.unit));
         Ok(Some((u32::from(record.EventType), key)))
@@ -211,25 +255,26 @@ pub(super) fn verify_fixture() -> io::Result<()> {
         (VK_MENU, true, 0, false),
         (DEAD_KEY, false, '´' as u16, false),
     ] {
-        queue(code, down, unit)?;
+        queue(code, down, 1, unit)?;
         let expected = Input {
             event: (KEY_EVENT, Some((down, unit))),
             alt_code,
+            presses: 1,
         };
         assert_eq!(console.read(decode)?, Some(expected));
         assert!(console.first()?.is_none(), "a record was left behind");
     }
 
     // Halves are released between other input, which keeps its order.
-    queue(0, true, HIGH)?;
-    queue(0, false, HIGH)?;
+    queue(0, true, 1, HIGH)?;
+    queue(0, false, 1, HIGH)?;
     inject_focus(true)?;
-    queue(0, true, LOW)?;
-    queue(0, false, LOW)?;
+    queue(0, true, 1, LOW)?;
+    queue(0, false, 1, LOW)?;
     inject_mouse(TestMouse::ScrollUp, 1, 1)?;
     let mut order = Vec::new();
     while let Some(input) = console.read(decode)? {
-        assert!(!input.alt_code);
+        assert_eq!((input.alt_code, input.presses), (false, 1));
         order.push(input.event);
     }
     assert_eq!(
@@ -242,8 +287,28 @@ pub(super) fn verify_fixture() -> io::Result<()> {
         ]
     );
 
-    // A record may hold no event.
-    inject_focus(true)?;
+    // A repeat that arrives while its press is read stays a separate press.
+    let held = || queue(0x58, true, 1, 'x' as u16);
+    queue(0x58, true, 3, 'x' as u16)?;
+    let mut presses = Vec::new();
+    let mut late = Some(());
+    while let Some(input) = console.read(|| {
+        if late.take().is_some() {
+            held()?;
+        }
+        decode()
+    })? {
+        presses.push(input.presses);
+    }
+    assert_eq!(presses, [3, 1]);
+    // The same two presses merge when nothing separates them.
+    held()?;
+    held()?;
+    assert_eq!(console.read(decode)?.map(|input| input.presses), Some(2));
+    // A count of zero is still one press, and a record may hold no event.
+    queue(0x58, true, 0, 'x' as u16)?;
+    assert_eq!(console.read(decode)?.map(|input| input.presses), Some(1));
+    held()?;
     assert_eq!(console.read(|| decode().map(|_| None::<()>))?, None);
     assert!(console.first()?.is_none(), "a record was left behind");
 
