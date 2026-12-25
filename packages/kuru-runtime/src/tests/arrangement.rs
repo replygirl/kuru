@@ -572,3 +572,48 @@ async fn conditions_bound_the_reserve_and_shape_the_source_before_coupling() -> 
     })
     .await
 }
+
+/// Focus directs an undirected turn under the reference precedence. When
+/// current bids decide, it only breaks a tie, so the tiers still apply.
+#[tokio::test]
+async fn focus_lifts_the_ranking_only_when_it_directs_the_turn() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let memory = MemoryStore::temporary().await?;
+        for (precedence, focus, asked, speaker) in [
+            ("target_then_bids", "a", &["a"][..], "a"),
+            ("target_then_bids", "c", &["a"], "a"),
+            ("target_then_focus", "c", &["a", "b", "c"], "c"),
+        ] {
+            let root = tempfile::tempdir()?;
+            let provider = Fake::new(|r| {
+                if !drafting(r) {
+                    return answer("done");
+                }
+                answer("ready").with_calls(vec![level(if actor(r) == "a" { 0.5 } else { 0.9 })])
+            });
+            let policy = profile(&[
+                order(),
+                ("facing.source", json!("bid")),
+                ("facing.precedence", json!(precedence)),
+            ])?;
+            let mut h = open(&root, &memory, policy, provider.clone(), None).await?;
+            h.config.max_rounds = 1;
+            h.focus(Some(focus)).await?;
+            let result = h.run("undirected").await?;
+            assert_eq!(result.speaker, speaker, "{precedence} {focus}");
+            let mut drafts: Vec<_> = provider
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|r| drafting(r))
+                .map(|r| actor(r).to_owned())
+                .collect();
+            drafts.sort();
+            assert_eq!(drafts, asked, "{precedence} {focus}");
+            h.shutdown(false).await?;
+        }
+        memory.close().await
+    })
+    .await
+}

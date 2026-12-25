@@ -14,6 +14,8 @@
 
 - [x] 3.1 @regression (agent) run nearby runtime cases, format, lint, type and policy checks and read the author reference -> Host core and runtime all-target lint and typecheck, Windows target runtime lint, repository format checks, docs build, links and artifact checks passed. The final core library and openings rerun passed with equivalent punctuated commands and rejection of duplicate direct phrases. The author reference gives the ordering and size boundaries. Strict change validation and a clear apply gate preceded implementation.
 
+- [x] 3.2 @regression (agent) focus a peer in a ranked mode whose current bids decide -> A review found that any live focus lifted the tiers even where focus cannot direct the turn. A new real-store case let a lower tier answer before the correction. Under `target_then_bids` only the first tier is asked and answers, whichever tier holds the focus. Under the reference precedence focus still lifts the ranking.
+
 
 ### Scope of local verification
 

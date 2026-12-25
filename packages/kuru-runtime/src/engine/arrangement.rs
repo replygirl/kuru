@@ -62,11 +62,14 @@ impl Harness {
     ) -> Result<()> {
         self.activation.received_input = true;
         let layout = &self.profile.arrangement;
+        // Focus lifts the ranking where it directs the turn. When current
+        // bids decide, it only settles a tie within the open tier.
         if layout.order.is_none()
             || target.is_some()
-            || self.effective_focus().is_some_and(|f| {
-                f.remaining > 0 && self.actors.get(&f.id).is_some_and(Actor::available)
-            })
+            || (self.profile.activation.precedence != kuru_core::DirectionPriority::TargetThenBids
+                && self.effective_focus().is_some_and(|f| {
+                    f.remaining > 0 && self.actors.get(&f.id).is_some_and(Actor::available)
+                }))
         {
             return Ok(());
         }

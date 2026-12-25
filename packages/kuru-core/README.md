@@ -619,7 +619,10 @@ A tier can name a single unit or a region. List two to 128 disjoint tiers of
 eligible speakers. Unlisted peers form the final reserve. Automatic selection
 offers the first available tier the ordinary participation budget. If no
 draft succeeds, another tier can try within the remaining rounds and
-shortlist places. An explicit target or active focus still takes precedence.
+shortlist places. An explicit target still takes precedence, as does an active
+focus unless `facing.precedence` is `target_then_bids`. Focus then only breaks
+a tie within the open tier. A relationship has no tier of its own. A joint
+voice competes when the open tier has all of its members.
 A designated voice and an order cannot be combined. A lower tier keeps its
 opportunity for `return_after` completed turns including the first fallback.
 Use 1 to reconsider the original tier next turn.
