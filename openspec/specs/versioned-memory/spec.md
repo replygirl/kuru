@@ -1671,3 +1671,36 @@ A provider-free operator read SHALL resolve a durable note or context summary at
 - **THEN** the read refuses without revealing any content.
 - **WHEN** the lookup succeeds
 - **THEN** it discloses origin metadata alone and leaves memory and the selected ref unchanged.
+
+### Requirement: Retained A2A origin
+
+Inbound A2A sessions and turns SHALL retain a checked conversation binding under the project. Turn metadata SHALL distinguish ingress from ordinary calls and preserve role, status time and interruption evidence with the authoritative turn. Exact reuse MUST match the retained context, role, prompt and endpoint. Historical entries without ingress proof MUST remain readable locally and ineligible for inbound reuse.
+
+#### Scenario: Wrong origin
+
+- **WHEN** a caller presents a different role, target, context binding or non-ingress origin against a retained message
+- **THEN** an answer cannot be recovered by matching the local identifier or session name alone.
+
+#### Scenario: Interrupted delivery
+
+- **WHEN** an inbound request stops before or after possible dispatch
+- **THEN** the checked settlement preserves interruption and any uncertainty, admits a fresh message after cleanup and prevents automatic replay of the interrupted work.
+
+### Requirement: Bounded ingress evidence on a state cut
+
+The checked project main state cut SHALL expose a read-only, ordered page of session binding and journal settlement evidence for inbound agent work. It MUST retain the existing row, byte and owner limits. It MUST withhold message bodies, labels, event details and unrelated state. A page MUST NOT confer task access solely because a key matches the machine-generated prefix.
+
+#### Scenario: Separate listing and detail reads
+
+- **WHEN** a listener pages agent evidence while another client changes the project
+- **THEN** the evidence and selected detail reads remain on the original committed revision, and a new cut can observe the updates.
+
+#### Scenario: Ineligible view or continuation
+
+- **WHEN** an attachment requests a different history scope, a candidate, a closed cut or a cursor from another cut or projection
+- **THEN** the operation fails without returning records.
+
+#### Scenario: Mixed agent and local state
+
+- **WHEN** a matching prefix contains complete ingress records, unrelated local rows and private provider events
+- **THEN** the page retains the origin and settlement metadata required for runtime checks, omits private bodies and provides no origin for unrelated rows.

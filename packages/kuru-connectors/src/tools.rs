@@ -704,6 +704,31 @@ impl ToolHost {
         }
     }
 
+    /// The reviewed arguments supply both the destination alias and text.
+    /// Header references come exclusively from the bound permission service.
+    pub async fn prepare_a2a(
+        &self,
+        endpoint: &str,
+        arguments: &Value,
+        context_id: &str,
+        approval: Option<&ApprovalSender>,
+    ) -> Result<crate::PreparedA2a> {
+        let alias = arguments["agent"].as_str().context("missing agent alias")?;
+        let message = arguments["message"]
+            .as_str()
+            .context("missing agent message")?;
+        self.authorize_a2a(alias, endpoint, arguments, approval)
+            .await?;
+        crate::a2a::prepare(
+            endpoint,
+            message,
+            context_id,
+            self.permissions.a2a_header_refs(alias),
+            |name| std::env::var(name).ok(),
+        )
+        .await
+    }
+
     /// Canonical pathname paired with the retained root capability.
     pub fn root(&self) -> &Path {
         &self.files.root

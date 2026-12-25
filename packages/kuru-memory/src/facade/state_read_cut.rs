@@ -135,6 +135,31 @@ impl StateReadCut {
         }
     }
 
+    /// Page session and journal origin evidence in binary key order. Unbound
+    /// rows have a null value. A caller must verify each session binding and
+    /// exact journal identity before reading selected public content.
+    pub async fn agent_page(
+        &self,
+        scope: &str,
+        cursor: Option<store::StateReadCursor>,
+    ) -> Result<store::StateReadPage> {
+        store::identifier("project history scope", scope, 256)?;
+        match self.0.as_ref() {
+            Backend::Local(cut) => cut.agent_page(scope, cursor).await,
+            Backend::Remote(cut) => match cut
+                .call(ServiceCall::StateReadCutAgentPage {
+                    handle: cut.handle,
+                    scope: scope.into(),
+                    cursor,
+                })
+                .await?
+            {
+                ServiceValue::StateReadPage(page) => Ok(page),
+                _ => bail!("memory service returned the wrong agent evidence response"),
+            },
+        }
+    }
+
     /// Fetch catalog rows at the same revision as this cut's runtime state.
     pub async fn session_catalog_page(
         &self,
@@ -353,8 +378,31 @@ mod tests {
                             .collect();
                         memory.put_many(&values).await?;
                         memory.put("membership", &json!("old")).await?;
+                        let scope = &options.project_scope;
+                        let session = format!("a2a-{}", "f".repeat(64));
+                        let key = format!("{scope}/session/{session}");
+                        let (writer, driver) = memory.bind_project_driver(&project).await?;
+                        driver
+                            .select(crate::SessionDriverTarget::Absent(session.clone()))
+                            .await?;
+                        writer
+                            .create_session(&session, kuru_core::Mode::Ifs, "PRIVATE")
+                            .await?;
+                        writer
+                            .put(
+                                &key,
+                                &json!({"id":session,"agent_context":"checked","label":"PRIVATE"}),
+                            )
+                            .await?;
+                        driver.close().await?;
+                        writer.close().await?;
                         let cut = memory.begin_state_read_cut().await?;
                         let peer = memory.begin_state_read_cut().await?;
+                        let receipt = cut.agent_page(scope, None).await?;
+                        assert_eq!(receipt.values.len(), 1);
+                        assert_eq!(receipt.values[0].1.value["agent_context"], "checked");
+                        assert!(!serde_json::to_string(&receipt)?.contains("PRIVATE"));
+                        assert!(cut.agent_page("project/another", None).await.is_err());
                         let first = cut.page("reports/", None).await?;
                         assert_eq!(first.values.len(), 256);
                         memory.put("reports/0299", &json!("new")).await?;
@@ -370,6 +418,19 @@ mod tests {
                             bail!("managed fixture is local")
                         };
                         let handle = remote(&cut)?.handle;
+                        assert!(
+                            main.checked_call(
+                                &mut *main.attachment.lock().await,
+                                ServiceCall::StateReadCutAgentPage {
+                                    handle,
+                                    scope: scope.clone(),
+                                    cursor: None,
+                                },
+                                None,
+                            )
+                            .await
+                            .is_err()
+                        );
                         assert!(
                             main.checked_call(
                                 &mut *main.attachment.lock().await,

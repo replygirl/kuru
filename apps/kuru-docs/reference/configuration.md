@@ -395,7 +395,19 @@ command = "/absolute/path/to/disabled-server"
 
 [external_agents]
 research_peer = "https://example.com/a2a"
+
+[external_agent_headers.research_peer]
+Authorization = "KURU_RESEARCH_HEADER"
 ```
+
+Optional `external_agent_headers` map header names to environment variables
+for one configured alias. Use HTTPS or a literal loopback IP. A bearer
+variable contains the complete `Bearer <token>` field value. Up to 32
+references are allowed per alias. Each ASCII value is limited to 16 KiB and
+the total, including names, to 64 KiB. Changes to references affect workspace
+trust and saved permissions. Kuru selects streaming from the card and uses
+the same URL and headers for task recovery and cancellation. See
+[A2A](./a2a) for compatible cards, bounds and shutdown behavior.
 
 MCP servers have exactly one transport: `command` or `url`. Stdio entries may have `args` and `env`; HTTP entries may not. HTTP `header_env` maps validated header names to environment-variable names, never literal values, and excludes protocol-owned headers. Resolved values are limited to 16 KiB each and 64 KiB across one server. Servers default enabled. A disabled alias performs no header resolution, spawn, connection, cache read, or route construction. `allow_tools` and `deny_tools` use bounded `*`/`?` patterns against original server names; deny wins and a nonempty allow list is selective. At most 64 MCP servers and 64 external agent endpoints are accepted. Endpoint URLs reject embedded credentials and fragments.
 

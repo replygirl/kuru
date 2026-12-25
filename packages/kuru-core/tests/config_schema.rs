@@ -704,6 +704,54 @@ fn native_validation_keeps_cross_field_rules_authoritative() {
 }
 
 #[test]
+fn a2a_header_schema_checks_structure_and_parser_checks_route_authority() {
+    let validator = schema();
+    let route = |url: &str, headers: &str| {
+        format!("[external_agents]\npeer='{url}'\n[external_agent_headers.peer]\n{headers}")
+    };
+    for url in [
+        "https://example.test/a2a",
+        "http://127.0.0.1:9000",
+        "http://[::1]",
+    ] {
+        let text = route(url, "Authorization='AGENT_AUTH'\nX-Tenant='TENANT_2'");
+        assert!(validator.is_valid(&json_from_toml(&text)));
+        assert_eq!(
+            parse_config(&text).unwrap().external_agent_headers["peer"]["Authorization"],
+            "AGENT_AUTH"
+        );
+    }
+    let headers = (0..33)
+        .map(|i| format!("X-Key{i}='VAR'\n"))
+        .collect::<String>();
+    for fields in [
+        "Authorization='BAD-NAME'",
+        "'bad name'='KEY'",
+        "Host='KEY'",
+        "a2A-Version='KEY'",
+        "A2A-Extensions='KEY'",
+        "Proxy-Authorization='KEY'",
+        "Transfer-Encoding='KEY'",
+        "Authorization='Bearer PRIVATE VALUE'",
+        &headers,
+    ] {
+        let text = route("https://example.test", fields);
+        assert!(!validator.is_valid(&json_from_toml(&text)), "{fields}");
+        let error = parse_config(&text).expect_err("invalid A2A header");
+        assert!(!format!("{error:#}").contains("PRIVATE VALUE"));
+    }
+    for text in [
+        "[external_agent_headers.absent]\nX-Key='KEY'".into(),
+        route("http://192.0.2.1", "X-Key='KEY'"),
+        route("http://localhost.example.test", "X-Key='KEY'"),
+        route("https://example.test", "X-Key='ONE'\nx-key='TWO'"),
+    ] {
+        assert!(parse_config(&text).is_err());
+    }
+    parse_config(&route("http://example.test", "")).unwrap();
+}
+
+#[test]
 fn mcp_catalog_controls_keep_native_and_schema_validation_in_parity() {
     let validator = schema();
     for text in [

@@ -106,6 +106,7 @@ pub(super) fn reporting(call: &ServiceCall) -> Reporting {
         | ServiceCall::BeginStateReadCut { .. }
         | ServiceCall::StateReadCutGet { .. }
         | ServiceCall::StateReadCutPage { .. }
+        | ServiceCall::StateReadCutAgentPage { .. }
         | ServiceCall::StateReadCutCatalog { .. }
         | ServiceCall::StateReadCutSession { .. }
         | ServiceCall::StateReadCutTranscript { .. } => Reporting::Dispatch,

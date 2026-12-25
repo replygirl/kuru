@@ -2292,21 +2292,25 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
             Some(Command::UndoDream | Command::File { .. }) => unreachable!("local control returned before provider construction"),
             Some(Command::Serve { bind, token_env }) => {
-                ensure!(
-                    bind.ip().is_loopback(),
-                    "v1 A2A listener must bind to loopback; put an authenticated gateway in front for remote access"
-                );
-                let token = std::env::var(&token_env).with_context(|| {
-                    format!("set {token_env} to a bearer token of at least 16 characters")
-                })?;
                 let harness = Arc::new(Mutex::new(harness));
-                let listener = tokio::net::TcpListener::bind(bind).await?;
-                let actual = listener.local_addr()?;
-                let app =
-                    kuru_runtime::server::router(harness.clone(), &format!("http://{actual}"), &token)?;
-                human_stderr(&presentation_ui, Role::Info, &format!("Kuru A2A listening on {actual}"));
-                kuru_runtime::server::serve(listener, app).await?;
-                harness.lock().await.shutdown(false).await?;
+                let result = async {
+                    ensure!(
+                        bind.ip().is_loopback(),
+                        "v1 A2A listener must bind to loopback; put an authenticated gateway in front for remote access"
+                    );
+                    let token = std::env::var(&token_env).with_context(|| {
+                        format!("set {token_env} to a bearer token of at least 16 characters")
+                    })?;
+                    let listener = tokio::net::TcpListener::bind(bind).await?;
+                    let actual = listener.local_addr()?;
+                    let app =
+                        kuru_runtime::server::router(harness.clone(), &format!("http://{actual}"), &token)?;
+                    kuru_runtime::server::serve_ready(listener, app, || {
+                        human_stderr(&presentation_ui, Role::Info, &format!("Kuru A2A listening on {actual}"));
+                    }).await
+                }.await;
+                let cleanup = harness.lock().await.shutdown(false).await;
+                finish(result, cleanup, "harness")?;
             }
             None => {
                 let mut switches = crate::ui::WorkspaceSwitch::new(launcher);

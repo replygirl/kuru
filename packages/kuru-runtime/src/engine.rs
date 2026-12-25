@@ -10,6 +10,7 @@ mod arrangement;
 mod conflict;
 mod dispatch;
 mod edges;
+pub(crate) mod ingress;
 mod inspection;
 mod interaction;
 pub use inspection::{
@@ -47,8 +48,7 @@ use kuru_connectors::{
     HookObservation as ConnectorHookObservation, HookOutcomeKind, InstructionReviewSender,
     McpBrowserLogin, McpDeviceLogin, McpOAuthAliasStatus, McpOAuthLogout, ParallelReadAdmission,
     ParallelReadCancellation, PermissionService, PostHookRun, PreHookOutcome, PreToolValue,
-    PreTurnValue, PreparedRead, Provider, SpeakerHookOutcome, ToolHost, a2a_send,
-    is_permission_denied,
+    PreTurnValue, PreparedRead, Provider, SpeakerHookOutcome, ToolHost, is_permission_denied,
 };
 use kuru_core::{
     ActorPhase, Completion, Config, ContextBudget, FacingInput, HookEvent, InvocationStart,
@@ -93,6 +93,7 @@ mod workspace;
 pub use turn_inputs::{InputOutcome, InputTicket, TurnInbox};
 pub use workspace::{SessionWorkspace, WorkspaceStatus};
 mod user_shell;
+use ingress::{Ingress, TurnOrigin};
 pub use user_shell::UserShellEvidence;
 
 pub use crate::event::StateReport;
@@ -173,6 +174,8 @@ pub struct Topology {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_context: Option<String>,
     pub mode: Mode,
     pub turns: usize,
     pub label: String,
@@ -275,6 +278,17 @@ impl std::fmt::Display for TurnInputMismatch {
 }
 
 impl std::error::Error for TurnInputMismatch {}
+
+#[derive(Debug)]
+pub(crate) struct TurnPreviouslyDispatched;
+
+impl std::fmt::Display for TurnPreviouslyDispatched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("turn may have reached external work; use a new turn ID")
+    }
+}
+
+impl std::error::Error for TurnPreviouslyDispatched {}
 
 #[derive(Clone, Copy, Default)]
 struct TurnReviewChannels<'a> {
@@ -415,6 +429,8 @@ enum TurnTransition {
 struct TurnJournal {
     format: u32,
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ingress: Option<Box<Ingress>>,
     prompt: String,
     target: Option<String>,
     transitions: Vec<TurnTransition>,
@@ -435,6 +451,39 @@ struct LastLocalSubmission {
     id: String,
     prompt: String,
     target: Option<String>,
+}
+
+impl TurnTransition {
+    fn validate(
+        history: &[Self],
+        dispatched: bool,
+        interrupted: bool,
+        completed: bool,
+    ) -> Result<()> {
+        ensure!(
+            history.len() <= MAX_TURN_TRANSITIONS && matches!(history.first(), Some(Self::Started)),
+            "stored turn journal transition history is invalid"
+        );
+        ensure!(
+            dispatched
+                == history
+                    .iter()
+                    .any(|transition| matches!(transition, Self::PossibleDispatch)),
+            "stored turn journal dispatch state is invalid"
+        );
+        ensure!(
+            !interrupted
+                || history
+                    .iter()
+                    .any(|transition| matches!(transition, Self::Interrupted)),
+            "stored turn journal interruption marker state is invalid"
+        );
+        ensure!(
+            completed == matches!(history.last(), Some(Self::Ended)),
+            "stored turn journal completion state is invalid"
+        );
+        Ok(())
+    }
 }
 
 impl TurnJournal {
@@ -471,19 +520,21 @@ impl TurnJournal {
         id: &str,
         prompt: &str,
         target: Option<&str>,
+        agent: Option<&ingress::AgentMessage>,
     ) -> Result<Option<TurnOutput>> {
         self.validate(id)?;
-        if self.prompt != prompt || self.target.as_deref() != target {
+        if self.prompt != prompt
+            || self.target.as_deref() != target
+            || !Ingress::matches(self.ingress.as_deref(), agent)
+        {
             return Err(TurnInputMismatch.into());
         }
         if let Some(output) = self.output.take() {
             ensure!(output.session == session, "stored turn session mismatch");
             return Ok(Some(project_turn_output(output)));
         }
-        ensure!(
-            !self.possible_dispatch,
-            "turn may have reached external work; use a new turn ID"
-        );
+        ensure!(!self.possible_dispatch, TurnPreviouslyDispatched);
+        ensure!(agent.is_none(), "agent turn was interrupted");
         kuru_memory::validate_public_turn_id(id)?;
         Ok(None)
     }
@@ -495,35 +546,21 @@ impl TurnJournal {
         );
         ensure!(self.id == id, "stored turn journal identity mismatch");
         ensure!(
-            !self.transitions.is_empty()
-                && self.transitions.len() <= MAX_TURN_TRANSITIONS
-                && matches!(self.transitions.first(), Some(TurnTransition::Started)),
-            "stored turn journal transition history is invalid"
-        );
-        ensure!(
-            self.possible_dispatch
-                == self
-                    .transitions
-                    .iter()
-                    .any(|transition| matches!(transition, TurnTransition::PossibleDispatch)),
-            "stored turn journal dispatch state is invalid"
-        );
-        ensure!(
-            !self.interruption_marker
-                || self
-                    .transitions
-                    .iter()
-                    .any(|transition| matches!(transition, TurnTransition::Interrupted)),
-            "stored turn journal interruption marker state is invalid"
-        );
-        ensure!(
             self.admitted_transcript_row.is_none_or(|row| row > 0),
             "stored turn journal transcript row is invalid"
         );
-        ensure!(
-            self.output.is_some() == matches!(self.transitions.last(), Some(TurnTransition::Ended)),
-            "stored turn journal completion state is invalid"
-        );
+        TurnTransition::validate(
+            &self.transitions,
+            self.possible_dispatch,
+            self.interruption_marker,
+            self.output.is_some(),
+        )?;
+        if let Some(origin) = &self.ingress {
+            origin.validate(
+                self.interruption_marker,
+                self.output.as_ref().map(|output| output.session.as_str()),
+            )?;
+        }
         Ok(())
     }
 
@@ -533,6 +570,9 @@ impl TurnJournal {
             "turn journal transition limit reached; use a new turn ID"
         );
         self.transitions.push(transition);
+        if let Some(ingress) = &mut self.ingress {
+            ingress.update();
+        }
         Ok(())
     }
 }
@@ -567,6 +607,8 @@ struct RawTurnOutput {
 struct RawTurnJournal {
     format: u32,
     id: String,
+    #[serde(default)]
+    ingress: Option<Box<Ingress>>,
     prompt: String,
     target: Option<String>,
     transitions: Vec<TurnTransition>,
@@ -615,6 +657,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
     Ok(TurnJournal {
         format: raw.format,
         id: raw.id,
+        ingress: raw.ingress,
         prompt: raw.prompt,
         target: raw.target,
         transitions: raw.transitions,
@@ -672,6 +715,12 @@ impl std::fmt::Display for CandidateResolutionRequired {
 }
 
 impl std::error::Error for CandidateResolutionRequired {}
+
+enum SessionSelection {
+    Absent,
+    Selected,
+    Redirect(Box<SessionCatalogRecord>),
+}
 
 struct PreparedSessionSelection {
     config: Config,
@@ -871,6 +920,7 @@ struct ConstructorAuthority {
 
 enum SessionRequest<'a> {
     Local(Option<&'a str>),
+    AgentListener,
     Served(Option<&'a str>),
     /// The same outside delivery must find the same conversation after
     /// reconnect. A caller-supplied conversation always requires a match.
@@ -882,6 +932,12 @@ impl SessionRequest<'_> {
         let id = match self {
             Self::Local(None) => {
                 return Ok(SessionDriverTarget::Absent(Uuid::new_v4().to_string()));
+            }
+            Self::AgentListener => {
+                return Ok(SessionDriverTarget::Absent(format!(
+                    "a2a-listener-{}",
+                    Uuid::new_v4()
+                )));
             }
             Self::Served(None) => {
                 return Ok(SessionDriverTarget::Absent(format!(
@@ -949,7 +1005,7 @@ impl HarnessAdmission {
         };
         let mut journal = decode_turn_journal(value).context("stored turn journal is invalid")?;
         Ok(journal
-            .retry(session, id, prompt, None)?
+            .retry(session, id, prompt, None, None)?
             .map(|output| ControlledTurnOutput {
                 output,
                 reused: true,
@@ -1003,6 +1059,14 @@ impl Harness {
         }
         project.revalidate_async().await?;
         Self::admit_in(memory, project, SessionRequest::Served(resume)).await
+    }
+
+    /// Keep the listener's empty startup session out of local continuation.
+    pub async fn admit_agent_listener(
+        memory: MemoryStore,
+        project: Project,
+    ) -> Result<HarnessAdmission> {
+        Self::admit_in(memory, project, SessionRequest::AgentListener).await
     }
 
     async fn admit_in(
@@ -1223,6 +1287,7 @@ impl Harness {
                 match memory.get(&format!("{scope}/session/{id}")).await? {
                     Some(value) => {
                         let mut session = Session::deserialize(&value)?;
+                        session.check_binding(None)?;
                         ensure!(
                             catalog.mode == session.mode,
                             "session catalog mode differs from its retained runtime state"
@@ -1244,6 +1309,7 @@ impl Harness {
             }
             SessionDriverTarget::Absent(id) => Session {
                 id,
+                agent_context: None,
                 mode: config.mode,
                 profile: config.initial_profile.clone(),
                 exercise: None,
@@ -1794,7 +1860,7 @@ impl Harness {
                     Some(SessionLifecycleState::Active), cursor.as_ref(), 64,
                 ).await?;
                 for row in page.records {
-                    if memory.session_in_workspace(&project, &row)? {
+                    if !ingress::reserved_session(&row.session_id) && memory.session_in_workspace(&project, &row)? {
                         return Ok(row.session_id);
                     }
                 }
@@ -1823,7 +1889,8 @@ impl Harness {
         cwd: &Path,
         session_id: &str,
     ) -> Result<SessionCatalogRecord> {
-        memory.ensure_project_scope(&Project::from_cwd(cwd).await?.scope())?;
+        let project = Project::from_cwd(cwd).await?;
+        memory.ensure_project_scope(&project.scope())?;
         let record = memory
             .session_catalog_record(session_id)
             .await?
@@ -1832,6 +1899,13 @@ impl Harness {
             record.lifecycle_state == SessionLifecycleState::Active,
             "session is removed; restore it before resuming"
         );
+        if ingress::reserved_session(session_id) {
+            let scope = project.scope();
+            let scope = memory.history_scope(&scope)?;
+            if let Some(value) = memory.get(&format!("{scope}/session/{session_id}")).await? {
+                Session::deserialize(&value)?.check_binding(None)?;
+            }
+        }
         Ok(record)
     }
     /// Select one active durable session in this single-driver runtime.
@@ -1852,19 +1926,60 @@ impl Harness {
         &mut self,
         session_id: &str,
     ) -> Result<Option<SessionCatalogRecord>> {
+        match self
+            .select_existing(session_id, ingress::Selection::Local)
+            .await?
+        {
+            SessionSelection::Absent => anyhow::bail!("session is absent from this project"),
+            SessionSelection::Selected => Ok(None),
+            SessionSelection::Redirect(catalog) => Ok(Some(*catalog)),
+        }
+    }
+
+    async fn resume_if_present(
+        &mut self,
+        session_id: &str,
+        selection: ingress::Selection<'_>,
+    ) -> Result<bool> {
+        match self.select_existing(session_id, selection).await? {
+            SessionSelection::Absent => Ok(false),
+            SessionSelection::Selected => Ok(true),
+            SessionSelection::Redirect(_) => anyhow::bail!("session belongs to another checkout"),
+        }
+    }
+
+    async fn select_existing(
+        &mut self,
+        session_id: &str,
+        selection: ingress::Selection<'_>,
+    ) -> Result<SessionSelection> {
+        use ingress::Selection;
+        let agent_context = match selection {
+            Selection::Client(context) => Some(context),
+            Selection::Local | Selection::Fresh(_) => None,
+        };
         if self.driver.is_lost() || self.reopening_driver.is_some() {
             self.reopen_session_after_owner_loss().await?;
-            if session_id == self.session.id {
-                return Ok(None);
+            if session_id == self.session.id && !matches!(selection, Selection::Fresh(_)) {
+                self.session.check_binding(agent_context)?;
+                return Ok(SessionSelection::Selected);
             }
         }
         self.recover_aborted_turn().await?;
         self.reconcile().await?;
-        let catalog = self
-            .memory
-            .session_catalog_record(session_id)
-            .await?
-            .context("session is absent from this project")?;
+        let Some(catalog) = self.memory.session_catalog_record(session_id).await? else {
+            return Ok(SessionSelection::Absent);
+        };
+        if let Selection::Fresh(created) = selection {
+            // A local driver could have claimed and released the new catalog
+            // row between creation and selection. Never adopt its state.
+            ensure!(
+                created.session_id == catalog.session_id
+                    && created.updated_order == catalog.updated_order
+                    && created.lifecycle_generation == catalog.lifecycle_generation,
+                "new agent session changed before selection"
+            );
+        }
         ensure!(
             catalog.lifecycle_state == SessionLifecycleState::Active,
             "session is removed; restore it before resuming"
@@ -1874,7 +1989,7 @@ impl Harness {
             .memory
             .session_in_workspace(self.driver.project(), &catalog)?
         {
-            return Ok(Some(catalog));
+            return Ok(SessionSelection::Redirect(Box::new(catalog)));
         }
         let stored = self
             .memory
@@ -1885,6 +2000,10 @@ impl Harness {
         let fresh = stored.is_none() && adopts_project_profile(&catalog);
         let session = match stored {
             Some(value) => {
+                ensure!(
+                    !matches!(selection, Selection::Fresh(_)),
+                    "new agent session already has retained state"
+                );
                 let mut session: Session = serde_json::from_value(value)?;
                 ensure!(
                     session.mode == catalog.mode,
@@ -1902,6 +2021,14 @@ impl Harness {
                 session
             }
         };
+        ensure!(session.id == session_id, "stored session identity differs");
+        session.check_binding(agent_context)?;
+        if agent_context.is_some() {
+            ensure!(
+                session.mode == self.config.mode,
+                "agent conversation mode differs"
+            );
+        }
         let mut config = self.config.clone();
         config.mode = session.mode;
         config.validate()?;
@@ -1942,10 +2069,12 @@ impl Harness {
         {
             Ok(_) => {
                 self.publish_session_selection()?;
-                if fresh {
+                // A new client binding is saved by create_session_with_id.
+                // Never publish a first, unbound version of that conversation.
+                if fresh && !matches!(selection, Selection::Fresh(_)) {
                     self.save().await?;
                 }
-                Ok(None)
+                Ok(SessionSelection::Selected)
             }
             Err(error) => {
                 if self.driver.ensure_ready().is_ok() {
@@ -1988,15 +2117,54 @@ impl Harness {
 
     /// Create and select one fresh session without invoking a provider.
     pub async fn new_session(&mut self) -> Result<String> {
+        self.create_session_with_id(Uuid::new_v4().to_string(), None)
+            .await
+    }
+
+    async fn create_session_with_id(
+        &mut self,
+        id: String,
+        agent_context: Option<String>,
+    ) -> Result<String> {
         self.recover_aborted_turn().await?;
         self.reconcile_with_refresh(false).await?;
-        let id = Uuid::new_v4().to_string();
-        self.session_memory(self.config.mode, &id)?
-            .create_session_at(self.driver.project(), &id, self.config.mode, "")
+        let mode = self.config.mode;
+        if agent_context.is_some() {
+            ensure!(
+                self.memory
+                    .get(&format!("{}/session/{id}", self.scope))
+                    .await?
+                    .is_none(),
+                "unbound agent session state exists"
+            );
+        }
+        let created = self
+            .session_memory(mode, &id)?
+            .create_session_at(self.driver.project(), &id, mode, "")
             .await?;
         self.memory.usage_ledger()?.mark_new_session(&id).await?;
-        self.resume_session(&id).await?;
-        Ok(self.session.id.clone())
+        let selection = if agent_context.is_some() {
+            ingress::Selection::Fresh(&created)
+        } else {
+            ingress::Selection::Local
+        };
+        ensure!(
+            self.resume_if_present(&id, selection).await?,
+            "created session is absent from this project"
+        );
+        ensure!(
+            self.session.id == id && self.session.agent_context.is_none(),
+            "new session identity differs"
+        );
+        if agent_context.is_none() {
+            return Ok(id);
+        }
+        self.session.agent_context = agent_context;
+        if let Err(error) = self.save().await {
+            self.session.agent_context = None;
+            return Err(error);
+        }
+        Ok(id)
     }
 
     pub async fn rename_session(
@@ -2251,16 +2419,21 @@ impl Harness {
         prompt: &str,
         target: Option<&str>,
         id: &str,
-        remember_local: bool,
+        origin: TurnOrigin<'_>,
         cancellation: &CancellationToken,
     ) -> Result<TurnAdmission> {
         TurnJournal::validate_lookup_id(id)?;
+        let agent = origin.agent();
+        ensure!(
+            self.session.agent_context.as_ref() == agent.map(|message| &message.context),
+            "turn does not belong to this conversation"
+        );
         let key = self.turn_journal_key(id);
         if let Some(value) = self.memory.get(&key).await? {
             let expected_journal = value.clone();
             let mut journal =
                 decode_turn_journal(value).context("stored turn journal is invalid")?;
-            if let Some(output) = journal.retry(&self.session.id, id, prompt, target)? {
+            if let Some(output) = journal.retry(&self.session.id, id, prompt, target, agent)? {
                 return Ok(TurnAdmission::Reuse(output));
             }
             self.check_conversation()?;
@@ -2339,6 +2512,7 @@ impl Harness {
         let journal = TurnJournal {
             format: 2,
             id: id.into(),
+            ingress: agent.map(|message| Box::new(Ingress::start(message))),
             prompt: prompt.into(),
             target: target.map(str::to_owned),
             transitions: vec![TurnTransition::Started],
@@ -2348,7 +2522,7 @@ impl Harness {
             output: None,
         };
         let mut updates = vec![(key.clone(), serde_json::to_value(&journal)?)];
-        if remember_local {
+        if matches!(origin, TurnOrigin::Local) {
             updates.push((
                 self.last_local_submission_key(),
                 serde_json::to_value(LastLocalSubmission {
@@ -2426,6 +2600,7 @@ impl Harness {
         &mut self,
         key: &str,
         mut journal: TurnJournal,
+        cause: Option<&anyhow::Error>,
     ) -> Result<Option<TurnOutput>> {
         let recovering_completion = self.pending_publication.is_some() && journal.output.is_some();
         self.reconcile().await?;
@@ -2454,10 +2629,11 @@ impl Harness {
             return Ok(Some(output));
         }
         let already_marked = journal.interruption_marker;
-        if already_marked && !journal.possible_dispatch {
+        let terminal = journal.possible_dispatch || journal.ingress.is_some();
+        if already_marked && !terminal {
             return Ok(None);
         }
-        if already_marked && journal.possible_dispatch {
+        if already_marked && terminal {
             // A settled terminal interruption may be observed again after its
             // reply is lost. Only the exact current public head proves that
             // this journal has already settled; a different or pending turn
@@ -2484,12 +2660,15 @@ impl Harness {
         }
         if !already_marked {
             journal.push(TurnTransition::Interrupted)?;
+            if let Some(ingress) = &mut journal.ingress {
+                ingress.stop(cause);
+            }
         }
         self.close_tool_batches(&id).await?;
         let marker = Message::text(INTERRUPTION_ROLE, INTERRUPTION_TEXT);
         let messages = if already_marked { vec![] } else { vec![marker] };
         journal.interruption_marker = true;
-        let public_turn = if journal.possible_dispatch {
+        let public_turn = if terminal {
             SessionTurnCheckpoint::Settle {
                 expected_generation: self.session.lifecycle_generation,
                 turn_id: id,
@@ -3862,6 +4041,7 @@ impl Harness {
             session.mode == catalog.mode,
             "reclaimed session catalog mode differs from runtime state"
         );
+        session.check_binding(self.session.agent_context.as_deref())?;
         session.label = catalog.label;
         session.lifecycle_generation = catalog.lifecycle_generation;
         let mut config = self.config.clone();
@@ -5160,7 +5340,10 @@ impl Harness {
             .stages(memory)
             .await
             .map_err(crate::actor::MemoryFailure)?;
-        let grant = self.profile.grant_at(request, &stages)?;
+        let mut grant = self.profile.grant_at(request, &stages)?;
+        if self.is_agent_conversation() {
+            grant.withhold_cross_session("agent-conversation");
+        }
         grant.check(request, actor.namespace())?;
         memory.for_actor(grant.into())
     }
@@ -5403,7 +5586,7 @@ impl Harness {
             prompt,
             target,
             turn_id,
-            true,
+            TurnOrigin::Local,
             cancellation,
             TurnReviewChannels::default(),
         )
@@ -5423,7 +5606,7 @@ impl Harness {
             prompt,
             target,
             turn_id,
-            true,
+            TurnOrigin::Local,
             cancellation,
             TurnReviewChannels {
                 permission: Some(&approval),
@@ -5449,7 +5632,7 @@ impl Harness {
             prompt,
             target,
             turn_id,
-            true,
+            TurnOrigin::Local,
             cancellation,
             TurnReviewChannels {
                 permission: Some(&approval),
@@ -5510,7 +5693,7 @@ impl Harness {
             &submission.prompt,
             submission.target.as_deref(),
             &submission.id,
-            false,
+            TurnOrigin::Other,
             cancellation,
             TurnReviewChannels {
                 permission: approval,
@@ -5557,7 +5740,7 @@ impl Harness {
                 prompt,
                 target,
                 turn_id,
-                false,
+                TurnOrigin::Other,
                 cancellation,
                 TurnReviewChannels::default(),
             )
@@ -5570,7 +5753,7 @@ impl Harness {
         prompt: &str,
         target: Option<&str>,
         turn_id: &str,
-        remember_local: bool,
+        origin: TurnOrigin<'_>,
         cancellation: &CancellationToken,
         reviews: TurnReviewChannels<'_>,
     ) -> Result<ControlledTurnOutput> {
@@ -5600,7 +5783,7 @@ impl Harness {
                 prompt,
                 target,
                 turn_id,
-                remember_local,
+                origin,
                 cancellation,
                 reviews,
                 driver_work.hold.clone(),
@@ -5657,7 +5840,7 @@ impl Harness {
                     // demanding a pending node that settlement already cleared.
                     self.writing_turn(&aborted.turn_id)?
                         .0
-                        .record_interruption(&key, journal)
+                        .record_interruption(&key, journal, None)
                         .await?;
                 } else if journal.output.is_none() {
                     let pending = self
@@ -5674,7 +5857,7 @@ impl Harness {
                     );
                     self.writing_turn(&aborted.turn_id)?
                         .0
-                        .record_interruption(&key, journal)
+                        .record_interruption(&key, journal, None)
                         .await?;
                     // Admission may have committed just before the caller was
                     // dropped, before its catalog label reached this Harness.
@@ -5709,7 +5892,7 @@ impl Harness {
         prompt: &str,
         target: Option<&str>,
         turn_id: &str,
-        remember_local: bool,
+        origin: TurnOrigin<'_>,
         cancellation: &CancellationToken,
         reviews: TurnReviewChannels<'_>,
         native_hold: kuru_connectors::InvocationHold,
@@ -5720,7 +5903,7 @@ impl Harness {
         );
         cancellation.check()?;
         let (key, mut journal, resolved_target) = match self
-            .admit_turn(prompt, target, turn_id, remember_local, cancellation)
+            .admit_turn(prompt, target, turn_id, origin, cancellation)
             .await?
         {
             TurnAdmission::Reuse(output) => {
@@ -5735,6 +5918,9 @@ impl Harness {
                 resolved_target,
             } => (key, journal, resolved_target),
         };
+        if let Some(admitted) = origin.agent().and_then(|agent| agent.admitted.as_ref()) {
+            admitted.send_replace(true);
+        }
         // Completed-turn reuse above neither dispatches nor invents new cards.
         let source_view = self.memory.selected_view_name().to_owned();
         self.tool_cards.begin(&self.session.id, &source_view);
@@ -5769,7 +5955,9 @@ impl Harness {
         let (result, outcome) = match result {
             Err(error) => {
                 self.tools.drain_file_workers().await;
-                let settled = self.record_interruption(&key, journal).await?;
+                let settled = self
+                    .record_interruption(&key, journal, Some(&error))
+                    .await?;
                 if self.active_turn.swap(false, Ordering::AcqRel) {
                     self.deferred_topology_refresh
                         .store(true, Ordering::Release);
@@ -6038,18 +6226,13 @@ impl Harness {
             }
             let (catalog_tools, hook_host) = catalog.into_tools_with_hooks(hook_host);
             tools.extend(catalog_tools);
+            if !self.config.external_agents.is_empty() {
+                tools.push(external_tool());
+            }
             hook_host
         } else {
             hook_host
         };
-        // Explicit outbound A2A is a separate speaking-phase capability.
-        // Sharing workspace tools never adds an external worker destination.
-        let peer_tools = tools.len();
-        if self.profile.work.workspace == kuru_core::WorkspaceTools::EveryPart
-            && !self.config.external_agents.is_empty()
-        {
-            tools.push(external_tool());
-        }
         let mut actions = dispatch::Dispatch {
             participation,
             turn_id,
@@ -6060,7 +6243,6 @@ impl Harness {
             hook_budget: &hook_budget,
             public_input_override: public_input_override.as_ref(),
             tools: &tools,
-            peer_tools: &tools[..peer_tools],
             used: 0,
             jobs: Vec::new(),
             speaker_results: Vec::new(),
@@ -6124,7 +6306,7 @@ impl Harness {
                     inputs.clone(),
                     deliberation_phase,
                     ActorPhase::Deliberate,
-                    actions.available(self, id, ActorPhase::Deliberate),
+                    actions.available(self, id),
                     cancellation,
                     public_input_override.as_ref(),
                 )
@@ -6180,7 +6362,7 @@ impl Harness {
                             (&id, &invocation_id),
                             calls,
                             generation,
-                            dispatch::Origin::Deliberation(&mut pending),
+                            Some(&mut pending),
                         )
                         .await?;
                     pending.entry(id).or_default().extend(inputs);
@@ -6267,7 +6449,7 @@ impl Harness {
                 inputs.push(self.deliver_work(&speaker, reply)?);
             }
             let generation = actions.instruction_generation;
-            let available = actions.available(self, &speaker, ActorPhase::Speak);
+            let available = actions.available(self, &speaker);
             let request_round = u32::try_from(request_index + 1)
                 .context("speaking request round exceeds progress identity range")?;
             if let Some(inbox) = reviews.inbox {
@@ -6309,7 +6491,7 @@ impl Harness {
                     (&speaker, &invocation_id),
                     calls,
                     generation,
-                    dispatch::Origin::Speaking,
+                    None,
                 )
                 .await?;
             if !actions.jobs.is_empty() {
@@ -6846,32 +7028,51 @@ impl Harness {
                 .into())
             }
             "a2a_send" => {
+                ensure!(
+                    self.actors.contains_key(sender) && self.tool_batches.contains(sender),
+                    "external exchange requires the acting part's admitted call"
+                );
                 let alias = string_arg(&call.arguments, "agent")?;
                 let url = self
                     .config
                     .external_agents
                     .get(alias)
                     .context("external agent alias is not configured")?;
-                cancellation
+                // The actor and destination identify the conversation. No
+                // raw session, part, project or mode identifier leaves Kuru.
+                let context = writers::digest(&serde_json::to_string(&(
+                    "kuru.agent-context.v1",
+                    &self.scope,
+                    &self.session.id,
+                    self.profile.mode,
+                    sender,
+                    alias,
+                ))?);
+                let request = cancellation
                     .wait(
                         self.tools
-                            .authorize_a2a(alias, url, &call.arguments, approval),
+                            .prepare_a2a(url, &call.arguments, &context, approval),
                     )
                     .await?;
                 cancellation.check()?;
-                self.tools.revalidate_root()?;
-                let message = string_arg(&call.arguments, "message")?;
-                self.tool_batches
-                    .serial_effect(sender)
-                    .store(true, Ordering::Release);
-                cancellation
-                    .wait(a2a_send(
-                        url,
-                        message,
-                        &format!("{}:{sender}", self.session.id),
-                    ))
+                let effect = self.tool_batches.serial_effect(sender);
+                request
+                    .send_until(
+                        &effect,
+                        async {
+                            cancellation.cancelled().await;
+                            TurnCancelled.into()
+                        },
+                        || self.tools.revalidate_root(),
+                    )
                     .await
-                    .context(ToolStop::Unknown)
+                    .map_err(|error| {
+                        if effect.load(Ordering::Acquire) {
+                            error.context(ToolStop::Unknown)
+                        } else {
+                            error
+                        }
+                    })
             }
             _ => bail!("tool {} is unavailable in this phase", call.name),
         }
@@ -7060,6 +7261,7 @@ async fn session_from_cut(
     }
     Ok(Session {
         id: catalog.session_id,
+        agent_context: None,
         mode: catalog.mode,
         profile: None,
         exercise: None,
@@ -7272,7 +7474,7 @@ fn cognition_tools(edges: &kuru_core::edges::Edges) -> Vec<ToolSpec> {
 fn external_tool() -> ToolSpec {
     spec(
         "a2a_send",
-        "Communicate with an explicitly configured external agent.",
+        "Ask a configured external agent. Send only text you intend to share.",
         json!({"agent":{"type":"string"},"message":{"type":"string"}}),
         &["agent", "message"],
     )
@@ -7910,7 +8112,7 @@ mod publication_tests {
                     "observe refreshed topology",
                     None,
                     "topology-refresh",
-                    false,
+                    TurnOrigin::Other,
                     &CancellationToken::new(),
                 )
                 .await
@@ -8072,6 +8274,7 @@ mod publication_tests {
                     "shared-external-id",
                     "one durable request",
                     Some(&target),
+                    None,
                 )
                 .unwrap_err();
             assert!(
@@ -8182,7 +8385,7 @@ mod publication_tests {
                     "safe local request",
                     Some(&target),
                     "safe-local-id",
-                    true,
+                    TurnOrigin::Local,
                     &CancellationToken::new(),
                 )
                 .await
@@ -8190,7 +8393,10 @@ mod publication_tests {
             let TurnAdmission::Run { key, journal, .. } = admission else {
                 panic!("safe local request was not admitted")
             };
-            harness.record_interruption(&key, journal).await.unwrap();
+            harness
+                .record_interruption(&key, journal, None)
+                .await
+                .unwrap();
             let pending = memory
                 .public_transcript_page(&harness.session.id, None, 16)
                 .await
@@ -8254,7 +8460,7 @@ mod publication_tests {
                     "old safe request",
                     Some(&target),
                     "old-safe-id",
-                    false,
+                    TurnOrigin::Other,
                     &CancellationToken::new(),
                 )
                 .await
@@ -8262,7 +8468,10 @@ mod publication_tests {
             else {
                 panic!("old safe request was not admitted")
             };
-            harness.record_interruption(&key, journal).await.unwrap();
+            harness
+                .record_interruption(&key, journal, None)
+                .await
+                .unwrap();
             harness
                 .run_controlled(
                     "later request",
@@ -8282,7 +8491,7 @@ mod publication_tests {
                     "old safe request",
                     Some(&target),
                     "old-safe-id",
-                    false,
+                    TurnOrigin::Other,
                     &CancellationToken::new(),
                 )
                 .await
@@ -8310,7 +8519,7 @@ mod publication_tests {
             // no new public content whose chronological position could be moved.
             assert!(
                 harness
-                    .record_interruption(&key, journal)
+                    .record_interruption(&key, journal, None)
                     .await
                     .unwrap()
                     .is_none()
@@ -8449,7 +8658,7 @@ mod publication_tests {
                     "legacy interrupted request",
                     Some(&target),
                     "legacy-interrupted",
-                    false,
+                    TurnOrigin::Other,
                     &CancellationToken::new(),
                 )
                 .await
@@ -8505,7 +8714,10 @@ mod publication_tests {
             let settled_revision = memory.revision().await.unwrap();
             let settled_history = harness.history().await.unwrap();
             let mut events = harness.subscribe();
-            harness.record_interruption(&key, stored).await.unwrap();
+            harness
+                .record_interruption(&key, stored, None)
+                .await
+                .unwrap();
             assert_eq!(memory.revision().await.unwrap(), settled_revision);
             assert_eq!(harness.history().await.unwrap(), settled_history);
             assert_eq!(
@@ -8524,7 +8736,12 @@ mod publication_tests {
                 serde_json::from_value(memory.get(&key).await.unwrap().unwrap()).unwrap();
             let mut wrong = stored;
             wrong.id = "different-turn".into();
-            assert!(harness.record_interruption(&key, wrong).await.is_err());
+            assert!(
+                harness
+                    .record_interruption(&key, wrong, None)
+                    .await
+                    .is_err()
+            );
             assert_eq!(memory.revision().await.unwrap(), settled_revision);
 
             let TurnAdmission::Run { .. } = harness
@@ -8532,7 +8749,7 @@ mod publication_tests {
                     "later pending request",
                     Some(&target),
                     "later-pending",
-                    false,
+                    TurnOrigin::Other,
                     &CancellationToken::new(),
                 )
                 .await
@@ -8548,7 +8765,7 @@ mod publication_tests {
             let pending_revision = memory.revision().await.unwrap();
             let old: TurnJournal =
                 serde_json::from_value(memory.get(&key).await.unwrap().unwrap()).unwrap();
-            assert!(harness.record_interruption(&key, old).await.is_err());
+            assert!(harness.record_interruption(&key, old, None).await.is_err());
             assert_eq!(memory.revision().await.unwrap(), pending_revision);
             assert_eq!(
                 memory
@@ -8761,7 +8978,7 @@ mod publication_tests {
                     "resume safely",
                     Some(&target),
                     "started",
-                    false,
+                    TurnOrigin::Other,
                     &cancellation,
                 )
                 .await
@@ -8803,7 +9020,7 @@ mod publication_tests {
                     "remain uncertain",
                     Some(&target),
                     "possible",
-                    false,
+                    TurnOrigin::Other,
                     &cancellation,
                 )
                 .await
@@ -9340,6 +9557,15 @@ mod publication_tests {
             memory
                 .create_session_at(&root, "newest", Mode::Ifs, "main checkout")
                 .await?;
+            for id in [
+                format!("mcp-{}", Uuid::new_v4()),
+                format!("a2a-listener-{}", Uuid::new_v4()),
+                ingress::session_id("peer"),
+            ] {
+                memory
+                    .create_session_at(&root, &id, Mode::Ifs, "served session")
+                    .await?;
+            }
             assert_eq!(
                 Harness::continuation_session(&memory, &main).await?,
                 "newest"
@@ -9348,12 +9574,62 @@ mod publication_tests {
                 Harness::continuation_session(&memory, linked.workspace()).await?,
                 active
             );
+            let lookalike = "mcp-not-a-client";
+            memory
+                .create_session_at(&root, lookalike, Mode::Ifs, "local session")
+                .await?;
+            assert_eq!(
+                Harness::continuation_session(&memory, &main).await?,
+                lookalike
+            );
             for session in ["earlier", "newest"] {
                 let error = harness.resume_session(session).await.unwrap_err();
                 assert!(error.to_string().contains("own workspace"));
                 assert_eq!(harness.driver.proof()?, before);
                 assert_eq!(harness.session.id, active);
                 assert_eq!(harness.cwd(), linked.workspace());
+            }
+            harness.shutdown(false).await?;
+            memory.close().await
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a2a_fresh_selection_rejects_intervening_catalog_or_runtime_state() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let mut harness = Harness::new(
+                Config::default(),
+                project.path(),
+                memory.clone(),
+                Arc::new(CountingProvider::default()),
+                None,
+            )
+            .await?;
+            let original = harness.session.id.clone();
+            let mode = harness.session.mode;
+            for context in ["changed", "occupied"] {
+                let id = ingress::session_id(context);
+                let created = memory.create_session(&id, mode, "").await?;
+                if context == "changed" {
+                    memory
+                        .rename_session(&id, created.lifecycle_generation, "local")
+                        .await?;
+                } else {
+                    let mut state = serde_json::to_value(&harness.session)?;
+                    state["id"] = serde_json::json!(id);
+                    memory
+                        .put(&format!("{}/session/{id}", harness.scope), &state)
+                        .await?;
+                }
+                let error = harness
+                    .resume_if_present(&id, ingress::Selection::Fresh(&created))
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("new agent session"), "{error:#}");
+                assert_eq!(harness.session.id, original);
             }
             harness.shutdown(false).await?;
             memory.close().await

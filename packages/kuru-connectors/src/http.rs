@@ -99,6 +99,58 @@ pub(crate) async fn json(response: Response) -> Result<Value> {
     serde_json::from_slice(&body(response).await?).context("invalid JSON response")
 }
 
+pub(crate) fn event_stream(response: &Response) -> bool {
+    response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+/// An SSE field line can cross UTF-8 or CRLF boundaries. The caller owns
+/// protocol-specific frame limits, cursors and reconnect behavior.
+#[derive(Default)]
+pub(crate) struct EventLines {
+    pending: Vec<u8>,
+    after_cr: bool,
+}
+
+impl EventLines {
+    pub(crate) fn push(
+        &mut self,
+        bytes: &[u8],
+        mut visit: impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        // Accept CR, LF and CRLF even across chunks. Consume each byte once,
+        // including long lines fragmented across many network reads.
+        for part in bytes.split_inclusive(|byte| matches!(byte, b'\r' | b'\n')) {
+            let skip_lf = self.after_cr && part == b"\n";
+            self.after_cr = part.ends_with(b"\r");
+            if skip_lf {
+                continue;
+            }
+            ensure!(
+                self.pending.len() + part.len() <= MAX_BYTES + b"data: \n".len(),
+                "SSE line too long"
+            );
+            self.pending.extend_from_slice(part);
+            if !self.after_cr && !part.ends_with(b"\n") {
+                continue;
+            }
+            self.pending.pop();
+            let line = std::str::from_utf8(&self.pending).context("invalid SSE UTF-8")?;
+            visit(line)?;
+            self.pending.clear();
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn rpc_result(value: Value, id: &Value) -> Result<Value> {
     ensure!(value.get("id") == Some(id), "JSON-RPC response ID mismatch");
     if let Some(error) = value.get("error") {

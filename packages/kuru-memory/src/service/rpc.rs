@@ -201,6 +201,11 @@ pub enum ServiceCall {
         prefix: String,
         cursor: Option<crate::store::StateReadCursor>,
     },
+    StateReadCutAgentPage {
+        handle: Uuid,
+        scope: String,
+        cursor: Option<crate::store::StateReadCursor>,
+    },
     StateReadCutCatalog {
         handle: Uuid,
         lifecycle_state: Option<crate::SessionLifecycleState>,
@@ -348,6 +353,7 @@ impl ServiceCall {
             Self::BeginStateReadCut { .. }
             | Self::StateReadCutGet { .. }
             | Self::StateReadCutPage { .. }
+            | Self::StateReadCutAgentPage { .. }
             | Self::StateReadCutCatalog { .. }
             | Self::StateReadCutSession { .. }
             | Self::StateReadCutTranscript { .. }
@@ -2416,6 +2422,7 @@ fn unit_receipt_view(call: &ServiceCall, state: &AttachmentState) -> Result<Stri
         ServiceCall::BeginStateReadCut { .. }
         | ServiceCall::StateReadCutGet { .. }
         | ServiceCall::StateReadCutPage { .. }
+        | ServiceCall::StateReadCutAgentPage { .. }
         | ServiceCall::StateReadCutCatalog { .. }
         | ServiceCall::StateReadCutSession { .. }
         | ServiceCall::StateReadCutTranscript { .. }
@@ -3355,6 +3362,17 @@ async fn dispatch(
                 .get(&handle)
                 .context("state cut does not belong to this attachment")?;
             ServiceValue::StateReadPage(cut.page(&prefix, cursor).await?)
+        }
+        ServiceCall::StateReadCutAgentPage {
+            handle,
+            scope,
+            cursor,
+        } => {
+            let cut = state
+                .state_cuts
+                .get(&handle)
+                .context("state cut does not belong to this attachment")?;
+            ServiceValue::StateReadPage(cut.agent_page(&scope, cursor).await?)
         }
         ServiceCall::StateReadCutCatalog {
             handle,

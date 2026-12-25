@@ -17,7 +17,8 @@ Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 
 ## Tools during a turn
 
-Any participating part can propose workspace and MCP calls. This includes
+Any participating part with workspace tool access can propose native tools,
+MCP calls and requests to [configured A2A agents](./a2a). This includes
 parts still deliberating and parts doing work for a peer. A deny rule applies
 to every caller. In a headless run, a call that needs your approval returns
 a permission-required result to that part. The turn can continue.
@@ -27,7 +28,6 @@ a turn. The first sends a message or asks for advice. The second requests
 work from another active part, which can pass the task on. The built-in
 frameworks send the result back to the requester. Every transfer and call
 counts against the same `max_tool_calls` limit. No handoff grants permission.
-Configured outbound A2A requests remain available only during speaking.
 
 ## Tool cards
 

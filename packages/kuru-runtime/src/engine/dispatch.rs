@@ -5,12 +5,6 @@ use kuru_core::WorkspaceTools;
 
 pub(super) type Mail = BTreeMap<String, Vec<Message>>;
 
-pub(super) enum Origin<'a> {
-    Deliberation(&'a mut Mail),
-    PeerWork,
-    Speaking,
-}
-
 pub(super) struct Dispatch<'a> {
     pub(super) participation: participation::Plan,
     pub(super) turn_id: &'a str,
@@ -21,7 +15,6 @@ pub(super) struct Dispatch<'a> {
     pub(super) hook_host: &'a Arc<HookHost>,
     pub(super) hook_budget: &'a Arc<HookBudget>,
     pub(super) tools: &'a [ToolSpec],
-    pub(super) peer_tools: &'a [ToolSpec],
     pub(super) used: usize,
     pub(super) jobs: Vec<work::Assignment>,
     pub(super) speaker_results: Vec<work::Reply>,
@@ -41,36 +34,28 @@ impl Dispatch<'_> {
             .saturating_add(completion.output_tokens());
     }
 
-    pub(super) fn available(
-        &self,
-        harness: &Harness,
-        actor: &str,
-        phase: ActorPhase,
-    ) -> Vec<ToolSpec> {
+    pub(super) fn available(&self, harness: &Harness, actor: &str) -> Vec<ToolSpec> {
         if self.used >= harness.config.max_tool_calls {
             return vec![];
         }
-        let catalog = if phase == ActorPhase::Speak {
-            self.tools
-        } else {
-            self.peer_tools
-        };
-        harness.turn_tools(actor, catalog).into_owned()
+        harness.turn_tools(actor, self.tools).into_owned()
     }
 }
 
 impl Harness {
+    /// Deliberators deliver mail in the next wave. Speakers and parts
+    /// doing peer work use the same tools with immediate consultations.
     pub(super) async fn dispatch_calls(
         &mut self,
         turn: &mut Dispatch<'_>,
         identity: (&str, &str),
         calls: Vec<ToolCall>,
         proposed_at: usize,
-        origin: Origin<'_>,
+        pending: Option<&mut Mail>,
     ) -> Result<Vec<Message>> {
         // Keep the full hook, tool and receipt state out of each calling
         // phase. A turn that proposes no tools never needs this allocation.
-        Box::pin(self.dispatch_batch(turn, identity, calls, proposed_at, origin)).await
+        Box::pin(self.dispatch_batch(turn, identity, calls, proposed_at, pending)).await
     }
 
     async fn dispatch_batch(
@@ -79,7 +64,7 @@ impl Harness {
         (actor, invocation_id): (&str, &str),
         calls: Vec<ToolCall>,
         proposed_at: usize,
-        origin: Origin<'_>,
+        mut pending: Option<&mut Mail>,
     ) -> Result<Vec<Message>> {
         let turn_id = turn.turn_id;
         let cancellation = turn.cancellation;
@@ -87,12 +72,7 @@ impl Harness {
         let native_hold = turn.native_hold;
         let hook_host = turn.hook_host;
         let hook_budget = turn.hook_budget;
-        let (catalog, mut pending) = match origin {
-            Origin::Deliberation(mail) => (turn.peer_tools, Some(mail)),
-            Origin::PeerWork => (turn.peer_tools, None),
-            Origin::Speaking => (turn.tools, None),
-        };
-        let catalog = self.turn_tools(actor, catalog);
+        let catalog = self.turn_tools(actor, turn.tools);
         let offered = match self.profile.work.workspace {
             WorkspaceTools::EveryPart
                 if !self.withheld(kuru_core::condition::Ability::Workspace) =>

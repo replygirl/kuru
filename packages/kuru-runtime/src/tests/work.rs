@@ -260,6 +260,138 @@ fn active_input(request: &CompletionRequest) -> String {
         .collect()
 }
 
+fn agent_provider(ids: Vec<String>) -> Arc<Fake> {
+    Fake::new(move |request| {
+        let input = active_input(request);
+        let send =
+            |alias: &str, message: &str| call("a2a_send", json!({"agent":alias,"message":message}));
+        if request.instructions.contains("Phase: deliberate") && actor(request) == ids[1] {
+            if input == "private local plan" {
+                assert!(request.tools.iter().any(|t| t.name == "a2a_send"));
+                return answer("working").with_calls(vec![
+                    send("peer", "first"),
+                    send("peer", "follow-up"),
+                    send("other", "other alias"),
+                    task(&ids[2], "handle privately"),
+                ]);
+            }
+            assert!(input.contains("private result: first"), "{input}");
+            assert!(input.contains("forward this finding"), "{input}");
+            return answer("explicit contribution");
+        }
+        if request.instructions.contains("Phase: peer work") {
+            assert_eq!(actor(request), ids[2]);
+            if input.contains("handle privately") {
+                assert!(request.tools.iter().any(|t| t.name == "a2a_send"));
+                return answer("asking")
+                    .with_calls(vec![send("peer", "delegated"), send("peer", "over budget")]);
+            }
+            assert!(request.tools.is_empty());
+            assert!(input.contains("private result: delegated"), "{input}");
+            return answer("forward this finding");
+        }
+        answer("ready")
+    })
+}
+
+#[tokio::test]
+async fn a2a_exchange_respects_identity_receipt_visibility_and_the_turn_allowance() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use axum::{Json, Router, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/", listener.local_addr()?);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let record = requests.clone();
+        let app = Router::new().route("/", post(move |Json(request): Json<Value>| {
+            let message = &request["params"]["message"];
+            let text = message["parts"][0]["text"].as_str().unwrap();
+            let reply = format!("private result: {text}");
+            record.lock().unwrap().push(message.clone());
+            async move {
+                Json(json!({"jsonrpc":"2.0","id":request["id"],"result":{"message":{"parts":[{"text":reply}]}}}))
+            }
+        }));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let app = crate::permission_tests::with_card(app, &url, Some(hits.clone()));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        for inputs in [SpeakerInputs::None, SpeakerInputs::AllContributions] {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let mut profile = ModeProfile::builtin(Mode::Freudian);
+            let ids = profile.roles.authored_order();
+            profile.work.speaker_inputs = inputs;
+            let provider = agent_provider(ids.clone());
+            let mut harness = Harness::new_with_test_profile(
+                Config {
+                    external_agents: [("peer".into(), url.clone()), ("other".into(), url.clone())].into(),
+                    max_tool_calls: 5,
+                    max_rounds: 2,
+                    ..config(Mode::Freudian)
+                },
+                project.path(),
+                memory.clone(),
+                provider.clone(),
+                None,
+                profile,
+            ).await?;
+            let token = CancellationToken::new();
+            let (prompt, id) = ("private local plan", "ask");
+            let result = tokio::time::timeout(
+                TURN_BUDGET,
+                harness.run_local_controlled(prompt, None, id, &token),
+            ).await??;
+            assert!(result.output.limited);
+            assert_eq!(result.output.speaker, ids[0]);
+            let replay = harness.run_local_controlled(prompt, None, id, &token).await?;
+            assert!(replay.reused);
+            for output in [result.output, replay.output] {
+                let senders: Vec<_> = output.events.iter().filter_map(|event| match event {
+                    Event::ToolSettled { actor, observation }
+                        if observation.name == "a2a_send"
+                            && observation.outcome == crate::ToolOutcome::Ok => Some(actor),
+                    _ => None,
+                }).collect();
+                assert_eq!(senders, [&ids[1], &ids[1], &ids[1], &ids[2]]);
+                assert!(!serde_json::to_string(&output.events)?.contains("private result:"));
+            }
+            let sent = std::mem::take(&mut *requests.lock().unwrap());
+            assert_eq!(hits.swap(0, Ordering::SeqCst), 4, "unexpected card fetch");
+            assert_eq!(sent.len(), 4);
+            let contexts: Vec<_> = sent.iter().map(|m| m["contextId"].as_str().unwrap()).collect();
+            assert_eq!(contexts[0], contexts[1]);
+            assert_ne!(contexts[0], contexts[2]);
+            assert_ne!(contexts[0], contexts[3]);
+            for (message, text) in sent.iter().zip(["first", "follow-up", "other alias", "delegated"]) {
+                assert_eq!(message["parts"], json!([{"text":text}]));
+                let encoded = message.to_string();
+                assert!(!encoded.contains(prompt) && !encoded.contains(&harness.session.id));
+                assert!(!ids.iter().any(|actor| encoded.contains(actor)));
+            }
+            for (index, id) in ids.iter().enumerate() {
+                let history = memory.history(&harness.namespace(id), 64).await?;
+                let receipts = history.iter()
+                    .filter(|m| m.role == "tool")
+                    .map(Message::text_projection)
+                    .collect::<String>();
+                assert_eq!(receipts.contains("private result: first"), index == 1);
+                assert_eq!(receipts.contains("private result: delegated"), index == 2);
+            }
+            {
+                let calls = provider.requests.lock().unwrap();
+                let speaker = serde_json::to_string(calls.last().unwrap())?;
+                assert!(!speaker.contains("private result:"));
+                assert!(!speaker.contains("forward this finding"));
+                assert_eq!(speaker.contains("explicit contribution"), inputs == SpeakerInputs::AllContributions);
+            }
+            harness.shutdown(false).await?;
+            memory.close().await?;
+        }
+        server.abort();
+        Ok(())
+    })
+    .await
+}
+
 fn relay_provider(ids: Vec<String>) -> Arc<Fake> {
     Fake::new(move |req| {
         let input = active_input(req);

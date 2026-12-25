@@ -4260,8 +4260,23 @@ fn cli_configuration_errors_and_nonterminal_start_are_actionable() {
         vec!["update"],
         vec!["serve", "--bind", "0.0.0.0:7437"],
     ] {
-        assert!(!env.run(&args).status.success(), "{args:?}");
+        let output = env.run(&args);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("Kuru A2A listening on "));
     }
+    let denied = env
+        .command()
+        .args(["serve", "--bind", "127.0.0.1:0"])
+        .env("KURU_A2A_TOKEN", "short")
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    let diagnostic = String::from_utf8_lossy(&denied.stderr);
+    assert!(
+        diagnostic.contains("at least 16 characters"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("Kuru A2A listening on "));
     let output = env.run(&[]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("requires a terminal"));

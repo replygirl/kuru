@@ -164,7 +164,7 @@ impl Harness {
             prompt,
             None,
             &inbox.turn,
-            true,
+            TurnOrigin::Local,
             cancellation,
             TurnReviewChannels {
                 permission: Some(&approval),

@@ -149,14 +149,18 @@ pub struct HttpFixture {
 }
 impl HttpFixture {
     pub async fn new(replies: Vec<Reply>) -> Self {
+        Self::with_url(|_| replies).await
+    }
+    pub async fn with_url(script: impl FnOnce(&str) -> Vec<Reply>) -> Self {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let replies = script(&url);
         let requests = Arc::new(Mutex::new(Vec::new()));
         let state = Queue {
             replies: Arc::new(Mutex::new(replies.into())),
             requests: requests.clone(),
         };
         let router = Router::new().fallback(any(handle)).with_state(state);
-        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", socket.local_addr().unwrap());
         let task = tokio::spawn(async move {
             axum::serve(socket, router).await.unwrap();
         });

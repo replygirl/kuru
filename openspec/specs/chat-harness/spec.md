@@ -593,34 +593,6 @@ Only when the environment variable `KURU_OPEN_MARKERS` is exactly `1`, the relea
 - **WHEN** a project-ownership wait happens (is observed), even if a later stage replaces the waiting sentence before it is drawn
 - **THEN** exactly one `waiting-ownership` marker is written for that open.
 
-### Requirement: Inbound A2A turn lifetime
-
-An accepted A2A SendMessage turn SHALL run to completion, cancellation or reported failure without an elapsed-time cap. Loss of the caller MUST cancel only its own turn. The runtime SHALL keep ownership while accepted work settles, preserve authoritative completed answers and never replay possibly dispatched effects automatically.
-
-#### Scenario: Continued progress
-- **WHEN** a turn produces provider events across more than ten minutes of elapsed time
-- **THEN** the original caller receives the settled answer under its request ID
-
-#### Scenario: Caller disconnects
-- **WHEN** an admitted caller disconnects before its answer
-- **THEN** its cancellation reaches the controlled turn and cleanup runs once before another turn can use the harness
-
-#### Scenario: Cancellation before admission
-- **WHEN** a request is cancelled while another turn owns the harness
-- **THEN** it never dispatches and it leaves the active turn untouched
-
-#### Scenario: Ingress shutdown
-- **WHEN** the service receives its shutdown signal
-- **THEN** it cancels active work, waits for settlement and prevents queued requests from dispatching
-
-### Requirement: Transcript roles survive display name collisions
-
-The terminal SHALL use the origin of a message to distinguish a peer reply, the person's message and a runtime notice through live display, relabeling and page installation. A peer name MUST NOT select the person's label or notice behavior.
-
-#### Scenario: Historic part named user
-- **WHEN** a saved reply belongs to an existing part named `user`
-- **THEN** the transcript preserves its peer presentation and only the person's message is shown as `you`.
-
 ### Requirement: Independent exit dream ownership
 
 Normal interactive quit and successful fresh Run SHALL transfer an enabled exit dream to one independently cancellable Kuru worker and return the shell without awaiting inference. Only an admitted worker MAY run it. Kuru MUST restore the terminal, announce the finishing dream and its exact cancel command on stderr, and keep provider work outside the memory service.
@@ -652,6 +624,45 @@ After a dropped turn or owner loss, the runtime SHALL request cancellation and a
 #### Scenario: Recovery proceeds
 - **WHEN** workers acknowledge the barrier
 - **THEN** normal hook settlement, memory checks and journal reconciliation continue, preserving any unresolved outcomes.
+
+### Requirement: Inbound A2A turn lifetime
+
+An accepted A2A SendMessage turn SHALL run to completion, cancellation or reported failure without an elapsed-time cap. Loss of a synchronous direct caller MUST cancel only its own turn. An explicitly detached task MUST remain addressable after caller loss. The runtime SHALL keep ownership while accepted work settles, preserve authoritative completed answers and never replay possibly dispatched effects automatically.
+
+#### Scenario: Continued progress
+- **WHEN** a turn produces provider events across more than ten minutes of elapsed time
+- **THEN** the original caller receives the settled answer under its request ID
+
+#### Scenario: Caller disconnects
+- **WHEN** an admitted synchronous direct caller disconnects before its answer
+- **THEN** its cancellation reaches the controlled turn and cleanup runs once before another turn can use the harness
+
+#### Scenario: Cancellation before admission
+- **WHEN** a request is cancelled while another turn owns the harness
+- **THEN** it never dispatches and it leaves the active turn untouched
+
+#### Scenario: Ingress shutdown
+- **WHEN** a running service receives its first Unix interrupt, termination or hangup, or Windows interrupt or break
+- **THEN** it closes admission and refuses queued and incomplete requests without cancelling accepted work
+- **AND** an accepted turn can finish and return its authoritative result before the harness closes
+
+#### Scenario: A second signal arrives while work is draining
+- **WHEN** a second supported signal reaches the service before an accepted turn finishes
+- **THEN** Kuru signals that turn to cancel, waits for settlement and preserves any already committed answer
+- **AND** on both shutdown paths Kuru awaits cleanup before releasing the session and exiting.
+
+#### Scenario: Detached task still running
+
+- **WHEN** an admitted caller requests an immediate task and leaves before settlement
+- **THEN** the service retains that task through ordinary shutdown and accepts a second signal to cancel it before releasing ownership.
+
+### Requirement: Transcript roles survive display name collisions
+
+The terminal SHALL use the origin of a message to distinguish a peer reply, the person's message and a runtime notice through live display, relabeling and page installation. A peer name MUST NOT select the person's label or notice behavior.
+
+#### Scenario: Historic part named user
+- **WHEN** a saved reply belongs to an existing part named `user`
+- **THEN** the transcript preserves its peer presentation and only the person's message is shown as `you`.
 
 ### Requirement: Rendered peer pool inspection
 
@@ -703,3 +714,85 @@ Runtime events SHALL report the participation shape, reason, actors initially as
 #### Scenario: An actor joins late
 - **WHEN** a skipped actor is later invited through mail or a relationship
 - **THEN** the evidence distinguishes its late participation from a request failure and contains no private mail or contribution body.
+
+### Requirement: Independent A2A conversations
+
+The listener SHALL select one checked project session per inbound conversation, return its context identifier and generate a fresh context when none is supplied. It MUST authenticate and validate text input and supported methods before selecting or creating a session. Exact part targets MUST retain ordinary public turn and mode eligibility semantics.
+
+#### Scenario: Explicit conversations and restart
+
+- **WHEN** two conversations send different questions with the same message identifier and the listener restarts
+- **THEN** the retained transcripts and replies stay distinct, and an exact retry returns only the original conversation's answer without new inference.
+
+#### Scenario: Implicit conversation
+
+- **WHEN** two calls omit the context identifier
+- **THEN** each reply identifies a different conversation and a subsequent message may explicitly continue either one.
+
+#### Scenario: Invalid content and unsupported operations
+
+- **WHEN** a client submits file or data parts, requests push notifications or asks for an extended card
+- **THEN** the service returns the A2A content-type, push-unsupported or missing-extended-card error before a session or provider effect.
+
+#### Scenario: Busy or unproven binding
+
+- **WHEN** another process drives the conversation or the catalog or session lacks the checked conversation binding
+- **THEN** the listener refuses the turn without dispatching or returning stored material.
+
+#### Scenario: Someone selects the new session first
+
+- **WHEN** the new catalog row changes or runtime state appears between creation and driver selection
+- **THEN** the listener refuses the original binding attempt and cannot adopt that state on a later request.
+
+#### Scenario: Local continuation after remote work
+
+- **WHEN** the most recent conversation was started by an A2A client
+- **THEN** ordinary continuation selects the latest active local conversation, and explicit local resume of the bound session directs the user to fork a settled public prefix.
+
+### Requirement: Journal-backed A2A tasks
+
+The authenticated listener SHALL support GetTask, ListTasks, CancelTask and immediate task returns after durable admission. It MUST bind each task to the project, client conversation, message and exact root or part endpoint. Only matching ingress turns qualify. Completed output requires an authoritative ended journal. Interrupted or unresolved work MUST retain its status and possible external effects through restart without automatic resend.
+
+#### Scenario: Read and stop while the model is busy
+
+- **WHEN** a caller reads or cancels an admitted task during inference
+- **THEN** the call can reach the task independently of the running harness guard and cancellation reports the settled outcome before accepting fresh work.
+
+#### Scenario: An inaccessible task
+
+- **WHEN** a caller requests a local turn, an unknown identity or a different endpoint's task
+- **THEN** the service reports task not found. Missing credentials are rejected before any lookup. Cancellation of a terminal task returns task not cancelable.
+
+#### Scenario: Filtered discovery
+
+- **WHEN** matching tasks have identical status times among unrelated project state
+- **THEN** newest-first, cursor-based pages retain a stable identity tie-break, correct filtered total and bounded ordered histories from one committed revision per response.
+
+#### Scenario: Restart after final or uncertain work
+
+- **WHEN** the server restarts after completed, cancelled or unconfirmed work
+- **THEN** each task exposes only its own authorized public status and result. Unconfirmed dispatch remains explicit and no read restarts a turn.
+
+### Requirement: Public A2A task streams
+
+Root and part endpoints SHALL advertise and serve authenticated A2A 1.0 SendStreamingMessage and SubscribeToTask. Each stream MUST start with the current authorized task and end at settlement with one authoritative result or explicit evidence failure. A public preview MUST remain bounded, provisional and isolated to its own worker. Stream loss MUST leave admitted work addressable without resending.
+
+#### Scenario: A caller reconnects while the task runs
+
+- **WHEN** an authenticated caller disconnects and subscribes through the original endpoint during a turn
+- **THEN** the current task precedes any new updates, the provider runs once and the settled journal determines the final result.
+
+#### Scenario: A later caller reuses a message ID
+
+- **WHEN** different conversations reuse one message ID while an earlier stream remains unread
+- **THEN** each sees only its own public text and settlement. No reasoning summaries, deliberation, activity or another conversation's tail are exposed.
+
+#### Scenario: Subscription is unavailable
+
+- **WHEN** the caller lacks credentials or requests a foreign, unknown or terminal task
+- **THEN** authentication precedes lookup, an inaccessible task returns task not found and a terminal one returns unsupported operation.
+
+#### Scenario: Shutdown while subscribed
+
+- **WHEN** the first signal starts draining and a second can still cancel accepted work
+- **THEN** either completion or cancellation closes each attached stream after settlement without waiting for another turn or client disconnect.

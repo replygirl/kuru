@@ -711,32 +711,166 @@ revocation independently.
 
 ## A2A
 
-Kuru supports a bounded nonstreaming A2A 1.0 JSON-RPC `SendMessage` flow. Messages
-use `messageId`, `contextId`, `ROLE_USER` and text parts. Responses contain either
-a message or a task; terminal task text is extracted from status messages and
-artifacts. The adapter sends `A2A-Version: 1.0`. Protocol errors, malformed
+Kuru supports A2A 1.0 JSON-RPC messages, streams and task operations.
+It sends `messageId`, `contextId`, `ROLE_USER` and text parts, with the
+`A2A-Version: 1.0` header. Protocol errors, malformed
 responses, response-size excess and timeouts become observable call errors.
 Outbound HTTP detects stalled setup after ten seconds and a stalled read
 after 60 seconds. Each new response frame renews the read window.
 
-For inbound messages, `messageId` is the durable turn ID within the current
-project session. Repeating the same ID and exact request returns the stored answer
-without another model or tool call. Reusing it with changed text or target fails,
-and an interrupted request that may have dispatched external work must use a new
-ID. The same ID remains independent in another session. IDs contain 1–256 bytes.
+After permission for the alias and message, Kuru fetches the public
+[A2A 1.0](https://a2a-protocol.org/v1.0.0/specification/) card anonymously at
+`/.well-known/agent-card.json`. A Kuru part advertises its own card at
+`/agents/ID/.well-known/agent-card.json`. It must offer JSON-RPC 1.0 at
+the configured URL, text/plain input and output, and no required extensions.
+Kuru never follows redirects or takes a different endpoint from a card.
+It checks public access or an exact alternative of HTTP bearer and header API
+keys before resolving any [header references](configuration.md#external-agents).
+Missing, malformed and incompatible cards prevent message dispatch.
+Failures after dispatch can leave the result unknown. Avoid resending work
+until you know its outcome.
+
+The mode's `work.workspace` policy also applies to configured A2A aliases.
+With `every_part`, a part can ask an external peer during deliberation,
+peer work or speaking. With `none`, the tool is unavailable. Each send
+spends one call from the shared turn allowance. A permission denial blocks
+every part before any request. Internal peer mail and dreams trigger no
+implicit exchange.
+
+The authenticated destination sees only the explicit message and the A2A
+envelope. `ROLE_USER` denotes the sending client. A stable opaque context
+binds the project, mode, session, acting part and alias. This starts fresh
+conversations for peers that previously received raw session IDs. Tool
+receipts stay with the acting part. Visibility and flow policies govern
+any contribution or peer work result the part sends onward.
+
+### Outbound streams and recovery
+
+Kuru chooses `SendStreamingMessage` when the verified card offers streaming.
+Other peers receive `SendMessage`. Only settled message, status and artifact
+text reaches the acting part. The connector handles text fragments and
+marks unsupported parts as omitted. It discards provisional text. Each
+SSE connection has a 64 MiB transport limit. Individual JSON events,
+retained artifact content and the assembled text result each have a 2 MiB
+limit. The read timeout measures silence, with no total turn deadline.
+
+After a broken stream, Kuru can use `SubscribeToTask` once and `GetTask` once.
+When the first acknowledgement was lost it can first use `ListTasks`
+for this opaque context only. Recovery requires one complete page of at
+most 100 tasks and exactly one match for the original message ID, role
+and text. Each follow-up rechecks the workspace and stays on the approved
+URL with its original headers. A dropped reply never causes another send.
+
+Cancelling the local turn during a verified active task also requests
+`CancelTask` once and awaits its response. Missing, ambiguous or conflicting
+proof leaves the outcome unknown. Check the remote service before issuing
+another request. A confirmed stop cannot undo earlier remote actions.
+
+### Inbound conversations
+
+For inbound messages, keep the returned `contextId` for follow-ups and retries.
+Omitting it starts a new conversation on every send. Each conversation has
+its own retained Kuru session in this project, independent of the startup
+session. A busy driver, removed session, different mode or unproven binding
+prevents admission. A previous release's unbound messages stay in their
+original session. A session name alone cannot grant remote access.
+
+The `messageId` is the durable turn ID inside that conversation. Repeating a
+completed message with the same context, role, text and endpoint returns its
+answer without another model or tool call, including after restart. Changed
+reuse fails. Interrupted work is never replayed automatically. Check possible
+external effects before asking again with a new message ID. IDs contain
+1–256 bytes. Inbound JSON bodies are limited to 128 KiB. File and data parts
+return the unsupported-content error. Push notification methods and extended
+card requests return their respective A2A errors.
+
+The caller's bearer grants access to this project's agent service. Share it
+only with trusted callers. A2A actors cannot use cross-session conversation
+summaries. The mode's permitted durable project notes and named stores remain
+available. A part endpoint produces an ordinary targeted public question and
+answer, inspectable through `kuru sessions export`. Local turns use their own
+sessions.
 
 An accepted turn runs until it finishes, fails or is cancelled. Disconnecting
-while queued withdraws just that request. Disconnecting during a turn cancels
-it, and stopping the service cancels pending requests. Kuru keeps the harness
-until the active turn settles, including cleanup and any answer committed
-before cancellation. Cancellation cannot undo an external action that may
-already have begun.
+while queued withdraws just that request. Disconnecting during a direct
+request cancels its turn.
+
+### Inbound tasks
+
+The default `SendMessage` waits for a direct reply. To keep working after
+disconnect, set `params.configuration.returnImmediately` to `true`. The reply
+contains `result.task` only after the turn is durable. Keep its `id` and
+`contextId`. Every admitted ingress turn can also be found through
+`ListTasks`, including a direct turn whose reply was lost.
+
+Use the original authenticated root or part endpoint for every operation.
+The bearer authorizes the endpoint's inbound tasks across client contexts.
+It grants no access to local turns. Supply the task address in `params.id` for
+`GetTask` and `CancelTask`. The result is a task. A missing or inaccessible
+address returns `-32001`. Cancellation of work that already settled or has
+no proven live worker returns `-32002`. Sending another message to a task
+returns `-32004`. Continue the context with a fresh message instead.
+
+`ListTasks` returns `tasks`, `pageSize`, the matching `totalSize` and
+`nextPageToken`. Pass the token back as `pageToken` with unchanged filters,
+stopping at the empty string. Each response uses one committed revision,
+ordered by status time descending and then stable address. Later pages can
+reflect later work. The page size defaults to 50 and accepts 1–100. Filter by
+`contextId`, `status` or the inclusive RFC 3339 `statusTimestampAfter`.
+Set `includeArtifacts` to receive an empty array. Text is in messages.
+Listings default to status only. `historyLength` requests at most the last
+two public messages per turn, and zero omits history. A page may contain
+fewer records or omit long histories to stay inside the 2 MiB wire budget.
+Read a selected task for its result. An individually oversized task reply
+drops history first. If its status message alone still cannot fit, the
+response preserves the state and reports `metadata.kuru.outputOmitted`.
+Use a local public transcript export for that answer.
+
+A running turn reports `TASK_STATE_WORKING`. Only a committed answer yields
+`TASK_STATE_COMPLETED` and its authoritative `status.message`. Cancellation
+waits for settlement and reports `TASK_STATE_CANCELED`. Failed or unresolved
+work reports `TASK_STATE_FAILED`. Read the status message for possible
+unconfirmed external effects. Task reads survive restart and never redispatch
+the turn.
+
+### Watching a turn
+
+The root and part cards advertise streaming. Send `SendStreamingMessage`
+with the same parameters as `SendMessage` and read `text/event-stream`.
+Each SSE data event is a JSON-RPC reply with the original request ID.
+First save the current `result.task`. If already terminal, it is the only
+event. Otherwise watch `result.statusUpdate` for that task and context.
+
+A working message marked `metadata.kuru.provisional` replaces the current
+preview. Only the selected speaker's latest public text is eligible. A
+preview can skip updates and keeps at most 8 KiB of UTF-8, with
+`metadata.kuru.truncated` when its beginning was omitted. Ignore comment
+keepalives. Use only the terminal status for the outcome and answer. The
+same 2 MiB bounds and explicit output omission apply per event.
+
+Disconnecting a stream leaves admitted work running. To reconnect, post
+`SubscribeToTask` with `params.id` to the original authenticated endpoint.
+It starts with the current task. For terminal or unresolved work the server
+returns `-32004`. If a stream breaks or reports an evidence error, use
+`GetTask` to check the retained outcome before trying another action.
+
+### Stopping a listener
+
+To stop `kuru serve`, send **SIGINT**, **SIGTERM** or **SIGHUP** on Unix.
+On Windows use Ctrl+C or a process-group break. Kuru installs these handlers
+before reporting that it is listening. The first signal closes the listener,
+refuses incomplete or queued requests and lets accepted turns finish,
+including tasks whose original HTTP response has already returned.
+Send a second signal during that wait to cancel the remaining work.
+Both paths wait for settlement, cleanup and session release. There is no
+elapsed shutdown deadline. An answer already committed remains authoritative.
+Cancellation cannot undo an external action that may already have begun.
 
 Internal actors use typed peer envelopes and Tokio mailboxes. They do not issue
 loopback HTTP calls to each other. A2A at the external boundary preserves peer
 message intent and provides a future federation path without imposing a tree of
-owners on the pool. Streaming, push notification delivery, remote task polling
-and automatic agent discovery are outside the initial subset.
+owners on the pool. Push notification delivery, unattended polling
+and automatic agent discovery remain outside this subset.
 
 Inbound service is optional:
 
@@ -747,7 +881,8 @@ kuru --provider demo serve
 
 The default listener is `127.0.0.1:7437`. V1 requires a loopback bind and a bearer
 token of at least 16 characters; `--token-env` selects the environment variable.
-An authenticated gateway is needed for remote exposure. Outbound endpoints are
-explicitly configured under `external_agents`; v1 does not include an outbound
-per-agent credential configuration, so such endpoints must accept the supported
-transport or sit behind an appropriate local gateway.
+An authenticated gateway is needed for remote exposure. Configure each
+outbound endpoint explicitly under `external_agents`. To reach another Kuru
+on this machine, use `http://127.0.0.1:7437/` or its exact part endpoint
+and reference a complete Authorization field in `external_agent_headers`.
+The listener's `KURU_A2A_TOKEN` contains only the token.

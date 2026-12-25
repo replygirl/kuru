@@ -1,133 +1,191 @@
-use anyhow::{Context, Result, ensure};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use reqwest::{Client, StatusCode, Url, header::HeaderMap};
 use serde_json::{Value, json};
 
 use crate::{MAX_BYTES, http};
 
-/// Nonstreaming A2A 1.0 JSON-RPC SendMessage. The caller supplies an explicitly
-/// configured agent endpoint and permitted message context, never actor memory.
+mod card;
+mod stream;
+mod tasks;
+
+const OMITTED: &str = "[A2A non-text part omitted]";
+
+#[cfg(test)]
+mod tests;
+
+/// A checked destination and one already reviewed message. Never log the
+/// client, credentials or payload. Sending consumes the prepared exchange.
+pub struct PreparedA2a {
+    client: Client,
+    endpoint: Url,
+    headers: HeaderMap,
+    request: Value,
+}
+
+/// An uncredentialed direct A2A 1.0 call. The caller supplies an explicitly
+/// configured endpoint and permitted message context, never actor memory.
 pub async fn a2a_send(url: &str, message: &str, context_id: &str) -> Result<String> {
-    http::endpoint(url)?;
+    prepare(url, message, context_id, None, |_| None)
+        .await?
+        .send(&AtomicBool::new(false))
+        .await
+}
+
+pub(crate) async fn prepare(
+    url: &str,
+    message: &str,
+    context_id: &str,
+    headers: Option<&BTreeMap<String, String>>,
+    environment: impl Fn(&str) -> Option<String>,
+) -> Result<PreparedA2a> {
+    let endpoint = http::endpoint(url)?;
+    ensure!(!message.trim().is_empty(), "missing or empty message");
+    ensure!(!context_id.trim().is_empty(), "missing A2A context");
     ensure!(
-        message.len() <= MAX_BYTES / 2,
+        message.len() <= MAX_BYTES / 2 && context_id.len() <= 256,
         "A2A message exceeds size limit"
     );
-    let id = json!(uuid::Uuid::new_v4().to_string());
-    let request = json!({"jsonrpc":"2.0","id":id,"method":"SendMessage","params":{"message":{"messageId":uuid::Uuid::new_v4().to_string(),"contextId":context_id,"role":"ROLE_USER","parts":[{"text":message}]},"configuration":{"acceptedOutputModes":["text/plain"],"returnImmediately":false}}});
-    let response = http::json(
-        http::client()?
-            .post(url)
-            .header("A2A-Version", "1.0")
-            .json(&request)
-            .send()
-            .await?,
-    )
-    .await?;
-    extract(http::rpc_result(response, &id)?)
+    let empty = BTreeMap::new();
+    let refs = headers.unwrap_or(&empty);
+    let mut client = http::client_builder()?.retry(reqwest::retry::never());
+    // Plain HTTP credentials are restricted to literal loopback addresses
+    // by the immutable service. Do not pass them through an ambient proxy.
+    if !refs.is_empty() && endpoint.scheme() == "http" {
+        client = client.no_proxy();
+    }
+    let client = client
+        .build()
+        .map_err(|_| anyhow::anyhow!("A2A HTTP client unavailable"))?;
+    let binding = card::negotiate(&client, &endpoint, refs).await?;
+    let method = if binding.streaming {
+        "SendStreamingMessage"
+    } else {
+        "SendMessage"
+    };
+    let headers = card::resolve(refs, binding, environment)?;
+    let request = json!({
+        "jsonrpc":"2.0",
+        "id":uuid::Uuid::new_v4(),
+        "method":method,
+        "params":{
+            "message":{
+                "messageId":uuid::Uuid::new_v4(), "contextId":context_id,
+                "role":"ROLE_USER", "parts":[{"text":message}]
+            },
+            "configuration":{"acceptedOutputModes":["text/plain"],"returnImmediately":false,"historyLength":2}
+        }
+    });
+    Ok(PreparedA2a {
+        client,
+        endpoint,
+        headers,
+        request,
+    })
 }
 
-fn parts(value: &Value) -> Vec<String> {
-    value["parts"]
-        .as_array()
-        .map(|parts| {
-            parts
-                .iter()
-                .filter_map(|part| part["text"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+impl PreparedA2a {
+    pub async fn send(self, effect: &AtomicBool) -> Result<String> {
+        self.send_until(effect, std::future::pending(), || Ok(()))
+            .await
+    }
+
+    /// Keep cancellation and transport cleanup in the caller's future. An
+    /// uncertain dispatch remains marked until the peer proves an outcome.
+    pub async fn send_until(
+        self,
+        effect: &AtomicBool,
+        stop: impl Future<Output = anyhow::Error>,
+        validate: impl Fn() -> Result<()> + Sync,
+    ) -> Result<String> {
+        let mut exchange = tasks::Exchange::new(&self, effect, &validate);
+        let reason = tokio::select! {
+            biased;
+            reason = stop => reason,
+            answer = exchange.deliver() => return answer,
+        };
+        exchange.cancel().await;
+        Err(reason)
+    }
 }
 
-fn extract(result: Value) -> Result<String> {
+fn reject_reflection(headers: &HeaderMap, output: &str) -> Result<()> {
+    for header in headers.values() {
+        let field = header
+            .to_str()
+            .map_err(|_| anyhow::anyhow!("invalid A2A credential"))?;
+        let token = field
+            .split_once(' ')
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map_or(field, |(_, token)| token);
+        ensure!(
+            !output.contains(token),
+            "A2A peer returned private credential material"
+        );
+    }
+    Ok(())
+}
+
+fn parts<'a>(value: &'a Value, text: &mut Vec<&'a str>) -> bool {
+    let mut omitted = false;
+    if let Some(parts) = value["parts"].as_array() {
+        for part in parts {
+            if let Some(value) = part["text"].as_str()
+                && ["raw", "url", "data", "file"]
+                    .iter()
+                    .all(|field| part.get(*field).is_none())
+                && part.get("mediaType").is_none_or(|kind| {
+                    kind.as_str()
+                        .and_then(|mime| mime.split(';').next())
+                        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/plain"))
+                })
+            {
+                text.push(value);
+            } else {
+                omitted = true;
+            }
+        }
+    }
+    omitted
+}
+
+fn extract(result: &Value) -> Result<String> {
     ensure!(
         result.get("message").is_some() != result.get("task").is_some(),
         "A2A SendMessage must return exactly one message or task"
     );
+    let mut text = vec![];
+    let mut omitted;
     if let Some(message) = result.get("message") {
-        let text = parts(message);
-        ensure!(!text.is_empty(), "A2A response has no text parts");
-        return Ok(text.join("\n"));
-    }
-    let task = &result["task"];
-    let state = task["status"]["state"]
-        .as_str()
-        .context("A2A task lacks status state")?;
-    ensure!(
-        matches!(
-            state,
-            "TASK_STATE_COMPLETED" | "TASK_STATE_INPUT_REQUIRED" | "TASK_STATE_AUTH_REQUIRED"
-        ),
-        "A2A task ended in {state}"
-    );
-    let mut text = parts(&task["status"]["message"]);
-    if let Some(artifacts) = task["artifacts"].as_array() {
-        for artifact in artifacts {
-            text.extend(parts(artifact));
+        omitted = parts(message, &mut text);
+    } else {
+        let task = &result["task"];
+        let state = task["status"]["state"]
+            .as_str()
+            .context("A2A task lacks status state")?;
+        ensure!(
+            matches!(
+                state,
+                "TASK_STATE_COMPLETED" | "TASK_STATE_INPUT_REQUIRED" | "TASK_STATE_AUTH_REQUIRED"
+            ),
+            "A2A task did not reach a supported result"
+        );
+        omitted = parts(&task["status"]["message"], &mut text);
+        if let Some(artifacts) = task["artifacts"].as_array() {
+            for artifact in artifacts {
+                omitted |= parts(artifact, &mut text);
+            }
         }
     }
-    ensure!(
-        !text.is_empty(),
-        "A2A task returned no text; state={state}, task={}",
-        task["id"]
-    );
-    Ok(text.join("\n"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{HttpFixture, Reply};
-
-    #[tokio::test]
-    async fn sends_v1_jsonrpc_and_reads_message_or_task() {
-        let peer = HttpFixture::new(vec![Reply::rpc(json!({"message":{"parts":[{"text":"hello"},{"text":"peer"}]}})),Reply::rpc(json!({"task":{"id":"task-1","status":{"state":"TASK_STATE_COMPLETED"},"artifacts":[{"parts":[{"text":"result"}]}]}}))]).await;
-        assert_eq!(
-            a2a_send(&peer.url, "request", "context-1").await.unwrap(),
-            "hello\npeer"
-        );
-        assert_eq!(
-            a2a_send(&peer.url, "again", "context-1").await.unwrap(),
-            "result"
-        );
-        let requests = peer.requests.lock().await;
-        assert_eq!(requests[0].headers["a2a-version"], "1.0");
-        assert_eq!(requests[0].body["method"], "SendMessage");
-        assert_eq!(requests[0].body["params"]["message"]["role"], "ROLE_USER");
-        assert_eq!(
-            requests[0].body["params"]["message"]["contextId"],
-            "context-1"
-        );
-        assert_eq!(
-            requests[0].body["params"]["message"]["parts"][0],
-            json!({"text":"request"})
-        );
-        assert_ne!(
-            requests[0].body["params"]["message"]["messageId"],
-            requests[1].body["params"]["message"]["messageId"]
-        );
+    if omitted {
+        text.push(OMITTED);
     }
-
-    #[test]
-    fn task_failures_and_nontext_output_are_explicit() {
-        for result in [
-            json!({}),
-            json!({"message":{},"task":{}}),
-            json!({"message":{"parts":[{"raw":"abc"}]}}),
-            json!({"task":{}}),
-            json!({"task":{"status":{"state":"TASK_STATE_FAILED"}}}),
-            json!({"task":{"status":{"state":"TASK_STATE_COMPLETED"}}}),
-        ] {
-            assert!(extract(result).is_err());
-        }
-        assert_eq!(extract(json!({"task":{"status":{"state":"TASK_STATE_INPUT_REQUIRED","message":{"parts":[{"text":"Need details"}]}}}})).unwrap(),"Need details");
-    }
-
-    #[tokio::test]
-    async fn validates_endpoints_and_outbound_size() {
-        assert!(a2a_send("file:///tmp/a", "hello", "c").await.is_err());
-        assert!(
-            a2a_send("http://localhost:1", &"a".repeat(MAX_BYTES), "c")
-                .await
-                .is_err()
-        );
-    }
+    ensure!(!text.is_empty(), "A2A response has no parts");
+    let output = text.join("\n");
+    ensure!(output.len() <= MAX_BYTES, "A2A result exceeds size limit");
+    Ok(output)
 }

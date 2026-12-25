@@ -619,7 +619,7 @@ interrupted.
 | `--model ID`             | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
 | `--effort LEVEL`         | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
 | `--resume ID`            | Resume a saved conversation in its own checkout                                                  |
-| `--continue`             | Select the latest nonremoved conversation started in this directory                              |
+| `--continue`             | Continue the latest local session here, skipping A2A and MCP sessions                            |
 | `--allow-write`          | Permit built-in file mutation tools                                                              |
 | `--allow-shell`          | Permit shell processes with your account's authority                                             |
 | `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting                       |

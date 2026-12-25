@@ -629,9 +629,12 @@ name `tool-calls` and `peer-rounds` separately; an empty model response is the
 separate `empty` response outcome. `limited` remains for compatibility, and an
 older limited record whose specific cause was not stored reports
 `legacy-unspecified`. Session listing does not create a new session. `--resume`
-selects the exact ID. `--continue` selects the latest nonremoved session that
-started in the directory you opened, using durable catalog order. If none
-matches, use `kuru sessions` to review other sessions in the project.
+selects the exact ID. `--continue` selects the latest active local conversation
+started in the directory you opened, using durable catalog order. It skips
+A2A listeners, A2A client conversations and served MCP sessions. Use
+`kuru sessions` to review other sessions in the project. To continue a
+client's public conversation locally, run
+`kuru sessions fork SESSION_ID SETTLED_NODE_ID` and resume the fork.
 Removing a session hides it from ordinary listing and
 resume, but preserves its ID, transcript and revision history for restoration.
 No session command deletes project memory. A fresh process asks again for

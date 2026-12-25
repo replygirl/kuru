@@ -1694,112 +1694,144 @@ async fn shutdown_dream_progress_cancellation_and_provider_failure_always_clean_
 #[tokio::test]
 async fn cancelled_outbound_a2a_request_is_received_once_without_replay() {
     kuru_memory::test_support::closing(async {
-        use axum::{Json, Router, routing::post};
+        cancel_agent(false).await;
+        cancel_agent(true).await;
+    })
+    .await
+}
 
-        let requests = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
-        let observed = Arc::new(tokio::sync::Notify::new());
-        let server_requests = requests.clone();
-        let server_observed = observed.clone();
-        let app = Router::new().route(
+async fn cancel_agent(streaming: bool) {
+    use axum::{Json, Router, response::IntoResponse, routing::post};
+
+    let requests = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let observed = Arc::new(tokio::sync::Notify::new());
+    let server_requests = requests.clone();
+    let server_observed = observed.clone();
+    let app = Router::new().route(
             "/",
             post(move |Json(request): Json<Value>| {
                 let requests = server_requests.clone();
                 let observed = server_observed.clone();
                 async move {
-                    requests.lock().await.push(request);
+                    let mut captured = requests.lock().await;
+                    captured.push(request.clone());
+                    let context = captured[0]["params"]["message"]["contextId"].clone();
+                    drop(captured);
+                    let task = json!({"id":"mine","contextId":context,"status":{"state":"TASK_STATE_WORKING"},
+                        "history":[request["params"]["message"]]});
+                    match request["method"].as_str() {
+                        Some("SendStreamingMessage") => {
+                            let event = json!({"jsonrpc":"2.0","id":request["id"],"result":{"task":task}});
+                            return ([("content-type","text/event-stream")],format!("data: {event}\n\n")).into_response()
+                        }
+                        Some("CancelTask") => {
+                            return Json(json!({"jsonrpc":"2.0","id":request["id"],"result":{
+                                "id":"mine","contextId":context,"status":{"state":"TASK_STATE_CANCELED"}
+                            }})).into_response()
+                        }
+                        Some("SubscribeToTask" | "SendMessage") => {}
+                        _ => panic!("unexpected A2A dispatch"),
+                    }
                     observed.notify_one();
-                    std::future::pending::<Json<Value>>().await
+                    std::future::pending().await
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let issued = Arc::new(AtomicBool::new(false));
-        let provider_issued = issued.clone();
-        let provider = RecordingProvider::new(move |request| {
-            if request.instructions.contains("Phase: speak")
-                && !provider_issued.swap(true, Ordering::SeqCst)
-            {
-                return reply("sending once").with_calls(vec![call(
-                    "accepted-a2a",
-                    "a2a_send",
-                    json!({"agent":"held","message":"perform this once"}),
-                )]);
-            }
-            reply("the later outbound turn completed")
-        });
-        let mut settings = config(Mode::Freudian);
-        settings.external_agents.insert("held".into(), endpoint);
-        let (_project, mut harness) = fixture(settings, provider).await;
-        let target = harness.topology.parts[0].id.clone();
-        let request_seen = observed.notified();
-        tokio::pin!(request_seen);
-        let cancellation = CancellationToken::new();
-        let controlled = cancellation.clone();
-        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-        let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
-        let mut task = tokio::spawn(async move {
-            let result = harness
-                .run_controlled(
-                    "send one external request",
-                    Some(&target),
-                    "accepted-a2a",
-                    &controlled,
-                )
-                .await;
-            (harness, result, target)
-        });
-        // The request is sent after admission and the actor's context reads:
-        // memory statements under the budget `turn_admission_deadline` follows.
-        tokio::time::timeout(crate::tests::turn_admission_deadline(), &mut request_seen)
-            .await
-            .expect("outbound A2A fixture did not receive the request");
-        cancellation.cancel();
-        let (mut harness, result, target) = crate::progress_wait::join_on_progress(
-            &mut task,
-            &mut watch,
-            gap,
-            "cancelled outbound A2A turn",
-            |(_, result, _)| crate::progress_wait::describe_result(&result),
-        )
-        .await;
-        assert!(turn_was_cancelled(&result.unwrap_err()));
-        let retry = harness
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let app = crate::permission_tests::agent_card(app, &endpoint, None, streaming);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let issued = Arc::new(AtomicBool::new(false));
+    let provider_issued = issued.clone();
+    let provider = RecordingProvider::new(move |request| {
+        if request.instructions.contains("Phase: speak")
+            && !provider_issued.swap(true, Ordering::SeqCst)
+        {
+            return reply("sending once").with_calls(vec![call(
+                "accepted-a2a",
+                "a2a_send",
+                json!({"agent":"held","message":"perform this once"}),
+            )]);
+        }
+        reply("the later outbound turn completed")
+    });
+    let mut settings = config(Mode::Freudian);
+    settings.external_agents.insert("held".into(), endpoint);
+    let (_project, mut harness) = fixture(settings, provider).await;
+    let target = harness.topology.parts[0].id.clone();
+    let request_seen = observed.notified();
+    tokio::pin!(request_seen);
+    let cancellation = CancellationToken::new();
+    let controlled = cancellation.clone();
+    let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+    let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
+    let mut task = tokio::spawn(async move {
+        let result = harness
             .run_controlled(
                 "send one external request",
                 Some(&target),
                 "accepted-a2a",
-                &CancellationToken::new(),
+                &controlled,
             )
-            .await
-            .unwrap_err();
-        assert!(retry.to_string().contains("may have reached external work"));
-        let requests = requests.lock().await;
+            .await;
+        (harness, result, target)
+    });
+    // The request is sent after admission and the actor's context reads:
+    // memory statements under the budget `turn_admission_deadline` follows.
+    tokio::time::timeout(crate::tests::turn_admission_deadline(), &mut request_seen)
+        .await
+        .expect("outbound A2A fixture did not receive the request");
+    cancellation.cancel();
+    let (mut harness, result, target) = crate::progress_wait::join_on_progress(
+        &mut task,
+        &mut watch,
+        gap,
+        "cancelled outbound A2A turn",
+        |(_, result, _)| crate::progress_wait::describe_result(&result),
+    )
+    .await;
+    assert!(turn_was_cancelled(&result.unwrap_err()));
+    let retry = harness
+        .run_controlled(
+            "send one external request",
+            Some(&target),
+            "accepted-a2a",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(retry.to_string().contains("may have reached external work"));
+    let requests = requests.lock().await;
+    if streaming {
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0]["method"], "SendStreamingMessage");
+        assert_eq!(requests[1]["method"], "SubscribeToTask");
+        assert_eq!(requests[2]["method"], "CancelTask");
+        assert_eq!(requests[2]["params"], json!({"id":"mine"}));
+    } else {
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0]["method"], "SendMessage");
-        assert_eq!(
-            requests[0]["params"]["message"]["parts"][0]["text"],
-            "perform this once"
-        );
-        drop(requests);
-        let later = harness
-            .run_controlled(
-                "continue outbound work",
-                Some(&target),
-                "after-a2a",
-                &CancellationToken::new(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(later.text, "the later outbound turn completed");
-        assert!(issued.load(Ordering::SeqCst));
-        harness.shutdown(false).await.unwrap();
-        harness.memory.close().await.unwrap();
-        server.abort();
-        assert!(server.await.unwrap_err().is_cancelled());
-    })
-    .await
+    }
+    assert_eq!(
+        requests[0]["params"]["message"]["parts"][0]["text"],
+        "perform this once"
+    );
+    drop(requests);
+    let later = harness
+        .run_controlled(
+            "continue outbound work",
+            Some(&target),
+            "after-a2a",
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(later.text, "the later outbound turn completed");
+    assert!(issued.load(Ordering::SeqCst));
+    harness.shutdown(false).await.unwrap();
+    harness.memory.close().await.unwrap();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
@@ -2821,6 +2853,7 @@ async fn speaking_peers_send_only_explicit_messages_to_configured_external_a2a_a
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
+        let app = crate::permission_tests::with_card(app, &url, None);
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -2866,10 +2899,10 @@ async fn speaking_peers_send_only_explicit_messages_to_configured_external_a2a_a
             let records = received.lock().unwrap();
             assert_eq!(records.len(), 1);
             assert_eq!(records[0]["method"], "SendMessage");
-            assert_eq!(
-                records[0]["params"]["message"]["contextId"],
-                format!("{}:{}", harness.session.id, output.speaker)
-            );
+            let context = records[0]["params"]["message"]["contextId"].as_str().unwrap();
+            assert_eq!(context.len(), 64);
+            assert!(!context.contains(&harness.session.id));
+            assert!(!context.contains(&output.speaker));
             assert_eq!(
                 records[0]["params"]["message"]["parts"][0]["text"],
                 "Review this explicitly shared question"

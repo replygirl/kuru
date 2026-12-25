@@ -2987,14 +2987,16 @@ async fn a2a_server_enforces_auth_validates_protocol_and_returns_peer_output() {
                 .contains("different request")
         );
         assert_eq!(provider.requests.lock().unwrap().len(), sends);
-        let mut malformed = valid.clone();
-        malformed["method"] = json!("GetTask");
-        assert_eq!(
-            rpc(app.clone(), malformed, "Bearer test-token-123456", "1.0")
-                .await
-                .1["error"]["code"],
-            -32601
-        );
+        for (method, code) in [("GetTask", -32602), ("UnknownMethod", -32601)] {
+            let mut malformed = valid.clone();
+            malformed["method"] = json!(method);
+            assert_eq!(
+                rpc(app.clone(), malformed, "Bearer test-token-123456", "1.0")
+                    .await
+                    .1["error"]["code"],
+                code
+            );
+        }
         for path in ["role", "messageId", "parts"] {
             let mut malformed = valid.clone();
             malformed["params"]["message"][path] = Value::Null;
@@ -3025,7 +3027,7 @@ async fn a2a_server_enforces_auth_validates_protocol_and_returns_peer_output() {
         let card: Value =
             serde_json::from_slice(&to_bytes(card.into_body(), 10000).await.unwrap()).unwrap();
         assert_eq!(card["supportedInterfaces"][0]["protocolVersion"], "1.0");
-        assert_eq!(card["capabilities"]["streaming"], false);
+        assert_eq!(card["capabilities"]["streaming"], true);
     })
     .await
 }
@@ -3048,7 +3050,11 @@ async fn a2a_parser_refuses_malformed_calls_before_memory_or_provider_effects() 
             ("/params/message/role", json!("ROLE_SYSTEM"), -32602),
             ("/params/message/messageId", json!(""), -32602),
             ("/params/message/parts", json!([]), -32602),
-            ("/params/message/parts", json!([{"data":{"text":"hidden"}}]), -32602),
+            ("/params/message/parts", json!([{"data":{"text":"hidden"}}]), -32005),
+            ("/params/message/parts", json!([{"text":"ok","url":"https://example.invalid"}]), -32005),
+            ("/params/message/parts", json!([{"raw":"AQ=="}]), -32005),
+            ("/params/message/parts", json!([{"file":{}}]), -32005),
+            ("/params/message/parts", json!([{"mediaType":"image/png","text":"secret"}]), -32005),
             ("/params/message/parts", json!([{"text":"valid"},{"text":42}]), -32602),
             ("/params/message/parts", json!([{"text":" \n\t"}]), -32602),
         ] {
@@ -3061,6 +3067,16 @@ async fn a2a_parser_refuses_malformed_calls_before_memory_or_provider_effects() 
         for (field, value, code) in [("taskId", json!("unsupported-task"), -32001), ("contextId", json!("x".repeat(257)), -32602)] {
             let mut malformed = valid.clone();
             malformed["params"]["message"][field] = value;
+            assert_eq!(rpc(app.clone(), malformed, "Bearer test-token-123456", "1.0").await.1["error"]["code"], code);
+        }
+        for (method, code) in [
+            ("GetExtendedAgentCard", -32007),
+            ("CreateTaskPushNotificationConfig", -32003),
+            ("GetTaskPushNotificationConfig", -32003),
+            ("ListTaskPushNotificationConfigs", -32003),
+            ("DeleteTaskPushNotificationConfig", -32003),
+        ] {
+            let malformed = json!({"jsonrpc":"2.0","id":1,"method":method});
             assert_eq!(rpc(app.clone(), malformed, "Bearer test-token-123456", "1.0").await.1["error"]["code"], code);
         }
         let mut push = valid.clone();
@@ -3093,12 +3109,17 @@ async fn a2a_peer_routes_publish_exact_card_and_address_selected_peer() {
         let missing = app.clone().oneshot(Request::builder().uri("/agents/missing-peer/.well-known/agent-card.json").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(missing.status(), 404);
         let message = json!({"jsonrpc":"2.0","id":2,"method":"SendMessage","params":{"message":{"messageId":"targeted-message","role":"ROLE_AGENT","parts":[{"text":"first part"},{"text":"second part"}]}}});
-        let reply = app.oneshot(Request::builder().method("POST").uri(format!("/agents/{target}")).header("content-type","application/json").header("authorization","Bearer test-token-123456").body(Body::from(message.to_string())).unwrap()).await.unwrap();
+        let reply = app.clone().oneshot(Request::builder().method("POST").uri(format!("/agents/{target}")).header("content-type","application/json").header("authorization","Bearer test-token-123456").body(Body::from(message.to_string())).unwrap()).await.unwrap();
         assert_eq!(reply.status(), 200);
         let reply: Value = serde_json::from_slice(&to_bytes(reply.into_body(), 10000).await.unwrap()).unwrap();
         assert_eq!(reply["result"]["message"]["metadata"]["speaker"], target);
         assert_eq!(reply["result"]["message"]["parts"][0]["text"], "targeted peer answer");
         assert!(uuid::Uuid::parse_str(reply["result"]["message"]["contextId"].as_str().unwrap()).is_ok());
+        let mut root = message;
+        root["params"]["message"]["contextId"] = reply["result"]["message"]["contextId"].clone();
+        let (_, redirected) = rpc(app, root, "Bearer test-token-123456", "1.0").await;
+        assert_eq!(redirected["error"]["code"], -32603);
+        assert!(!redirected.to_string().contains("targeted peer answer"));
         assert!(provider.requests.lock().unwrap().iter().any(|request| request.actor == target_namespace && request.instructions.contains("Phase: speak")));
         let mut harness = shared.lock().await;
         assert!(harness.history().await.unwrap().iter().any(|message| message.plain_text() == Some("first part\nsecond part")));

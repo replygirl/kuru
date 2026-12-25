@@ -273,6 +273,8 @@ impl Workspace {
         );
         let admission = if served {
             Harness::admit_mcp_session(memory.clone(), project.clone(), resume).await?
+        } else if resume.is_none() && matches!(cli.command, Some(Command::Serve { .. })) {
+            Harness::admit_agent_listener(memory.clone(), project.clone()).await?
         } else {
             Harness::admit_session(memory.clone(), root.path(), resume).await?
         };
