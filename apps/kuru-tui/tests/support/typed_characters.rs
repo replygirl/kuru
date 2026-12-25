@@ -53,8 +53,29 @@ async fn native_characters_missing_from_the_keyboard_layout_are_typed_exactly() 
 /// One console key record in the form Windows Terminal sends: virtual key,
 /// scan code, UTF-16 unit, down or up, modifier state and repeat count.
 fn record(key: u16, unit: char, down: bool, state: u16) -> String {
-    let (unit, down) = (u32::from(unit), u8::from(down));
-    format!("\x1b[{key};0;{unit};{down};{state};1_")
+    repeated(key, u32::from(unit), down, state, 1)
+}
+
+fn repeated(key: u16, unit: u32, down: bool, state: u16, count: u16) -> String {
+    format!("\x1b[{key};0;{unit};{};{state};{count}_", u8::from(down))
+}
+
+/// Type `keys`, then check the exact draft and the exact submitted prompt.
+async fn types_exactly(keys: &str, expected: &str) -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let sandbox = Sandbox::warmed().await?;
+    let outcome = async {
+        let (mut terminal, mut requests, _server) = launch(&sandbox).await?;
+        let screen = draft(&mut terminal, keys)?;
+        ensure!(
+            screen.contains(expected),
+            "expected draft {expected:?} in:\n{screen}"
+        );
+        submit(&mut terminal, &mut requests, expected)?;
+        quit(&mut terminal)
+    }
+    .await;
+    sandbox.release(outcome)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -106,18 +127,64 @@ async fn native_key_records_type_alt_codes_without_repeating_ordinary_releases()
     ]
     .concat();
 
+    types_exactly(&keys, "Abé’ one not two done").await
+}
+
+/// Windows Terminal sends each half of an emoji as a press and a release.
+/// The classic console types the same emoji as Alt codes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_emoji_arrive_from_windows_terminal_and_the_classic_console() -> Result<()> {
+    let mut keys = "classic 👍 then ".to_owned();
+    for unit in "😀".encode_utf16() {
+        keys += &repeated(0, unit.into(), true, 0, 1);
+        keys += &repeated(0, unit.into(), false, 0, 1);
+    }
+    keys += " done";
+    types_exactly(&keys, "classic 👍 then 😀 done").await
+}
+
+/// The console reports a held key as a count, or merges its repeats into one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_held_keys_type_every_reported_press_and_no_more() -> Result<()> {
+    const CONTROL_HELD: u16 = 0x08;
+    let press = |key, unit, count| repeated(key, u32::from(unit), true, 0, count);
+    let release = |key, unit| record(key, unit, false, 0);
+    let control = |letter: u8| {
+        let (key, unit) = (u16::from(letter), char::from(letter - 64));
+        record(key, unit, true, CONTROL_HELD) + &record(key, unit, false, CONTROL_HELD)
+    };
+    let keys = [
+        // One record with a count of three.
+        press(0x58, 'x', 3),
+        release(0x58, 'x'),
+        // Two presses that the console merges, because nothing is between.
+        press(0x59, 'y', 1),
+        press(0x59, 'y', 1),
+        release(0x59, 'y'),
+        // Backspace held for two presses removes exactly two characters.
+        "keep12".into(),
+        press(0x08, '\u{8}', 2),
+        release(0x08, '\u{8}'),
+        // Control keys still act once: start of line, then end of line.
+        control(b'A'),
+        "> ".into(),
+        control(b'E'),
+        " done".into(),
+    ]
+    .concat();
+    types_exactly(&keys, "> xxxyykeep done").await
+}
+
+// TEMPORARY DIAGNOSTIC: what does a bracketed paste become on Windows?
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diagnostic_native_bracketed_paste_report() -> Result<()> {
     let _serial = SERIAL.lock().await;
     let sandbox = Sandbox::warmed().await?;
     let outcome = async {
-        let (mut terminal, mut requests, _server) = launch(&sandbox).await?;
-        let expected = "Abé’ one not two done";
-        let screen = draft(&mut terminal, &keys)?;
-        ensure!(
-            screen.contains(expected),
-            "expected draft {expected:?} in:\n{screen}"
-        );
-        submit(&mut terminal, &mut requests, expected)?;
-        quit(&mut terminal)
+        let (mut terminal, _requests, _server) = launch(&sandbox).await?;
+        let screen = draft(&mut terminal, "typed \x1b[200~pasted we’d\x1b[201~ done")?;
+        let row = screen.lines().find(|line| line.contains(" done"));
+        anyhow::bail!("DIAGNOSTIC paste row {row:?}")
     }
     .await;
     sandbox.release(outcome)
