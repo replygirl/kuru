@@ -57,6 +57,12 @@ pub struct ServiceRequest {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServiceCall {
+    /// Operate only on the exact decision retained in this owner's private data.
+    AdvanceDream {
+        decision: Uuid,
+        branch: String,
+        step: crate::joint::Phase,
+    },
     /// Filesystem publication through a dedicated main attachment; no SQL
     /// receipt or ordinary session mutation is created by this operation.
     Backup {
@@ -255,6 +261,8 @@ pub(crate) enum Receipt {
     CandidateCreation,
     /// The exact candidate ref transition, keyed by its pinned branch.
     CandidateTransition,
+    /// A private durable decision and two exact transition proofs.
+    JointDream,
     /// The immutable branch/from/live tuple selected for private merge.
     CandidateReconciliation,
     /// The exact inspected branch/base/head chosen for abandonment.
@@ -311,6 +319,7 @@ impl ServiceCall {
     pub(crate) fn contract(&self) -> OperationContract {
         use OperationContract as C;
         match self {
+            Self::AdvanceDream { .. } => C::write(Receipt::JointDream),
             Self::Backup { .. } => C {
                 mutation: Mutation::Write,
                 receipt: Receipt::None,
@@ -378,6 +387,7 @@ impl ServiceCall {
             Receipt::None
             | Receipt::CandidateCreation
             | Receipt::CandidateTransition
+            | Receipt::JointDream
             | Receipt::CandidateReconciliation
             | Receipt::SelectedAbandon
             | Receipt::UsageProof => None,
@@ -1933,6 +1943,45 @@ async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
 /// state. An authenticated transport alone cannot grant those operations.
 fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
     match call {
+        ServiceCall::BeginCandidate { label } if label == "dream" => Ok(()),
+        ServiceCall::AdvanceDream { .. }
+        | ServiceCall::CandidateOutcome { .. }
+        | ServiceCall::CandidateRefStatus { .. }
+        | ServiceCall::ReconcileCandidate { .. }
+        | ServiceCall::CandidateReconciliationOutcome { .. }
+        | ServiceCall::AbandonCandidate { .. }
+        | ServiceCall::CandidateTransitionOutcome {
+            transition: CandidateTransitionKind::Abandon,
+            ..
+        } => Ok(()),
+        ServiceCall::View {
+            operation,
+            candidate: Some(_),
+            writes,
+        } => match operation.as_ref() {
+            ViewOperation::Revision | ViewOperation::Reconcile => Ok(()),
+            ViewOperation::AppendSessionMessage {
+                namespace,
+                message,
+                session_id,
+            } => {
+                let origin = writes
+                    .as_deref()
+                    .context("a personal dream requires writer evidence")?;
+                ensure!(
+                    message.role == "dream"
+                        && message.plain_text().is_some()
+                        && origin.project.is_some()
+                        && matches!(
+                            origin.writer,
+                            crate::Writer::Part { .. } | crate::Writer::Relationship { .. }
+                        ),
+                    "personal consolidation requires an attributed actor summary"
+                );
+                crate::personal::check_append(scope, namespace, session_id, Some(origin))
+            }
+            _ => bail!("operation is unavailable on a personal candidate"),
+        },
         ServiceCall::RetireIfIdle
         | ServiceCall::Outcome { .. }
         | ServiceCall::BeginExport
@@ -1999,6 +2048,10 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
     if authority.project_scope.starts_with("personal/") {
         admit_personal(&authority.project_scope, &call)?;
     }
+    let _admission = match &call {
+        ServiceCall::AdvanceDream { .. } => None,
+        _ => Some(store.publication_gate().read()?),
+    };
     match call {
         ServiceCall::Backup { target } => {
             ensure!(
@@ -2307,6 +2360,13 @@ fn receipt_progress_key(
     }
     let view = match call.contract().receipt {
         Receipt::None => return Ok(None),
+        Receipt::JointDream => {
+            let ServiceCall::AdvanceDream { branch, .. } = call else {
+                bail!("joint decision proof requires a dream step");
+            };
+            crate::store::identifier("joint candidate ref", branch, 128)?;
+            branch.clone()
+        }
         Receipt::Unit(_) => unit_receipt_view(call, state)?,
         Receipt::CandidateCreation => store.candidate_branch_for_id(id),
         Receipt::UsageProof => {
@@ -2374,7 +2434,7 @@ fn receipt_progress_key(
 /// its attachment-local handle, or the main view.
 fn unit_receipt_view(call: &ServiceCall, state: &AttachmentState) -> Result<String> {
     Ok(match call {
-        ServiceCall::Backup { .. } => "main".to_owned(),
+        ServiceCall::AdvanceDream { .. } | ServiceCall::Backup { .. } => "main".to_owned(),
         ServiceCall::View {
             candidate: Some(handle),
             ..
@@ -3061,6 +3121,17 @@ async fn dispatch(
     };
     let unit_receipt = call.unit_receipt_bytes(&unit_receipt_view)?;
     let value = match call {
+        ServiceCall::AdvanceDream {
+            decision,
+            branch,
+            step,
+        } => {
+            store
+                .publication_gate()
+                .advance(store, decision, &branch, step)
+                .await?;
+            ServiceValue::Unit
+        }
         ServiceCall::Backup { .. } => unreachable!("backup observes peer EOF before dispatch"),
         ServiceCall::SelectSessionDriver { selection } => {
             ensure!(

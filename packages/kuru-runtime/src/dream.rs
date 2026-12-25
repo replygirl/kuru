@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+mod personal;
 pub(crate) mod review;
+pub(crate) use personal::Companion;
 
 use crate::{
     Event, development,
@@ -92,7 +94,14 @@ impl Harness {
         trigger: DreamTrigger,
     ) -> Result<DreamReport> {
         let measurement = self.metrics.start(Operation::Dream);
-        measurement.settle(self.run_dream(cancellation, trigger).await)
+        let result = self.run_dream(cancellation, trigger).await;
+        if trigger != DreamTrigger::DuringTurn {
+            let cleanup = Box::pin(self.release_personal()).await;
+            if result.is_ok() {
+                cleanup?;
+            }
+        }
+        measurement.settle(result)
     }
 
     async fn run_dream(
@@ -111,7 +120,9 @@ impl Harness {
         #[cfg(test)]
         self.step_timings.mark("reconcile finished");
         self.profile.validate(self.config.max_parts)?;
-        Box::pin(self.check_personal_dream()).await?;
+        if trigger != DreamTrigger::DuringTurn {
+            Box::pin(self.prepare_personal()).await?;
+        }
         cancellation.check()?;
         let _dream_lease = cancellation.wait(self.memory.acquire_dream_lease()).await?;
         #[cfg(test)]
@@ -155,16 +166,17 @@ impl Harness {
                     Ok((reply, invocation_id, writer)) => {
                         let access = self.actor_memory(&memory, &id, ActorPhase::Dream).await?;
                         let summary = reply.text_projection();
-                        if !summary.trim().is_empty() && !access.grant().personal_notes() {
+                        if !summary.trim().is_empty() {
                             cancellation.check()?;
-                            access.authored(&writer)?
-                                .note(
-                                    "dream",
-                                    &crate::actor::truncate_text(&summary, 8192),
-                                )
-                                .await?;
+                            if Box::pin(self.dream_summary(
+                                &access.authored(&writer)?,
+                                &candidate,
+                                &snapshot.topology,
+                                &crate::actor::truncate_text(&summary, 8192),
+                            )).await? {
+                                report.summaries += 1;
+                            }
                             cancellation.check()?;
-                            report.summaries += 1;
                         }
                         for (index, original) in reply.calls().into_iter().enumerate() {
                             // Dream suggestions settle locally on the candidate. They
@@ -440,6 +452,7 @@ impl Harness {
             base: candidate.base().to_owned(),
             parent: memory.revision().await?,
             stages,
+            personal: Box::pin(self.seal_companion(candidate)).await?,
             adjustments,
         };
         memory
@@ -588,7 +601,7 @@ impl Harness {
                 // transition recovery, never replay the checked promotion.
                 *status = CandidatePromotionStatus::Pending;
             }
-            match candidate.promote_exact(&target).await {
+            match Box::pin(self.promote_dream(&candidate, &target, cancellation)).await {
                 Ok(promoted) => {
                     ensure!(
                         promoted == target,
@@ -603,7 +616,9 @@ impl Harness {
                     }
                     return Ok(());
                 }
-                Err(error) if error.is::<CandidateConflict>() => reconcile_first = true,
+                Err(error) if error.is::<CandidateConflict>() && self.companion.is_none() => {
+                    reconcile_first = true
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -806,6 +821,7 @@ impl Harness {
             .as_ref()
             .context("proven open dream candidate lost its checked handle")?
             .clone();
+        Box::pin(self.reject_companion(&candidate)).await?;
         self.pending_candidate_resolution = PendingCandidateResolution::AbandonSent;
         #[cfg(test)]
         self.pause_before_dream_abandon().await?;
@@ -822,9 +838,8 @@ impl Harness {
             }
             return Err(error);
         }
-        self.pending_candidate = None;
+        self.clear_pending_candidate();
         self.pending_publication = None;
-        self.pending_candidate_resolution = PendingCandidateResolution::AutomaticCleanup;
         self.prove_review(review::DreamOutcome::Rejected);
         self.restore_live_actors()?;
         Ok(())

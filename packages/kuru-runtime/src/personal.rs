@@ -333,6 +333,14 @@ impl Harness {
     }
 
     pub(crate) async fn release_personal(&mut self) -> Result<()> {
+        if matches!(
+            self.companion.as_deref(),
+            Some(crate::dream::Companion::Writing(_))
+        ) {
+            // The held candidate needs this exact client to reject or
+            // settle a write interrupted before the review proof was sealed.
+            return Ok(());
+        }
         if let Some(personal) = &mut self.personal
             && let Some(active) = &personal.active
         {
@@ -345,21 +353,42 @@ impl Harness {
         Ok(())
     }
 
-    pub(crate) async fn check_personal_dream(&mut self) -> Result<()> {
+    pub(crate) fn active_personal(&self) -> Option<Arc<Active>> {
         if self.is_agent_conversation() {
-            return Ok(());
+            return None;
         }
-        if self.profile.memory.personal().is_some()
-            && let Some(personal) = self.personal.as_mut().filter(|p| !p.withheld)
-        {
-            ensure!(
-                personal.active.is_none()
-                    && personal.inspect(self.provider.as_ref(), false).await.state
-                        != PersonalState::On,
-                "personal dream requires coordinated candidate publication"
-            );
+        self.personal
+            .as_ref()
+            .filter(|p| !p.withheld)?
+            .active
+            .clone()
+    }
+
+    /// Rejecting an exact local proposal sends nothing to a provider.
+    /// Keep the project consent and store binding even after sign-out.
+    pub(crate) async fn reject_personal_dream(
+        &self,
+        proof: &kuru_memory::PersonalDream,
+        candidate: &kuru_memory::Candidate,
+    ) -> Result<()> {
+        ensure!(
+            !self.is_agent_conversation(),
+            "personal memory is unavailable"
+        );
+        if let Some(active) = self.active_personal() {
+            return proof.reject(&active.access, candidate).await;
         }
-        Ok(())
+        let personal = self
+            .personal
+            .as_ref()
+            .filter(|source| !source.withheld)
+            .context("personal memory is unavailable")?;
+        let Some(PersonalChoice::On(selected)) = personal.tree.personal_choice().await? else {
+            anyhow::bail!("the original personal memory must be enabled for this dream")
+        };
+        let access = personal.tree.open_personal(&selected).await?;
+        let result = proof.reject(&access, candidate).await;
+        result.and(access.close().await)
     }
 
     /// The startup offer is a preview. Only a completely displayed

@@ -90,6 +90,11 @@ impl Provider for Recorder {
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        let dreaming = request
+            .tools
+            .iter()
+            .any(|tool| tool.name == "dream_suggest");
+        let personal = dreaming && request.instructions.contains("PERSONAL-OWNER");
         let action = if speaking(&request) {
             self.action.lock().unwrap().take()
         } else {
@@ -126,10 +131,28 @@ impl Provider for Recorder {
                     json!({"scope":"personal","text":"UNAPPROVED"}),
                 )]
             }
+            None if personal => vec![ToolCall {
+                id: "observer".into(),
+                name: "dream_suggest".into(),
+                arguments: json!({
+                    "action": "add",
+                    "name": "Observer",
+                    "role": profile().roles.seeds()[0].role,
+                    "instruction": "Observe choices"
+                }),
+            }],
             None => Vec::new(),
         };
         sink.emit(ProviderEvent::Completed(Completion::from_legacy(
-            "ordinary response",
+            if personal {
+                "PERSONAL-DREAM"
+            } else if !dreaming && !calls.is_empty() {
+                "PERSONAL-COMPANION"
+            } else if dreaming {
+                "PROJECT-DREAM"
+            } else {
+                "ordinary response"
+            },
             calls,
             1,
             1,
@@ -167,7 +190,10 @@ async fn open(
     options: OpenOptions,
     provider: Arc<Recorder>,
 ) -> Result<(Harness, MemoryStore, ParentDirectories)> {
-    let memory = MemoryStore::open(options).await?;
+    let executable = options.supervisor.clone().context("fixture supervisor")?;
+    let memory = MemoryStore::open_managed_observed(options, project.canonicalize()?, executable)
+        .1
+        .await?;
     let mut active = Harness::new_with_test_profile(
         config(),
         project,
@@ -200,6 +226,13 @@ async fn asks(
 fn withheld(requests: &[CompletionRequest]) {
     for request in requests {
         assert!(!request.instructions.contains("PERSONAL-"));
+        let messages = serde_json::to_string(&request.messages).unwrap();
+        for marker in ["PERSONAL-", "UNSCOPED", "MISPLACED", "UNAPPROVED"] {
+            assert!(
+                !messages.contains(marker),
+                "personal tool arguments leaked through project history"
+            );
+        }
         assert!(
             request
                 .tools
@@ -232,7 +265,8 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                 let reader = &parts[1].id;
                 let peer = &parts[2].id;
                 let provider = Arc::new(Recorder::new()?);
-                let (mut active, memory, tree) = open(&data, &a, first, provider.clone()).await?;
+                let (mut active, memory, tree) =
+                    open(&data, &a, first.clone(), provider.clone()).await?;
                 let selected = tree.prepare_personal(None).await?;
                 let on = PersonalChoice::On(selected.clone());
                 tree.set_personal(None, on.clone()).await?;
@@ -263,11 +297,56 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                         .total_rows,
                     0
                 );
-                assert!(active.dream().await.is_err());
+                // Withdrawing access in the writing session must also hide
+                // prior tool arguments in the assistant's own conversation.
+                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+                    .await?;
+                withheld(&asks(&mut active, &provider, owner, "switch off after writing").await?);
+                tree.set_personal(Some(PersonalChoice::Off), on.clone())
+                    .await?;
+                // Keep the prepared managed owner alive while borrowing its
+                // read-only inspection from this runtime test executable.
+                let observer = tree.open_personal(&selected).await?;
+                let inspection = kuru_memory::PersonalStore::open_existing(
+                    &identity,
+                    true,
+                    person.supervisor.clone().context("fixture supervisor")?,
+                )
+                .await
+                .context("attach read-only personal inspection")?;
+                Box::pin(reviewed_dreams(
+                    &mut active,
+                    observer,
+                    &access,
+                    &provider,
+                    &inspection,
+                ))
+                .await?;
+                inspection.close().await?;
+                let project = memory
+                    .history_window(access.grant().namespace(), 128)
+                    .await?;
+                assert!(
+                    !serde_json::to_string(&project.messages)?.contains("PERSONAL-DREAM"),
+                    "personal dream text leaked into project conversation history"
+                );
+                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+                    .await?;
+                withheld(&asks(&mut active, &provider, owner, "switch off after dreaming").await?);
+                tree.set_personal(Some(PersonalChoice::Off), on.clone())
+                    .await?;
+                assert_eq!(
+                    memory
+                        .history_window(access.grant().notes_namespace(), 16)
+                        .await?
+                        .total_rows,
+                    0
+                );
                 active.shutdown(false).await?;
                 memory.close().await?;
                 drop((active, tree));
-                let (mut active, memory, tree) = open(&data, &b, second, provider.clone()).await?;
+                let (mut active, memory, tree) =
+                    open(&data, &b, second.clone(), provider.clone()).await?;
                 withheld(&asks(&mut active, &provider, owner, "unanswered project B").await?);
                 assert!(tree.personal_choice().await?.is_none());
                 assert!(
@@ -289,7 +368,8 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                 assert_eq!(active.personal_report().unwrap().state, PersonalState::On);
                 let private = &records.iter().find(|r| speaking(r)).unwrap().instructions;
                 assert!(private.contains("Personal note: PERSONAL-OWNER"));
-                for marker in ["PERSONAL-HABITS", "UNSCOPED", "MISPLACED"] {
+                assert!(private.contains("PERSONAL-DREAM"));
+                for marker in ["PROJECT-DREAM", "PERSONAL-HABITS", "UNSCOPED", "MISPLACED"] {
                     assert!(!private.contains(marker));
                 }
                 let records = asks(&mut active, &provider, reader, "store reader").await?;
@@ -337,6 +417,9 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                 assert!(!final_input.contains("UNAPPROVED"));
                 active.withhold_personal_context();
                 withheld(&asks(&mut active, &provider, owner, "third-party client").await?);
+                Box::pin(active.dream()).await?;
+                withheld(&provider.take());
+                assert!(!active.dream_history(None, 1).await?.dreams[0].includes_personal);
                 assert_eq!(tree.personal_choice().await?, Some(on));
                 active.shutdown(false).await?;
                 memory.close().await?;
@@ -345,9 +428,85 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
         )
         .await
         .context("timed out observing personal actor routing");
-        let quiesced = test_support::await_managed_quiescence(&person).await;
+        let mut body = body.and_then(|r| r);
+        for options in [&first, &second, &person] {
+            body = body.and(test_support::await_managed_quiescence(options).await);
+        }
         drop((data, identity));
-        state.release(body.and_then(|r| r).and(quiesced))
+        state.release(body)
     })
     .await
+}
+
+async fn reviewed_dreams(
+    active: &mut Harness,
+    observer: kuru_memory::project::PersonalAccess,
+    owner: &kuru_memory::ActorMemory,
+    provider: &Recorder,
+    inspection: &kuru_memory::PersonalStore,
+) -> Result<()> {
+    use crate::{
+        CancellationToken, DreamDecision, DreamOutcome, dream::review::decision_tests::stage,
+    };
+    let token = CancellationToken::new();
+    let before = owner.personal_window(&observer, None, 16).await?;
+    let original = inspection.revision().await?;
+    assert_eq!(before.total_rows, 1);
+    let first = Box::pin(stage(active, None)).await?;
+    assert!(first.proposed.as_ref().unwrap().includes_personal);
+    assert!(!format!("{first:?}").contains("PERSONAL-DREAM"));
+    let requests = provider.take();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.instructions.contains("PERSONAL-OWNER"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        owner.personal_window(&observer, None, 16).await?.total_rows,
+        1
+    );
+    active.release_personal().await?;
+    provider.approved.store(false, Ordering::Release);
+    assert_eq!(
+        Box::pin(active.decide_dream(DreamDecision::Reject(first), &token)).await?,
+        DreamOutcome::Rejected
+    );
+    provider.approved.store(true, Ordering::Release);
+    assert!(active.resolve("Observer").is_err());
+    assert_eq!(inspection.revision().await?, original);
+    assert_eq!(
+        owner.personal_window(&observer, None, 16).await?.total_rows,
+        1
+    );
+    let second = Box::pin(stage(active, None)).await?;
+    provider.take();
+    assert_eq!(
+        Box::pin(active.decide_dream(DreamDecision::Accept(second), &token)).await?,
+        DreamOutcome::Accepted
+    );
+    assert!(active.resolve("Observer").is_ok());
+    let latest = active.dream_history(None, 1).await?.dreams.remove(0);
+    assert!(latest.includes_personal && latest.undo_available);
+    let after = owner.personal_window(&observer, None, 16).await?;
+    let published = inspection.revision().await?;
+    assert_ne!(published, original);
+    assert_eq!(after.total_rows, 2);
+    assert!(
+        after
+            .messages
+            .iter()
+            .any(|m| m.role == "dream" && m.plain_text() == Some("PERSONAL-DREAM"))
+    );
+    assert_eq!(
+        Box::pin(active.decide_dream(DreamDecision::Undo(latest), &token)).await?,
+        DreamOutcome::Undone
+    );
+    assert!(active.resolve("Observer").is_err());
+    let undone = owner.personal_window(&observer, None, 16).await?;
+    assert_eq!(inspection.revision().await?, published);
+    assert_eq!(after.messages, undone.messages);
+    assert!(provider.take().is_empty());
+    observer.close().await
 }

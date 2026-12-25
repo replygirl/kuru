@@ -28,7 +28,9 @@ use crate::store::messages::{
 mod actor;
 mod driver;
 mod personal;
+mod publication;
 pub use personal::PersonalStore;
+pub use publication::{PersonalCandidate, PersonalDream};
 #[cfg(test)]
 mod message_tests;
 #[cfg(test)]
@@ -133,6 +135,7 @@ struct RemoteSession {
     pending_candidate: Mutex<Option<PendingCandidate>>,
     pending_ledger: Mutex<Option<PendingLedger>>,
     pending_transition: Mutex<Option<PendingTransition>>,
+    pending_publication: Mutex<Option<crate::joint::Selection>>,
     pending_reconciliation: Mutex<Option<PendingReconciliation>>,
     pending_selected_abandon: Mutex<Option<PendingSelectedAbandon>>,
     factory: AttachmentFactory,
@@ -509,6 +512,7 @@ impl RemoteSession {
             pending_candidate: Mutex::new(None),
             pending_ledger: Mutex::new(None),
             pending_transition: Mutex::new(None),
+            pending_publication: Mutex::new(None),
             pending_reconciliation: Mutex::new(None),
             pending_selected_abandon: Mutex::new(None),
             factory,
@@ -2160,6 +2164,9 @@ impl MemoryStore {
                 service::attach_or_start_observed(&options, &project, &executable, &mut reporter)
                     .await?
             };
+            if !options.read_only {
+                Box::pin(publication::recover(&options, &executable, None)).await?;
+            }
             let remote = RemoteSession::new_view(attachment, options, project, executable)?;
             reporter.report(MemoryOpenStage::Ready);
             Ok(Self {
@@ -3027,6 +3034,7 @@ impl MemoryStore {
                 },
             }),
             Backend::Remote(remote) => {
+                remote.session.settle_publication().await?;
                 remote.session.ensure_open()?;
                 ensure!(!remote.read_only, "this memory view is read-only");
                 // Ownership acquisition must precede exact uncertain-write
@@ -3447,6 +3455,7 @@ impl MemoryStore {
         match &self.backend {
             Backend::Local(store) => store.reconcile().await,
             Backend::Remote(remote) => {
+                remote.session.settle_publication().await?;
                 if remote.session.uncertain_write.load(Ordering::Acquire) {
                     if remote
                         .session
@@ -3694,6 +3703,7 @@ impl MemoryStore {
         match &self.backend {
             Backend::Local(_) => Ok(None),
             Backend::Remote(remote) => {
+                remote.session.settle_publication().await?;
                 remote
                     .session
                     .recover_candidate_transition(remote.writes.clone())

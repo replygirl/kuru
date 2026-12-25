@@ -1992,6 +1992,7 @@ async fn stopped_released_v1_store() -> MemoryStore {
     let pool = server.pool("main").await.unwrap();
     MemoryStore {
         shared: Arc::new(Shared {
+            publication: crate::joint::Gate::default(),
             server,
             directory,
             history_scope: None,

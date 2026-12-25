@@ -283,6 +283,9 @@ async fn incomplete_work_is_inert_and_older_dreams_keep_checked_pagination() -> 
         });
         let old = report_lines(&harness, &detail);
         ensure!(old.contains("Stage · practice · 1 → 2") && !old.contains("reopened"));
+        ensure!(!old.contains("personal summaries"));
+        detail.includes_personal = true;
+        ensure!(report_lines(&harness, &detail).contains("undo affects project changes only"));
         development_lines(&harness, detail)?;
         harness.shutdown(false).await?;
         memory.close().await

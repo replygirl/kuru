@@ -218,6 +218,7 @@ impl Harness {
             "dream changed during validation"
         );
         cancellation.check()?;
+        Box::pin(self.review_companion(proof.personal, accept)).await?;
         self.pending_publication = Some(PendingPublication {
             config: self.config.clone(),
             profile: self.profile.clone(),

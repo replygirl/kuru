@@ -366,13 +366,35 @@ impl ActorMemory {
         limit: usize,
     ) -> Result<HistoryWindow> {
         let location = self.personal_location(store, false)?;
-        let personal = access.checked_for(&self.store)?;
+        let personal = access.checked_view(&self.store)?;
         access.check().await?;
         personal.window(self.grant.mode(), location, limit).await
     }
 
     pub fn check_personal_write(&self, store: Option<&str>) -> Result<()> {
         self.personal_location(store, true).map(drop)
+    }
+
+    pub async fn consolidate_personal(
+        &self,
+        access: &PersonalAccess,
+        candidate: &mut super::PersonalCandidate,
+        text: &str,
+    ) -> Result<()> {
+        let location = self.personal_location(None, true)?;
+        let personal = access.checked_view(&self.store)?;
+        let grant = self.grant.request();
+        ensure!(
+            grant.phase == kuru_core::ActorPhase::Dream,
+            "personal consolidation requires dream authority"
+        );
+        let writes = self.personal_writer()?;
+        let name = kuru_core::MemoryScope::parse(personal.scope())?
+            .namespace(self.grant.mode(), location)?;
+        access.check().await?;
+        candidate
+            .append(personal, self.view(), &name, grant.session, writes, text)
+            .await
     }
 
     pub async fn remember_personal(
@@ -383,6 +405,20 @@ impl ActorMemory {
     ) -> Result<()> {
         let location = self.personal_location(store, true)?;
         let personal = access.checked_for(&self.store)?;
+        let writes = self.personal_writer()?;
+        access.check().await?;
+        personal
+            .attributed(writes.clone())
+            .append(
+                self.grant.mode(),
+                location,
+                self.grant.request().session,
+                text,
+            )
+            .await
+    }
+
+    fn personal_writer(&self) -> Result<&crate::WriteProvenance> {
         let actor = self.grant.request();
         let writes = self
             .store
@@ -399,11 +435,7 @@ impl ActorMemory {
                 if id == actor.actor),
             "personal memory writer does not match this actor"
         );
-        access.check().await?;
-        personal
-            .attributed(writes.clone())
-            .append(self.grant.mode(), location, actor.session, text)
-            .await
+        Ok(writes)
     }
 
     pub async fn revise_note(&self, reference: &str, text: &str) -> Result<()> {

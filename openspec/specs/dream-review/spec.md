@@ -111,6 +111,20 @@ The terminal SHALL accept on explicit request and ask once before rejecting a wh
 - **WHEN** a selection is stale or a reply goes missing
 - **THEN** the screen reports refusal or uncertainty as appropriate and a later check never resends the action.
 
+### Requirement: Companion candidate in whole-dream review
+
+Review of a complete mixed dream SHALL bind both candidates. Accepting the staged dream MUST validate that binding and use the joint decision. Rejection or cancellation before a durable decision MUST leave both sets of changes out of live memory. A decision in progress SHALL retain its existing proof requirements across interruptions.
+
+#### Scenario: A retained mixed proposal is accepted
+
+- **WHEN** a reviewer reopens the staged project dream
+- **THEN** acceptance cannot publish just the project changes or substitute another person's candidate.
+
+#### Scenario: The proposal is refused
+
+- **WHEN** the person rejects a mixed dream or cancels before the joint decision
+- **THEN** neither main revision receives the rejected records, including on a later open.
+
 ### Requirement: Checked developmental history in the existing report
 
 The dream record SHALL retain each actual stage, membership or parameter movement with its cause and previous value. Human review SHALL show that information for completed or staged work while omitting private messages, instructions and summaries. Before a reviewed decision the runtime MUST re-evaluate the exact staged effects, values and consumption against the earlier state.

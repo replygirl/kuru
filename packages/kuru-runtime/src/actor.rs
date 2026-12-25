@@ -806,8 +806,13 @@ impl WorkerSource {
                             omitted_private_rows = omitted;
                         }
                     }
+                    // A personal reflection belongs to the reviewed candidate.
+                    // Recording its prompt and answer here would also make a
+                    // project copy, including when access is later withdrawn.
+                    let personal_dream =
+                        grant.personal_notes() && work.invocation.phase == UsagePhase::Dream;
                     for input in &work.inputs {
-                        if work.tool_batches.is_some() && input.role == "tool" {
+                        if personal_dream || (work.tool_batches.is_some() && input.role == "tool") {
                             continue;
                         }
                         work.cancellation.check()?;
@@ -1051,8 +1056,9 @@ impl WorkerSource {
                             && calls.iter().map(|call| call.id.len()).sum::<usize>() <= 32_768,
                         "provider call identifiers exceed the bounded replay budget"
                     );
-                    let durable_blocks = durable_completion_blocks(&completion)?;
-                    if !durable_blocks.is_empty() {
+                    let durable_blocks =
+                        durable_completion_blocks(&completion, grant.uses_personal())?;
+                    if !personal_dream && !durable_blocks.is_empty() {
                         work.cancellation.check()?;
                         let message = Message {
                             role: "assistant".into(),
@@ -1672,7 +1678,7 @@ async fn read_private_context(
     let mut messages: Vec<_> = window
         .rows
         .into_iter()
-        .map(|row| row.message)
+        .map(|row| historical_message(row.message))
         .filter(|message| !crate::engine::is_pre_turn_rewrite_record(message))
         .map(crate::engine::outside::for_provider)
         .collect();
@@ -1934,7 +1940,7 @@ async fn run_context_compaction(
         .map(|row| {
             (
                 row.sequence,
-                crate::engine::outside::for_provider(row.message.clone()),
+                crate::engine::outside::for_provider(historical_message(row.message.clone())),
             )
         })
         .unzip();
@@ -2269,9 +2275,44 @@ pub(crate) fn truncate_text(text: &str, max_bytes: usize) -> String {
     format!("{}{MARKER}", &text[..end])
 }
 
-fn durable_completion_blocks(completion: &Completion) -> Result<Vec<ContentBlock>> {
+// Keep a call's ID and name for matching its receipt. Companion text can
+// repeat the note, even when the arguments have already been scrubbed.
+fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, protect_notes: bool) {
+    let mut private = false;
+    for block in blocks.iter_mut() {
+        if let ContentBlock::ToolUse {
+            name, arguments, ..
+        } = block
+            && matches!(name.as_str(), "remember" | "revise_note")
+            && (protect_notes || arguments["scope"] == "personal")
+        {
+            *arguments = serde_json::json!({});
+            private = true;
+        }
+    }
+    if private {
+        blocks.retain(|block| {
+            !matches!(
+                block,
+                ContentBlock::Text { .. } | ContentBlock::ReasoningSummary { .. }
+            )
+        });
+    }
+}
+
+// Old memory calls lack audience evidence. Apply this projection to both
+// ordinary private context and each raw row selected for compaction.
+fn historical_message(mut message: Message) -> Message {
+    protect_memory_calls(&mut message.blocks, true);
+    message
+}
+
+fn durable_completion_blocks(
+    completion: &Completion,
+    protect_notes: bool,
+) -> Result<Vec<ContentBlock>> {
     let mut retained_text_bytes = 128 * 1024;
-    let blocks = completion
+    let mut blocks = completion
         .blocks
         .iter()
         .filter_map(|block| match block {
@@ -2285,6 +2326,7 @@ fn durable_completion_blocks(completion: &Completion) -> Result<Vec<ContentBlock
             other => Some(other.clone()),
         })
         .collect::<Vec<_>>();
+    protect_memory_calls(&mut blocks, protect_notes);
     // JSON escaping can expand retained text to six bytes per input byte. A
     // 1 MiB encoded ceiling leaves room for the historical 128 KiB text cap
     // while rejecting oversized structured blocks intact, before persistence.
@@ -2384,6 +2426,49 @@ mod tool_receipt_tests {
     }
 
     #[test]
+    fn personal_calls_keep_only_routing_on_ordinary_and_historical_projection() {
+        for (name, scope, protected) in [
+            ("remember", Some("personal"), false),
+            ("remember", None, true),
+            ("revise_note", None, true),
+        ] {
+            let mut arguments = json!({"text": "private memory"});
+            if let Some(scope) = scope {
+                arguments["scope"] = json!(scope);
+            }
+            let reply = Completion::from_legacy(
+                "companion text",
+                vec![
+                    kuru_core::ToolCall {
+                        id: "note".into(),
+                        name: name.into(),
+                        arguments,
+                    },
+                    kuru_core::ToolCall {
+                        id: "file".into(),
+                        name: "file_read".into(),
+                        arguments: json!({"path":"book"}),
+                    },
+                ],
+                1,
+                1,
+            );
+            let saved = durable_completion_blocks(&reply, protected).unwrap();
+            let recovered = historical_message(Message {
+                role: "assistant".into(),
+                blocks: reply.blocks.clone(),
+            });
+            assert_eq!(saved, recovered.blocks);
+            assert!(matches!(&saved[..], [
+                ContentBlock::ToolUse { id, name: tool, arguments, .. },
+                ContentBlock::ToolUse { id: second, arguments: other, .. }
+            ] if id == "note" && tool == name && arguments == &json!({}) && second == "file" && other == &json!({"path":"book"})));
+            assert_eq!(reply.text_projection(), "companion text");
+            assert_eq!(reply.calls()[0].arguments["text"], "private memory");
+        }
+    }
+
+    #[test]
     fn durable_completion_bounds_structured_blocks_without_damaging_calls() {
         let ordinary = Completion::from_legacy(
             "safe answer",
@@ -2395,7 +2480,7 @@ mod tool_receipt_tests {
             1,
             1,
         );
-        let blocks = durable_completion_blocks(&ordinary).unwrap();
+        let blocks = durable_completion_blocks(&ordinary, true).unwrap();
         assert_eq!(blocks, ordinary.blocks);
         assert!(
             serde_json::from_slice::<Vec<ContentBlock>>(&serde_json::to_vec(&blocks).unwrap())
@@ -2408,13 +2493,13 @@ mod tool_receipt_tests {
             name: "file_read".into(),
             arguments: json!({"path":"x".repeat(1024 * 1024)}),
         });
-        assert!(durable_completion_blocks(&oversized).is_err());
+        assert!(durable_completion_blocks(&oversized, true).is_err());
 
         let mut long_text = Completion::from_legacy("\n".repeat(128 * 1024), vec![], 1, 1);
         long_text.blocks.push(ContentBlock::ReasoningSummary {
             text: "private summary".into(),
         });
-        let blocks = durable_completion_blocks(&long_text).unwrap();
+        let blocks = durable_completion_blocks(&long_text, true).unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(
             blocks[0],

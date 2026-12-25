@@ -480,6 +480,7 @@ pub(crate) async fn restore(
     );
     let maintenance = crate::service::acquire_maintenance_permit(&options).await?;
     resolved.revalidate_async().await?;
+    let _publication = crate::joint::Gate::open(&options).await?;
     // The one permit owns native maintenance, owner/startup coordination and
     // all stage work. No nested project-exclusive permit is acquired.
     let runtime = image_runtime(&options).await?;

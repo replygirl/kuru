@@ -853,6 +853,25 @@ async fn grants_keep_withheld_material_out_of_automatic_and_manual_summary_check
             .await
             .unwrap();
         access.note("note", marker).await.unwrap();
+        // A previous writer may have saved a note in both a tool call and
+        // companion text. Reuse the call ID, without disclosing either copy.
+        let legacy = Completion::from_legacy(
+            marker,
+            vec![kuru_core::ToolCall {
+                id: "older-private-write".into(),
+                name: "remember".into(),
+                arguments: serde_json::json!({"text":marker}),
+            }],
+            1,
+            1,
+        );
+        access
+            .append(&Message {
+                role: "assistant".into(),
+                blocks: legacy.blocks,
+            })
+            .await
+            .unwrap();
         harness
             .actor_memory(&memory, &ids[1], ActorPhase::Speak)
             .await
@@ -918,6 +937,7 @@ async fn grants_keep_withheld_material_out_of_automatic_and_manual_summary_check
         }
         let requests = serde_json::to_string(&*provider.requests.lock().unwrap()).unwrap();
         assert!(requests.contains("eligible history") && requests.contains("current input"));
+        assert!(requests.contains("older-private-write"));
         assert!(!requests.contains(marker) && !requests.contains("ADMITTED_CONTINUITY_RETAINED"));
         assert!(!requests.contains("no-note") && !requests.contains("no-public"));
         drop(access);

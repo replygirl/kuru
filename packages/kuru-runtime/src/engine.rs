@@ -799,6 +799,7 @@ pub struct Harness {
     withheld: Mutex<BTreeSet<(String, &'static str, String)>>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
+    pub(crate) companion: Option<Box<crate::dream::Companion>>,
     pub(crate) pending_candidate_resolution: PendingCandidateResolution,
     pub(crate) pending_review: Option<crate::DreamOutcome>,
     #[cfg(test)]
@@ -1414,6 +1415,7 @@ impl Harness {
             withheld: Mutex::new(BTreeSet::new()),
             pending_publication: None,
             pending_candidate: None,
+            companion: None,
             pending_candidate_resolution: PendingCandidateResolution::AutomaticCleanup,
             pending_review: None,
             #[cfg(test)]
@@ -3838,6 +3840,12 @@ impl Harness {
         Ok(())
     }
 
+    pub(crate) fn clear_pending_candidate(&mut self) {
+        self.pending_candidate = None;
+        self.companion = None;
+        self.pending_candidate_resolution = PendingCandidateResolution::AutomaticCleanup;
+    }
+
     fn publish_pending(&mut self) -> Result<()> {
         // Keep the proof staged until the destination generation is bound.
         if let Some(pending) = &self.pending_publication
@@ -3849,8 +3857,7 @@ impl Harness {
         if let Some(pending) = self.pending_publication.take() {
             if matches!(pending.proof, PublicationProof::CandidatePromotion { .. }) {
                 self.prove_review(crate::DreamOutcome::Accepted);
-                self.pending_candidate = None;
-                self.pending_candidate_resolution = PendingCandidateResolution::AutomaticCleanup;
+                self.clear_pending_candidate();
             } else if matches!(pending.proof, PublicationProof::LiveValues)
                 && matches!(pending.scope, PublicationScope::Membership { .. })
             {
@@ -4172,10 +4179,8 @@ impl Harness {
                         "candidate was abandoned outside retained intent"
                     );
                     self.prove_review(crate::DreamOutcome::Rejected);
-                    self.pending_candidate = None;
+                    self.clear_pending_candidate();
                     self.pending_publication = None;
-                    self.pending_candidate_resolution =
-                        PendingCandidateResolution::AutomaticCleanup;
                 }
                 CandidateTransitionResolution::PreservedConflict => {
                     bail!("candidate was resolved outside retained intent")
@@ -4370,9 +4375,7 @@ impl Harness {
                     return Ok(None);
                 }
                 CandidateTransitionResolution::Abandoned => {
-                    self.pending_candidate = None;
-                    self.pending_candidate_resolution =
-                        PendingCandidateResolution::AutomaticCleanup;
+                    self.clear_pending_candidate();
                     self.pending_publication = None;
                     if abandonment {
                         self.prove_review(crate::DreamOutcome::Rejected);
@@ -4381,9 +4384,7 @@ impl Harness {
                     bail!("dream candidate was resolved without promotion")
                 }
                 CandidateTransitionResolution::PreservedConflict => {
-                    self.pending_candidate = None;
-                    self.pending_candidate_resolution =
-                        PendingCandidateResolution::AutomaticCleanup;
+                    self.clear_pending_candidate();
                     self.pending_publication = None;
                     bail!("dream candidate was resolved outside pending promotion")
                 }
@@ -4451,9 +4452,7 @@ impl Harness {
                     };
                     match outcome.resolution {
                         CandidateTransitionResolution::Abandoned => {
-                            self.pending_candidate = None;
-                            self.pending_candidate_resolution =
-                                PendingCandidateResolution::AutomaticCleanup;
+                            self.clear_pending_candidate();
                         }
                         CandidateTransitionResolution::OpenUnchanged
                         | CandidateTransitionResolution::OpenConflict => {
@@ -4469,22 +4468,19 @@ impl Harness {
                         }
                         CandidateTransitionResolution::Promoted(_)
                         | CandidateTransitionResolution::PreservedConflict => {
-                            self.pending_candidate = None;
-                            self.pending_candidate_resolution =
-                                PendingCandidateResolution::AutomaticCleanup;
+                            self.clear_pending_candidate();
                             bail!("dream candidate was resolved outside the pending abandonment")
                         }
                     }
                 }
                 PendingCandidateResolution::AutomaticCleanup => {
+                    Box::pin(self.reject_companion(&candidate)).await?;
                     // Mark the attempt before its first await. A lost reply is
                     // queried by exact transition outcome on the next call;
                     // reconciliation never sends an automatic second abandon.
                     self.pending_candidate_resolution = PendingCandidateResolution::AbandonSent;
                     candidate.abandon().await?;
-                    self.pending_candidate = None;
-                    self.pending_candidate_resolution =
-                        PendingCandidateResolution::AutomaticCleanup;
+                    self.clear_pending_candidate();
                 }
             }
         }

@@ -212,6 +212,21 @@ revision. Only that store's receipt can settle an uncertain append.
 See [personal memory](memory.md#choose-personal-memory-here) for the
 project switch, recipient approval and separate removal operations.
 
+A dream with personal summaries stages a companion candidate on the
+personal owner. The project log records the companion's identity and
+revisions without its contents. After reconciliation each owner checks the
+exact open branch and base under exclusive admission. A private decision
+record in the shared data directory binds both instances to the same
+publication. Native locks exclude direct inspections and maintenance. An
+owner checks its admission state in memory on each ordinary request.
+
+Preparing alone cannot authorize promotion. Once the decision commits,
+both owners keep ordinary requests out until each target is proved on
+main. A replacement owner reads the decision before serving requests.
+Recovery checks the original stores and promotion evidence, completes
+only outstanding transitions and releases admission. Missing evidence
+keeps the stores closed to ordinary work.
+
 At profile admission, a changed layout requires the sole session driver and
 no pending dream. The memory owner checks membership and layout versions and
 validates each stored location. It moves the affected message namespaces and

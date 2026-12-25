@@ -20,7 +20,7 @@ pub(super) fn require_project(scope: &str) -> Result<()> {
 #[derive(Clone)]
 pub struct PersonalStore {
     identity: PersonalIdentity,
-    store: MemoryStore,
+    pub(super) store: MemoryStore,
 }
 
 impl PersonalIdentity {
@@ -158,6 +158,22 @@ impl PersonalStore {
             bail!("personal memory requires an owner attachment");
         };
         if !remote.session.uncertain_write.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        // A dropped begin can only leave a new, unreturned candidate.
+        // Prove it is still that empty branch before retiring it.
+        if let Some(candidate) = self.store.recover_candidate_begin().await? {
+            candidate.abandon_exact(candidate.base()).await?;
+            return Ok(None);
+        }
+        if let Some(proof) = self.store.recover_candidate_transition().await? {
+            ensure!(
+                matches!(
+                    proof.resolution,
+                    super::CandidateTransitionResolution::Abandoned
+                ),
+                "personal candidate cleanup was not confirmed"
+            );
             return Ok(None);
         }
         self.reconcile().await

@@ -791,15 +791,40 @@ records across projects. The four built-in modes currently keep their
 notes and stores in the project. Choosing personal memory never moves
 existing records. A mode selecting personal notes or stores can read up
 to 16 recent records per permitted location. Each personal write requires
-an explicit `personal` scope on the actor's `remember` call. A withheld
+an explicit `personal` scope when the actor calls `remember`. A withheld
 location stays inaccessible, including for writes. Parent project reads
 and personal reads have independent controls.
 
 If a choice or recipient changes during a turn, Kuru checks it again
 before sending more personal context, including a retry. It cannot
 recall an already sent request. The conversation can retain the part's
-reply, even after you turn off personal memory. A mode that needs both
-stores for a dream requires coordinated publication before it can proceed.
+reply, even after you turn off personal memory.
+
+When replaying private history or compressing it for context, Kuru keeps
+the link between a `remember` or `revise_note` call and its receipt. It
+leaves out the call's arguments and accompanying text, including for
+older calls whose original audience is unknown. Earlier replies and
+summaries remain in history.
+
+### Dreaming with personal memory
+
+A part that keeps personal notes also keeps its dream summaries there.
+Kuru keeps the private reflection out of project conversation history.
+When personal memory is off, Kuru skips those summaries. Project changes
+and the other parts' summaries stay in the project.
+
+If a dream changes both stores, Kuru stages both sets of changes privately.
+Review marks dreams that include personal summaries. Accepting applies the
+whole dream. Rejecting leaves the records in both stores unchanged. Undo
+reverses the project's membership or stage change and leaves personal
+summaries in place. You can reject a staged dream after signing out.
+Keep the original personal store enabled here to resolve its candidate.
+
+Close standalone readers if the stores are busy. If publication stops
+between stores, reopen the original project with the same data directory.
+Kuru checks both stores and finishes an accepted decision before allowing
+new reads. It never runs the dream again to recover it. Keep the original
+checkout, both stores and their private records together if a check fails.
 
 ### Inspect, remove and recover personal records
 

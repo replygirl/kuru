@@ -42,17 +42,21 @@ impl PersonalAccess {
         self.store.ensure_identity(&identity)
     }
 
-    pub(crate) fn checked_for(&self, project: &MemoryStore) -> Result<&PersonalStore> {
+    pub(crate) fn checked_view(&self, project: &MemoryStore) -> Result<&PersonalStore> {
         ensure!(
             project.checked_data_root()? == self.tree.data.path(),
             "different personal data root"
         );
         project.ensure_project_scope(&self.tree.project.scope())?;
+        Ok(&self.store)
+    }
+
+    pub(crate) fn checked_for(&self, project: &MemoryStore) -> Result<&PersonalStore> {
         ensure!(
             project.selected_view_name() == "main",
             "personal actor requires a live project"
         );
-        Ok(&self.store)
+        self.checked_view(project)
     }
 
     /// Only an unresolved write from this attachment can prove the result

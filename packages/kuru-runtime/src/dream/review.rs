@@ -35,6 +35,7 @@ pub struct DreamReview {
     pub adjustments: Vec<kuru_core::development::Adjustment>,
     pub refused: Vec<String>,
     pub summaries: usize,
+    pub includes_personal: bool,
     pub undo_available: bool,
     id: Option<Uuid>,
 }
@@ -64,6 +65,8 @@ pub(super) struct Completion {
     pub base: String,
     pub parent: String,
     pub stages: Vec<StageChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<kuru_memory::PersonalDream>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adjustments: Vec<kuru_core::development::Adjustment>,
 }
@@ -138,6 +141,10 @@ impl Entry {
                 .map(|reason| refusal(reason))
                 .collect(),
             summaries: self.report.summaries,
+            includes_personal: self
+                .completion
+                .as_ref()
+                .is_some_and(|proof| proof.personal.is_some()),
             undo_available: id.is_some() && id == undo,
             id,
         }
