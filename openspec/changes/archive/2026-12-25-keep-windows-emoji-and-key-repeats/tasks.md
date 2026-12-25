@@ -7,5 +7,5 @@
 ## 2. Keep emoji and repeats
 
 - [x] 2.1 Remove the release of half a character in `packages/kuru-platform/src/windows/console_input.rs`, and verify the emoji test passes.
-- [ ] 2.2 Read the final repeat count and deliver every press, and verify the held-key test and a merge during a read in the native console fixture.
-- [ ] 2.3 Update `docs/interface.md` and verify the docs checks pass. The archive commit follows this one.
+- [x] 2.2 Read the final repeat count and deliver every press, and verify the held-key test and a merge during a read in the native console fixture.
+- [x] 2.3 Update `docs/interface.md` and verify the docs checks pass. The archive commit follows this one.
