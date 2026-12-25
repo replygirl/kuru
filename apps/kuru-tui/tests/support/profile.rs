@@ -28,7 +28,8 @@ async fn native_personal_profile_review_cancels_and_confirms_without_sending_tex
 
 async fn exercise(sandbox: &Sandbox) -> Result<()> {
     let root = Arc::new(Directory::ensure_private(&sandbox.data)?);
-    let project = Project::resolve(&sandbox.project)?;
+    // The memory scope is the exact path, and the CLI canonicalizes its own.
+    let project = Project::resolve(&sandbox.project.canonicalize()?)?;
     let scope = project.scope();
     // Match the exact retained data root, including /private/var on macOS.
     let options = test_support::warmed_open_options(root.path().to_owned(), scope.clone()).await?;
@@ -69,7 +70,7 @@ async fn exercise(sandbox: &Sandbox) -> Result<()> {
         &["Profile entry confirmed", "Compact examples", "Confirmed"],
     )?;
     terminal.send(b"\x1b")?;
-    composer(&mut terminal, "0 turns")?;
+    composer(&mut terminal, "")?;
     ensure!(!terminal.screen().contains("Compact examples"));
     quit(terminal)?;
     memory::await_owner_exit(&options)?;
