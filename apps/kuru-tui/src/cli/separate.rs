@@ -101,10 +101,19 @@ async fn inspect(command: &Command, reader: &MemoryStore, cwd: &Path) -> Result<
             println!("{}", serde_json::to_string_pretty(&reader.status().await?)?);
         }
         Command::Memory {
-            command: MemoryCommand::History { limit },
+            command:
+                MemoryCommand::History {
+                    limit,
+                    revision,
+                    check_wording,
+                },
             ..
         } => {
-            print_history(reader, *limit).await?;
+            ensure!(
+                !check_wording,
+                "--check-wording compares the current project's mode and cannot be used with --separate-store"
+            );
+            print_history(reader, *limit, revision.as_deref()).await?;
         }
         Command::Memory {
             command: MemoryCommand::Export { format, output },

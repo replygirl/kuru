@@ -336,7 +336,8 @@ impl Launcher {
         .await?;
         harness.continue_metrics(&self.metrics);
         crate::parents::bind(&mut harness, self.data.clone(), interactive)?;
-        harness.use_initial_catalog(&models);
+        harness.use_reviewed_profiles(snapshot.prompt_catalog());
+        harness.use_model_catalog(&models);
         if let Some(controls) = &mut controls {
             controls.models = models;
         } else if stored.is_none() {

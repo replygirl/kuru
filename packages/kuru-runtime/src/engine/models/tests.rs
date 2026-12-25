@@ -218,6 +218,17 @@ async fn actor_pairs_set_the_wire_window_output_compaction_and_frozen_price_for_
         harness.profile.codex_parts.clear();
         harness.ask(primary, vec![], "plain", vec![]).await?;
         assert_eq!(provider.take()[0].model, "pool");
+        // Login replacement must not reuse a previous catalog for sizing
+        // or pricing, even if the selected model ID is unchanged.
+        harness.use_model_catalog(&[]);
+        assert!(harness.model_catalog().await.is_empty());
+        let mut replacement = catalog();
+        replacement[0].metadata.context_window_tokens = Some(Sourced::advertised(48_000));
+        replacement[0].metadata.prices = None;
+        harness.use_model_catalog(&replacement);
+        let current = harness.metadata_for("large").await?;
+        assert_eq!(current.context_window_tokens.unwrap().value, 48_000);
+        assert!(current.prices.is_none());
         harness.shutdown(false).await
     })
     .await

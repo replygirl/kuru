@@ -397,6 +397,9 @@ Recovery never dispatches the source tool or restores pre-redaction bytes.
 Kuru keeps at most 256 captures and 32 MiB of projected payload in memory.
 Oldest-first eviction, session selection and shutdown can make a reference
 unavailable. Lookup also checks the exact private actor namespace and session.
+A mode can withhold an ability after the original call. Every page checks
+the current condition for the source tool, including both workspace and
+messaging for outbound A2A. A private result reference grants no new access.
 For a peer reply, each page requires the current mode to permit the reply
 and any attribution in the original capture. Withheld pages return the same
 unavailable result as expired references.

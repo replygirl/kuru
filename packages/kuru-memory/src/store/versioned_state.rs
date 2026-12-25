@@ -57,6 +57,7 @@ pub(crate) fn validate_conditional(
     expected: &[(String, StateExpectation)],
     values: &[(String, Value)],
     candidate: bool,
+    writes: Option<&crate::WriteProvenance>,
 ) -> Result<()> {
     ensure!(
         !expected.is_empty() && !values.is_empty(),
@@ -78,7 +79,7 @@ pub(crate) fn validate_conditional(
             );
         }
     }
-    crate::service::rpc::validate_conditional_request(expected, values, candidate)
+    crate::service::rpc::validate_conditional_request(expected, values, candidate, writes)
 }
 
 fn checked_version(version: i64) -> Result<u64> {
@@ -201,7 +202,12 @@ impl MemoryStore {
         expected: &[(String, StateExpectation)],
         values: &[(String, Value)],
     ) -> Result<()> {
-        validate_conditional(expected, values, self.branch != "main")?;
+        validate_conditional(
+            expected,
+            values,
+            self.branch != "main",
+            self.writes.as_deref(),
+        )?;
         self.writable()?;
         ensure!(
             self.schema_version().await? >= migrations::STATE_VERSION,
@@ -313,10 +319,17 @@ mod tests {
         let expected = vec![("key".into(), StateExpectation::Absent)];
         let mut values = vec![("key".into(), json!(""))];
         for candidate in [false, true] {
+            let writes = candidate.then(|| {
+                crate::WriteProvenance::runtime(
+                    kuru_core::ModeProfile::builtin(kuru_core::Mode::Ifs).version([1; 32]),
+                    None,
+                )
+            });
             let request = ServiceRequest::with_id(
                 "00000000-0000-0000-0000-000000000000",
                 Uuid::nil(),
                 ServiceCall::View {
+                    writes: writes.clone().map(Box::new),
                     candidate: candidate.then(Uuid::nil),
                     operation: Box::new(ViewOperation::PutManyConditional {
                         expected: expected.clone(),
@@ -326,9 +339,9 @@ mod tests {
             );
             let overhead = encoded_bytes(&request)?;
             values[0].1 = json!("x".repeat(OPERATION_FRAME_LIMIT - overhead));
-            validate_conditional(&expected, &values, candidate)?;
+            validate_conditional(&expected, &values, candidate, writes.as_ref())?;
             values[0].1 = json!("x".repeat(OPERATION_FRAME_LIMIT - overhead + 1));
-            assert!(validate_conditional(&expected, &values, candidate).is_err());
+            assert!(validate_conditional(&expected, &values, candidate, writes.as_ref()).is_err());
         }
         Ok(())
     }

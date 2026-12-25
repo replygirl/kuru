@@ -55,7 +55,7 @@ impl Dispatch<'_> {
         } else {
             self.peer_tools
         };
-        harness.finding_tools(actor, catalog).into_owned()
+        harness.turn_tools(actor, catalog).into_owned()
     }
 }
 
@@ -92,10 +92,14 @@ impl Harness {
             Origin::PeerWork => (turn.peer_tools, None),
             Origin::Speaking => (turn.tools, None),
         };
-        let catalog = self.finding_tools(actor, catalog);
+        let catalog = self.turn_tools(actor, catalog);
         let offered = match self.profile.work.workspace {
-            WorkspaceTools::EveryPart => OfferedTools::Workspace(&catalog),
-            WorkspaceTools::None => OfferedTools::Exact(&catalog),
+            WorkspaceTools::EveryPart
+                if !self.withheld(kuru_core::condition::Ability::Workspace) =>
+            {
+                OfferedTools::Workspace(&catalog)
+            }
+            _ => OfferedTools::Exact(&catalog),
         };
         let mut inputs = Vec::new();
         let mut instructions_refreshed = proposed_at != turn.instruction_generation;
@@ -305,7 +309,7 @@ impl Harness {
                                 .ask_controlled(
                                     &id,
                                     messages,
-                                    "peer consultation: answer the sender briefly",
+                                    prompts::CONSULT,
                                     ActorPhase::Consult,
                                     vec![],
                                     cancellation,

@@ -322,6 +322,49 @@ fn config(mode: Mode) -> Config {
     }
 }
 
+#[tokio::test]
+async fn two_project_prefixes_change_requests_without_changing_the_mode_generation() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let mut versions = Vec::new();
+        for project_rules in ["Project guidance α", "Different local guidance β"] {
+            let project = tempfile::tempdir()?;
+            let cwd = project.path().canonicalize()?;
+            let provider = Arc::new(Scripted::default());
+            let config = config(Mode::Ifs);
+            let tools = kuru_connectors::ToolHost::new(&cwd, &config)?;
+            let mut harness = Harness::with_tool_host_and_instructions(
+                config,
+                &cwd,
+                project_rules.into(),
+                MemoryStore::temporary().await?,
+                provider.clone(),
+                None,
+                tools,
+            )
+            .await?;
+            let version = crate::mode_version(&harness.profile);
+            harness.run("baseline cold").await?;
+            harness.shutdown(false).await?;
+            let requests = provider.requests.lock().unwrap();
+            assert!(!requests.is_empty());
+            for request in requests.iter() {
+                let boundary = request.shared_instruction_prefix_bytes.unwrap();
+                let (shared, private) = request.instructions.split_at(boundary);
+                assert!(shared.ends_with(&format!("{project_rules}\n")));
+                assert!(private.starts_with("You are "));
+                let bytes = serde_json::to_string(request)?;
+                for forbidden in [&version.profile_sha256, &version.prompts_sha256] {
+                    assert!(!bytes.contains(forbidden));
+                }
+            }
+            versions.push(version);
+        }
+        assert_eq!(versions[0], versions[1]);
+        Ok(())
+    })
+    .await
+}
+
 fn selection(output: &crate::TurnOutput) -> String {
     output
         .events

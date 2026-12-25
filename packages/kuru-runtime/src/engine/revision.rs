@@ -1,0 +1,94 @@
+//! Project one checked historical operation for the person inspecting it.
+//! In particular, never forward membership, peer offers or current wording.
+use super::*;
+use kuru_memory::{RevisionRecord, WriteProvenance, Writer};
+
+#[derive(Debug, Serialize)]
+pub struct RevisionDetail {
+    #[serde(flatten)]
+    pub revision: Revision,
+    pub operation_id: Option<String>,
+    pub writes: Option<WriteProvenance>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instructions: Vec<InstructionEvidence>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstructionEvidence {
+    #[serde(flatten)]
+    pub writer: Writer,
+    #[serde(flatten)]
+    pub wording: InstructionWording,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "wording", rename_all = "snake_case")]
+pub enum InstructionWording {
+    Retained { instruction: String },
+    Unavailable { reason: &'static str },
+}
+
+impl Harness {
+    pub async fn memory_revision(&self, hash: &str) -> Result<RevisionDetail> {
+        inspect_revision(&self.memory, hash).await
+    }
+}
+
+pub async fn inspect_revision(memory: &MemoryStore, hash: &str) -> Result<RevisionDetail> {
+    project(memory.revision_record(hash, true).await?)
+}
+
+fn project(record: RevisionRecord) -> Result<RevisionDetail> {
+    let mut parts = BTreeMap::new();
+    if let Some(value) = record.membership {
+        let membership = MembershipRecord::decode(value, false)
+            .map_err(|_| anyhow::anyhow!("invalid historical membership"))?;
+        for part in membership.parts {
+            parts
+                .entry(part.id)
+                .and_modify(|text| *text = None)
+                .or_insert(Some(part.instruction));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut instructions = Vec::new();
+    for (_, writer) in record.writes.iter().flat_map(WriteProvenance::writers) {
+        let (part, id, digest) = match writer {
+            Writer::Runtime => continue,
+            Writer::Part {
+                id,
+                instruction_sha256,
+            } => (true, id, instruction_sha256),
+            Writer::Relationship {
+                id,
+                instruction_sha256,
+            } => (false, id, instruction_sha256),
+        };
+        if !seen.insert((part, id, digest)) {
+            continue;
+        }
+        let wording = match parts.get(id) {
+            Some(Some(text)) if part && writers::digest(text) == *digest => {
+                InstructionWording::Retained {
+                    instruction: text.clone(),
+                }
+            }
+            _ => InstructionWording::Unavailable {
+                reason: "wording was not kept at this revision",
+            },
+        };
+        instructions.push(InstructionEvidence {
+            writer: writer.clone(),
+            wording,
+        });
+    }
+    Ok(RevisionDetail {
+        revision: record.revision,
+        operation_id: record.operation_id,
+        writes: record.writes,
+        instructions,
+    })
+}
+
+#[cfg(test)]
+mod tests;

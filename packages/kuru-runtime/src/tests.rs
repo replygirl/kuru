@@ -38,6 +38,8 @@ type Responder = dyn Fn(&CompletionRequest) -> Completion + Send + Sync;
 mod a2a_lifetime;
 mod activation;
 mod batch_outcomes;
+mod conditions;
+mod conversation;
 mod facing;
 mod metrics;
 mod participation;
@@ -2199,6 +2201,16 @@ async fn empty_response_is_separate_from_resource_limits() {
         assert!(output.limited);
         assert_eq!(output.limit_reasons, Some(vec![]));
         assert_eq!(output.response_outcome, Some(crate::ResponseOutcome::Empty));
+        let memory = harness.memory();
+        let hash = memory.revision().await.unwrap();
+        let writes = memory
+            .revision_record(&hash, false)
+            .await
+            .unwrap()
+            .writes
+            .unwrap();
+        assert_eq!(writes.writer, kuru_memory::Writer::Runtime);
+        assert_eq!(writes.writers().count(), 1);
         harness.shutdown(false).await.unwrap();
     })
     .await
@@ -2522,6 +2534,17 @@ async fn provider_free_undo_preserves_sessions_and_archives_added_identities() {
         undo_dream(&config, &scope, &memory, Some(&session))
             .await
             .unwrap();
+        let hash = memory.revision().await.unwrap();
+        let writes = memory
+            .revision_record(&hash, false)
+            .await
+            .unwrap()
+            .writes
+            .unwrap();
+        assert_eq!(writes.session_id.as_ref(), Some(&session));
+        assert_eq!(writes.version.mode, config.mode);
+        assert_eq!(writes.writer, kuru_memory::Writer::Runtime);
+        assert!(writes.turn_id.is_none());
 
         assert_eq!(
             memory.get(&format!("{scope}/sessions")).await.unwrap(),

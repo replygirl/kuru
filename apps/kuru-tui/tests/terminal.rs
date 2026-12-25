@@ -1609,8 +1609,11 @@ fn terminal_fixture_process() -> Result<()> {
                     project: "fixture-project".into(),
                     motion: false,
                     runtime: kuru::ui::RuntimeSnapshot {
+                        profile: "default".into(),
+                        exercise: None,
                         turns: 0,
                         mode: "freudian".into(),
+                        mode_version: None,
                         model: "fixture".into(),
                         effort: "default".into(),
                         parts: vec![("facing".into(), "Facing · voice".into())],
@@ -1798,7 +1801,7 @@ async fn part_models_ui() -> Result<()> {
             },
         })
         .collect::<Vec<_>>();
-    let harness = Harness::new(
+    let mut harness = Harness::new(
         config,
         &project,
         memory.clone(),
@@ -1806,7 +1809,7 @@ async fn part_models_ui() -> Result<()> {
         None,
     )
     .await?;
-    harness.use_initial_catalog(&models);
+    harness.use_model_catalog(&models);
     let ledger = memory.usage_ledger()?;
     let invocation = format!("historical-{}", harness.session.id);
     ledger

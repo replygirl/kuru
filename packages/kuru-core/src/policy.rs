@@ -3,15 +3,19 @@
 use crate::{Mode, Part, Relationship, RelationshipKind};
 use anyhow::{Result, ensure};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
+pub mod condition;
 pub mod declaration;
 pub mod edges;
 pub mod facing;
 pub mod participation;
 pub mod units;
+mod version;
+pub use version::ModeVersion;
 
 const MAX_PROPOSALS: usize = 2;
 pub mod development;
@@ -22,6 +26,14 @@ use visibility::{SharedStore, VisibilityRule, VisibilityRules};
 
 pub trait RolesPolicy: Send + Sync {
     fn seeds(&self) -> Vec<Part>;
+    /// Look up an original by stable ID, even after a rename or retirement.
+    /// Added members have no authored instruction.
+    fn authored_instruction(&self, id: &str) -> Option<Cow<'_, str>> {
+        self.seeds()
+            .into_iter()
+            .find(|part| part.id == id)
+            .map(|part| Cow::Owned(part.instruction))
+    }
     fn authored_order(&self) -> Vec<String> {
         self.seeds().into_iter().map(|part| part.id).collect()
     }
@@ -224,12 +236,14 @@ pub struct ModeProfile {
     pub inspection: Arc<declaration::ModeInspection>,
     pub roles: Arc<dyn RolesPolicy>,
     pub units: units::Units,
+    pub conditions: Arc<condition::Conditions>,
     pub peering: Arc<dyn PeeringPolicy>,
     pub flow: Arc<dyn FlowPolicy>,
     pub facing: Arc<dyn FacingPolicy>,
     pub eligible: facing::SpeakerEligibility,
     pub activation: crate::ActivationPolicy,
     pub work: crate::WorkPolicy,
+    pub exercises: Arc<[crate::conversation::Exercise]>,
     /// Optional Codex-only defaults by stable identity. A person's settings win.
     pub codex_parts: crate::PartModels,
     pub visibility: Arc<dyn VisibilityPolicy>,
@@ -245,6 +259,7 @@ impl ModeProfile {
         self.activation.validate()?;
         self.peering.edges().validate()?;
         self.work.validate()?;
+        crate::conversation::validate_exercises(&self.exercises)?;
         if let Some(rule) = self.flow.participation() {
             rule.validate(self.work.order)?;
         }
@@ -255,6 +270,13 @@ impl ModeProfile {
         self.units.validate_contents(&seeds)?;
         self.units.validate_roster(&seeds, max_parts)?;
         let peers = self.units.peers(&seeds);
+        if let Some(quantity) = &self.conditions.quantity {
+            quantity.validate()?;
+        }
+        if let Some(frames) = &self.conditions.frames {
+            frames.validate()?;
+        }
+        self.conditions.check_pace(&peers)?;
         self.eligible.validate(&peers)?;
         facing::validate_policy(self.facing.as_ref(), &peers, &self.eligible)?;
         if let Some(fault) = declaration::role_faults(
@@ -463,6 +485,12 @@ struct ReferenceRoles {
 impl RolesPolicy for ReferenceRoles {
     fn seeds(&self) -> Vec<Part> {
         self.seeds.clone()
+    }
+    fn authored_instruction(&self, id: &str) -> Option<Cow<'_, str>> {
+        self.seeds
+            .iter()
+            .find(|part| part.id == id)
+            .map(|part| Cow::Borrowed(part.instruction.as_str()))
     }
     fn authored_order(&self) -> Vec<String> {
         self.order.clone()

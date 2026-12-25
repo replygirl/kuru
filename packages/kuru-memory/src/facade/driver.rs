@@ -249,12 +249,13 @@ impl MemoryStore {
                     remote.session.factory.clone()
                 };
                 let attachment = factory.connect().await?;
-                let view = RemoteSession::new_view(
+                let mut view = RemoteSession::new_view(
                     attachment,
                     remote.session.options.clone(),
                     project.workspace().to_owned(),
                     remote.session.executable.clone(),
                 )?;
+                view.writes = remote.writes.clone();
                 let mut attachment = factory.connect().await?;
                 // Retain an uncertain selection stream until exact outcome
                 // recovery transfers the claim to a checked new connection.
@@ -399,12 +400,13 @@ impl SessionDriver {
         };
         remote.session.ensure_mutation_allowed()?;
         let attachment = remote.session.attach_for_recovery().await?;
-        let view = RemoteSession::new_view(
+        let mut view = RemoteSession::new_view(
             attachment,
             remote.session.options.clone(),
             remote.session.project.clone(),
             remote.session.executable.clone(),
         )?;
+        view.writes = remote.writes.clone();
         let reopened = MemoryStore {
             backend: Backend::Remote(view),
             #[cfg(any(test, feature = "test-support"))]
@@ -1135,6 +1137,7 @@ mod tests {
                         bail!("recovered presence must remain managed")
                     };
                     let append = |session: &str, text: &str| ServiceCall::View {
+                        writes: None,
                         candidate: None,
                         operation: Box::new(ViewOperation::AppendSessionMessage {
                             namespace: "checked/switch/private".into(),

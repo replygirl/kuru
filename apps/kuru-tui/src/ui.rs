@@ -57,6 +57,7 @@ mod accounts;
 mod ansi16;
 mod background;
 mod composer;
+mod conversation;
 mod edit;
 mod external_editor;
 mod history;
@@ -326,8 +327,11 @@ impl DispatchOutcome {
 
 #[derive(Debug, Clone)]
 pub struct RuntimeSnapshot {
+    pub profile: String,
+    pub exercise: Option<kuru_runtime::ExerciseProgress>,
     pub turns: usize,
     pub mode: String,
+    pub mode_version: Option<kuru_core::ModeVersion>,
     pub model: String,
     pub effort: String,
     pub parts: Vec<(String, String)>,
@@ -347,6 +351,8 @@ pub struct InitialViewData {
 
 #[derive(Debug, Clone)]
 pub struct View {
+    profile: String,
+    exercise: Option<kuru_runtime::ExerciseProgress>,
     tool_card_cache_identity: tool_cards::CacheIdentity,
     pub transcript: Transcript,
     completion_metadata: BTreeMap<transcript::ItemId, String>,
@@ -371,6 +377,7 @@ pub struct View {
     edits: edit::Edits,
     recall: Option<Recall>,
     pub mode: String,
+    mode_version: Option<kuru_core::ModeVersion>,
     pub model: String,
     pub effort: String,
     pub config_projection: Option<ConfigDisplayProjection>,
@@ -498,6 +505,9 @@ impl View {
             edits: edit::Edits::default(),
             recall: None,
             mode: runtime.mode,
+            profile: runtime.profile,
+            exercise: runtime.exercise,
+            mode_version: runtime.mode_version,
             model: runtime.model,
             effort: runtime.effort,
             config_projection: None,
@@ -686,7 +696,7 @@ impl View {
             .as_ref()
             .map_or_else(|| "Usage: unavailable".to_owned(), format_session_usage);
         format!(
-            "Session: {}\nProject: {}\n{}{}\nModel: {}\nEffort: {}\nMode: {}\nFocus: {}\nTurns: {}\n{}",
+            "Session: {}\nProject: {}\n{}{}\nModel: {}\nEffort: {}\nMode: {}\nProfile: {}\nFocus: {}\nTurns: {}\n{}",
             self.session,
             self.project,
             self.memory_directory.as_deref().map_or_else(
@@ -697,6 +707,7 @@ impl View {
             self.model,
             self.effort,
             self.mode,
+            self.profile,
             self.focus.as_deref().unwrap_or("auto"),
             self.turns,
             usage,
@@ -705,7 +716,10 @@ impl View {
 
     pub fn apply_runtime(&mut self, runtime: RuntimeSnapshot) {
         self.turns = runtime.turns;
+        self.profile = runtime.profile;
+        self.exercise = runtime.exercise;
         self.mode = runtime.mode;
+        self.mode_version = runtime.mode_version;
         self.model = runtime.model;
         self.effort = runtime.effort;
         let roster_changed =
@@ -860,6 +874,11 @@ impl View {
                 actor,
                 format!("{cause} · {}", standing.label()),
             ),
+
+            Event::Condition { actor, notice } => ("condition".into(), actor, notice.summary()),
+            Event::Conversation { actor, notice } => {
+                ("conversation".into(), actor, notice.summary())
+            }
             Event::Participation { actor, notice } => {
                 use kuru_core::participation::{Reason, Shape};
                 use kuru_runtime::{JoinCause, ParticipationNotice};
@@ -1359,6 +1378,13 @@ impl View {
     pub fn key(&mut self, key: KeyEvent) -> Option<String> {
         if key.kind == KeyEventKind::Release {
             return None;
+        }
+        if self.exercise.is_some()
+            && key.code == KeyCode::Char('q')
+            && key.modifiers == KeyModifiers::CONTROL
+            && key.kind == KeyEventKind::Press
+        {
+            return Some("/exercise exit".into());
         }
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             self.mentions = None;
@@ -2341,7 +2367,13 @@ fn present_interruption_refresh(view: &mut View, result: Result<()>) {
 pub fn project_runtime_snapshot(harness: &Harness) -> RuntimeSnapshot {
     RuntimeSnapshot {
         turns: harness.session.turns,
+        profile: harness.session.conversation_profile().to_owned(),
+        exercise: harness.session.running_exercise().cloned(),
         mode: harness.config.mode.to_string(),
+        mode_version: harness
+            .memory()
+            .provenance()
+            .map(|writes| writes.version.clone()),
         model: harness.config.model.clone(),
         effort: harness
             .config
@@ -2714,7 +2746,9 @@ pub(crate) async fn run_session(
     signals.switches = switches;
     signals.directory = directory;
     signals.separate = separate;
-    let result = run_loop_with_stream_and_notice(
+    // One allocation per terminal session keeps the event loop and its
+    // command futures off the caller's stack, including single-thread hosts.
+    let result = Box::pin(run_loop_with_stream_and_notice(
         &mut terminal,
         harness,
         models,
@@ -2724,7 +2758,7 @@ pub(crate) async fn run_session(
         config_projection,
         signals,
         exit_sender,
-    )
+    ))
     .await;
     // Ratatui's Drop may show its cursor. Finish that while terminal output
     // processing is still active, before restoring the caller's console modes.
@@ -3309,6 +3343,7 @@ async fn apply_completion(
         Ok(DispatchOutcome::Command(text)) => {
             if text.starts_with("Mode:")
                 || text.starts_with("Model:")
+                || text.starts_with("Profile:")
                 || text.starts_with("Effort:")
             {
                 view.notify(format!("{text} · saved for this project"));
@@ -4076,7 +4111,11 @@ where
                     .map(|(entry, args)| commands::expand_custom(entry, args));
                 let command_id = registered.map(|request| request.id);
                 let no_args = registered.is_some_and(|request| request.args.is_empty());
-                if let Some(answer) = match command.as_str() {
+                let exiting = registered.is_some_and(|request| request.id == CommandId::Exercise && request.args == "exit");
+                if exiting && (!view.busy || view.exercise.is_none()) {
+                    Box::pin(conversation::leave(&mut view, &harness, None)).await;
+                    dirty = true;
+                } else if let Some(answer) = match command.as_str() {
                     "/instruction-once" => Some(InstructionReviewAnswer::Once),
                     "/instruction-persist" => Some(InstructionReviewAnswer::Persist),
                     "/instruction-deny" => Some(InstructionReviewAnswer::Deny),
@@ -4114,7 +4153,8 @@ where
                         "Select a running parallel read with F6"
                     });
                     dirty = true;
-                } else if command == "/cancel" {
+                } else if command == "/cancel" || exiting {
+                    let session = exiting.then(|| view.session.clone());
                     // Signal first so closing a pending approval cannot race
                     // cancellation and report an absent permission channel.
                     if let Some(token) = cancellation.take() {
@@ -4149,6 +4189,9 @@ where
                     // the terminal should stay quiet.
                     view.notification_pending = false;
                     view.withdraw_queue();
+                    if let Some(session) = session {
+                        Box::pin(conversation::leave(&mut view, &harness, Some(&session))).await;
+                    }
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {
                     pending_approval = None;
@@ -4451,6 +4494,87 @@ async fn dispatch_controlled(
     .await
 }
 
+async fn condition_command(harness: &mut Harness, args: &str) -> Result<String> {
+    use kuru_core::condition::Sample;
+    use kuru_runtime::{ConditionInput, ConditionNotice};
+
+    let input = match args.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [] => None,
+        ["frame", name] => Some(ConditionInput::Frame((*name).into())),
+        ["signal", name, value, confidence] => Some(ConditionInput::Signal {
+            name: (*name).into(),
+            sample: Sample {
+                value: value.parse().context("supply an input between 0 and 1")?,
+                confidence: confidence
+                    .parse()
+                    .context("supply a confidence between 0 and 1")?,
+            },
+        }),
+        _ => {
+            anyhow::bail!("usage: /condition signal NAME VALUE CONFIDENCE or /condition frame NAME")
+        }
+    };
+    let notices = match input {
+        Some(input) => harness.change_condition(input).await?,
+        None => harness.condition().await?,
+    };
+    let rules = harness.condition_rules();
+    let mut lines = Vec::new();
+    if let Some(level) = &rules.quantity {
+        lines.push(format!(
+            "Modeled {} · {} to {} · initial {} · confidence weighted",
+            level.name, level.minimum, level.maximum, level.initial
+        ));
+        let signals = level.signals.keys().cloned().collect::<Vec<_>>().join(", ");
+        lines.push(format!(
+            "/condition signal NAME VALUE CONFIDENCE · {signals}"
+        ));
+    }
+    for notice in &notices {
+        lines.push(notice.summary());
+        if let ConditionNotice::Frame { name, .. } = notice
+            && let Some(frames) = &rules.frames
+        {
+            if let Some(cue) = frames.choices.get(name) {
+                lines.push(cue.clone());
+            }
+            if frames.revisable {
+                let names = frames
+                    .choices
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                lines.push(format!("/condition frame · {names}"));
+            }
+        }
+    }
+    for (id, pace) in &rules.pace {
+        let state = harness.session.paced.get(id);
+        let level = state.map_or(pace.baseline, |s| s.value);
+        lines.push(format!(
+            "{id} · level {level:.3} · baseline {:.3} · rise {:.3} · recovery {:.3} · threshold {:.3}",
+            pace.baseline, pace.rise, pace.recovery, pace.threshold,
+        ));
+        if let Some(hold) = &pace.hold {
+            lines.push(format!(
+                "{} at {:.3} until signal {}",
+                if state.is_some_and(|s| s.held) {
+                    "Held"
+                } else {
+                    "Hold"
+                },
+                hold.at,
+                hold.until_signal
+            ));
+        }
+    }
+    if lines.is_empty() {
+        lines.push("No whole-system condition or activation pace in this mode".into());
+    }
+    Ok(lines.join("\n"))
+}
+
 async fn unit_command(harness: &mut Harness, args: &str) -> Result<String> {
     let changed = if args.is_empty() {
         None
@@ -4511,37 +4635,128 @@ async fn dispatch_controlled_inner(
     turn_id: Option<&str>,
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
+    // Poll turns outside the slash command dispatcher. Its many unrelated
+    // operations otherwise retain a large frame through every tool call.
+    let registered = commands::parse(command);
+    if let Some(request) = registered
+        && request.id != CommandId::Retry
+    {
+        return Box::pin(dispatch_command(
+            harness,
+            models,
+            request,
+            cancellation,
+            reviews,
+        ))
+        .await;
+    }
     let DispatchReviews {
-        inspection,
-        note_update,
         inbox,
-        boundary_cut,
         permission: approval,
         instructions: instruction_approval,
+        ..
     } = reviews;
-    let registered = commands::parse(command);
+    if registered.is_some() {
+        harness.reconcile().await?;
+        return Ok(DispatchOutcome::Turn(
+            if let (Some(approval), Some(instruction_approval)) =
+                (approval.clone(), instruction_approval)
+            {
+                harness
+                    .retry_last_with_reviews(cancellation, approval, instruction_approval)
+                    .await?
+            } else if let Some(approval) = approval {
+                harness
+                    .retry_last_with_approval(cancellation, approval)
+                    .await?
+            } else {
+                harness.retry_last(cancellation).await?
+            },
+        ));
+    }
     let custom_prompt = registry
         .custom(command)
         .map(|(entry, args)| commands::expand_custom(entry, args));
-    if command.starts_with('/') && registered.is_none() && custom_prompt.is_none() {
+    if command.starts_with('/') && custom_prompt.is_none() {
         anyhow::bail!("unknown command; use /help");
     }
-    if let Some(request) = registered
-        && matches!(
-            request.id,
-            CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream
-        )
-    {
+    harness.reconcile().await?;
+    // Only an actual composer dispatch carries a turn identity here.
+    // Waiting entries, /retry and headless calls do not write history.
+    if turn_id.is_some() {
+        harness
+            .memory()
+            .append_composer_prompt(&harness.session.id, command)
+            .await
+            .context("save the submitted project prompt")?;
+    }
+    let prompt = custom_prompt.as_deref().unwrap_or(command);
+    let generated;
+    let turn_id = if let Some(turn_id) = turn_id {
+        turn_id
+    } else {
+        generated = uuid::Uuid::new_v4().to_string();
+        &generated
+    };
+    Ok(DispatchOutcome::Turn(
+        if let (Some(approval), Some(instruction_approval)) =
+            (approval.clone(), instruction_approval)
+        {
+            if let Some(inbox) = inbox {
+                harness
+                    .run_interactive(prompt, &inbox, cancellation, approval, instruction_approval)
+                    .await?
+            } else {
+                harness
+                    .run_local_controlled_with_reviews(
+                        prompt,
+                        None,
+                        turn_id,
+                        cancellation,
+                        approval,
+                        instruction_approval,
+                    )
+                    .await?
+            }
+        } else if let Some(approval) = approval {
+            harness
+                .run_local_controlled_with_approval(prompt, None, turn_id, cancellation, approval)
+                .await?
+        } else {
+            harness
+                .run_local_controlled(prompt, None, turn_id, cancellation)
+                .await?
+        },
+    ))
+}
+
+async fn dispatch_command(
+    harness: &mut Harness,
+    models: &[ModelInfo],
+    request: commands::CommandRequest<'_>,
+    cancellation: &CancellationToken,
+    reviews: DispatchReviews,
+) -> Result<DispatchOutcome> {
+    let DispatchReviews {
+        inspection,
+        note_update,
+        boundary_cut,
+        permission: approval,
+        ..
+    } = reviews;
+    if matches!(
+        request.id,
+        CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream
+    ) {
         let panel = inspection::Panel::open(harness, request, inspection, cancellation).await;
         return Ok(DispatchOutcome::Review(Box::new(panel)));
     }
     // Candidate and file-checkpoint recovery and tool inspection use their
     // own checked stores. An unrelated uncertain memory write must not
     // strand explicit recovery or hide this evidence.
-    let independent_recovery = registered.is_some_and(|request| {
-        matches!(
-            request.id,
-            CommandId::Parents
+    let independent_recovery = matches!(
+        request.id,
+        CommandId::Parents
                 | CommandId::MemoryCandidateAbandon
                 | CommandId::MemoryCandidateStatus
                 | CommandId::MemoryCandidates
@@ -4554,30 +4769,34 @@ async fn dispatch_controlled_inner(
                 // Resume performs its own exact ownership recovery before
                 // staging; a generic lost-driver check cannot preempt it.
                 | CommandId::Resume
-        )
-    });
+    );
     if !independent_recovery {
         harness.reconcile().await?;
     }
-    let args = registered.map_or("", |request| request.args);
-    let feedback = match registered.map(|request| request.id) {
-        Some(CommandId::Theme) => anyhow::bail!("/theme requires an interactive terminal"),
-        Some(CommandId::Copy) => anyhow::bail!("/copy requires an interactive terminal"),
-        Some(CommandId::Config) => anyhow::bail!("/config is a local read-only TUI command"),
-        Some(
-            CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream,
-        ) => unreachable!("handled above"),
-        Some(CommandId::Units) => Box::pin(unit_command(harness, args)).await?,
-        Some(CommandId::Mode) => {
+    let args = request.args;
+    let feedback = match request.id {
+        CommandId::Theme => anyhow::bail!("/theme requires an interactive terminal"),
+        CommandId::Copy => anyhow::bail!("/copy requires an interactive terminal"),
+        CommandId::Config => anyhow::bail!("/config is a local read-only TUI command"),
+        CommandId::Parts
+        | CommandId::Relationships
+        | CommandId::Dreams
+        | CommandId::UndoDream
+        | CommandId::Retry => anyhow::bail!("request requires a separate dispatch path"),
+        CommandId::Condition => Box::pin(condition_command(harness, args)).await?,
+        CommandId::Units => Box::pin(unit_command(harness, args)).await?,
+        CommandId::Profile => return conversation::profile(harness, args).await,
+        CommandId::Exercise => return conversation::exercise(harness, args).await,
+        CommandId::Mode => {
             harness.set_mode(args.parse::<Mode>()?).await?;
             models::opened(harness, models, format!("Mode: {args}"))?
         }
-        Some(command @ (CommandId::Model | CommandId::Effort))
+        command @ (CommandId::Model | CommandId::Effort)
             if args.starts_with('@') && harness.config.provider == "codex" =>
         {
             return models::change(harness, models, command, args).await;
         }
-        Some(CommandId::Model) => {
+        CommandId::Model => {
             let args = models::literal(args);
             ensure!(!args.is_empty(), "model ID required");
             let effort = models
@@ -4587,7 +4806,7 @@ async fn dispatch_controlled_inner(
             harness.set_model(args, effort).await?;
             format!("Model: {args}")
         }
-        Some(CommandId::Effort) => {
+        CommandId::Effort => {
             let effort = if args == "default" {
                 None
             } else {
@@ -4599,13 +4818,13 @@ async fn dispatch_controlled_inner(
             harness.set_effort(effort.map(str::to_owned)).await?;
             format!("Effort: {args}")
         }
-        Some(CommandId::Focus) => {
+        CommandId::Focus => {
             harness
                 .focus(if args == "auto" { None } else { Some(args) })
                 .await?;
             format!("Speaking focus: {args}")
         }
-        Some(CommandId::Relate) => {
+        CommandId::Relate => {
             let (kind, members) = args
                 .split_once(' ')
                 .context("usage: /relate alliance ID,ID")?;
@@ -4617,9 +4836,9 @@ async fn dispatch_controlled_inner(
                 .await?;
             format!("Activated {} · {}", relation.kind, relation.id)
         }
-        Some(CommandId::Memory) => serde_json::to_string_pretty(&harness.memory_for(args).await?)?,
-        Some(CommandId::Parents) => crate::parents::terminal(harness, args).await?,
-        Some(CommandId::MemoryCandidates) => serde_json::to_string_pretty(
+        CommandId::Memory => serde_json::to_string_pretty(&harness.memory_for(args).await?)?,
+        CommandId::Parents => crate::parents::terminal(harness, args).await?,
+        CommandId::MemoryCandidates => serde_json::to_string_pretty(
             &harness
                 .candidate_inventory(
                     (!args.is_empty()).then_some(args),
@@ -4627,7 +4846,7 @@ async fn dispatch_controlled_inner(
                 )
                 .await?,
         )?,
-        Some(CommandId::MemoryCandidateStatus) => {
+        CommandId::MemoryCandidateStatus => {
             ensure!(!args.is_empty(), "usage: /memory-candidate-status BRANCH");
             ensure!(
                 !args.chars().any(char::is_whitespace),
@@ -4637,7 +4856,7 @@ async fn dispatch_controlled_inner(
                 &harness.candidate_ref_status(args).await?,
             ))?
         }
-        Some(CommandId::MemoryCandidateAbandon) => {
+        CommandId::MemoryCandidateAbandon => {
             let mut fields = args.split_whitespace();
             let branch = fields
                 .next()
@@ -4657,7 +4876,7 @@ async fn dispatch_controlled_inner(
                 .await?;
             serde_json::json!({"branch": branch, "state": "abandoned"}).to_string()
         }
-        Some(CommandId::Notes) => {
+        CommandId::Notes => {
             let panel = if let Some(mut panel) = note_update {
                 panel.apply(harness, args).await?;
                 panel
@@ -4666,15 +4885,20 @@ async fn dispatch_controlled_inner(
             };
             return Ok(DispatchOutcome::Notes(panel));
         }
-        Some(CommandId::MemoryStatus) => {
-            serde_json::to_string_pretty(&harness.memory_status().await?)?
-        }
-        Some(CommandId::MemoryHistory) => {
+        CommandId::MemoryStatus => serde_json::to_string_pretty(&harness.memory_status().await?)?,
+        CommandId::MemoryHistory => {
+            if !args.is_empty() {
+                let detail = harness.memory_revision(args).await?;
+                return Ok(DispatchOutcome::Report {
+                    text: serde_json::to_string_pretty(&detail)?,
+                    usage: None,
+                });
+            }
             serde_json::to_string_pretty(&harness.memory_revisions(20).await?)?
         }
-        Some(CommandId::Cost) => return models::report(harness).await,
-        Some(CommandId::Metrics) => crate::metrics::terminal(&harness.metrics(), args),
-        Some(CommandId::Mcp) => match commands::parse_mcp(args)? {
+        CommandId::Cost => return models::report(harness).await,
+        CommandId::Metrics => crate::metrics::terminal(&harness.metrics(), args),
+        CommandId::Mcp => match commands::parse_mcp(args)? {
             commands::McpRequest::Status { alias } => {
                 serde_json::to_string_pretty(&harness.mcp_oauth_status(alias).await?)?
             }
@@ -4724,19 +4948,19 @@ async fn dispatch_controlled_inner(
                 format!("Signed in to MCP {alias}.")
             }
         },
-        Some(CommandId::Tools) => {
+        CommandId::Tools => {
             ensure!(args.is_empty(), "usage: /tools");
             serde_json::to_string_pretty(&harness.tool_catalog().await?)?
         }
-        Some(CommandId::Compact) => harness
+        CommandId::Compact => harness
             .compact_controlled((!args.is_empty()).then_some(args), cancellation)
             .await?
             .join("\n"),
-        Some(CommandId::FileCheckpoints) => {
+        CommandId::FileCheckpoints => {
             ensure!(args.is_empty(), "usage: /file-checkpoints");
             serde_json::to_string_pretty(&harness.file_checkpoints(100).await?)?
         }
-        Some(CommandId::FileInspect) => {
+        CommandId::FileInspect => {
             ensure!(
                 !args.is_empty() && !args.contains(char::is_whitespace),
                 "usage: /file-inspect ID"
@@ -4748,7 +4972,7 @@ async fn dispatch_controlled_inner(
                     .context("file checkpoint does not exist")?,
             )?
         }
-        Some(CommandId::FileUndo) => {
+        CommandId::FileUndo => {
             ensure!(
                 !args.is_empty() && !args.contains(char::is_whitespace),
                 "usage: /file-undo ID"
@@ -4759,7 +4983,7 @@ async fn dispatch_controlled_inner(
                     .await?,
             )?
         }
-        Some(CommandId::FilePrune) => {
+        CommandId::FilePrune => {
             let mut parts = args.split_whitespace();
             let id = parts
                 .next()
@@ -4787,11 +5011,11 @@ async fn dispatch_controlled_inner(
                 "Selected unresolved file checkpoint discarded; its recovery and undo evidence is no longer available.".into()
             }
         }
-        Some(CommandId::Sessions) => {
+        CommandId::Sessions => {
             ensure!(args.is_empty(), "/sessions takes no arguments");
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
-        Some(CommandId::New) => {
+        CommandId::New => {
             ensure!(args.is_empty(), "/new takes no arguments");
             let session = harness.new_session().await?;
             let initial = Box::new(project_initial_view(harness).await?);
@@ -4800,7 +5024,7 @@ async fn dispatch_controlled_inner(
                 notice: models::opened(harness, models, format!("Created session {session}"))?,
             });
         }
-        Some(CommandId::Resume) => {
+        CommandId::Resume => {
             if args.is_empty() {
                 return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
             }
@@ -4823,7 +5047,7 @@ async fn dispatch_controlled_inner(
                 notice: models::opened(harness, models, format!("Resumed session {args}"))?,
             });
         }
-        Some(CommandId::SessionRename) => {
+        CommandId::SessionRename => {
             let (session, label) = args
                 .split_once(' ')
                 .context("usage: /session-rename SESSION LABEL")?;
@@ -4831,7 +5055,7 @@ async fn dispatch_controlled_inner(
             harness.rename_session(session, label.trim()).await?;
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
-        Some(CommandId::SessionBoundaries) => {
+        CommandId::SessionBoundaries => {
             let mut fields = args.split_whitespace();
             let session_id = fields
                 .next()
@@ -4895,7 +5119,7 @@ async fn dispatch_controlled_inner(
                 next,
             });
         }
-        Some(CommandId::SessionRemove) => {
+        CommandId::SessionRemove => {
             ensure!(!args.is_empty(), "usage: /session-remove SESSION");
             ensure!(
                 !args.chars().any(char::is_whitespace),
@@ -4904,7 +5128,7 @@ async fn dispatch_controlled_inner(
             harness.remove_session(args).await?;
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
-        Some(CommandId::SessionRestore) => {
+        CommandId::SessionRestore => {
             ensure!(!args.is_empty(), "usage: /session-restore SESSION");
             ensure!(
                 !args.chars().any(char::is_whitespace),
@@ -4913,7 +5137,7 @@ async fn dispatch_controlled_inner(
             harness.restore_session(args).await?;
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
-        Some(CommandId::SessionFork) => {
+        CommandId::SessionFork => {
             let mut fields = args.splitn(3, ' ');
             let session = fields
                 .next()
@@ -4935,7 +5159,7 @@ async fn dispatch_controlled_inner(
                 )?,
             });
         }
-        Some(CommandId::Export) => {
+        CommandId::Export => {
             ensure!(!args.is_empty(), "usage: /export PATH");
             crate::session_export::export(
                 harness.memory(),
@@ -4947,24 +5171,7 @@ async fn dispatch_controlled_inner(
             .await?;
             format!("Exported public session to {args}")
         }
-        Some(CommandId::Retry) => {
-            return Ok(DispatchOutcome::Turn(
-                if let (Some(approval), Some(instruction_approval)) =
-                    (approval.clone(), instruction_approval.clone())
-                {
-                    harness
-                        .retry_last_with_reviews(cancellation, approval, instruction_approval)
-                        .await?
-                } else if let Some(approval) = approval.clone() {
-                    harness
-                        .retry_last_with_approval(cancellation, approval)
-                        .await?
-                } else {
-                    harness.retry_last(cancellation).await?
-                },
-            ));
-        }
-        Some(CommandId::Dream) => {
+        CommandId::Dream => {
             ensure!(args.is_empty(), "usage: /dream");
             let report = harness.dream_controlled(cancellation).await?;
             format!(
@@ -4974,78 +5181,15 @@ async fn dispatch_controlled_inner(
                 report.summaries
             )
         }
-        Some(
-            CommandId::Auth
-            | CommandId::Login
-            | CommandId::Logout
-            | CommandId::Clear
-            | CommandId::Help
-            | CommandId::Permissions
-            | CommandId::Quit
-            | CommandId::Status,
-        ) => {
+        CommandId::Auth
+        | CommandId::Login
+        | CommandId::Logout
+        | CommandId::Clear
+        | CommandId::Help
+        | CommandId::Permissions
+        | CommandId::Quit
+        | CommandId::Status => {
             anyhow::bail!("this command requires the interactive view")
-        }
-        None => {
-            // Only an actual composer dispatch carries a turn identity here.
-            // Waiting entries, /retry and headless calls do not write history.
-            if turn_id.is_some() {
-                harness
-                    .memory()
-                    .append_composer_prompt(&harness.session.id, command)
-                    .await
-                    .context("save the submitted project prompt")?;
-            }
-            let prompt = custom_prompt.as_deref().unwrap_or(command);
-            let generated;
-            let turn_id = if let Some(turn_id) = turn_id {
-                turn_id
-            } else {
-                generated = uuid::Uuid::new_v4().to_string();
-                &generated
-            };
-            return Ok(DispatchOutcome::Turn(
-                if let (Some(approval), Some(instruction_approval)) =
-                    (approval.clone(), instruction_approval)
-                {
-                    if let Some(inbox) = inbox {
-                        harness
-                            .run_interactive(
-                                prompt,
-                                &inbox,
-                                cancellation,
-                                approval,
-                                instruction_approval,
-                            )
-                            .await?
-                    } else {
-                        harness
-                            .run_local_controlled_with_reviews(
-                                prompt,
-                                None,
-                                turn_id,
-                                cancellation,
-                                approval,
-                                instruction_approval,
-                            )
-                            .await?
-                    }
-                } else if let Some(approval) = approval {
-                    harness
-                        .run_local_controlled_with_approval(
-                            prompt,
-                            None,
-                            turn_id,
-                            cancellation,
-                            approval,
-                        )
-                        .await?
-                } else {
-                    harness
-                        .run_local_controlled(prompt, None, turn_id, cancellation)
-                        .await?
-                },
-            ));
         }
     };
     Ok(DispatchOutcome::Command(feedback))
@@ -5152,8 +5296,11 @@ mod tests {
             record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
         };
         let runtime = RuntimeSnapshot {
+            profile: "default".into(),
+            exercise: None,
             turns: 0,
             mode: "ifs".into(),
+            mode_version: None,
             model: "model".into(),
             effort: "default".into(),
             parts: vec![("stable-speaker".into(), "Stable · role".into())],
@@ -5723,8 +5870,11 @@ mod tests {
     fn runtime_snapshot() -> RuntimeSnapshot {
         let framework = Framework::builtin(Mode::Ifs);
         RuntimeSnapshot {
+            profile: "default".into(),
+            exercise: None,
             turns: 2,
             mode: "ifs".into(),
+            mode_version: None,
             model: "demo".into(),
             effort: "default".into(),
             parts: framework
@@ -8367,6 +8517,25 @@ mod tests {
     }
 
     #[test]
+    fn mode_versions_stay_in_the_picker_and_leave_canonical_names_selectable() {
+        let mut view = fixture();
+        let mut definition = kuru_core::declaration::ModeDeclaration::builtin(Mode::Ifs);
+        definition.version_label = Some("Personal release".into());
+        let version = kuru_runtime::mode_version(&definition.resolve(32).unwrap());
+        view.mode_version = Some(version.clone());
+        assert!(!rendered(&view).contains("Personal release"));
+        view.key(key(KeyCode::F(4)));
+        let frame = rendered(&view);
+        assert!(frame.contains("Personal release"));
+        assert!(frame.contains(&version.profile_sha256[..12]));
+        assert!(frame.contains(&version.prompts_sha256[..12]));
+        view.key(key(KeyCode::Down));
+        assert!(!rendered(&view).contains("Personal release"));
+        view.key(key(KeyCode::Up));
+        assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/mode ifs"));
+    }
+
+    #[test]
     fn pickers_select_models_efforts_modes_and_handle_empty_catalogs() {
         let mut view = fixture();
         for (function, expected) in [
@@ -9243,8 +9412,11 @@ mod tests {
         });
         let next_framework = Framework::builtin(Mode::Freudian);
         view.apply_runtime(RuntimeSnapshot {
+            profile: "default".into(),
+            exercise: None,
             turns: 9,
             mode: "freudian".into(),
+            mode_version: None,
             model: "next-model".into(),
             effort: "high".into(),
             parts: next_framework

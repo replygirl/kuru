@@ -158,6 +158,32 @@ impl MemoryStore {
 }
 
 impl ActorMemory {
+    /// Retain the same grant and view. Only the attribution on the next
+    /// private write can change, never its destination or permissions.
+    pub fn authored(&self, writer: &crate::Writer) -> Result<Self> {
+        let actor = self.grant.request();
+        ensure!(
+            matches!(writer, crate::Writer::Part { id, .. } | crate::Writer::Relationship { id, .. }
+                if id == actor.actor),
+            "writer and granted actor differ"
+        );
+        let mut writes = self
+            .store
+            .provenance()
+            .context("missing mode generation")?
+            .clone();
+        ensure!(
+            writes.version.mode == self.grant.mode()
+                && writes.session_id.as_deref() == Some(actor.session),
+            "writer belongs to a different mode or session"
+        );
+        writes.writer = writer.clone();
+        Ok(Self {
+            store: self.store.with_provenance(writes),
+            grant: self.grant.clone(),
+        })
+    }
+
     pub fn grant(&self) -> &Arc<NamespaceGrant> {
         &self.grant
     }
@@ -203,7 +229,14 @@ impl ActorMemory {
             marker.0 == Self::tool_batch_key(&self.grant)?,
             "invalid actor tool marker"
         );
-        self.store
+        let mut store = self.store.clone();
+        if let Some(mut writes) = store.provenance().cloned()
+            && writes.writer != crate::Writer::Runtime
+        {
+            writes.attribute_state(&marker.0, crate::Writer::Runtime);
+            store = store.with_provenance(writes);
+        }
+        store
             .checkpoint_session(
                 self.grant.namespace(),
                 self.grant.request().session,

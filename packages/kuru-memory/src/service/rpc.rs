@@ -95,6 +95,8 @@ pub enum ServiceCall {
     },
     PutReasoningSummaries {
         records: Vec<crate::ReasoningSummaryRecord>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        writes: Option<Box<crate::WriteProvenance>>,
     },
     Get {
         key: String,
@@ -112,6 +114,8 @@ pub enum ServiceCall {
     View {
         candidate: Option<Uuid>,
         operation: Box<ViewOperation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        writes: Option<Box<crate::WriteProvenance>>,
     },
     BeginCandidate {
         label: String,
@@ -382,6 +386,11 @@ impl ServiceCall {
         // restart. The durable receipt is pinned to the branch, so encode its
         // stable view identity and the operation, never the wire handle.
         let encoded = match self {
+            Self::View {
+                operation,
+                writes: Some(writes),
+                ..
+            } => serde_json::to_vec(&("kuru.unit.receipt.v2", view, method, operation, writes))?,
             Self::View { operation, .. } => {
                 serde_json::to_vec(&("kuru.unit.receipt.v1", view, method, operation))?
             }
@@ -581,6 +590,10 @@ pub enum ViewOperation {
     Revisions {
         limit: usize,
     },
+    RevisionRecord {
+        hash: String,
+        include_membership: bool,
+    },
     Status,
 }
 
@@ -633,6 +646,7 @@ impl ViewOperation {
             Self::Reconcile => C::READ,
             Self::Revision => C::READ,
             Self::Revisions { .. } => C::READ,
+            Self::RevisionRecord { .. } => C::READ,
             Self::Status => C::READ,
         }
     }
@@ -773,6 +787,7 @@ pub enum ServiceValue {
     Outcome(OutcomeStatus),
     Revision(String),
     Revisions(Vec<Revision>),
+    RevisionRecord(Box<crate::RevisionRecord>),
     Status(ServiceStatus),
     CandidateStarted {
         handle: Uuid,
@@ -1508,12 +1523,14 @@ impl ServiceRequest {
 
 pub(crate) fn validate_context_summary_checkpoint_request(
     checkpoint: &crate::ContextSummaryCheckpoint,
+    writes: Option<&crate::WriteProvenance>,
 ) -> Result<()> {
     crate::store::validate_context_summary_checkpoint(checkpoint)?;
     let request = ServiceRequest::with_id(
         "00000000-0000-0000-0000-000000000000",
         Uuid::nil(),
         ServiceCall::View {
+            writes: writes.cloned().map(Box::new),
             candidate: Some(Uuid::nil()),
             operation: Box::new(ViewOperation::CheckpointContextSummary {
                 record: checkpoint.record.clone(),
@@ -1552,6 +1569,7 @@ pub(crate) fn validate_conditional_request(
     expected: &[(String, crate::StateExpectation)],
     values: &[(String, Value)],
     candidate: bool,
+    writes: Option<&crate::WriteProvenance>,
 ) -> Result<()> {
     // All request IDs and checked generation tokens are UUIDs. Serialize the
     // real operation envelope with empty arrays, then count the borrowed arrays
@@ -1560,6 +1578,7 @@ pub(crate) fn validate_conditional_request(
         "00000000-0000-0000-0000-000000000000",
         Uuid::nil(),
         ServiceCall::View {
+            writes: writes.cloned().map(Box::new),
             candidate: candidate.then(Uuid::nil),
             operation: Box::new(ViewOperation::PutManyConditional {
                 expected: Vec::new(),
@@ -3021,14 +3040,13 @@ async fn dispatch(
                 .await?;
             ServiceValue::Unit
         }
-        ServiceCall::PutReasoningSummaries { records } => {
+        ServiceCall::PutReasoningSummaries { records, writes } => {
             let (method, encoded) = unit_receipt
                 .as_ref()
                 .context("missing private reasoning summary receipt")?;
-            store
-                .with_logical_receipt(request_id, method, encoded)
-                .put_reasoning_summaries(&records)
-                .await?;
+            let mut view = store.with_logical_receipt(request_id, method, encoded);
+            view.writes = writes.map(Arc::from);
+            view.put_reasoning_summaries(&records).await?;
             ServiceValue::Unit
         }
         ServiceCall::Get { key } => ServiceValue::StoredValue(store.get(&key).await?),
@@ -3074,6 +3092,7 @@ async fn dispatch(
         ServiceCall::View {
             candidate,
             operation,
+            writes,
         } => {
             let view = match candidate {
                 Some(handle) => state
@@ -3083,7 +3102,12 @@ async fn dispatch(
                     .view(),
                 None => store.clone(),
             };
-            let view = view.with_request_caller(store);
+            ensure!(
+                writes.is_none() || unit_receipt.is_some(),
+                "attribution without a mutation"
+            );
+            let mut view = view.with_request_caller(store);
+            view.writes = writes.map(Arc::from);
             let view = if let Some((method, encoded)) = &unit_receipt {
                 view.with_logical_receipt(request_id, method, encoded)
             } else {
@@ -3482,7 +3506,7 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
                 record,
                 private_reasoning,
             };
-            validate_context_summary_checkpoint_request(&checkpoint)?;
+            validate_context_summary_checkpoint_request(&checkpoint, store.writes.as_deref())?;
             store.checkpoint_context_summary(&checkpoint).await?;
             ServiceValue::Unit
         }
@@ -3565,6 +3589,12 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         ViewOperation::Revisions { limit } => {
             ServiceValue::Revisions(store.revisions(limit).await?)
         }
+        ViewOperation::RevisionRecord {
+            hash,
+            include_membership,
+        } => ServiceValue::RevisionRecord(Box::new(
+            store.revision_record(&hash, include_membership).await?,
+        )),
         ViewOperation::Status => {
             let status = store.status().await?;
             ServiceValue::Status(ServiceStatus {
@@ -3653,7 +3683,10 @@ mod tests {
         let request = ServiceRequest::with_id(
             "generation",
             Uuid::nil(),
-            ServiceCall::PutReasoningSummaries { records },
+            ServiceCall::PutReasoningSummaries {
+                records,
+                writes: None,
+            },
         );
         ensure!(
             serde_json::to_vec(&request)?.len() <= OPERATION_FRAME_LIMIT,
@@ -3705,11 +3738,12 @@ mod tests {
             serde_json::to_vec(&checkpoint)?.len(),
             crate::store::MAX_CONTEXT_SUMMARY_CHECKPOINT_BYTES
         );
-        validate_context_summary_checkpoint_request(&checkpoint)?;
+        validate_context_summary_checkpoint_request(&checkpoint, None)?;
         let request = ServiceRequest::with_id(
             "00000000-0000-0000-0000-000000000000",
             Uuid::nil(),
             ServiceCall::View {
+                writes: None,
                 candidate: Some(Uuid::nil()),
                 operation: Box::new(ViewOperation::CheckpointContextSummary {
                     record: checkpoint.record.clone(),
@@ -3720,7 +3754,7 @@ mod tests {
         assert!(serde_json::to_vec(&request)?.len() < OPERATION_FRAME_LIMIT);
 
         checkpoint.record.summary.push('x');
-        let error = validate_context_summary_checkpoint_request(&checkpoint)
+        let error = validate_context_summary_checkpoint_request(&checkpoint, None)
             .expect_err("checkpoint accepted one serialized byte over its bound");
         assert!(
             error
@@ -3755,10 +3789,12 @@ mod tests {
             content: "private".into(),
         };
         let first = ServiceCall::View {
+            writes: None,
             candidate: Some(Uuid::new_v4()),
             operation: Box::new(operation()),
         };
         let reattached = ServiceCall::View {
+            writes: None,
             candidate: Some(Uuid::new_v4()),
             operation: Box::new(operation()),
         };
@@ -3771,12 +3807,36 @@ mod tests {
             first.unit_receipt_fingerprint(&view)?,
             reattached.unit_receipt_fingerprint("main")?
         );
+        let attributed = |writer| {
+            let mut writes = crate::WriteProvenance::runtime(
+                kuru_core::ModeProfile::builtin(kuru_core::Mode::Ifs).version([0; 32]),
+                Some("candidate".into()),
+            );
+            writes.writer = writer;
+            ServiceCall::View {
+                writes: Some(Box::new(writes)),
+                candidate: Some(Uuid::new_v4()),
+                operation: Box::new(operation()),
+            }
+            .unit_receipt_fingerprint(&view)
+        };
+        let runtime = attributed(crate::Writer::Runtime)?;
+        assert_eq!(runtime, attributed(crate::Writer::Runtime)?);
+        assert_ne!(runtime, first.unit_receipt_fingerprint(&view)?);
+        assert_ne!(
+            runtime,
+            attributed(crate::Writer::Part {
+                id: "part".into(),
+                instruction_sha256: "a".repeat(64),
+            })?
+        );
         Ok(())
     }
 
     #[test]
     fn session_cursor_history_is_read_only_and_has_no_unit_receipt() -> Result<()> {
         let call = ServiceCall::View {
+            writes: None,
             candidate: None,
             operation: Box::new(ViewOperation::SessionHistoryWindowAfter {
                 namespace: "actor".into(),
@@ -3822,10 +3882,12 @@ mod tests {
             "legacy checkpoint wire did not decode without public-turn metadata"
         );
         let legacy = ServiceCall::View {
+            writes: None,
             candidate: None,
             operation: Box::new(operation),
         };
         let public = ServiceCall::View {
+            writes: None,
             candidate: None,
             operation: Box::new(ViewOperation::CheckpointSession {
                 namespace: "transcript".into(),
@@ -3846,6 +3908,7 @@ mod tests {
             public.unit_receipt_fingerprint("main")?
         );
         let changed_mode = ServiceCall::View {
+            writes: None,
             candidate: None,
             operation: Box::new(ViewOperation::CheckpointSession {
                 namespace: "project/transcript/session".into(),

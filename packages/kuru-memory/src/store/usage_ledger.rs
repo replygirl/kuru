@@ -4730,19 +4730,23 @@ mod tests {
     }
 
     // T13 (parsers): the only product readers of commit messages are the
-    // opaque `revisions()` listing (main or candidate pools; the usage branch
+    // validated list and detail (main or candidate pools; the usage branch
     // is reachable only through `UsageLedger`, which does not expose it), the
     // template shape check (template builds only, before any ledger write)
     // and this module's record reader. Other crates reach commit messages
-    // only through `revisions()`. A new reader must be added here deliberately
+    // only through those projections. A new reader must be added here deliberately
     // and must ignore or strictly parse the record line.
     #[test]
     fn only_known_readers_parse_commit_messages() {
         let readers = commit_message_readers();
         let mut expected = [
             (
-                "packages/kuru-memory/src/store.rs",
-                "\"SELECT commit_hash, message FROM dolt_log ORDER BY commit_order DESC, commit_hash ASC LIMIT ?\",",
+                "packages/kuru-memory/src/store/provenance.rs",
+                "\"SELECT commit_hash, LEFT(message, ?), CAST(OCTET_LENGTH(message) AS SIGNED) FROM dolt_log ORDER BY commit_order DESC, commit_hash ASC LIMIT ?\",",
+            ),
+            (
+                "packages/kuru-memory/src/store/provenance.rs",
+                "\"SELECT LEFT(message, ?), CAST(OCTET_LENGTH(message) AS SIGNED) FROM dolt_log WHERE commit_hash = ? LIMIT 1\",",
             ),
             (
                 "packages/kuru-memory/src/store/migrations/template_shape.rs",
@@ -4782,6 +4786,7 @@ mod tests {
             shared: store.shared.clone(),
             pool,
             branch: BRANCH.into(),
+            writes: None,
             logical_receipt: None,
             session_caller: None,
             public_transcript_proof: Default::default(),

@@ -9,6 +9,7 @@ mod event;
 mod metrics;
 mod parents;
 mod progress;
+mod prompts;
 pub mod server;
 mod tool_batches;
 mod tool_cards;
@@ -22,23 +23,26 @@ pub use dream::review::{
 };
 pub use dream::{DreamProposal, DreamReport, undo_dream};
 pub use engine::{
-    ActivityPage, CancellationToken, ControlledTurnOutput, EditNoteResult, ForgetNoteResult,
+    ActivityPage, CancellationToken, ConditionInput, ConditionNotice, ControlledTurnOutput,
+    EditNoteResult, ExerciseProgress, ExerciseStatus, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
-    INTERRUPTION_TEXT, InputOutcome, InputTicket, NoteEditHistory, NotesView, OlderActivity,
-    PartModel, PartReview, PoolReview, RelationshipActivity, RelationshipContent, RelationshipPage,
-    RelationshipProposer, RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome,
+    INTERRUPTION_TEXT, InputOutcome, InputTicket, InstructionEvidence, InstructionWording,
+    NoteEditHistory, NotesView, OlderActivity, PartModel, PartReview, PoolReview,
+    RelationshipActivity, RelationshipContent, RelationshipPage, RelationshipProposer,
+    RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevisionDetail,
     Session, SessionSummary, SessionWorkspace, Topology, TurnInbox, TurnInputMismatch, TurnOutput,
-    UnitChange, UserShellEvidence, WorkspaceStatus, edit_note, forget_note, project_scope,
-    read_note_edits, read_notes, turn_was_cancelled,
+    UnitChange, UserShellEvidence, WordingComparison, WorkspaceStatus, compare_wording, edit_note,
+    forget_note, inspect_revision, project_scope, read_note_edits, read_notes, turn_was_cancelled,
 };
 pub use event::{
-    ActorAction, ActorLoss, ActorNotice, CompactionNotice, Event, HookObservation, JoinCause,
-    ParticipationNotice, StateReport, ToolObservation, ToolOutcome, TurnLimitReason, UnitDegree,
-    WorkMovement, WorkRoute,
+    ActorAction, ActorLoss, ActorNotice, CompactionNotice, ConversationNotice, Event,
+    HookObservation, JoinCause, ParticipationNotice, StateReport, ToolObservation, ToolOutcome,
+    TurnLimitReason, UnitDegree, WorkMovement, WorkRoute,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
 pub use parents::{ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
+pub use prompts::mode_version;
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,
     ToolReadControl,

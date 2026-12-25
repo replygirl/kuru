@@ -35,7 +35,7 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
 // Includes ledger timings, scoped note edits, message pages and dream reviews.
-pub const PROTOCOL_MINOR: u16 = 12;
+pub const PROTOCOL_MINOR: u16 = 13;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake
@@ -8354,6 +8354,7 @@ mod tests {
                         &mut client,
                         &fx.authority,
                         ServiceCall::View {
+                            writes: None,
                             candidate: Some(handle),
                             operation: Box::new(ViewOperation::PutMany {
                                 values: vec![("private".into(), serde_json::json!(1))],
@@ -8367,6 +8368,7 @@ mod tests {
                     &mut client,
                     &fx.authority,
                     ServiceCall::View {
+                        writes: None,
                         candidate: Some(handle),
                         operation: Box::new(ViewOperation::Revision),
                     },
@@ -9365,10 +9367,12 @@ mod tests {
                     .call(ServiceCall::BeginCandidate { label: "lost promotion".into() })
                     .await? else { bail!("service did not start the candidate") };
                 ensure!(matches!(client.call(ServiceCall::View {
+                    writes: None,
                     candidate: Some(handle),
                     operation: Box::new(ViewOperation::PutMany { values: vec![("private".into(), serde_json::json!(1))] }),
                 }).await?, ServiceValue::Unit));
                 let ServiceValue::Revision(target) = client.call(ServiceCall::View {
+                    writes: None,
                     candidate: Some(handle), operation: Box::new(ViewOperation::Revision),
                 }).await? else { bail!("service did not report candidate target") };
                 let id = uuid::Uuid::new_v4();
@@ -9430,12 +9434,14 @@ mod tests {
                     label: "lost abandonment".into(),
                 }).await? else { bail!("service did not start the abandonment candidate") };
                 ensure!(matches!(abandoner.call(ServiceCall::View {
+                    writes: None,
                     candidate: Some(abandon_handle),
                     operation: Box::new(ViewOperation::PutMany {
                         values: vec![("abandoned-private".into(), serde_json::json!(1))],
                     }),
                 }).await?, ServiceValue::Unit));
                 let ServiceValue::Revision(abandon_target) = abandoner.call(ServiceCall::View {
+                    writes: None,
                     candidate: Some(abandon_handle), operation: Box::new(ViewOperation::Revision),
                 }).await? else { bail!("service did not report the abandonment target") };
                 let abandon_id = uuid::Uuid::new_v4();
@@ -10652,6 +10658,7 @@ mod tests {
                     &mut candidate,
                     &authority,
                     ServiceCall::View {
+                        writes: None,
                         candidate: Some(handle),
                         operation: Box::new(rpc::ViewOperation::PutMany {
                             values: vec![("dream-private".into(), serde_json::json!(1))],
@@ -10822,6 +10829,7 @@ mod tests {
                 served.await??;
                 let record = successor
                     .call(ServiceCall::View {
+                        writes: None,
                         candidate: None,
                         operation: Box::new(rpc::ViewOperation::SessionCatalogRecord {
                             session_id: session.into(),

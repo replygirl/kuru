@@ -6,7 +6,7 @@ use kuru_core::participation::{Change, Reason, Selection, Shape};
 
 pub(super) struct Plan {
     pub(super) shape: Shape,
-    asked: BTreeSet<String>,
+    pub(super) asked: BTreeSet<String>,
     previous_focus: Option<String>,
 }
 
@@ -40,6 +40,7 @@ impl Harness {
                 None => policy.resolve(0, None),
             },
         };
+        let shape = self.zone().map_or(shape, |zone| zone.restrict(shape));
         if matches!(shape, Shape::Shortlist { .. }) {
             // An exhausted actor can still be in the active roster. It
             // must not consume the last shortlist place.

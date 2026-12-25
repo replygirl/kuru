@@ -27,6 +27,7 @@ pub(crate) struct OutstandingCall {
 
 struct Batch {
     grant: Arc<NamespaceGrant>,
+    writer: kuru_memory::Writer,
     invocation: String,
     key: String,
     budget: ToolResultBudget,
@@ -65,6 +66,7 @@ impl ToolBatches {
     pub(crate) fn propose(
         &self,
         grant: &Arc<NamespaceGrant>,
+        writer: &kuru_memory::Writer,
         invocation: &InvocationStart,
         calls: Vec<ToolCall>,
         budget: ToolResultBudget,
@@ -81,6 +83,7 @@ impl ToolBatches {
         );
         let batch = Batch {
             grant: grant.clone(),
+            writer: writer.clone(),
             invocation: invocation.invocation_id.clone(),
             key: ActorMemory::tool_batch_key(grant)?,
             budget,
@@ -199,6 +202,10 @@ impl ToolBatches {
 
     pub(crate) fn contains(&self, actor: &str) -> bool {
         self.lock().contains_key(actor)
+    }
+
+    pub(crate) fn writer(&self, actor: &str) -> Option<kuru_memory::Writer> {
+        self.lock().get(actor).map(|batch| batch.writer.clone())
     }
 
     pub(crate) fn grant(&self, actor: &str) -> Option<Arc<NamespaceGrant>> {

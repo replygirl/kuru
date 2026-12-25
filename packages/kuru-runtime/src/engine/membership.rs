@@ -174,7 +174,8 @@ impl Harness {
         self.tool_batches
             .serial_effect(sender)
             .store(true, Ordering::Release);
-        if let Err(error) = self.memory.put(&key, &json!(text)).await {
+        let memory = super::writers::by(&self.memory, &self.tool_writer(sender)?)?;
+        if let Err(error) = memory.put(&key, &json!(text)).await {
             self.resolve_cognitive_write(error).await?;
         }
         Ok(

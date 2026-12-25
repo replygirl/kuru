@@ -426,14 +426,46 @@ impl std::fmt::Display for UnitDegree {
     }
 }
 
+/// Terminal and journal metadata. A notice never contains the selected text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConversationNotice {
+    ProfileChanged { name: String },
+    Exercise { progress: crate::ExerciseProgress },
+}
+
+impl ConversationNotice {
+    fn valid(&self) -> bool {
+        match self {
+            Self::ProfileChanged { name } => kuru_core::conversation::valid_name(name),
+            Self::Exercise { progress } => progress.valid(),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            Self::ProfileChanged { name } => format!("Profile · {name}"),
+            Self::Exercise { progress } => progress.summary(),
+        }
+    }
+}
+
 /// A projected semantic runtime observation. Serialize it only through the
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    Condition {
+        actor: String,
+        notice: crate::ConditionNotice,
+    },
     UnitChanged {
         actor: String,
         cause: String,
         standing: kuru_core::units::Standing,
+    },
+    Conversation {
+        actor: String,
+        notice: ConversationNotice,
     },
     Participation {
         actor: String,
@@ -554,7 +586,9 @@ impl Event {
 
     pub fn kind(&self) -> &str {
         match self {
+            Self::Condition { .. } => "condition",
             Self::UnitChanged { .. } => "unit-changed",
+            Self::Conversation { .. } => "conversation",
             Self::Participation { .. } => "participation",
             Self::InputAdded { .. } => "input-added",
             Self::UnitDegree { .. } => "unit-degree",
@@ -584,7 +618,9 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
-            Self::UnitChanged { actor, .. }
+            Self::Condition { actor, .. }
+            | Self::UnitChanged { actor, .. }
+            | Self::Conversation { actor, .. }
             | Self::Participation { actor, .. }
             | Self::InputAdded { actor, .. }
             | Self::UnitDegree { actor, .. }
@@ -618,6 +654,8 @@ impl Event {
             Self::UnitChanged {
                 cause, standing, ..
             } => wire_json(&(cause, standing)),
+            Self::Conversation { notice, .. } => wire_json(notice),
+            Self::Condition { notice, .. } => wire_json(notice),
             Self::Participation { notice, .. } => wire_json(notice),
             Self::UnitDegree { degree, .. } => wire_json(degree),
             Self::ModePolicy { notice, .. } => wire_json(notice),
@@ -663,6 +701,20 @@ impl Event {
                 actor,
                 cause: project_detail(cause),
                 standing,
+            },
+            Self::Conversation { notice, .. } if actor == "pool" && notice.valid() => {
+                Self::Conversation { actor, notice }
+            }
+            Self::Conversation { .. } => Self::Withheld {
+                kind: "conversation".into(),
+                actor,
+            },
+            Self::Condition { notice, .. } if notice.valid(&actor) => {
+                Self::Condition { actor, notice }
+            }
+            Self::Condition { .. } => Self::Withheld {
+                kind: "condition".into(),
+                actor,
             },
             Self::Participation { notice, .. } if notice.valid(&actor) => {
                 Self::Participation { actor, notice }
@@ -920,9 +972,23 @@ impl Event {
                     standing,
                 })
                 .unwrap_or_else(|_| Self::Withheld { kind, actor }),
-            "participation" if detail.len() > MAX_EVENT_PAYLOAD_BYTES => {
+            "condition" | "conversation" | "participation"
+                if detail.len() > MAX_EVENT_PAYLOAD_BYTES =>
+            {
                 Self::Withheld { kind, actor }
             }
+            "conversation" => serde_json::from_str(&detail)
+                .map(|notice| Self::Conversation {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "condition" => serde_json::from_str(&detail)
+                .map(|notice| Self::Condition {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "participation" => serde_json::from_str(&detail)
                 .map(|notice| Self::Participation {
                     actor: actor.clone(),
@@ -1234,6 +1300,37 @@ mod tests {
             assert!(
                 matches!(event,Event::ToolSettled {observation,..} if observation.arguments.is_null())
             );
+        }
+    }
+
+    #[test]
+    fn conversation_replay_requires_public_control_metadata_and_the_pool_actor() {
+        let selected = json!({"action":"profile_changed","name":"brief"});
+        let cursor = json!({"name":"sample","step":"first","completed":1,"max_turns":4,"repetition":1,"status":"advanced"});
+        let restore = |actor: &str, detail: serde_json::Value| {
+            Event::from_wire_v2("conversation".into(), actor.into(), detail.to_string())
+        };
+        for detail in [
+            selected.clone(),
+            json!({"action":"exercise","progress":cursor}),
+        ] {
+            let event = restore("pool", detail.clone());
+            assert!(matches!(event, Event::Conversation { .. }));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&event.detail()).unwrap(),
+                detail
+            );
+            assert!(matches!(restore("peer", detail), Event::Withheld { .. }));
+        }
+        for detail in [
+            json!({"action":"profile_changed","name":"invalid private"}),
+            json!({"action":"profile_changed","name":"brief","body":"private"}),
+            json!({"action":"exercise","progress":cursor,"instruction":"private"}),
+            json!({"action":"exercise","progress":{"name":"sample","step":"first","completed":4,"max_turns":4,"repetition":1,"status":"advanced"}}),
+        ] {
+            let withheld = restore("pool", detail);
+            assert!(matches!(withheld, Event::Withheld { .. }));
+            assert!(!withheld.detail().contains("private"));
         }
     }
 

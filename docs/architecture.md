@@ -28,6 +28,53 @@ The diagram shows data ownership and routing. The runtime invokes the provider
 for each selected actor; actors are logical Tokio tasks backed by model calls,
 not separate pretrained models or proof of distinct subjective experience.
 
+## Mode versions
+
+`kuru_runtime::mode_version` returns two SHA-256 digests for a resolved
+profile. Neither enters a model request or a part's serialized identity.
+
+- `profile_sha256` covers the full declaration with any author label and
+  claims, named defaults, effective settings, roles, part and relationship
+  instructions, declared per-part model and effort, consolidation plans
+  including dream wording, and the revisions of compiled policies. It hashes
+  a tagged JSON value with sorted object keys. Ordered lists keep their order.
+- `prompts_sha256` covers the common peer wording and the templates Kuru uses
+  for identity, deliberation, speaking, consultation, peer work, notes and
+  compaction. The runtime renders these with fixed placeholders. Project
+  instructions, skills, conversation content and local provider choices
+  stay outside both values. Workspace trust separately identifies project text.
+
+The canonical peer wrapper appears in the shared templates and in authored
+seed instructions. Changing it can change both digests. A digest checks
+whether supplied wording matches. Recovering the wording requires a stored
+copy.
+
+The [policy fixtures](../packages/kuru-core/src/policy/version/revisions.rs)
+run representative decisions over a fixed synthetic roster. Each named
+revision is the expected digest of that policy's outputs. Extend the fixture
+when adding compiled decisions. Review the changed behavior before updating
+its digest in [the version contract](../packages/kuru-core/src/policy/version.rs).
+The check catches changes to those decisions independently of seed pins.
+
+The runtime binds these digests when it selects a mode and session. The
+memory view for an admitted turn carries its turn ID into workers. Dropping a
+future clears the caller's turn and keeps the original evidence with any
+outstanding work. Each actor receives only its existing restricted view.
+Its writer ID and instruction digest follow its tool proposal, so a focus
+change during dispatch cannot silently change the author. See
+[memory history](memory.md) for the recorded fields.
+
+On launch, Kuru compares the selected pool's authored instructions by
+stable ID. It records changed instructions in one conditional membership
+revision after checking the workspace. If another writer changed the roster,
+Kuru reloads it and checks whether the same adoption completed. A remaining
+difference stops launch and leaves the other writer's revision intact.
+An unchanged resume skips the redundant session checkpoint.
+
+Older sessions continue to project their own instructions into both part
+and relationship requests. They retain the latest stored wording when they
+save roster changes, including dream undo.
+
 ## Frameworks
 
 Built-in frameworks establish named roles, instructions and initial membership.

@@ -26,6 +26,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Shift with movement | Select draft text across wrapped rows and lines |
 | Alt+Y / Ctrl+X with selected text | Copy / cut to the terminal clipboard |
 | Ctrl+Z / Ctrl+Y | Undo / redo grouped draft edits |
+| Ctrl+Q during an exercise | Leave, including during a turn or from a picker |
 | Ctrl+O while idle | Edit the whole draft in your external editor and return without submitting |
 | Up at the first row while idle | Browse submitted prompts, with this session first |
 | Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
@@ -55,7 +56,13 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/mcp logout ALIAS` | Delete the local credential and report remote revocation separately |
 | `/parts` or Ctrl+P | Inspect roles, activity and last modeled reports, including archived parts |
 | `/relationships [ID]` | Inspect relationship members, activations, history and notes |
+| `/condition` | Inspect the modeled condition, frame and pace |
+| `/condition signal NAME VALUE CONFIDENCE` | Supply a declared signal while idle |
+| `/condition frame NAME` | Choose an available frame while idle |
 | `/units` | Inspect standing and manage membership changes |
+| `/profile [NAME]` | List conversation profiles or choose one for the next turn |
+| `/exercise [NAME]` | List available exercises or opt into one in this session |
+| `/exercise exit` | Leave the exercise and cancel any running turn |
 | `/mode ifs` | Change the current framework |
 | `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
@@ -69,7 +76,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate |
 | `/memory-status` | Inspect the project's managed memory status |
 | `/parents [stop\|allow\|approve N]` | List [parent stores](memory.md#parent-directories), limit inheritance or approve a displayed parent for this destination |
-| `/memory-history` | Inspect committed memory revisions |
+| `/memory-history [HASH]` | List revisions or inspect a full hash for [writers, versions and instructions](memory.md) |
 | `/cost` | Inspect session and part usage, estimated prices and provider time |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
@@ -104,6 +111,31 @@ A refused message returns an explanation to its sender.
 Use `/parts` to find unambiguous identities; roles containing multiple members
 need a unique name or ID. The human user can inspect private memories; parts
 receive only the memory available to their own identity.
+
+## Modeled conditions
+
+Use `/condition` while idle to see whether the current mode defines a
+condition for the whole pool. A condition can limit how many peers deliberate
+or withhold particular tools from everyone. A frame gives each peer a cue
+alongside the original messages. You can see the current cue even if peers
+don't receive its name.
+
+For example, if the mode lists a signal called `ambient`, enter
+`/condition signal ambient 0.8 0.5`. The first number is the input and the
+second is your confidence. Both range from 0 to 1. Kuru shows the input,
+the mode's estimate and the confidence separately. These are modeled values.
+Kuru doesn't use a sensor or assess your health.
+
+If the mode offers alternatives, use `/condition frame NAME` to select one.
+The display tells you whether the choice applies to this session or to all
+sessions using the same mode in this project. Changes apply on the next
+turn. Inspection and changes send no prompt.
+
+A mode can also set a pace for each peer. A completed turn advances the
+level once. You can see its baseline, current level and any signal needed
+to release a hold. No clock runs between turns.
+
+## Membership changes
 
 When idle, use `/units` to see public names, roles, stable IDs and standing. For example,
 `/units archive Planner` removes Planner from active work if another part
@@ -224,6 +256,32 @@ Malformed or oversized entries are omitted with a bounded notice. See
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
 It does not show that identity's conversation; use `/memory` for that history.
+
+## Choose how to talk
+
+The header shows the current conversation profile. Use `/profile` to see the
+choices. Kuru includes just `default`, its ordinary instructions. To try your
+own wording, [write a profile](configuration.md#conversation-profiles), then
+choose `/profile NAME` between turns. The next turn uses those instructions.
+`/profile default` restores the ordinary wording. Changing profiles keeps
+the same parts, permissions, private memory boundaries and exercise progress.
+
+Your session keeps its own choice. New sessions and forks use the project's
+last selection. If you change the instructions or remove a selected file,
+choose again on the next launch before sending another turn.
+
+`/exercise` shows what this mode offers and the last exercise state. The
+built-in modes currently offer no exercises. Where a mode offers one,
+`/exercise NAME` opts in for this session alone. The top row shows the
+exercise, current step, completed turns and turn limit. You can leave at
+any point with **Ctrl+Q** or `/exercise exit`. This also cancels a turn
+in progress and preserves the transcript, saved notes and speaking focus.
+
+Resume to continue from the recorded step. Forks start without an exercise.
+The exercise ends when its steps finish, the turn limit is reached, you
+leave or you change modes. Another message cannot restart it. Kuru's
+frameworks are software interpretations. They provide no clinical treatment
+and make no claims of sentience.
 
 ## Choose a model for one part
 
@@ -450,7 +508,9 @@ choose a default, make your own theme or match your terminal background.
 
 F2, F3 and F4 display the current value beside its shortcut in the composer.
 Pickers accept typed or pasted filters and keep your unsent draft. F4 previews
-the selected framework in wider panes; Enter applies it. The effort picker always
+the selected framework in wider panes. The version line shows short digests
+for the highlighted profile and the shared prompts, with any author label.
+Enter applies the selection. The effort picker always
 includes `default`, which clears an explicit effort selection. Choices are saved
 for the current project and survive quit/relaunch. A new launch opens a new
 conversation; `--resume` restores an existing one. See [configuration precedence](configuration.md)

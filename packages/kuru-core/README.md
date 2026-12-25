@@ -112,9 +112,18 @@ Each omitted key appears in `profile.inspection.defaults` with the name of
 its source and the actual choice applied. An explicit none has a defined
 effect in the table below. A required value refuses none.
 
+The optional top-level `version_label` accepts a trimmed line of 1–80 UTF-8
+bytes without control characters. Use `kuru_runtime::mode_version(&profile)`
+for the computed [profile and common prompt versions](../../docs/architecture.md#mode-versions).
+The label accompanies the two digests even if the author reuses a label.
+
 | Statement | Value and default | Effect of none |
 | --- | --- | --- |
 | `roles.seeds` | Ordered parts with canonical instructions for voiced peers and empty instructions for silent units, using framework seeds by default | Required |
+| `condition.scope` | Session or shared within this project and mode, session by default | Session |
+| `condition.level` | Quantity, signals and zones, absent by default | No quantity |
+| `condition.frames` | Frame choices and disclosure, absent by default | No frame |
+| `condition.pace` | Per-unit levels and rates, empty by default | Unpaced |
 | `units.kinds` | Map of seed IDs to modeled states, processes or drives. Other IDs are ordinary peers | Only ordinary peers |
 | `units.centre` | An absent, external or member centre. Absent by default | No centre |
 | `units.inside` | Map of holder IDs to inner sets, empty by default | Flat membership |
@@ -126,6 +135,7 @@ effect in the table below. A required value refuses none.
 | `flow.participation` | Initial `shape` and optional `change`. Defaults to the work order | Follow the work order |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
+| `conversation.exercises` | List of session-scoped exercises, empty by default | No exercises |
 | `models.codex_parts` | Map stable IDs to a Codex `model` and optional `effort`. Personal selections take priority over the mode, then the optional draft tier, then project settings | Inherit the phase's ordinary choice |
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
@@ -146,6 +156,21 @@ effect in the table below. A required value refuses none.
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
 | `memory.development` | Named tracks and validated stage conditions with optional plans, default empty | No stage changes |
+
+Each `conversation.exercises` entry declares `name`, `scope: "session"`,
+`max_turns` and ordered `steps`. A mode may offer at most 16 exercises.
+Names follow the profile naming rules, with `exit` reserved for leaving an
+exercise. Each exercise has 1–32 uniquely named steps. Each step provides
+`name` and `instruction`, with an optional `repeat` count that defaults to
+one. Instructions allow up to 2048 bytes each and 64 KiB overall.
+
+The first step always runs. Later steps may supply `when` with an
+`after_turns` threshold and an `otherwise` action. If fewer turns have
+finished since opt-in, `{"action":"skip"}` skips that step and
+`{"action":"return","step":"first"}` returns to an earlier unconditional
+step named `first`. Counts, thresholds and the turn limit must be 1–64.
+Only the runtime advances or ends an opted-in exercise. Separate
+conversation profile choices supply instructions across modes.
 
 The flow's `shape` can be `"all"`, `"facing_only"` or a shortlist. A direct
 work order permits only facing-only. This `flow.participation` value asks
@@ -229,6 +254,51 @@ text, including an empty choice. It excludes `store`. The actor can update
 its offer until application. Membership and consumption of the selected
 versions commit together. Only the fresh actor can read the contribution
 and only with its own notes grant. Public records omit the text.
+
+### Condition and frame
+
+The following `condition.level` statement value defines a pool-wide quantity.
+A signal's input and confidence range from 0 to 1. The estimate interpolates
+between `at_zero` and `at_one`. Combine estimates by confidence, filling
+weight below 1 with the initial level. At least one signal supplies an
+ambient sample when the user has given no value.
+
+```json
+{
+  "name": "capacity",
+  "minimum": 0.0,
+  "maximum": 1.0,
+  "initial": 0.0,
+  "signals": {
+    "ambient": {
+      "source": "surroundings",
+      "at_zero": 0.0,
+      "at_one": 1.0,
+      "ambient": { "value": 0.0, "confidence": 1.0 }
+    }
+  },
+  "zones": [
+    { "name": "open", "from": 0.0 },
+    { "name": "narrow", "from": 0.5, "limit": 1, "withhold": ["workspace"] }
+  ]
+}
+```
+
+The last applicable zone sets a ceiling on deliberation and can withhold
+`message`, `relate`, `remember`, `workspace` or all `tools`. Withholding
+affects both offers and dispatch. Existing permissions and budgets still
+apply. `condition.scope` chooses `session` or `shared` for explicit signal and
+frame choices. A shared choice stays within the current project and mode.
+
+`condition.frames` supplies an `initial` name, a map of names to cues in
+`choices`, a `disclosed` flag for giving peers the name and a `revisable`
+flag for user selection. The cue accompanies the messages unchanged.
+
+`condition.pace` maps a unit ID to `baseline`, `rise`, `recovery`,
+`threshold` and optional `buildup` while held back. The rule ticks once per
+completed turn in the session. An optional `hold` locks the level at or
+above `at` until the next explicit input for `until_signal`. A retry observes
+the recorded turn and never advances a second tick.
 
 ### Relationship rules
 

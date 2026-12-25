@@ -45,6 +45,50 @@ Use `/units undo ID` with one affected ID to reverse the full event.
 Kuru keeps the new identities archived. A later change to any participant
 can prevent reversal. Unrelated changes and conversations remain intact.
 
+## Modeled conditions
+
+Use `/condition` while idle to see whether the current mode defines a
+condition for the whole pool. A condition can limit how many peers deliberate
+or withhold particular tools from everyone. A frame gives each peer a cue
+alongside the original messages. You can see the current cue even if peers
+don't receive its name.
+
+For example, if the mode lists a signal called `ambient`, enter
+`/condition signal ambient 0.8 0.5`. The first number is the input and the
+second is your confidence. Both range from 0 to 1. Kuru shows the input,
+the mode's estimate and the confidence separately. These are modeled values.
+Kuru doesn't use a sensor or assess your health.
+
+If the mode offers alternatives, use `/condition frame NAME` to select one.
+The display tells you whether the choice applies to this session or to all
+sessions using the same mode in this project. Changes apply on the next
+turn. Inspection and changes send no prompt.
+
+A mode can also set a pace for each peer. A completed turn advances the
+level once. You can see its baseline, current level and any signal needed
+to release a hold. No clock runs between turns.
+
+## Profiles and guided exercises
+
+A **conversation profile** sets how parts are asked to talk with you. Kuru
+ships one profile, `default`. Use `/profile` to list choices, or
+[write a profile](../reference/configuration#conversation-profiles) and
+select it with `/profile NAME` between turns. The header shows your choice.
+It applies from the next turn and leaves the framework, tool access,
+visibility and any exercise unchanged. Resume restores the choice. A new
+session or fork starts with the last profile you chose in this project.
+
+Use `/exercise` to check what the mode offers. The built-in modes have
+no guided exercises. When one is available, `/exercise NAME` starts it in
+this session. Kuru shows the current step, completed turns and limit.
+Press <kbd>Ctrl</kbd>+<kbd>Q</kbd> or enter `/exercise exit` to leave.
+Leaving during a turn cancels it and keeps your history, notes and focus.
+
+Only completed turns advance the recorded step. Resume continues where
+you left off. Forks need their own opt-in. Completion, the turn limit, a
+mode change or your exit ends the exercise. The session records the last
+step and the reason it ended.
+
 ## Who can see what
 
 Each part has private history and notes. A relationship has its own memory.

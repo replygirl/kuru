@@ -250,6 +250,8 @@ fn finish(terminal: &mut Terminal) -> Result<()> {
     Ok(())
 }
 
+#[path = "conversation.rs"]
+mod conversation;
 #[path = "mentions.rs"]
 mod mentions;
 #[path = "notifications.rs"]

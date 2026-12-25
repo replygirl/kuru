@@ -50,6 +50,36 @@ Project `.kuru/commands/NAME.md` and user-configuration `commands/NAME.md` files
 
 Discovery examines at most 256 entries per source directory and retains 64 skills and 64 commands. Skill frontmatter is capped at 8 KiB per file and 64 KiB total, command files at 64 KiB each and 256 KiB total. A selected skill body or direct reference is capped at 256 KiB per file; the active material union is capped at 128 sources and 1 MiB. Invalid or over-limit catalog entries are omitted with bounded notice; invalid or changed selected material is refused without partial disclosure.
 
+## Conversation profiles
+
+Write `profiles/NAME.md` under Kuru's user configuration directory, or
+`.kuru/profiles/NAME.md` in the project. For example, save the following as
+`brief.md`.
+
+```markdown
+---
+name: brief
+description: Give short answers
+---
+
+Lead with the conclusion. Use short paragraphs.
+```
+
+Use a matching name of up to 64 lowercase ASCII letters, digits and single
+interior hyphens. `default` is reserved. Include a printable description
+of 1–1024 characters and a nonempty UTF-8 Markdown body. Each file may use
+up to 8 KiB including frontmatter. Kuru checks at most 256 entries per
+directory and keeps up to 64 effective profiles totaling 256 KiB. Invalid
+files are omitted with a notice.
+
+Project definitions take precedence and require [workspace trust](#workspace-trust).
+Select `/profile brief` to use the example from the next turn. Approval
+alone never selects a profile. Kuru keeps the reviewed text fixed during
+this launch. The session and project preferences save the name and a
+fingerprint of the instructions and source kind. After a change, select
+the profile again or use `/profile default`. A profile grants no access to
+tools or private memory.
+
 ## Workspace trust
 
 Kuru reviews effective process, mutation, executable, credential-route, and endpoint authority supplied by automatic ancestor `.kuru/config.toml` files before activation. The trust subject is the exact canonical `-C` directory and its current native identity; approval does not cover a parent, child, or replacement directory. User defaults, externally managed policy, an untracked project-local file, explicit `--config`, and CLI flags are deliberate inputs and authorize their own effective values. They do not approve any remaining repository-origin claims.

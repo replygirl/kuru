@@ -1481,6 +1481,18 @@ mod tests {
                 let (sibling, sibling_driver) = memory.bind_session_driver(&options.data_dir, &project).await?;
                 sibling_driver.select(SessionDriverTarget::Catalog(Box::new(memory.session_catalog_record("sibling").await?.context("sibling catalog missing")?))).await?;
                 let actor = locations.history;
+                let generation = |session: &str, template| {
+                    let mut writes = crate::WriteProvenance::runtime(
+                        kuru_core::ModeProfile::builtin(Mode::Ifs).version([template; 32]),
+                        Some(session.into()),
+                    );
+                    writes.project = Some(scope.clone());
+                    writes
+                };
+                let writer_metadata = generation("writer", 0x12);
+                let sibling_metadata = generation("sibling", 0x34);
+                let writer = writer.with_provenance(writer_metadata.clone());
+                let sibling = sibling.with_provenance(sibling_metadata.clone());
                 let target = root.path().join("backup");
                 let cancellation = BackupCancellation::default();
                 let (writer_ready, start_backup) = tokio::sync::oneshot::channel();
@@ -1506,6 +1518,12 @@ mod tests {
                         writer.append_session_message(&actor, "writer", &after_cut_message),
                         sibling.append_session_message(&actor, "sibling", &sibling_after_cut),
                     )?;
+                    let revisions = writer.revisions(2).await?;
+                    let first = writer.revision_record(&revisions[0].hash, false).await?.writes;
+                    let second = sibling.revision_record(&revisions[1].hash, false).await?.writes;
+                    let observed = [first.as_ref(), second.as_ref()];
+                    ensure!(observed.contains(&Some(&writer_metadata)) && observed.contains(&Some(&sibling_metadata)),
+                        "the two concurrent private writes shared an identity");
                     writer.append_composer_prompt("writer", "prompt after captured cut").await?;
                     writer.usage_ledger()?.mark_new_session("after-cut-usage").await?;
                     let after_cut = writer.revision().await?;
@@ -1541,7 +1559,10 @@ mod tests {
                 ensure!(direct == original, "direct and service message pages differ");
                 let checked = CheckedBackup::read(&target)?;
                 ensure!(checked.manifest.source_project_path == service::project_path_bytes(&project));
-                for (branch, expected) in [("main", head), ("kuru_usage_v1", usage_head)] {
+                let receipt = writer.revision_record(&head, false).await?;
+                ensure!(receipt.writes.as_ref() == Some(&writer_metadata));
+                ensure!(inspection.revision_record(&head, false).await? == receipt);
+                for (branch, expected) in [("main", head.clone()), ("kuru_usage_v1", usage_head)] {
                     ensure!(checked.manifest.refs.iter().any(|reference| reference.kind == BackupRefKind::Branch && reference.name == branch && reference.head == expected), "native cut changed the captured {branch} head");
                 }
                 ensure!(MemoryStore::verify_backup(options.clone(), &target, &cancellation).await? == result, "independent verification changed backup completion metadata");
@@ -1561,6 +1582,8 @@ mod tests {
                 let offline = crate::store::MemoryStore::open(target_options).await?;
                 test_support::closing::register(offline.server_for_teardown());
                 restored = Some(offline.clone());
+                ensure!(offline.revision_record(&head, false).await? == receipt,
+                    "remapped restore changed who wrote the original revision");
                 let layout_key = crate::store::layout::PublishedLayout::key(&scope, Mode::Ifs);
                 let published = crate::store::layout::PublishedLayout::decode(offline.get(&layout_key).await?)?;
                 let checked_location = published.layout.resolve(offline.history_scope(), Mode::Ifs, &note_owner)?;

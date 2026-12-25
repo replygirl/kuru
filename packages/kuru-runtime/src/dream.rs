@@ -151,12 +151,12 @@ impl Harness {
                     // report. Preserve the failure and resolve the candidate.
                     Err(error) if trigger == DreamTrigger::Exit => return Err(error),
                     Err(error) => report.rejected.push(format!("{id}: {error:#}")),
-                    Ok((reply, invocation_id)) => {
+                    Ok((reply, invocation_id, writer)) => {
                         let access = self.actor_memory(&memory, &id, ActorPhase::Dream).await?;
                         let summary = reply.text_projection();
                         if !summary.trim().is_empty() {
                             cancellation.check()?;
-                            access
+                            access.authored(&writer)?
                                 .note(
                                     "dream",
                                     &crate::actor::truncate_text(&summary, 8192),
@@ -209,7 +209,7 @@ impl Harness {
                                 match self.checked_finding(&id, call.arguments.clone()) {
                                     Ok((key, value)) => {
                                         cancellation.check()?;
-                                        memory.put(&key, &value).await?;
+                                        crate::engine::writers::by(&memory, &writer)?.put(&key, &value).await?;
                                         Ok(None)
                                     }
                                     Err(error) => Err(error),
@@ -917,6 +917,7 @@ pub async fn undo_dream(
     resume: Option<&str>,
 ) -> Result<()> {
     memory.ensure_project_scope(scope)?;
+    let project = scope.to_owned();
     let scope = memory.history_scope(scope)?;
     let _dream_lease = memory.acquire_dream_lease().await?;
     let mut undo = prepare_undo_dream(config, scope, memory, resume, None).await?;
@@ -924,14 +925,20 @@ pub async fn undo_dream(
         undo.membership_key.clone(),
         serde_json::to_value(MembershipRecord::from_topology(&undo.topology))?,
     ));
-    memory
-        .put_many_conditional(&[(undo.membership_key, undo.expectation)], &undo.updates)
-        .await?;
+    crate::engine::writers::selected(
+        memory,
+        project,
+        &kuru_core::ModeProfile::builtin(undo.mode),
+        resume,
+    )
+    .put_many_conditional(&[(undo.membership_key, undo.expectation)], &undo.updates)
+    .await?;
     memory.reconcile().await?;
     Ok(())
 }
 
 struct UndoDream {
+    mode: Mode,
     dream_id: Option<Uuid>,
     membership_key: String,
     expectation: StateExpectation,
@@ -1003,6 +1010,7 @@ async fn prepare_undo_dream(
     let restored = restore_topology(previous, &current);
     validate_topology_with_profile(&restored, &config, profile)?;
     Ok(UndoDream {
+        mode,
         dream_id,
         membership_key: keys.membership,
         expectation: snapshot.expectation,
@@ -1045,7 +1053,10 @@ fn restore_topology(mut previous: Topology, current: &Topology) -> Topology {
             } else {
                 previous.parts.push(part.clone());
             }
-        } else if !previous.parts.iter().any(|p| p.id == part.id) {
+        } else if let Some(old) = previous.parts.iter_mut().find(|p| p.id == part.id) {
+            // Undo changes standing, never a later wording adoption.
+            old.instruction.clone_from(&part.instruction);
+        } else {
             let mut archived = part.clone();
             archived.active = false;
             previous.parts.push(archived);

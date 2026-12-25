@@ -35,6 +35,26 @@ session ID where a direct Unix title stack or native Windows console can
 restore the previous title. See [terminal notifications and titles](configuration.md#terminal-notifications-and-titles)
 for supported terminals and forwarding details.
 
+## Conversation controls
+
+The header names the active profile. `/profile` lists choices and
+`/profile NAME` changes the next turn's instructions. The session stores
+the selected name and a fingerprint of its wording and origin. A new
+session starts with the project's last choice.
+
+`/exercise` lists any guided exercises in the active mode. The built-in
+modes have none. On explicit `/exercise NAME` opt-in the top row shows
+the current step, turn count, **Ctrl+Q** and `/exercise exit` even when a
+picker is open. On very small screens the shortcut takes priority. Ctrl+Q
+leaves the draft alone and also works through overlays. Use the command
+if your terminal intercepts Ctrl+Q.
+
+Leaving during a turn cancels it. The session keeps its last recorded
+step and end reason as well as its existing history, notes and focus.
+A resumed exercise continues at its recorded step. A change of mode ends
+it. Kuru uses psychological frameworks as software interpretations with
+no claim of sentience or clinical treatment.
+
 ## Framework portraits
 
 | Framework | Geometry | Meaningful content |

@@ -156,10 +156,10 @@ async fn moved_context_stays_private_and_the_next_request_reads_the_revised_note
             )
             .await?;
             let moved = harness.profile.locations(&harness.scope, actor)?;
-            // Resume writes its own session checkpoint after the layout move.
-            let revisions = memory.revisions(3).await?;
+            // The unchanged session must add no checkpoint after the layout move.
+            let revisions = memory.revisions(2).await?;
             ensure!(
-                revisions[1].message.starts_with("move mode memory") && revisions[2].hash == after
+                revisions[0].message.starts_with("move mode memory") && revisions[1].hash == after
             );
             ensure!(memory.history(&prior.history, 20).await?.is_empty());
             let private = memory.history(&moved.history, 20).await?;

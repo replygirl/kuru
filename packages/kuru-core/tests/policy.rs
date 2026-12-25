@@ -38,6 +38,13 @@ fn reference_profiles_keep_exact_seed_bytes_and_serialized_modes() {
         profile.validate(32).unwrap();
         let seeds = profile.roles.seeds();
         assert_eq!(seeds, Framework::builtin(mode).parts);
+        for seed in &seeds {
+            assert_eq!(
+                profile.roles.authored_instruction(&seed.id).as_deref(),
+                Some(seed.instruction.as_str())
+            );
+        }
+        assert!(profile.roles.authored_instruction("added").is_none());
         assert_eq!(
             profile.roles.authored_order(),
             seeds.iter().map(|part| part.id.clone()).collect::<Vec<_>>()
@@ -561,6 +568,12 @@ fn components_can_be_replaced_independently_and_invalid_results_refuse() {
     let mut changed = original.clone();
     changed.roles = Arc::new(OtherRoles);
     assert_eq!(changed.roles.authored_order().first(), ids.last());
+    for seed in original.roles.seeds() {
+        assert_eq!(
+            changed.roles.authored_instruction(&seed.id).as_deref(),
+            Some(seed.instruction.as_str())
+        );
+    }
     changed.validate(32).unwrap();
     changed = original.clone();
     changed.flow = Arc::new(OtherFlow);
