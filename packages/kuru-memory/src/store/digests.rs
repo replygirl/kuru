@@ -374,6 +374,50 @@ pub(super) async fn changed(
     Ok(())
 }
 
+/// Sources of digests staged since `base` whose wording `live` has changed.
+/// An edit there cannot see a link that so far exists only on this branch.
+pub(super) async fn corrected(
+    connection: &mut MySqlConnection,
+    base: &str,
+    head: &str,
+    live: &str,
+) -> Result<Vec<i64>> {
+    for revision in [base, head, live] {
+        migrations::commit_hash(revision).context("invalid digest revision")?;
+    }
+    // Table functions and AS OF take literal revisions. Only the checked
+    // hashes above enter the statement.
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT d.to_source_sequence FROM DOLT_DIFF('{base}', '{head}', 'digest_sources') d
+         JOIN messages AS OF '{head}' staged ON staged.sequence = d.to_source_sequence
+         JOIN messages AS OF '{live}' latest ON latest.sequence = d.to_source_sequence
+         WHERE d.diff_type = 'added' AND staged.content <> latest.content
+         ORDER BY d.to_source_sequence"
+    )))
+    .fetch_all(Observed(connection))
+    .await?)
+}
+
+/// Settle the links of these sources against their wording in this
+/// transaction, as an edit on the same branch would have done.
+pub(super) async fn recheck(tx: &mut Transaction<'_, MySql>, sources: &[i64]) -> Result<()> {
+    for &sequence in sources {
+        let row = sqlx::query("SELECT namespace, content FROM messages WHERE sequence = ?")
+            .bind(sequence)
+            .fetch_one(Observed(tx))
+            .await?;
+        let namespace = String::from_utf8(row.try_get("namespace")?)?;
+        changed(
+            tx,
+            &namespace,
+            sequence,
+            &row.try_get::<String, _>("content")?,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn dependents(
     tx: &mut MySqlConnection,
     namespace: &str,

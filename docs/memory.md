@@ -326,6 +326,10 @@ them all. At that limit the selection skips the record and summaries that
 cover it before requesting new text. A blank answer records nothing. No
 finding is consumed until its digest is published.
 
+You can correct a note while a dream is running. Before publishing, Kuru
+compares each new digest with the current wording, so an outdated digest never
+hides your correction.
+
 Open `/notes ID` and page through the digest to see the source sequences.
 In `kuru memory notes ID`, a `derived.kind` of `digest` carries its owner,
 session, writing dream, time, source revision, `direct` sequences and

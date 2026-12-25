@@ -12,7 +12,7 @@ A digest SHALL be an added record in the candidate's own notes. It MUST name the
 
 #### Scenario: The person corrects a covered note
 
-- **WHEN** the original wording changes
+- **WHEN** the original wording changes, also on live memory while a dream still holds the digest on its candidate
 - **THEN** the earlier coverage cannot hide the correction
 - **AND** the earlier digest keeps its original links
 

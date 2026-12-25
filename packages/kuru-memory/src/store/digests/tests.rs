@@ -300,3 +300,130 @@ async fn digest_case() -> Result<()> {
     }
     memory.close().await
 }
+
+/// The person can correct a note while a dream summarizes its old wording.
+/// Merging that correction must also retire the staged coverage, whatever
+/// order the edits took, and leave digests of untouched notes alone. An
+/// unrelated conflict still gets its ordinary refusal and changes nothing.
+#[tokio::test]
+async fn a_correction_during_a_dream_is_not_hidden_by_its_digest() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(corrected_during_dream())).await
+}
+
+async fn corrected_during_dream() -> Result<()> {
+    for (edits, expected) in [
+        (&["corrected"][..], Some(&["corrected", "digest"][..])),
+        (&["corrected", "first"], Some(&["digest"])),
+        (&[], Some(&["digest"])),
+        (&["corrected"], None),
+    ] {
+        let mut memory = MemoryStore::temporary().await?;
+        let scope = memory.history_scope().to_owned();
+        let mode = Mode::Ifs;
+        let profile = ModeProfile::builtin(mode);
+        let parts = profile.roles.seeds();
+        let actor = parts[0].id.clone();
+        let notes = profile.locations(&scope, &actor)?.notes;
+        memory
+            .put(
+                &profile.memory.state_keys(&scope, mode).membership,
+                &serde_json::json!({"record_format":"membership.v1","parts":parts,"relationships":[]}),
+            )
+            .await?;
+        memory.create_session_catalog("one", mode, "one").await?;
+        memory.append(&notes, "note", "first").await?;
+        memory.append(&notes, "note", "second").await?;
+        let first = memory.notes(&notes, 2).await?[0].sequence;
+        let candidate = memory.begin_candidate("dream").await?;
+        let mut view = candidate.view();
+        let mut writes = WriteProvenance::runtime(profile.version([0x34; 32]), Some("one".into()));
+        writes.project = Some(scope.clone());
+        writes.writer = Writer::Part {
+            id: actor.clone(),
+            instruction_sha256: "f".repeat(64),
+        };
+        view.writes = Some(Arc::new(writes.clone()));
+        let selection = view.digest_window(&notes, 1).await?.unwrap().selection;
+        view.write_digest(Write {
+            history: MessageNamespace {
+                history_scope: scope.clone(),
+                stream: MessageStream::History {
+                    mode,
+                    owner: actor.clone(),
+                },
+            },
+            namespace: notes.clone(),
+            above: 1,
+            session: "one".into(),
+            dream: "d1".into(),
+            recorded_at_unix_ms: 13,
+            selection,
+            text: "digest".into(),
+        })
+        .await?;
+        writes.writer = Writer::Runtime;
+        writes.session_id = None;
+        memory.writes = Some(Arc::new(writes));
+        for text in edits {
+            memory
+                .revise_note(layout::RevisionRequest {
+                    scope: scope.clone(),
+                    mode,
+                    actor: actor.clone(),
+                    namespace: notes.clone(),
+                    text: (*text).into(),
+                    editor: layout::Editor::Person {
+                        sequence: first,
+                        expected: None,
+                    },
+                })
+                .await?;
+        }
+        memory.put("moved", &serde_json::json!("live")).await?;
+        if expected.is_none() {
+            view.put("moved", &serde_json::json!("dream")).await?;
+        }
+        let from = candidate.view().revision().await?;
+        let live = memory.revision().await?;
+        let (result, fresh) = candidate.reconcile_with_live(&from, &live).await?;
+        let Some(expected) = expected else {
+            assert_eq!(
+                result,
+                crate::CandidateReconciliationResult::Conflict {
+                    tables: vec!["state".into()],
+                    state_keys: vec!["moved".into()],
+                    coordinates_available: true,
+                }
+            );
+            assert!(fresh.is_none());
+            assert_eq!(candidate.view().revision().await?, from);
+            assert_eq!(visible(&candidate.view(), &notes).await?, ["digest"]);
+            candidate.abandon_exact(&from).await?;
+            memory.close().await?;
+            continue;
+        };
+        let crate::CandidateReconciliationResult::Reconciled { head, base } = result else {
+            bail!("the moved store did not reconcile: {result:?}");
+        };
+        assert_eq!(base, live);
+        // The correction joins the one merge commit that recovery proves.
+        assert_eq!(
+            candidate_reconciliation::observe(&memory, candidate.branch(), &from, &live).await?,
+            candidate_reconciliation::CandidateReconciliationObservation::Committed {
+                head: head.clone()
+            }
+        );
+        fresh
+            .context("fresh candidate")?
+            .promote_exact(&head)
+            .await?;
+        assert_eq!(visible(&memory, &notes).await?, expected, "{edits:?}");
+        let mut tx = memory.pool.begin().await?;
+        let window = select(&mut tx, &notes, 1, MAX_DEPENDENTS).await?;
+        tx.rollback().await?;
+        let again = window.map(|window| window.selection.direct.contains(&first));
+        assert_eq!(again, (expected.len() == 2).then_some(true), "{edits:?}");
+        memory.close().await?;
+    }
+    Ok(())
+}

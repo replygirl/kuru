@@ -308,6 +308,34 @@ impl MemoryStore {
     }
 }
 
+/// Merge live into the candidate and settle its digest links in the same
+/// commit. Dolt keeps an uncommitted merge in the transaction, so a lost
+/// connection leaves the candidate at its original head. False means that
+/// the merge conflicts and changed nothing.
+async fn merge_corrected(
+    connection: &mut MySqlConnection,
+    live: &str,
+    sources: &[i64],
+) -> Result<bool> {
+    let mut transaction = connection.begin().await?;
+    let merge = sqlx::query("CALL DOLT_MERGE('--no-commit', ?)")
+        .bind(live)
+        .fetch_one(Observed(&mut transaction))
+        .await?;
+    if merge.try_get::<i64, _>("conflicts")? != 0 {
+        transaction.rollback().await?;
+        return Ok(false);
+    }
+    digests::recheck(&mut transaction, sources).await?;
+    sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
+        .bind("Merge live memory and recheck digest sources")
+        .bind(AUTHOR)
+        .fetch_all(Observed(&mut transaction))
+        .await?;
+    transaction.commit().await?;
+    Ok(true)
+}
+
 async fn conflict_coordinates(
     pool: &MemoryPool,
     from: &str,
@@ -448,6 +476,12 @@ impl Candidate {
                 ));
             }
             let (mut connection, id) = owned_connection(&pool).await?;
+            let corrected = crate::pool::within(
+                QUERY_TIMEOUT,
+                digests::corrected(&mut connection, &base, &from, &live),
+            )
+            .await
+            .context("candidate digest check exceeded its budget")??;
             *worker.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
                 pool: pool.clone(),
                 connection: id,
@@ -457,15 +491,21 @@ impl Candidate {
                     live: live.clone(),
                 },
             });
-            let result = crate::pool::within(
-                QUERY_TIMEOUT,
-                sqlx::query("CALL DOLT_MERGE(?)")
-                    .bind(&live)
-                    .fetch_all(Observed(&mut connection)),
-            )
+            let result = crate::pool::within(QUERY_TIMEOUT, async {
+                // A conflict takes the ordinary merge for its exact refusal.
+                if corrected.is_empty()
+                    || !merge_corrected(&mut connection, &live, &corrected).await?
+                {
+                    sqlx::query("CALL DOLT_MERGE(?)")
+                        .bind(&live)
+                        .fetch_all(Observed(&mut connection))
+                        .await?;
+                }
+                Ok(())
+            })
             .await
             .context("candidate merge exceeded its existing budget")
-            .and_then(|result| result.map_err(anyhow::Error::from));
+            .and_then(|result| result);
             if result.is_err() {
                 // Refusal cleanup precedes proof; a failed rollback is not a
                 // definite conflict until the original session has ended.
