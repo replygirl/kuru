@@ -1620,6 +1620,61 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     repo.write("Cargo.toml", manifest);
     repo.write("Cargo.lock", &lock);
     let locked = tree().await;
+    // A shipping-only profile applies to all native packages, while test
+    // builds still use their own profiles. Exercise removal and overrides.
+    Box::pin(async {
+        let profile = format!("{manifest}[profile.release]\nlto = \"thin\"\n");
+        repo.write("Cargo.toml", &profile);
+        let release = tree().await;
+        repo.write(
+            "Cargo.toml",
+            &format!("{profile}\n[profile.release.package.kuru]\nopt-level = \"z\"\n"),
+        );
+        let overrides = tree().await;
+        for (from, to) in [
+            (&locked, &release),
+            (&release, &overrides),
+            (&overrides, &release),
+            (&release, &locked),
+        ] {
+            let run = plan(from, to).await;
+            assert!(run.starts_with(native), "{run}");
+            assert!(run.contains("\nshared=false\n"), "{run}");
+            assert!(
+                run.contains(r#"batches=[{"id":1,"tests":"","package":true}]"#),
+                "{run}"
+            );
+        }
+        repo.write(
+            "Cargo.toml",
+            &format!("{profile}[profile.test]\ndebug = 0\n"),
+        );
+        let mixed = tree().await;
+        let run = plan(&locked, &mixed).await;
+        let groups = batches(&run);
+        assert_eq!(groups.len(), 2, "{run}");
+        assert_eq!(groups[0].split_whitespace().count(), 4, "{run}");
+        assert!(
+            groups[1].is_empty() && run.contains(r#""package":true"#),
+            "{run}"
+        );
+        assert!(!plan(&release, &mixed).await.contains(r#""package":true"#));
+
+        repo.write("Cargo.toml", manifest);
+        for path in [
+            "packages/kuru-memory/support/dolt-assets.json",
+            "packages/kuru-connectors/support/speech-model.json",
+        ] {
+            repo.write(path, "{}");
+            let run = plan(&locked, &tree().await).await;
+            assert!(
+                run.starts_with(native) && run.contains(r#""package":true"#),
+                "{run}"
+            );
+            fs::remove_file(root.join(path)).unwrap();
+        }
+    })
+    .await;
     // A member can change its default features without touching Cargo.lock.
     let core_path = "packages/kuru-core/Cargo.toml";
     let original = fs::read_to_string(root.join(core_path)).unwrap();

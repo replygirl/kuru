@@ -71,6 +71,13 @@ scheduling only. The runner still computes the actual filters and fallbacks.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
 The required `ci-gate` checks the plan and every worker on every host.
 
+Changes to the workspace release profile (including package overrides) or
+the bundled Dolt or speech model manifests add a packaging worker on each
+host. It builds the optimized native executable and runs the production
+packager, which checks both compressed and expanded sizes. A release-only
+profile edit can skip the debug test suites. Mixed changes still select
+tests for the other inputs. These workers publish no artifacts.
+
 PR jobs read Cargo caches from the Linux lint job and the native installation
 jobs on macOS and Windows. Keep both Cargo debug settings in sync across these
 workflows. The cache key includes them even when only one profile is built.
