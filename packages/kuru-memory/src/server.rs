@@ -3208,12 +3208,42 @@ async fn supervise<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 /// freshly selected loopback port was taken before it could bind.
 const OWNED_START_ATTEMPTS: usize = 3;
 
-/// The pinned engine can include the configured host in its bind failure.
-/// Accept only a complete report for the port selected for this attempt.
+/// Every report the pinned engine makes for a taken port, as a complete line
+/// for the port selected for this attempt. Its exit status is 1 for any
+/// startup failure, so this text is the only evidence.
+///
+/// The first two follow a dial that reached a listener: Dolt's check of its
+/// configuration, and the server's own check when both sockets then share the
+/// port. The third is the bind itself, refused because the holder accepts no
+/// connections or took the port after the first check.
 fn reports_port_collision(diagnostic: &str, port: u16) -> bool {
-    let bare = format!("Port {port} already in use.");
-    let local = format!("Port 127.0.0.1:{port} already in use.");
-    diagnostic.lines().any(|line| line == bare || line == local)
+    let checked = format!("Port {port} already in use.");
+    let shared = format!("Port 127.0.0.1:{port} already in use.");
+    let refused = format!("listen tcp 127.0.0.1:{port}: bind: ");
+    diagnostic.lines().any(|line| {
+        line == checked
+            || line == shared
+            || line
+                .strip_prefix(&refused)
+                .is_some_and(names_occupied_address)
+    })
+}
+
+/// Go has its own text for an occupied address on Unix.
+#[cfg(unix)]
+fn names_occupied_address(cause: &str) -> bool {
+    cause == "address already in use"
+}
+
+/// On Windows, Go asks the system for its US English text and otherwise takes
+/// the system language, as the standard library here does.
+#[cfg(windows)]
+fn names_occupied_address(cause: &str) -> bool {
+    const WSAEADDRINUSE: i32 = 10048;
+    let system = std::io::Error::from_raw_os_error(WSAEADDRINUSE).to_string();
+    cause
+        == "Only one usage of each socket address (protocol/network address/port) is normally permitted."
+        || system.strip_suffix(" (os error 10048)") == Some(cause)
 }
 
 async fn supervise_with_port_hook<

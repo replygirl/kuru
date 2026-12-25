@@ -829,6 +829,15 @@ async fn address_qualified_port_collision_uses_existing_retry_budget() -> Result
     check_premature_exit(|port| format!("Port 127.0.0.1:{port} already in use."), 3).await
 }
 
+#[tokio::test]
+async fn refused_bind_of_the_selected_port_uses_existing_retry_budget() -> Result<()> {
+    check_premature_exit(
+        |port| format!("listen tcp 127.0.0.1:{port}: bind: address already in use"),
+        3,
+    )
+    .await
+}
+
 async fn check_premature_exit(report: fn(u16) -> String, expected: usize) -> Result<()> {
     let root = fixture()?;
     let binary = root.path().join("controlled-exit");
