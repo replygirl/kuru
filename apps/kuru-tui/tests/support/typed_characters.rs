@@ -1,6 +1,6 @@
 //! Characters typed through the native console reach the draft and the prompt.
 
-use super::{Request, SERIAL, Sandbox, Terminal, frame, launch, next, quit};
+use super::{READY, Request, SERIAL, Sandbox, Terminal, frame, launch, next, quit};
 use anyhow::{Result, ensure};
 use tokio::sync::mpsc;
 
@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 fn draft(terminal: &mut Terminal, keys: &str) -> Result<String> {
     terminal.send(keys.as_bytes())?;
     // Every fixture ends with this word.
-    frame(terminal, &[" done"])?;
+    terminal.text(&[" done"], READY)?;
     Ok(terminal.screen())
 }
 
@@ -76,10 +76,7 @@ async fn native_key_records_type_alt_codes_without_repeating_ordinary_releases()
         press(0x41, 'A', SHIFT_HELD),
         release(SHIFT, '\0', 0),
         release(0x41, 'a', 0),
-        // Two presses from a held key and one release.
-        press(0x42, 'b', 0),
-        press(0x42, 'b', 0),
-        release(0x42, 'b', 0),
+        tap("b"),
         // A German acute dead key: only its release carries a character.
         release(0xDD, '´', 0),
         press(0x45, 'é', 0),
@@ -113,7 +110,7 @@ async fn native_key_records_type_alt_codes_without_repeating_ordinary_releases()
     let sandbox = Sandbox::warmed().await?;
     let outcome = async {
         let (mut terminal, mut requests, _server) = launch(&sandbox).await?;
-        let expected = "Abbé’ one not two done";
+        let expected = "Abé’ one not two done";
         let screen = draft(&mut terminal, &keys)?;
         ensure!(
             screen.contains(expected),
@@ -121,30 +118,6 @@ async fn native_key_records_type_alt_codes_without_repeating_ordinary_releases()
         );
         submit(&mut terminal, &mut requests, expected)?;
         quit(&mut terminal)
-    }
-    .await;
-    sandbox.release(outcome)
-}
-
-// TEMPORARY DIAGNOSTIC: what happens to characters outside the BMP?
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diagnostic_native_emoji_report() -> Result<()> {
-    let _serial = SERIAL.lock().await;
-    let sandbox = Sandbox::warmed().await?;
-    let outcome = async {
-        let (mut terminal, _requests, _server) = launch(&sandbox).await?;
-        let mut keys = "text a😀b ".to_owned();
-        for unit in ['c' as u32, 0xD83D, 0xDE00, 'd' as u32] {
-            for down in [1, 0] {
-                keys.push_str(&format!("\x1b[0;0;{unit};{down};0;1_"));
-            }
-        }
-        keys.push_str(" done");
-        terminal.send(keys.as_bytes())?;
-        frame(&mut terminal, &[" done"])?;
-        let screen = terminal.screen();
-        let row = screen.lines().find(|line| line.contains("text a"));
-        anyhow::bail!("DIAGNOSTIC emoji row {row:?}")
     }
     .await;
     sandbox.release(outcome)

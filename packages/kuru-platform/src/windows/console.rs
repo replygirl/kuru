@@ -24,7 +24,7 @@ pub struct ConsoleModeGuard {
     original: ConsoleModes,
 }
 
-fn stream(channel: StandardStream) -> io::Result<OwnedHandle> {
+pub(super) fn stream(channel: StandardStream) -> io::Result<OwnedHandle> {
     match inherited_stdio(channel)? {
         Stdio::Handle(handle) => Ok(handle),
         _ => Err(io::Error::new(
@@ -329,7 +329,7 @@ pub fn inject_mouse(event: TestMouse, column: i16, row: i16) -> io::Result<()> {
 }
 
 #[cfg(feature = "test-support")]
-fn queue_input(
+pub(super) fn queue_input(
     input: &OwnedHandle,
     record: windows_sys::Win32::System::Console::INPUT_RECORD,
 ) -> io::Result<()> {
@@ -631,7 +631,7 @@ pub fn verify_private_console_fixture() -> io::Result<()> {
         );
         assert_eq!(mouse.dwControlKeyState, 0);
     }
-    Ok(())
+    super::console_input::verify_fixture()
 }
 
 /// The isolated test editor must receive interrupts even when the runner

@@ -2,7 +2,7 @@
 
 ## 1. Show the defect
 
-- [ ] 1.1 Add ConPTY tests that type characters and key records, and verify a Windows CI job fails on the missing punctuation.
+- [x] 1.1 Add ConPTY tests that type characters and key records, and verify a Windows CI job fails on the missing punctuation.
 
 ## 2. Keep Alt-code characters
 

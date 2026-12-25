@@ -10,7 +10,7 @@ This is [crossterm #1185](https://github.com/crossterm-rs/crossterm/issues/1185)
 
 **Goals:** deliver Alt-code characters as presses, and keep every other event as it is.
 
-**Non-Goals:** atomic paste on Windows, or emoji that Windows Terminal sends as surrogate pairs (crossterm #1072).
+**Non-Goals:** atomic paste on Windows, emoji that Windows Terminal sends as surrogate pairs (crossterm #1072), or repeats of a held key that the console merges into one record, whose count crossterm ignores.
 
 ## Decisions
 

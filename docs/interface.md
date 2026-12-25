@@ -112,9 +112,11 @@ Escape leaves a literal `@` and the rest of the draft in place, even during
 work. Bracketed paste keeps the text literal. On Windows a pasted `@` can
 open the picker. See [mention a project path](usage.md#mention-a-project-path).
 
-On Windows, the terminal backend does not deliver atomic paste events. Pasted
-or Alt-code combining text may lose accents; native committed-key acceptance
-is separate from paste acceptance.
+On Windows, the terminal backend does not deliver atomic paste events, so
+pasted text arrives as typed keys. Characters missing from your keyboard
+layout, such as curly quotes, dashes and combining accents, are kept whether
+you paste them or enter them as Alt codes. Emoji sent by Windows Terminal can
+still be lost.
 
 Pickers filter by typing or paste, mark the current value and scroll the selection
 into view. The framework picker previews geometry before committing a change;

@@ -7,9 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use crossterm::{
-    event::{
-        self, Event as TerminalEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
-    },
+    event::{self, Event as TerminalEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -84,6 +82,8 @@ use theme::{Depth as ColorDepth, Theme};
 mod terminal_integration;
 mod tool_cards;
 mod transcript;
+#[cfg(windows)]
+mod windows_input;
 pub use render::draw;
 pub use transcript::Transcript;
 
@@ -2787,13 +2787,17 @@ pub(crate) async fn run_session(
     signals.switches = switches;
     signals.directory = directory;
     signals.separate = separate;
+    #[cfg(windows)]
+    let streams = std::iter::from_fn(|| windows_input::Events::open().ok());
+    #[cfg(not(windows))]
+    let streams = std::iter::repeat_with(event::EventStream::new);
     // One allocation per terminal session keeps the event loop and its
     // command futures off the caller's stack, including single-thread hosts.
     let result = Box::pin(run_loop_with_stream_and_notice(
         &mut terminal,
         harness,
         models,
-        std::iter::repeat_with(EventStream::new),
+        streams,
         notice,
         registry,
         config_projection,
@@ -3938,7 +3942,7 @@ where
                     if external_editor::requested(&event) {
                         view.memory_notice = None;
                         if view.idle_composer() && let Some(data) = terminal_signals.private_data.clone() {
-                            // Dropping EventStream also shuts down its polling thread.
+                            // Dropping the stream also shuts down its thread.
                             drop(input);
                             terminal.show_cursor().context("release terminal cursor")?;
                             let draft = view.input.clone();
