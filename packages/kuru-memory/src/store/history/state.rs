@@ -3,7 +3,7 @@
 //! are outside this projection.
 use super::*;
 use kuru_core::{
-    Relationship,
+    Relationship, StateKeys,
     development::{Stages, Subject},
 };
 
@@ -172,17 +172,16 @@ impl<'a> Snapshot<'a> {
                     "development" => development(&mut records, mode, scope, &value)?,
                     "membership" | "topology" => membership(&mut records, mode, &value, split)?,
                     _ if split => {
-                        let record: Value =
+                        let record =
                             serde_json::from_str(&value).map_err(|_| HistoryRefusal::Malformed)?;
-                        let id = record["identity"]
-                            .as_str()
-                            .context("missing historical state owner")?;
-                        ensure!(
-                            record["record_format"] == "state_report.v1"
-                                && suffix == format!("state/{}", provenance::sha(id)),
-                            "historical state report identity mismatch"
-                        );
-                        report(&mut records, mode, id.to_owned(), &record["report"])?;
+                        let keys = StateKeys::for_mode(scope, mode);
+                        // Forgetting the last report leaves its versioned
+                        // marker, which holds no report to compare.
+                        if let (id, Some(data)) = reports::stored_report(&keys, &key, record)
+                            .context("invalid historical state report")?
+                        {
+                            report(&mut records, mode, id, &data)?;
+                        }
                     }
                     _ => {}
                 }

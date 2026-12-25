@@ -44,13 +44,24 @@ pub fn decode_report(
     key: &str,
     value: Value,
 ) -> Result<(String, Option<StateReport>)> {
+    let (identity, report) = stored_report(keys, key, value)?;
+    Ok((identity, report.map(serde_json::from_value).transpose()?))
+}
+
+/// The checked record with its body as it was written. History compares
+/// reports from older releases, whose bodies are opaque.
+pub(super) fn stored_report(
+    keys: &StateKeys,
+    key: &str,
+    value: Value,
+) -> Result<(String, Option<Value>)> {
     let record: Current = serde_json::from_value(value)?;
     ensure!(
         keys.state_report(&record.identity) == key,
         "state report identity differs from its storage key"
     );
     let report = match record.record_format.as_str() {
-        ROLE => Some(serde_json::from_value(record.report)?),
+        ROLE => Some(record.report),
         FORGOTTEN if record.report.is_null() => None,
         _ => bail!("unsupported state report record format"),
     };

@@ -845,3 +845,96 @@ async fn selective_restore_recovers_private_classification_and_rejects_reclassif
     );
     memory.close().await
 }
+
+#[tokio::test]
+async fn forgetting_the_only_report_leaves_comparison_and_note_revert_available() -> Result<()> {
+    let memory = MemoryStore::temporary().await?;
+    let scope = memory.history_scope().to_owned();
+    let mode = Mode::Ifs;
+    let profile = kuru_core::ModeProfile::builtin(mode);
+    let parts = profile.roles.seeds();
+    let (id, other) = (&parts[0].id, &parts[1].id);
+    let keys = profile.memory.state_keys(&scope, mode);
+    let notes = profile.locations(&scope, other)?.notes;
+    memory
+        .put(
+            &keys.membership,
+            &serde_json::json!({"record_format":"membership.v1", "parts":parts,"relationships":[]}),
+        )
+        .await?;
+    let record = |note: &str| {
+        crate::TimedReport::now(
+            mode,
+            id,
+            "one",
+            None,
+            crate::StateReport {
+                activation: 0.5,
+                note: note.into(),
+            },
+        )
+    };
+    let write = async |row: crate::TimedReport| {
+        memory
+            .checkpoint_session(
+                &keys.report_timeline(id),
+                "one",
+                &[row.message()?],
+                &[(keys.state_report(id), crate::report_value(id, &row.report)?)],
+            )
+            .await
+    };
+    write(record("only")?).await?;
+    let reported = main(&memory).await?;
+    let only = memory.notes(&keys.report_timeline(id), 2).await?;
+    assert_eq!(only.len(), 1);
+    memory.forget_report(mode, id, only[0].sequence).await?;
+    let forgotten = main(&memory).await?;
+    let state = RecordKey::StateReport {
+        legacy_owner_sha256: None,
+    };
+    let action = async |from: &RevisionTarget, to: &RevisionTarget| {
+        let diff = memory
+            .compare_revisions(from.clone(), to.clone(), None, 10)
+            .await?;
+        Ok::<_, anyhow::Error>(
+            diff.groups
+                .into_iter()
+                .filter(|group| group.owner.as_ref() == Some(id))
+                .flat_map(|group| group.changes)
+                .find(|change| change.record == state)
+                .map(|change| change.action),
+        )
+    };
+    assert_eq!(
+        action(&reported, &forgotten).await?,
+        Some(RecordAction::Removed)
+    );
+
+    // An unrelated part's notes stay comparable and revertible while the
+    // current head and the earlier revision both hold the absence marker.
+    memory.append(&notes, "note", "later note").await?;
+    let noted = main(&memory).await?;
+    assert_eq!(action(&forgotten, &noted).await?, None);
+    let owner = HistoryOwner {
+        mode,
+        identity: other.clone(),
+    };
+    for target in [&reported, &forgotten] {
+        let preview = memory
+            .preview_revert(owner.clone(), target.hash().to_owned())
+            .await?;
+        assert_eq!(preview.records.len(), 1);
+        assert_eq!(preview.records[0].action, RevertAction::ForgetLater);
+    }
+
+    // A later report is new, whichever revision held the marker.
+    write(record("again")?).await?;
+    let again = main(&memory).await?;
+    assert_eq!(action(&noted, &again).await?, Some(RecordAction::Added));
+    assert_eq!(
+        action(&reported, &again).await?,
+        Some(RecordAction::Changed)
+    );
+    memory.close().await
+}
