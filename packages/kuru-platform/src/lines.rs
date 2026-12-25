@@ -57,3 +57,73 @@ pub fn write(mut output: impl Write + Send + 'static) -> io::Result<Output> {
         })?;
     Ok(tx)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, ErrorKind};
+
+    async fn frames(input: impl Read + Send + 'static) -> Vec<Result<Vec<u8>, ErrorKind>> {
+        let mut lines = read(input, 8).unwrap();
+        let mut seen = Vec::new();
+        while let Some(line) = lines.recv().await {
+            seen.push(line.map_err(|error| error.kind()));
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn reads_whole_lines_until_input_ends_or_a_line_is_unusable() {
+        let line = |text: &str| Ok(text.as_bytes().to_vec());
+        assert_eq!(frames(Cursor::new("")).await, []);
+        // The limit counts the newline. Nothing follows an unusable line.
+        assert_eq!(
+            frames(Cursor::new("one\n\n1234567\n")).await,
+            [line("one\n"), line("\n"), line("1234567\n")]
+        );
+        for unusable in ["one\n12345678\nlater\n", "one\nunfinished"] {
+            assert_eq!(
+                frames(Cursor::new(unusable)).await,
+                [line("one\n"), Err(ErrorKind::InvalidData)],
+                "{unusable}"
+            );
+        }
+    }
+
+    /// Reports each write, and fails the one that contains `refuse`.
+    struct Sink(std::sync::mpsc::Sender<Vec<u8>>);
+
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes == b"refuse\n" {
+                return Err(ErrorKind::BrokenPipe.into());
+            }
+            self.0.send(bytes.to_vec()).unwrap();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn each_write_reports_its_own_result_and_an_abandoned_one_stops_the_writer() {
+        let (written, seen) = std::sync::mpsc::channel();
+        let output = write(Sink(written)).unwrap();
+        let send = async |text: &str| {
+            let (done, result) = oneshot::channel();
+            output.send((text.as_bytes().to_vec(), done)).await.unwrap();
+            result.await.unwrap().map_err(|error| error.kind())
+        };
+        assert_eq!(send("first\n").await, Ok(()));
+        assert_eq!(send("refuse\n").await, Err(ErrorKind::BrokenPipe));
+        assert_eq!(send("second\n").await, Ok(()));
+        // The caller gave up, so no later line may follow this one out.
+        let (abandoned, result) = oneshot::channel();
+        drop(result);
+        output.send((b"third\n".to_vec(), abandoned)).await.unwrap();
+        output.closed().await;
+        let lines: Vec<_> = seen.iter().collect();
+        assert_eq!(lines, [&b"first\n"[..], b"second\n", b"third\n"]);
+    }
+}
