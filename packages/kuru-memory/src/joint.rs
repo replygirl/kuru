@@ -19,6 +19,23 @@ const BUSY: &str = "a mixed dream needs exclusive access to both stores";
 const UNSETTLED: &str =
     "mixed dream publication is unsettled, reopen the project for checked recovery";
 const MISMATCH: &str = "mixed dream publication identity changed";
+
+/// The gate refused an ordinary request before it started. A dream step is
+/// running or its decision is pending. Nothing was read or changed.
+#[derive(Debug)]
+pub struct PublicationPending;
+
+impl std::fmt::Display for PublicationPending {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "a mixed dream is being published, so this memory request was not started; \
+             try it again, or reopen the project for checked recovery",
+        )
+    }
+}
+
+impl std::error::Error for PublicationPending {}
+
 const LIMIT: u64 = 384 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -241,9 +258,10 @@ impl Gate {
         drop(std::mem::take(&mut *readers));
     }
 
+    /// Admit one ordinary request, or refuse it at once.
     pub fn read(&self) -> Result<RwLockReadGuard<'_, Option<Uuid>>> {
-        let guard = self.pending.try_read().context(UNSETTLED)?;
-        ensure!(guard.is_none(), UNSETTLED);
+        let guard = self.pending.try_read().map_err(|_| PublicationPending)?;
+        ensure!(guard.is_none(), PublicationPending);
         Ok(guard)
     }
 }

@@ -2486,6 +2486,7 @@ impl Harness {
             if admission.as_ref().is_err_and(|error| {
                 error.is::<kuru_memory::SessionTurnRejected>()
                     || error.is::<kuru_memory::SessionDriverRejected>()
+                    || error.is::<kuru_memory::PublicationPending>()
             }) {
                 self.active_turn.store(false, Ordering::Release);
             }
@@ -2565,6 +2566,7 @@ impl Harness {
         if admission.as_ref().is_err_and(|error| {
             error.is::<kuru_memory::SessionTurnRejected>()
                 || error.is::<kuru_memory::SessionDriverRejected>()
+                || error.is::<kuru_memory::PublicationPending>()
         }) {
             self.active_turn.store(false, Ordering::Release);
         }

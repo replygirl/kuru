@@ -30,6 +30,7 @@ pub use facade::{
     PersonalDream, PersonalStore, SelectedAbandonResolution, SelectedAbandonUncertain,
     SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key, pre_turn_rewrite_key,
 };
+pub use joint::PublicationPending;
 pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal};
 pub use personal::{PersonalIdentity, PersonalRefusal};
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};

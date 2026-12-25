@@ -102,6 +102,8 @@ enum Completed {
     Selected(SessionDriverProof),
     NotSelected(SessionDriverProof),
     Rejected(SessionDriverRefusal),
+    /// Refused before the owner looked at the selection. Claims are unchanged.
+    NotStarted,
     Uncertain,
 }
 enum Command {
@@ -636,6 +638,10 @@ impl SessionDriver {
                 state.pending.take();
                 Err(SessionDriverRejected(refusal).into())
             }
+            Completed::NotStarted => {
+                state.pending.take();
+                Err(crate::PublicationPending.into())
+            }
             Completed::NotSelected(proof) => {
                 ensure!(
                     !self.inner.presence.lost.load(Ordering::Acquire),
@@ -809,7 +815,12 @@ async fn run_presence(
             && !was_lost
             && matches!(
                 completed,
-                Some(Completed::Selected(_) | Completed::NotSelected(_) | Completed::Rejected(_))
+                Some(
+                    Completed::Selected(_)
+                        | Completed::NotSelected(_)
+                        | Completed::Rejected(_)
+                        | Completed::NotStarted
+                )
             ) {
             completed.expect("checked completed selection")
         } else {
@@ -959,6 +970,9 @@ async fn exchange(
 }
 
 fn rejected(error: anyhow::Error) -> Completed {
+    if error.is::<crate::PublicationPending>() {
+        return Completed::NotStarted;
+    }
     error
         .downcast_ref::<SessionDriverRejected>()
         .map_or(Completed::Uncertain, |error| {
