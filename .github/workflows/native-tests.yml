@@ -296,7 +296,7 @@ jobs:
         shell: bash
         env:
           KURU_COVERAGE_OS: ${{ inputs.os }}
-          KURU_COVERAGE_PACKAGES: kuru,kuru-archive,kuru-connectors,kuru-core,kuru-delivery,kuru-memory,kuru-platform,kuru-runtime
+          KURU_COVERAGE_PACKAGES: kuru,kuru-archive,kuru-connectors,kuru-core,kuru-delivery,kuru-gateway,kuru-memory,kuru-platform,kuru-runtime
           # One fixed path per job, so seeded build-script and dep-info paths match.
           KURU_COVERAGE_TARGET: ${{ runner.temp }}/kuru-coverage-target
           KURU_COVERAGE_SOURCE: ${{ inputs.ref }}
@@ -443,7 +443,7 @@ jobs:
           KURU_COVERAGE_ATTEMPT: ${{ github.run_attempt }}
           KURU_COVERAGE_MODE: ${{ inputs.os == 'windows-11-arm' && 'uninstrumented' || 'instrumented' }}
           # Only the uninstrumented scope is named; an instrumented merge requires it unset.
-          KURU_COVERAGE_PACKAGES: ${{ inputs.os == 'windows-11-arm' && 'kuru,kuru-archive,kuru-connectors,kuru-core,kuru-delivery,kuru-memory,kuru-platform,kuru-runtime' || '' }}
+          KURU_COVERAGE_PACKAGES: ${{ inputs.os == 'windows-11-arm' && 'kuru,kuru-archive,kuru-connectors,kuru-core,kuru-delivery,kuru-gateway,kuru-memory,kuru-platform,kuru-runtime' || '' }}
           KURU_COVERAGE_PARTITIONS: ${{ inputs.os == 'macos-latest' && '4' || '8' }}
           KURU_COVERAGE_INPUTS: ${{ runner.temp }}/kuru-coverage-inputs
           KURU_COVERAGE_REPORT: ${{ runner.temp }}/kuru-coverage-report-${{ github.run_attempt }}/coverage.lcov

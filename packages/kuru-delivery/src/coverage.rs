@@ -72,12 +72,13 @@ const PENDING_LINE_LIMIT: usize = 64 * 1024;
 
 /// Every workspace package. The orchestrator requires `cargo metadata` to name
 /// exactly this set, so the table cannot drift from the workspace.
-pub const WORKSPACE_PACKAGES: [&str; 8] = [
+pub const WORKSPACE_PACKAGES: [&str; 9] = [
     "kuru",
     "kuru-archive",
     "kuru-connectors",
     "kuru-core",
     "kuru-delivery",
+    "kuru-gateway",
     "kuru-memory",
     "kuru-platform",
     "kuru-runtime",

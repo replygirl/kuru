@@ -765,6 +765,76 @@ uses the same finite scanner before Kuru retains a bounded, terminal-escaped
 tail for direct human diagnostics. Ordinary server-authored text can remain;
 the tail is not sent to models, runtime events, or memory.
 
+## Messaging account policy
+
+The `kuru-gateway` package checks authenticated platform IDs before any
+project is opened. This section describes the internal adapter contract.
+It does not enable any network connection.
+
+A platform's installed bot identity scopes the sender and room IDs.
+Keep threads separate. A group must be enabled locally and its sender
+must address the bot. A comma or colon may follow the mention. Ignore unrelated traffic before recording anything.
+An unknown account can receive at most one active code per installation.
+A code lasts 15 minutes and only a local pairing decision can consume it.
+A new installation cannot reuse an earlier bot's pairings. Keep the ID
+of the invitation message and refuse any retry of it. A message must be
+newer than the local pairing, any group enablement and any manual change
+of session. If they fall in the same second, ask the sender to resend.
+Allocating a fresh session for the first message keeps that message eligible.
+
+Pairing binds one workspace. Recording the person's own account and
+authorizing an approver are independent choices. Permit at most one
+approver per workspace and installation, paired from a direct room.
+Recheck the sender and the current pairing before acting on an answer.
+
+The first message in each authorized conversation requires a notice about
+memory retention, platform visibility and any group audience. Only a
+successful send can settle its ticket. An empty session binding asks the
+driver for a new session. Record its ID before submitting a prompt. To use
+an existing session, the local interface must show the destination and
+audience and obtain confirmation for that exact review. A session cannot
+serve another binding in the same project.
+
+Before dispatch, pin the platform delivery to this binding in a separate
+private record. It holds up to 512 recent delivery IDs, binding IDs and
+original event timestamps. Reject events more than 24 hours old or over
+five minutes ahead of the local clock. At capacity retire the oldest
+whole second and reject later arrivals for that second or earlier. A retry
+may reach the same session journal but cannot follow a redirected room or
+re-paired account into a new conversation.
+
+Load and publish the private access record under a lock. Reject invalid
+versions, cross-references, duplicate authority or oversized data. Keep
+operator tokens and message text out of the record. Recheck a target
+after releasing the lock, including before delivery of a reply.
+Revocation invalidates the account's bindings and pending access.
+Disabling a group removes only its room and thread bindings.
+Threads need no local approval, so they can fill the 64 KiB record. A
+change that would not fit then retires thread bindings, starting with the
+account that has the most. Within it, one whose notice was never delivered
+goes first, then the oldest. The next message in a retired thread gets a
+new notice and a fresh session. Direct and room bindings are never retired
+this way.
+
+### Platform payloads
+
+Use the authenticated bot account as the installation identity. For Slack,
+include the team returned by `auth.test`. Keep the original message time
+across retries, never the receiver's reconnect time.
+
+| Platform | Eligible messages | Reply format |
+| --- | --- | --- |
+| [Telegram Bot API](https://core.telegram.org/bots/api) | A private message from the same account as the room, or a group message beginning with `/ask@BotName` or `@BotName`. The [explicit command](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) works with group privacy enabled. Ignore edits, channels and anonymous senders. | Plain `sendMessage` with the original chat and topic, up to 4,096 UTF-16 units per part. Turn off link previews. A reply chain outside a topic belongs to its whole chat, even though Telegram gives it a thread ID. |
+| [Discord Gateway](https://docs.discord.com/developers/events/gateway) | A verified one-to-one DM or an explicitly addressed guild message. Verify the private channel and its sole recipient. Exclude webhooks and group DMs. | [Create Message](https://docs.discord.com/developers/resources/message#create-message) in the same channel with a nonce per chunk, mention parsing disabled, embeds suppressed and at most 2,000 UTF-16 units per part. |
+| [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) | A `message.im` or [app mention](https://docs.slack.dev/reference/events/app_mention/) beginning with the installed bot's mention. Check the team and retain the thread. | [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) with escaped text, at most 4,000 UTF-16 units per part. Disable markup and link and media previews. |
+
+The decoder never fetches files. A recognized image or voice reference still
+needs authorization before the transport can fetch it. For a [Slack file](https://docs.slack.dev/reference/objects/file-object/),
+accept its authenticated `url_private` when `url_private_download` is absent.
+A different file kind must produce an unsupported outcome. A response can acknowledge a send only
+for the expected room and thread. An explicit rate limit can carry a retry interval.
+Treat an ambiguous send as uncertain and report it instead of repeating it.
+
 ## Session control
 
 Start `kuru control host` with the project and provider you would use for a

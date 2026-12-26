@@ -2,8 +2,8 @@ amends "package://github.com/jdx/hk/releases/download/v2.5.0/hk@2.5.0#/Config.pk
 
 local rustProjects = List(
   "apps/kuru-tui", "packages/kuru-archive", "packages/kuru-connectors",
-  "packages/kuru-core", "packages/kuru-delivery", "packages/kuru-memory",
-  "packages/kuru-platform", "packages/kuru-runtime"
+  "packages/kuru-core", "packages/kuru-delivery", "packages/kuru-gateway",
+  "packages/kuru-memory", "packages/kuru-platform", "packages/kuru-runtime"
 )
 
 local tooling = List("scripts/**", ".github/**", "hk.pkl", "packages/kuru-delivery/**", "**/Cargo.toml", "**/mise.toml", "apps/kuru-docs/package*.json", "AGENTS.md", "CLAUDE.md")
