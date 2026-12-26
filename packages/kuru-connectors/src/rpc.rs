@@ -1171,10 +1171,32 @@ async fn drain(mut stderr: ErrorPipe, tail: Arc<StdMutex<StderrTail>>) {
     }
 }
 
-fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn lock(mutex: &StdMutex<StderrTail>) -> std::sync::MutexGuard<'_, StderrTail> {
+    mutex.lock().unwrap_or_else(|error| {
+        // Raw activity is one saturating counter. Retained chunks and
+        // their projection could disagree after an interrupted append.
+        let mut tail = error.into_inner();
+        tail.withhold();
+        mutex.clear_poison();
+        tail
+    })
+}
+
+#[test]
+fn interrupted_diagnostic_withholds_the_partial_tail() {
+    let tail = StdMutex::new(StderrTail::default());
+    let _ = std::panic::catch_unwind(|| {
+        let mut pending = lock(&tail);
+        pending.observe(10);
+        pending.push(b"partial");
+        panic!("interrupted diagnostic append");
+    });
+    let mut recovered = lock(&tail);
+    recovered.push(b"later");
+    assert_eq!(
+        recovered.diagnostic().as_deref(),
+        Some("MCP stderr: 10 bytes observed; diagnostic withheld")
+    );
 }
 
 #[derive(Default)]
@@ -1621,7 +1643,11 @@ mod tests {
         fn wake(self: Arc<Self>) {
             let observation = (self.commands.is_closed(), self.completion.result().is_ok());
             assert!(
-                lock(&self.observation).replace(observation).is_none(),
+                self.observation
+                    .lock()
+                    .unwrap()
+                    .replace(observation)
+                    .is_none(),
                 "close reply receiver woke more than once"
             );
             self.notified.notify_one();
@@ -1667,7 +1693,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(*lock(&wake.observation), Some((true, true)));
+        assert_eq!(*wake.observation.lock().unwrap(), Some((true, true)));
         result.await.unwrap().finish().unwrap();
         rpc.close().await.unwrap();
         assert!(
