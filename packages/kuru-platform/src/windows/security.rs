@@ -59,6 +59,10 @@ struct CurrentUser {
     default_owner: bool,
 }
 
+pub(crate) fn current_user_sid() -> io::Result<String> {
+    CurrentUser::read()?.sid_string()
+}
+
 impl CurrentUser {
     fn read() -> io::Result<Self> {
         Self::read_kind(false)
