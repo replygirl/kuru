@@ -297,27 +297,45 @@ impl Sandbox {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_memory_recovery_hides_input_and_restores_console_on_refusal() -> Result<()> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
     let _serial = SERIAL.lock().await;
     let sandbox = Sandbox::warmed().await?;
     let outcome = (|| {
-        for (label, reply) in [
-            ("recover-wrong", "private-recovery-sentinel\r"),
-            ("recover-cancel", "private-recovery-sentinel\x03"),
+        for (label, mode, cancel) in [
+            ("recover-wrong", "app", false),
+            ("recover-cancel", "app", true),
+            ("recover-redirect", "app-without-terminal-stdout", true),
         ] {
             let mut terminal = sandbox.start(
                 label,
-                "app",
+                mode,
                 &["--recover-memory", "memory", "verify", "no-image"],
                 true,
                 "demo",
                 &[],
             )?;
             terminal.text(&["Memory recovery key (hidden) >"], READY)?;
-            terminal.send(reply.as_bytes())?;
+            // The independent observer starts with echo off but processed
+            // and line input on. All three must be off before the paste.
+            const PROCESSED_LINE_OR_ECHO: u32 = 0x0001 | 0x0002 | 0x0004;
+            ensure!(terminal.input_mode()? & PROCESSED_LINE_OR_ECHO == 0);
+            terminal.send(b"private-recovery-sentinel")?;
+            let reason = if cancel {
+                terminal.committed_key(KeyCode::Char('c'), KeyModifiers::CONTROL)?;
+                "memory recovery cancelled"
+            } else {
+                terminal.send(b"\r")?;
+                "memory key does not match"
+            };
             ensure!(
                 terminal.finish(EXIT)?["status"]
                     .as_i64()
                     .is_some_and(|code| code != 0)
+            );
+            ensure!(
+                terminal.screen().contains(reason),
+                "{label}: expected {reason}"
             );
             ensure!(
                 !String::from_utf8_lossy(&terminal.output).contains("private-recovery-sentinel")
